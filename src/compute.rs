@@ -7,7 +7,7 @@ use crate::{
     report::countdown,
     show::size,
     spec::{Map, Pool, hash, read, unique_map},
-    storage::Disk,
+    storage::{Disk, What},
     store::{lock, now, save},
     trace::many,
     transport,
@@ -206,6 +206,7 @@ impl Sample {
     }
     pub(crate) fn disk(&self) -> Option<Disk> {
         Some(Disk {
+            what: What::Home,
             total: self.disk_total_bytes?,
             free: self.disk_free_bytes?,
             available: self.disk_available_bytes.or(self.disk_free_bytes)?,
@@ -765,6 +766,7 @@ pub(crate) fn local_disk(pool: &Pool) -> Option<Disk> {
     } = reading;
     (total > 0 && free <= available && available <= total && pressure != Pressure::Unknown)
         .then_some(Disk {
+            what: What::Home,
             total,
             free,
             available,

@@ -1,6 +1,6 @@
 //! The part of a shift that watches the disks of its computers. It frees space
 //! when it gets short, and holds new jobs back where that did not help.
-use super::{Disk, folder::base, name, place, size, tidy};
+use super::{Disk, What, folder::base, name, place, size, tidy};
 use crate::{
     Permissions,
     fleet::LOCAL,
@@ -44,6 +44,9 @@ fn look(held: bool) -> Duration {
 struct Hold {
     status: &'static str,
     words: String,
+    /// Which of its disks is full.
+    #[serde(skip)]
+    what: What,
 }
 
 type Holds = Arc<Mutex<Map<Hold>>>;
@@ -135,8 +138,8 @@ impl Watch {
     fn run(&self, stopped: &Receiver<()>, mut known: Option<Sender<()>>) {
         let disk_only = || crate::compute::local_disk(&self.pool);
         let mut first = (self.host == LOCAL).then(disk_only).flatten();
-        if let Some(disk) = first.as_ref() {
-            self.judge(Some(disk), None);
+        if first.is_some() {
+            self.judge(self.fullest(first).as_ref(), None);
             known.take();
         }
         let measure = || Disk::read(&self.pool, &self.state, &self.host);
@@ -149,7 +152,7 @@ impl Watch {
         loop {
             let first = first.take();
             let disk = first.map_or_else(read, |disk| measure().or(Some(disk)));
-            let mut full = self.judge(disk.as_ref(), found.as_ref());
+            let mut full = self.judge(self.fullest(disk).as_ref(), found.as_ref());
             if !full {
                 found = None;
                 busy = false;
@@ -168,7 +171,7 @@ impl Watch {
                     }
                     let fresh = read();
                     let last = first.filter(Disk::full).and(disk).filter(Disk::full);
-                    full = self.judge(fresh.as_ref().or(last.as_ref()), found.as_ref());
+                    full = self.judge(self.fullest(fresh.or(last)).as_ref(), found.as_ref());
                     if !full {
                         found = None;
                         busy = false;
@@ -181,6 +184,19 @@ impl Watch {
         }
     }
 
+    /// The disk that decides, of the home folder and, on this computer, of the factory and
+    /// the temp folder. Those can lie on others.
+    fn fullest(&self, home: Option<Disk>) -> Option<Disk> {
+        if self.host != LOCAL {
+            return home;
+        }
+        let holds = self.holds.lock().expect("disk holds");
+        let held = holds.get(&self.host).map(|hold| hold.what);
+        drop(holds);
+        let all: Vec<_> = home.into_iter().chain(Disk::others(&self.state)).collect();
+        pick(&all, held).or(home)
+    }
+
     /// Hold new jobs back from a full disk, and let go when there is room.
     /// Without a reading the hold stays as it is.
     fn judge(&self, disk: Option<&Disk>, takes: Option<&Result<String>>) -> bool {
@@ -189,7 +205,8 @@ impl Watch {
         let mut full = old.is_some();
         let mut needs_save = self.unsaved.get();
         if let Some(disk) = disk {
-            full = disk.full() || full && !disk.roomy();
+            let same = old.is_some_and(|hold| hold.what == disk.what);
+            full = disk.full() || same && !disk.roomy();
             let new = full.then(|| hold(&self.host, disk, takes));
             if new.as_ref() != old {
                 match new {
@@ -207,14 +224,28 @@ impl Watch {
     }
 }
 
+/// The fullest disk of those that have no room, or the one that was full and has not enough yet.
+fn pick(all: &[Disk], held: Option<What>) -> Option<Disk> {
+    let share = |disk: &&Disk| u128::from(disk.free) * 10_000 / u128::from(disk.total);
+    let full = all.iter().filter(|disk| disk.full()).min_by_key(share);
+    let short = || all.iter().find(|d| Some(d.what) == held && !d.roomy());
+    full.or_else(short).copied()
+}
+
 /// Why no job starts there. `takes` is known after a sweep, and an error when it failed.
 fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
     let (left, enough) = disk.short();
-    let start = format!("The disk of {} has {} left", name(host), size(left));
+    let start = match disk.what {
+        What::Home => format!("The disk of {}", name(host)),
+        other => format!("The {}", other.name()),
+    };
+    let start = format!("{start} has {} left", size(left));
+    let what = disk.what;
     let Some(takes) = takes else {
         return Hold {
             status: "cleaning",
             words: format!("{start}. Spool is making room, and new jobs wait for that."),
+            what,
         };
     };
     let result = if takes.is_ok() {
@@ -227,6 +258,8 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
         size(enough)
     );
     match takes {
+        // What it found lies mostly on the disk of the home folder.
+        _ if what != What::Home => words += " Move or delete files there yourself.",
         Ok(takes) if takes.is_empty() => {
             words += " Spool found nothing large to remove. Move or delete files there yourself.";
         }
@@ -241,6 +274,7 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
     Hold {
         status: "full",
         words,
+        what,
     }
 }
 
@@ -285,6 +319,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let watch = watch(dir.path());
         let disk = Disk {
+            what: What::Home,
             total: 1000 * GIB,
             free: GIB,
             available: GIB,
@@ -311,6 +346,7 @@ mod tests {
         let status = || fs::read_to_string(&watch.file).unwrap();
         let judge = |free, pressure| {
             let disk = Disk {
+                what: What::Home,
                 total: 1000 * GIB,
                 free,
                 available: free,
@@ -347,6 +383,7 @@ mod tests {
         let judge = |available: u64, pressure, takes| {
             let (total, free) = (1000 * GIB, available * GIB);
             let disk = Disk {
+                what: What::Home,
                 total,
                 free,
                 available: free,
@@ -366,5 +403,65 @@ mod tests {
         assert!(!judge(11, Pressure::Elevated, None));
         assert_eq!(told(), "{}");
         assert!(!watch.judge(None, None));
+    }
+    #[test]
+    fn the_disk_of_the_factory_or_for_temporary_files_holds_jobs_too() {
+        const MIB: u64 = 1 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch = watch(dir.path());
+        watch.host = LOCAL.into();
+        let disk = |what, total: u64, free: u64| {
+            let pressure = match what {
+                What::Home => Pressure::Elevated,
+                _ => Pressure::Unknown,
+            };
+            Disk {
+                what,
+                total,
+                free,
+                available: free,
+                pressure,
+            }
+        };
+        let swept = Ok("much".to_owned());
+        let judge = |home: u64, factory: u64, temp: u64| {
+            let all = [
+                disk(What::Home, 1000 * GIB, home * GIB),
+                disk(What::Factory, 100 * GIB, factory * MIB),
+                // In memory.
+                disk(What::Temp, 4 * GIB, temp * MIB),
+            ];
+            let held = watch.holds.lock().unwrap().get(LOCAL).map(|hold| hold.what);
+            watch.judge(pick(&all, held).or(Some(all[0])).as_ref(), Some(&swept))
+        };
+        let told = || fs::read_to_string(&watch.file).unwrap_or_default();
+        // A small folder in memory works well with little left, and so does a disk that only
+        // holds the factory.
+        assert!(!judge(8, 600, 50));
+        assert!(judge(8, 400, 50));
+        assert!(told().contains("The disk with the folder of this factory has 419.4 MB left"));
+        assert!(told().contains("until it has 1.1 GB. Move or delete files there yourself."));
+        // It needs some more before it lets go. The home folder has not to be roomy for that.
+        assert!(judge(8, 900, 50));
+        assert!(!judge(8, 1100, 50));
+        assert_eq!(told(), "{}");
+        // The fullest one is named.
+        assert!(judge(1, 1100, 10));
+        assert!(
+            told().contains("The disk of this computer has 1.1 GB left"),
+            "{}",
+            told()
+        );
+        assert!(judge(8, 1100, 10));
+        assert!(told().contains("The disk for temporary files has 10.5 MB left"));
+        assert!(!judge(8, 1100, 90));
+    }
+
+    #[test]
+    fn a_disk_is_measured_by_the_folder_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = Disk::under(What::Factory, dir.path()).unwrap();
+        assert!(disk.total > disk.free && disk.free > 0);
+        assert!(Disk::under(What::Factory, &dir.path().join("none")).is_none());
     }
 }
