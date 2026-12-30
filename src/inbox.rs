@@ -1304,9 +1304,23 @@ pub(crate) fn person_only(text: &str) -> Option<&'static str> {
     let text = text.to_ascii_lowercase();
     let said: Vec<_> = text.split('`').step_by(2).collect();
     let said = said.join(" ");
-    let asked = said
-        .split_inclusive(['?', '.', ';', '!', '\n'])
-        .filter(|part| part.ends_with('?') || ASKS.iter().any(|ask| part.contains(ask)));
+    // The dot in a name or a price ends no sentence.
+    let mut rest = said.char_indices().peekable();
+    let mut parts = vec![];
+    let mut from = 0;
+    while let Some((at, c)) = rest.next() {
+        let last = match c {
+            '.' => rest.peek().is_none_or(|(_, next)| next.is_whitespace()),
+            c => ['?', ';', '!', '\n'].contains(&c),
+        };
+        if last || rest.peek().is_none() {
+            let end = at + c.len_utf8();
+            parts.push(&said[from..end]);
+            from = end;
+        }
+    }
+    let asks = |part: &&str| part.ends_with('?') || ASKS.iter().any(|ask| part.contains(ask));
+    let asked = parts.into_iter().filter(asks);
     let words = |part: &str| {
         let own = |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '\'';
         let all: Vec<_> = part.split(own).filter(|word| !word.is_empty()).collect();
@@ -2122,6 +2136,23 @@ mod tests {
         assert!(!book.owns(PAGE));
         book.always.insert(PAGE.into());
         assert!(book.owns(PAGE));
+    }
+
+    #[test]
+    fn a_dot_in_a_name_or_a_price_ends_no_question() {
+        for (ask, about) in [
+            ("May I buy a domain for 480 dollars a year?", "money"),
+            ("May I buy shop.example for 480 dollars a year?", "money"),
+            ("May I pay $4.99 a month for this?", "money"),
+            (
+                "I looked. May I put the token into config.json now?",
+                "a key",
+            ),
+        ] {
+            assert_eq!(person_only(ask), Some(about), "{ask}");
+        }
+        let told = "The key is read in main.rs. May I use a match there?";
+        assert_eq!(person_only(told), None);
     }
 
     #[test]
