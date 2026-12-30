@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     Permissions, lead,
-    store::{Ledger, lock, run_dir, save, sync_directory},
+    store::{BUSY, Ledger, lock, run_dir, save, sync_directory},
 };
 use std::{collections::BTreeSet, fs, sync::Mutex};
 
@@ -158,7 +158,12 @@ pub(super) fn dispatch(
     let dir = state::directory(state, pool, false)?;
     let lockfile = dir.join(format!("{run}.lock"));
     exists(&lockfile)?;
-    let _lock = lock(&lockfile).context("team response already in progress")?;
+    // After an edit of the pool there is no team yet, so nothing is in progress either.
+    get(pool, state)?;
+    let _lock = lock(&lockfile).map_err(|err| match err.to_string() == BUSY {
+        true => err.context("team response already in progress"),
+        false => err,
+    })?;
     let team = get(pool, state)?;
     let msg = team.messages.get(&opts.id).context("unknown handoff")?;
     ensure!(

@@ -2413,6 +2413,64 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     Ok(())
 }
 
+#[test]
+fn a_failed_check_of_a_proposal_says_why_and_what_it_printed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let call = |args: &[&str]| app.engine.json(Some(&ws.file), args, None);
+    let pool = call(&["team", "init", "--share-all"])?["pool_sha256"].clone();
+    let run = |op| app.handle(&ws.token, request(op));
+    fs::write(root.path().join("answer.txt"), "original\n")?;
+    fs::write(root.path().join("example.txt"), "expected\n")?;
+    let (file, reply) = (
+        root.path().join("mission.json"),
+        root.path().join("return.json"),
+    );
+    let differs = json!([
+        "git",
+        "diff",
+        "--no-index",
+        "--",
+        "answer.txt",
+        "example.txt"
+    ]);
+    let verdict = |id: &str, verify: Value| -> Result<Value> {
+        let mission = json!({
+            "version":1,"family":"check","goal":"Correct the file","root":".",
+            "files":["answer.txt","example.txt"],"writable":["answer.txt"],
+            "verify":verify,"budget":1,"timeout_ms":5000
+        });
+        fs::write(&file, mission.to_string())?;
+        let mut op = json!({"op":"chooseProposal","id":id,"agent":"local","poolSha256":pool});
+        let preview = app
+            .proposal
+            .handle(request(op.clone()), call, |_| Some(file.clone()))?;
+        op["op"] = json!("shareProposal");
+        op["offerSha256"] = preview["offer_sha256"].clone();
+        let sha = run(op.clone())?["request_sha256"].clone();
+        let edits = json!({"answer.txt":"different\n"});
+        let answer = json!({"version":1,"request_sha256":sha,"edits":edits});
+        fs::write(&reply, answer.to_string())?;
+        op.as_object_mut().unwrap().remove("offerSha256");
+        op["op"] = json!("importProposal");
+        op["requestSha256"] = sha;
+        app.proposal
+            .handle(request(op), call, |_| Some(reply.clone()))?;
+        let review = run(json!({"op":"reviewProposal","poolSha256":pool,"id":id}))?;
+        run(json!({"op":"verifyProposal","poolSha256":pool,"id":id,
+            "reviewSha256":review["review_sha256"]}))
+    };
+    let wrong = verdict("wrong", differs)?;
+    assert_eq!(wrong["status"], "failed");
+    assert_eq!(wrong["reason"], "check_failed");
+    assert!(wrong["output"].as_str().unwrap().contains("+expected"));
+    let empty = verdict("empty", json!(["git", "--version"]))?;
+    assert_eq!(empty["reason"], "passed_before");
+    assert!(empty["why"].as_str().unwrap().contains("old files"));
+    Ok(())
+}
+
 /// Thousands of jobs that ended are most of a report.
 #[cfg(unix)]
 #[test]

@@ -114,11 +114,14 @@ Say what you want, and it happens: *stop giving Antigravity work*, *put that job
 
 and nothing else. Each step is a command that you could type yourself. With **All-in** in
 the app, or `--act` beside `--all-in`, Spool takes them right after the answer. Below it
-stands what it did and why, with **Undo** where that is possible. Otherwise each is a
-button, and `spool lead --id lead-1 --do 2` takes the second one.
+stands what it did and why, with **Undo** where that is possible, so not once an agent has
+begun the job. Otherwise each is a button, and `spool lead --id lead-1 --do 2` takes the
+second one. You read all words of a note, an idea or an answer before you press it.
 
 Two things always wait for you, in [your inbox](inbox.md) too: an agent whose calls cost
-money, and what nobody can take back, such as cancelling a job that has begun.
+money, and what nobody can take back, such as cancelling a job that has begun. If that
+became true only after a step was offered, the first press does nothing and says so. Press
+again if you still want it. Pressed on two devices at once, a step happens once.
 
 **What others wrote is never a reason to act.** Changelogs, notes and messages of a team
 and answers made from them stay outside, and the leader only knows that they are there. It

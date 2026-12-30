@@ -966,6 +966,106 @@ fn a_leader_cancels_only_what_can_come_back() {
 }
 
 #[test]
+fn a_step_offered_before_a_job_began_asks_again_after_that() {
+    let f = roomy();
+    f.write("code", "broken");
+    let job = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],"writable":["code"],
+        "verify":["never"],"budget":2,"timeout_ms":30000});
+    f.write("job.json", &job.to_string());
+    f.cli(&["queue", "add", "job.json", "--id", "fix"], "", 0);
+    let steps = ["cancel", "first"].map(|what| json!({"do":what,"to":"fix","why":"It is so."}));
+    f.write("steps", &json!(steps).to_string());
+    let offered = f.cli(LEAD, TURN, 0)["steps"].clone();
+    assert_eq!(
+        (&offered[0]["state"], &offered[0]["asks"]),
+        (&json!("offered"), &Value::Null)
+    );
+    let first = f.cli(&["lead", "--id", "turn", "--do", "2"], "", 0);
+    assert_eq!(first["step"]["undo"], true);
+    let shown = || f.cli(TEXT, "", 0)["turns"][0]["steps"].clone();
+    assert_eq!(shown()[1]["undo"], true);
+
+    // Now an agent begins it.
+    let receipt = ".spool/queue/jobs/fix/receipt.json";
+    let mut begun = f.read(receipt);
+    begun["status"] = json!("running");
+    f.write(receipt, &begun.to_string());
+    fs::create_dir_all(f.dir.path().join(".spool/runs/q-fix")).unwrap();
+    assert_eq!(shown()[1]["undo"], Value::Null);
+    let back = f.cli(&["lead", "--id", "turn", "--undo", "2"], "", 2);
+    let why = "its job has begun or ended meanwhile, so this cannot be taken back";
+    assert_eq!(back["error"], why);
+
+    // To cancel it now ends its work, and nobody has said yes to that.
+    let press = ["lead", "--id", "turn", "--do", "1"];
+    let why = f.cli(&press, "", 2)["error"].clone();
+    let why = why.as_str().unwrap();
+    assert!(why.contains("It cannot be put back."), "{why}");
+    assert_eq!(f.read(receipt)["status"], "running");
+    let step = shown()[0].clone();
+    assert_eq!(
+        (&step["state"], &step["asks"]),
+        (&json!("offered"), &json!("It cannot be put back."))
+    );
+    // Whoever presses again means it.
+    let done = f.cli(&press, "", 0)["step"].clone();
+    assert_eq!(
+        (&done["state"], &done["undo"]),
+        (&json!("done"), &Value::Null)
+    );
+    assert_eq!(f.read(receipt)["status"], "cancelled");
+}
+
+#[test]
+fn a_step_pressed_in_two_places_at_once_happens_once() {
+    let f = roomy();
+    f.write("code", "broken");
+    let job = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],"writable":["code"],
+        "verify":["never"],"budget":2,"timeout_ms":30000});
+    f.write("job.json", &job.to_string());
+    f.cli(&["queue", "add", "job.json", "--id", "fix"], "", 0);
+    let note =
+        |n: usize| json!({"do":"note","to":"fix","text":format!("Note {n}."),"why":"It helps."});
+    let steps: Vec<_> = (1..=4).map(note).collect();
+    f.write("steps", &json!(steps).to_string());
+    f.cli(LEAD, TURN, 0);
+    // With a long history all of them have read it before the first one writes.
+    let path = ".spool/leader/decisions.jsonl";
+    let mut kept = fs::read_to_string(f.dir.path().join(path)).unwrap();
+    let row = kept
+        .lines()
+        .next()
+        .unwrap()
+        .replace("\"turn.1\"", "\"old.N\"");
+    assert!(row.contains("old.N"), "{row}");
+    let old = |n: usize| row.replace("old.N", &format!("old-{n}.1")) + "\n";
+    kept.extend((0..3000).map(old));
+    f.write(path, &kept);
+    for n in 1..=4 {
+        let press = || {
+            Command::new(env!("CARGO_BIN_EXE_spool"))
+                .args(["lead", "--id", "turn", "--do", &n.to_string()])
+                .current_dir(f.dir.path())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let presses: Vec<_> = (0..3).map(|_| press()).collect();
+        let ends = presses.into_iter().map(|press| press.wait_with_output());
+        let ends: Vec<_> = ends.map(Result::unwrap).collect();
+        let done = ends.iter().filter(|end| end.status.success()).count();
+        assert_eq!(done, 1, "{ends:?}");
+        for end in ends.iter().filter(|end| !end.status.success()) {
+            let said = String::from_utf8_lossy(&end.stderr);
+            assert!(said.contains("already"), "{said}");
+        }
+    }
+    let notes = f.cli(&["queue", "notes", "fix"], "", 0)["notes"].clone();
+    assert_eq!(notes.as_array().unwrap().len(), 4, "{notes}");
+}
+
+#[test]
 fn without_all_in_each_step_is_a_button() {
     let f = roomy();
     f.write("steps", PAUSE);
@@ -2427,6 +2527,79 @@ fn a_claimed_response_says_how_to_continue_without_a_new_call() {
         assert!(!message.contains("--resume"), "{message}");
     }
     assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn a_response_after_an_edit_of_the_pool_says_that_there_is_no_team() {
+    let mut f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "Please review.");
+    f.pool["groups"]["paid"]["limit"] = json!(99);
+    let args = ["team", "respond", "--id", "ask", "--all-in", "--live"];
+    let why = "initialize the team first with `spool team init`";
+    assert_eq!(f.cli(&args, "", 2)["error"], why);
+    // Somebody who does work on it is still named.
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "Please review.");
+    f.write("primary", "lost");
+    let first = f.cli(&args, "", 1);
+    let scope = f.cli(&["team", "status"], "", 0)["pool_sha256"].clone();
+    let (scope, run) = (scope.as_str().unwrap(), first["id"].as_str().unwrap());
+    let lock = f.dir.path().join(format!(".spool/team/{scope}/{run}.lock"));
+    let lock = fs::File::options().write(true).open(lock).unwrap();
+    lock.try_lock().unwrap();
+    let why = f.cli(&args, "", 2)["error"].clone();
+    let why = why.as_str().unwrap();
+    assert!(
+        why.starts_with("team response already in progress"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_name_that_had_an_answer_is_not_used_again_after_its_message_is_gone() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    let args = ["team", "respond", "--id", "ask", "--all-in", "--live"];
+    for id in ["ask", "never"] {
+        f.send(id, "operator", "primary", None, "Which check covers it?");
+    }
+    let reply = f.cli(&args, "", 0)["reply_id"].clone();
+    let reply = reply.as_str().unwrap();
+    f.cli(
+        &["team", "ack", "--agent", "operator", "--id", reply],
+        "",
+        0,
+    );
+    f.cli(
+        &["team", "ack", "--agent", "primary", "--id", "never"],
+        "",
+        0,
+    );
+    let scope = f.cli(&["team", "status"], "", 0)["pool_sha256"].clone();
+    let path = format!(".spool/team/{}/state.json", scope.as_str().unwrap());
+    let mut team = f.read(&path);
+    for (_, message) in team["messages"].as_object_mut().unwrap() {
+        (message["at"], message["acknowledged_at"]) = (json!(1), json!(1));
+    }
+    f.write(&path, &team.to_string());
+    let revision = f.cli(&["team", "prune"], "", 0)["revision"].to_string();
+    let gone = f.cli(&["team", "prune", "--revision", &revision], "", 0);
+    assert_eq!(
+        (&gone["removed"], &gone["messages"]),
+        (&json!(3), &json!(0))
+    );
+
+    let send = [
+        "team", "send", "--from", "operator", "--to", "primary", "--id", "ask",
+    ];
+    let why = f.cli(&send, r#"{"text":"And one row?"}"#, 2)["error"].clone();
+    let why = why.as_str().unwrap();
+    assert!(why.contains("choose another ID"), "{why}");
+    let status = f.cli(&["team", "status"], "", 0);
+    assert_eq!(status["messages"], json!([]));
+    // One that nobody answered can come again.
+    f.send("never", "operator", "primary", None, "And one row?");
 }
 
 #[test]
