@@ -149,7 +149,7 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
     fs::create_dir_all(&state)?;
     // Two files can have one name.
     let state = state.join(format!("{}.json", &hash(&text(&file)?)?[..16]));
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let mut argv = [
         transport::PYTHON,
         "-I",

@@ -77,6 +77,8 @@ mine.rmdir()
 if lines and lines[0] == 'lost':
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)
+if lines and lines[0] == 'broke':
+    sys.exit(1)
 print(lines[0] if lines else json.dumps(dict(brief='edit', edits={'code':'fixed'})))
 "#;
 
@@ -377,7 +379,7 @@ fn a_question_beside_a_change_stops_nothing() {
         (&again["status"], &again["revises"]),
         (&json!("queued"), &json!("name"))
     );
-    f.says(&[json!({"brief":"edit","edits":{"code":"fixed\n"}})]);
+    f.says(&[json!({"brief":"edit","edits":{"code":"fixed"}})]);
     f.work();
     let calls = f.calls();
     let goal = calls[1]["goal"].as_str().unwrap();
@@ -385,6 +387,30 @@ fn a_question_beside_a_change_stops_nothing() {
         goal.contains("The operator answers: Neither. Take calm."),
         "{goal}"
     );
+    // The change was that way already, so the same one again is right.
+    assert!(goal.contains("make the same change"), "{goal}");
+    assert_eq!(f.job("name-r2")["status"], "verified");
+    assert_eq!(f.calls().len(), 2);
+}
+
+#[test]
+fn whoever_agrees_with_what_an_agent_did_starts_nobody() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    f.work();
+    // It said that it would take quiet, and so it did.
+    let entry = f.entry("question");
+    let then = |n: usize| entry["answers"][n]["then"].as_str().unwrap();
+    assert_eq!(
+        then(0),
+        "It did it this way already, so nobody starts again."
+    );
+    assert_eq!(then(1), "An agent does the job again with this.");
+    let told = f.answer(&entry, "quiet");
+    assert_eq!(told["says"], "You agree with what the job brought.");
+    assert_eq!(f.kinds(), [""; 0]);
+    assert!(!f.root().join(".spool/queue/jobs/name-r2").exists());
 }
 
 #[test]
@@ -422,6 +448,33 @@ fn another_way_to_settle_a_question_takes_it_away() {
     f.json(&["queue", "cancel", "three"]);
     assert_eq!(f.kinds(), ["start"]);
     assert_eq!(f.job("one")["status"], "queued");
+}
+
+#[test]
+fn a_check_that_cannot_start_is_named_with_the_question() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"verify":["no-such-program"]}));
+    f.work();
+    assert_eq!(f.job("name")["status"], "held");
+    let entry = f.entry("held");
+    assert_eq!(entry["ask"], "The check of “Name” cannot run. Try again?");
+    let why = entry["why"].as_str().unwrap();
+    for part in ["nobody has begun. What broke: ", "no-such-program"] {
+        assert!(why.contains(part), "{why}");
+    }
+    // On a split job others worked, so another thing broke.
+    let split = f.root().join(".spool/queue/jobs/name/split.json");
+    fs::write(&split, "{}").unwrap();
+    let ask = f.entry("held")["ask"].clone();
+    assert_eq!(ask, "The check of “Name” broke. Try again?");
+    fs::remove_file(split).unwrap();
+    // Of two, each broke in its own way.
+    f.add("other", json!({"verify":["no-other-program"]}));
+    f.work();
+    let all = f.inbox()[0]["all"].to_string();
+    assert!(all.contains("The check of 2 jobs cannot run"), "{all}");
+    assert!(!all.contains("What broke"), "{all}");
+    assert_eq!(f.calls().len(), 0);
 }
 
 #[test]
@@ -565,12 +618,15 @@ fn a_stopped_queue_distinguishes_blocked_from_ready_work_without_changing_its_ac
 
     f.became("one", "blocked", "no_eligible_route");
     let blocked = f.entry("start");
-    assert_eq!(blocked["ask"], "Start the queue to recheck blocked jobs?");
+    assert_eq!(
+        blocked["ask"],
+        "Start the agents to look at blocked jobs again?"
+    );
     assert!(
         blocked["why"]
             .as_str()
             .unwrap()
-            .contains("does not establish an eligible route")
+            .contains("nobody could take these jobs")
     );
     for key in ["id", "kind", "waiting", "since", "answers"] {
         assert_eq!(blocked[key], queued[key], "{key}");
@@ -744,7 +800,22 @@ fn a_job_that_broke_off_is_tried_again_or_cancelled() {
     fs::write(&check, "lax").unwrap();
     f.work();
     let entry = f.entry("changed");
-    assert_eq!(labels(&entry), ["I put it back", "Cancel it"]);
+    let answers = ["I put it back", "Cancel it", "See which file it is"];
+    assert_eq!(labels(&entry), answers);
+    let which = ["queue", "describe", "four"];
+    assert_eq!(entry["answers"][2]["run"], json!(which));
+    // The report of a job never has a private path, and its owner can ask for that.
+    let short = f.job("four")["why"].as_str().unwrap().to_owned();
+    assert!(
+        short.contains("describe four") && !short.contains("/check"),
+        "{short}"
+    );
+    let why = why(&f.command(&which).output().unwrap());
+    let check_path = check.canonicalize().unwrap();
+    assert!(
+        why.contains(&format!("{} changed", check_path.display())),
+        "{why}"
+    );
     fs::write(&check, "strict").unwrap();
     f.answer(&entry, "retry");
     f.work();
@@ -764,9 +835,9 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
     // All of it that waits is done at once.
     assert!(on(&f.json(&["inbox", "always", "held"]), "held"));
     assert_eq!(f.job("one")["status"], "queued");
-    // Then a shift does it.
+    // Then a shift does it, so somebody has to work.
     f.became("one", "held", "execution_error");
-    assert_eq!(f.kinds(), [""; 0]);
+    assert_eq!(f.kinds(), ["start"]);
     f.change(".spool/inbox.json", |book| {
         book["tries"]["held-one"] = json!([1, 1]);
     });
@@ -789,7 +860,7 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
     assert!(why.ends_with("Spool tried 3 times by itself."), "{why}");
     f.answer(&entry, "retry");
     f.became("two", "held", "execution_error");
-    assert_eq!(f.kinds(), [""; 0], "Spool has its tries again");
+    assert_eq!(f.kinds(), ["start"], "Spool has its tries again");
     assert!(!on(&f.json(&["inbox", "always", "held", "--off"]), "held"));
     assert_eq!(f.kinds(), ["held"]);
 
@@ -929,13 +1000,48 @@ fn with_all_in_a_factory_asks_nobody_about_its_own_jobs() {
     f.json(&["inbox", "always", "failed"]);
     assert_eq!(f.kinds(), [""; 0]);
 
-    // A shift with less than all-in asks again.
+    // Spool tries again what broke off, but only while somebody works.
     f.add("five", json!({}));
     f.became("five", "held", "execution_error");
+    let start = f.entry("start");
+    assert_eq!(f.kinds(), ["start"], "only that nobody works");
+    assert_eq!(start["waiting"], 1);
+    let why = start["why"].as_str().unwrap();
+    assert!(why.contains("broke off"), "{why}");
+    // The same goes for a question from outside, which has no job here.
+    let ask = "Which name should it get? I would take quiet.";
+    f.json(&["ask", ask, "--from", "builder"]);
+    assert_eq!(f.kinds(), ["start"]);
+    assert_eq!(f.entry("start")["waiting"], 1, "no job waits for it");
+    f.answer(&f.entry("start"), "go");
     assert_eq!(f.kinds(), [""; 0]);
+
+    // That was about these two. A new job asks for somebody again.
     f.add("six", json!({}));
+    assert_eq!(f.kinds(), ["start"]);
+    // A shift with less than all-in asks again.
     f.work();
     assert_eq!(f.entry("held")["job"], "five");
+}
+
+#[test]
+fn a_job_whose_call_broke_off_needs_somebody_who_works() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    fs::write(f.root().join("says"), "broke").unwrap();
+    f.work();
+    assert_eq!(f.job("one")["reason"], "lost_calls");
+    let start = f.entry("start");
+    assert_eq!(start["ask"], "Start the agents?");
+    assert_eq!(start["waiting"], 1);
+    // The time of this call is up, so a shift may ask again.
+    f.add("two", json!({}));
+    f.became("two", "uncertain", "unconfirmed_dispatch");
+    assert_eq!(f.entry("start")["waiting"], 2);
+    assert_eq!(f.kinds(), ["start"]);
+    let shift = f.shift();
+    f.until("work", || f.kinds().is_empty());
+    drop(shift);
 }
 
 #[test]
@@ -972,7 +1078,7 @@ fn agents_decide_their_own_questions_once_a_person_says_so() {
     f.until("work", || f.calls().len() == 1);
     drop(shift);
     assert_eq!(f.job("name")["reason"], "asked");
-    assert_eq!(f.kinds(), [""; 0]);
+    assert_eq!(f.kinds(), ["start"]);
     // The next shift begins with it.
     f.work();
     assert_eq!(f.job("name")["status"], "verified");

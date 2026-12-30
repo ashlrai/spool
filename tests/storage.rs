@@ -5,12 +5,13 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const GIB: u64 = 1 << 30;
@@ -347,6 +348,89 @@ fn what_others_left_names_the_command_that_frees_it_once_the_pool_allows_it() {
         let named = text.contains("Free it now: spool storage --free");
         assert_eq!(named, allowed, "{text}");
     }
+}
+
+/// Spool never removes a job or a run. After months they are the most that it has on a disk,
+/// and hundreds of thousands of files, so no look may open each of them again.
+#[test]
+fn what_a_factory_keeps_of_its_work_is_told_stays_and_is_measured_once() {
+    let place = Place::new();
+    place.stand_ins();
+    for host in ["local", "studio"] {
+        place.disk(host, 500, 0);
+    }
+    let state = place.path("pool/.spool");
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let folders = [
+        "queue/jobs/one",
+        "queue/jobs/two",
+        "runs/q-one",
+        "runs/turn",
+    ];
+    for name in folders {
+        let dir = state.join(name);
+        fs::create_dir_all(dir.join("steps")).unwrap();
+        for file in 0..20 {
+            fs::write(dir.join("steps").join(file.to_string()), [b'x'; 20_000]).unwrap();
+        }
+        File::open(dir).unwrap().set_modified(hour_ago).unwrap();
+    }
+    let look = |args: &[&str]| {
+        let counts = place.path("counts.json");
+        let mut command = place.command("pool", &[&["storage"], args].concat());
+        let out = command.env("SPOOL_IO_COUNTS_FILE", &counts).output();
+        let told: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+        let counts: Value = serde_json::from_slice(&fs::read(counts).unwrap()).unwrap();
+        (told, counts["dir_entries_read"].as_u64().unwrap())
+    };
+    let kept = |told: &Value| told["machines"]["local"]["look"]["kinds"]["kept"].clone();
+
+    let (first, read) = look(&[]);
+    let row = kept(&first);
+    let bytes = row["bytes"].as_u64().unwrap();
+    assert!((1_600_000..2_000_000).contains(&bytes), "{row}");
+    assert_eq!(
+        (&row["items"], &row["removable"], &row["freed"]),
+        (&json!(4), &json!(0), &json!(0))
+    );
+    let text = first["summary"].as_str().unwrap();
+    for part in [
+        "Jobs and runs of this factory",
+        "Spool keeps the 4 jobs and runs of this factory in .spool on purpose, and nothing removes them",
+    ] {
+        assert!(text.contains(part), "{part} is not in:\n{text}");
+    }
+    // Each folder, what is in it, and what is in that.
+    assert_eq!(read, 4 + 4 + 80);
+
+    // From then on only the folders, however much is in them.
+    let (again, read) = look(&[]);
+    assert_eq!((kept(&again), read), (row.clone(), 4));
+    assert_eq!(again["machines"]["local"]["grew"]["kept"], 0);
+
+    // One that went on is measured again, and no other.
+    fs::write(state.join("runs/turn/record.json"), [b'x'; 40_000]).unwrap();
+    let (more, read) = look(&[]);
+    let grown = kept(&more)["bytes"].as_u64().unwrap();
+    assert!((40_000..50_000).contains(&(grown - bytes)), "{grown}");
+    assert_eq!(read, 4 + 22);
+
+    let (freed, _) = look(&["--free"]);
+    assert_eq!(kept(&freed)["freed"], 0);
+    assert_eq!(kept(&freed)["bytes"], grown);
+    assert!(
+        folders
+            .iter()
+            .all(|name| state.join(name).join("steps/19").exists())
+    );
+    // The factory is on this computer alone.
+    let (peer, read) = look(&["--host", "studio"]);
+    let kinds = &peer["machines"]["studio"]["look"]["kinds"];
+    assert!(
+        kinds["checks"].is_object() && kinds["kept"].is_null(),
+        "{peer}"
+    );
+    assert_eq!(read, 0);
 }
 
 #[test]

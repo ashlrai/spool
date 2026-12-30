@@ -115,7 +115,12 @@ pub(crate) fn doctor(seen: &Value) -> String {
             continue;
         };
         // It stands beside the name, so it need not say that again.
+        let why = agent["why"].as_str().unwrap_or(why);
         let why = why.replace(&format!(": {id} ("), " (");
+        let why = match why.strip_prefix("nobody has read yet ") {
+            Some(what) => format!("nobody has read yet {what}. spool usage --refresh does"),
+            None => why,
+        };
         let why = match why.strip_prefix("requires ") {
             Some(option) => format!("It needs your permission: {option}, or --all-in for all"),
             None => why,
@@ -128,9 +133,13 @@ pub(crate) fn doctor(seen: &Value) -> String {
     let count = agents.len() as u64;
     let can = ready.lines().count() as u64;
     let mut out = match (can, count) {
-        (_, 0) => "No agent is on. spool pool shows all that are here. To use one, take \"disabled\" from \
-                   it in the pool file, or name it with spool init --connect in a new folder."
-            .into(),
+        (_, 0) => {
+            let run = crate::help::planned();
+            let run = run.unwrap_or("--connect NAME --track NAME".into());
+            format!(
+                "No agent is on. spool pool shows all that are here. This turns on yours: spool pool {run}"
+            )
+        }
         (0, 1) => "The only agent that is on cannot take work now.".into(),
         (0, n) => format!("None of the {n} agents that are on can take work now."),
         (can, n) if can == n => format!("{} can take work now.", many(n, "agent")),

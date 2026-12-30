@@ -19,6 +19,10 @@ use std::{
 
 const FILE: &str = "queue/places.json";
 const LOOK: Duration = Duration::from_secs(2);
+/// A job that starts can have its call at once, and the time until the next look counts as
+/// what the last one saw. So the first look after a start comes this soon, and each later
+/// one after twice the time.
+const START: Duration = Duration::from_millis(100);
 const SAVE: Duration = Duration::from_secs(60);
 const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
@@ -117,6 +121,8 @@ pub(crate) struct Places {
     /// Since the last look: account, what, and how many places.
     now: Vec<(String, &'static str, u64)>,
     looked: Instant,
+    /// The time until the next look.
+    next: Duration,
     saved: Instant,
 }
 
@@ -129,16 +135,23 @@ impl Places {
             path,
             now: vec![],
             looked: Instant::now(),
+            next: LOOK,
             saved: Instant::now(),
         }
     }
 
     pub(crate) fn due(&self) -> bool {
-        self.now.is_empty() || self.looked.elapsed() >= LOOK
+        self.now.is_empty() || self.looked.elapsed() >= self.next
     }
 
-    /// Count the time since the last look, and go on with what they do now.
-    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>) {
+    /// Count the time since the last look, and go on with what they do now. One of them may
+    /// just have `begun`.
+    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>, begun: bool) {
+        self.next = match now_do.iter().any(|(_, what, _)| *what == "starts") {
+            true if begun => START,
+            true => (2 * self.next).min(LOOK),
+            false => LOOK,
+        };
         let now_ms = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
         let looked = Instant::now();
         let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
@@ -183,7 +196,7 @@ impl Places {
 
 impl Drop for Places {
     fn drop(&mut self) {
-        self.turn(vec![]);
+        self.turn(vec![], false);
         self.keep();
     }
 }
@@ -744,12 +757,15 @@ mod tests {
         std::fs::create_dir(dir.path().join("queue")).unwrap();
         assert_eq!(report(dir.path()).unwrap(), Value::Null);
         let mut places = Places::new(dir.path());
-        places.turn(vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)]);
+        places.turn(
+            vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)],
+            false,
+        );
         places.looked -= Duration::from_secs(10);
         drop(places);
         // The next shift goes on with the same file.
         let mut places = Places::new(dir.path());
-        places.turn(vec![("b".into(), WORKS, 4)]);
+        places.turn(vec![("b".into(), WORKS, 4)], false);
         places.looked -= Duration::from_secs(10);
         drop(places);
         let said = report(dir.path()).unwrap();
@@ -763,11 +779,36 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_starts_is_looked_at_again_before_two_seconds_have_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let mut places = Places::new(dir.path());
+        let does = |what| vec![("a".to_owned(), what, 1)];
+        places.turn(does("starts"), true);
+        // How long each look counts for what it saw, while the first check goes on.
+        let mut waits = vec![];
+        for _ in 0..7 {
+            waits.push(places.next.as_millis());
+            assert!(!places.due());
+            places.looked -= places.next;
+            assert!(places.due());
+            places.turn(does("starts"), false);
+        }
+        assert_eq!(waits, [100, 200, 400, 800, 1600, 2000, 2000]);
+        // Once it has its call, there is time again.
+        places.turn(does(WORKS), false);
+        assert_eq!(places.next, LOOK);
+        // Another start does not wait for the end of that.
+        places.turn(does("starts"), true);
+        assert_eq!(places.next, START);
+    }
+
+    #[test]
     fn place_time_is_divided_between_the_hours_it_covers() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("queue")).unwrap();
         let mut places = Places::new(dir.path());
-        places.turn(vec![("a".into(), WORKS, 2)]);
+        places.turn(vec![("a".into(), WORKS, 2)], false);
         let hour = now() / 3600;
         places.turn_at(hour * HOUR_MS + 30_000, 90_000);
         assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);

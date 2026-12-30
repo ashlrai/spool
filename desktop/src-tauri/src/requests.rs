@@ -471,6 +471,15 @@ pub enum Request {
     Notes {
         id: String,
     },
+    /// All that was said with a persistent agent, by its name in the pool.
+    Talk {
+        name: String,
+    },
+    /// What the person writes to it. It goes out once, as it is.
+    TalkWrite {
+        name: String,
+        text: String,
+    },
     /// A button or words for what waits. Several entries are comma-separated.
     Answer {
         ids: String,

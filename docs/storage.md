@@ -23,6 +23,7 @@ open **Resources → Compute** and choose **Measure storage**.
 | **Builds kept by spool check** | What `spool check` keeps | The whole cache when its repository is deleted and nobody used it for 10 minutes. Else single builds: one that was only needed while several checks ran at once, after 2 hours, and any other when space is short and no check uses it |
 | **Builds kept by spool check** | Builds left by checks run on this computer for another, in `~/spool-home/checks` | When older than 14 days and not in use. The neighboring `bin` and `home` stay |
 | **Folders tagged as a cache** | A folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) below a root you listed, such as Cargo's `target`, or in Spool's own `build-cache` on a Mac | When space is short, 3 hours after the last use that was noted. Most disks note only once a day that a file was read, so what is read and never built again can go sooner |
+| **Jobs and runs of this factory** | [What Spool keeps of its work](#what-spool-keeps) | Never |
 | **What others left in the temp folder** | A file or folder of 100 MB or more in your temp folder that is not Spool's | Only if you allow it, when space is short and nothing changed in it for 12 hours |
 
 What was used longest ago goes first, until there is enough room. Space is short
@@ -40,6 +41,18 @@ These always stay:
 
 Spool first moves a folder aside, then looks at it again and puts it back if
 anybody used it in between.
+
+## What Spool keeps
+
+Each job stays in `.spool` with its files as they were, and each run with what its agents
+said and what the checks found. The history, what a job cost and `spool queue patch` come
+from there. So Spool keeps them on purpose, and neither a shift nor `--free` removes any.
+Ten thousand jobs with small files take a little over a gigabyte, and the report says how
+much it is for you. It measures each once, and again only after it changed.
+
+Do not delete `.spool`, or jobs and runs in it, to make room. A change that has not landed
+would be gone, and Spool would forget [a call that is not
+settled](protocol.md#settle-an-uncertain-call).
 
 ## Let more go
 

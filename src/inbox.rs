@@ -110,6 +110,8 @@ const PATIENCE: u64 = 900;
 const NEWS: u64 = 300;
 
 const SIGN_IN: &str = "signin";
+/// Before what the system or a program said of an error.
+const BROKE: &str = " What broke: ";
 const CODE: &str = "Asking for a code…";
 const HELD: &str = "held";
 const FAILED: &str = "failed";
@@ -243,6 +245,9 @@ pub(crate) struct Entry {
     /// How many tokens the last tries took.
     #[serde(skip)]
     cost: Option<u64>,
+    /// What broke, as whoever ran it said.
+    #[serde(skip)]
+    cause: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -382,6 +387,7 @@ impl Entry {
             case: kind,
             about: None,
             cost: None,
+            cause: None,
         }
     }
 
@@ -402,7 +408,23 @@ impl Entry {
         let cost = cost.map_or(String::new(), |n| {
             format!(" The last tries took {} tokens.", show::tokens(n))
         });
-        let with = [("work", &*work), ("it", it), ("is", is), ("cost", &*cost)];
+        // Each of several broke in its own way.
+        let cause = self.cause.as_ref().filter(|_| many.is_none());
+        let cause = cause.map_or(String::new(), |said| {
+            let end = if said.ends_with(['.', '…', '!', '?']) {
+                ""
+            } else {
+                "."
+            };
+            format!("{BROKE}{said}{end}")
+        });
+        let with = [
+            ("work", &*work),
+            ("it", it),
+            ("is", is),
+            ("cost", &*cost),
+            ("cause", &*cause),
+        ];
         let or = |text: &str, own: &str| match text {
             "" => own.to_owned(),
             text => words::fill(text, &with),
@@ -684,6 +706,10 @@ impl Book {
     }
 }
 
+fn tried_itself() -> String {
+    format!(" Spool tried {} times by itself.", PAUSES.len())
+}
+
 /// What waits for a person, as a part of the status.
 pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     // A damaged file must not hide the status.
@@ -692,7 +718,7 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     entries.retain(|e| !book.covers(e) && !book.gone.contains_key(&e.id));
     for entry in &mut entries {
         if book.owns(entry.kind) {
-            entry.why += &format!(" Spool tried {} times by itself.", PAUSES.len());
+            entry.why += &tried_itself();
         }
         let doing = book.doing(&entry.id);
         entry.doing = doing.map(|(says, since)| json!({"says":says,"since":since}));
@@ -1095,7 +1121,7 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
 
 /// This program again, just as a person would start it.
 pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
-    let mut command = Command::new(crate::upkeep::program()?);
+    let mut command = Command::new(crate::upkeep::spool()?);
     command
         .current_dir(path.parent().context("pool folder")?)
         .arg("--pool")
@@ -1653,6 +1679,15 @@ impl Question {
         &self.text
     }
 
+    /// Whether it said that it would take this one of its choices.
+    fn takes(&self, choice: &str) -> bool {
+        let said = self.text.to_lowercase();
+        let taken = format!("i would take {}", choice.to_lowercase());
+        let ends = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-');
+        said.match_indices(&taken)
+            .any(|(at, _)| ends(&said[at + taken.len()..]))
+    }
+
     /// What a persistent agent reads. It wrote its question hours ago, perhaps.
     fn told(&self, answer: &str) -> String {
         let read = match &self.passed {
@@ -1810,6 +1845,14 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         let clean = |row: &Value, key: &str| {
             json!(match said(row, key) {
                 text if theirs => unnamed(state, entry["job"].as_str(), text),
+                // What the system said can name any file or program.
+                text if entry["kind"] == HELD && text.contains(BROKE) => {
+                    let own = text.split(BROKE).next().unwrap_or_default();
+                    let tried = tried_itself();
+                    let tried = Some(&*tried).filter(|tried| text.ends_with(tried));
+                    let tried = tried.unwrap_or_default();
+                    format!("{own} Your computer says what broke.{tried}")
+                }
                 text => yours(text),
             })
         };
@@ -1825,7 +1868,10 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         };
         out["ask"] = clean(entry, "ask");
         out["why"] = clean(entry, "why");
-        out["answers"] = rows(entry, "answers").iter().map(answer).collect();
+        // A phone leaves out the names of files, so it cannot say which one changed.
+        let shows = |a: &&Value| entry["kind"] != "changed" || a["id"] != "open";
+        let answers = rows(entry, "answers");
+        out["answers"] = answers.iter().filter(shows).map(answer).collect();
         if reviewed && entry["text"].is_object() {
             out["text"] = show::pick(&entry["text"], &["label", "then"]);
         }
@@ -2483,6 +2529,19 @@ mod tests {
         }
         assert_eq!(unnamed(dir.path(), None, "the Makefile"), "the Makefile");
         assert_eq!(unnamed(dir.path(), None, "in a/b.rs"), "in a file");
+    }
+
+    #[test]
+    fn what_broke_names_no_file_on_a_phone() {
+        let entry = json!({"id":"held-a","kind":"held","job":"fix-readme.md","answers":[],
+            "ask":"The check of “Fix readme.md” cannot run.",
+            "why":"Nobody has begun. What broke: could not start command check_acme.py. \
+                Spool tried 3 times by itself."});
+        let shown = away(Path::new("nowhere"), &json!({"entries":[entry]}), true);
+        let entry = &shown["entries"][0];
+        assert_eq!(entry["ask"], "The check of “Fix readme.md” cannot run.");
+        let why = "Nobody has begun. Your computer says what broke. Spool tried 3 times by itself.";
+        assert_eq!(entry["why"], why);
     }
 
     #[test]

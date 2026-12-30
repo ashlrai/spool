@@ -30,7 +30,7 @@ const RETRY: Duration = Duration::from_secs(30);
 /// The words of a request end at 64 KB, and quoting can double a text.
 const LONGEST: usize = 16 << 10;
 /// What GitHub calls those who work on the project.
-const RIGHTS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+pub(crate) const RIGHTS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// A worker is given the areas, and fills in the one an issue belongs to.
 pub const AREAS: &str = "areas.json";
 const AREA: &str = "area.json";

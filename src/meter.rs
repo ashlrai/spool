@@ -104,6 +104,22 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     Ok(sample)
 }
 
+/// Why a worker gets no job, for a person. The ledger names only the limit that nobody could
+/// read, and knows what its source said about that.
+pub(crate) fn plain(pool: &Pool, ledger: &Ledger, why: &str) -> String {
+    if let Some(window) = why.strip_prefix("missing observation for ") {
+        return format!("nobody has read yet how much is left of {window}");
+    }
+    let Some(window) = why.strip_prefix("collector unavailable for ") else {
+        return why.to_owned();
+    };
+    let mut sources = pool.collectors.iter();
+    let source = sources.find(|(_, c)| c.windows.iter().any(|id| id == window));
+    let said = source.and_then(|(name, _)| ledger.asked.get(name)?.1.as_deref());
+    let said = said.map_or(String::new(), |said| format!(". {said}"));
+    format!("how much is left of {window} could not be read{said}")
+}
+
 pub(crate) fn collected_windows(pool: &Pool) -> impl Iterator<Item = &String> {
     pool.collectors.values().flat_map(|c| &c.windows)
 }
@@ -501,9 +517,11 @@ fn poll(
                 .map_err(|e| format!("{e:#}")),
             Err(missed) => Err(missed.why),
         };
-        if collector.every_seconds.is_some() {
+        if collector.every_seconds.is_some() || polled.is_err() {
             let last = (at, polled.as_ref().err().cloned());
             ledger.asked.insert(name.to_owned(), last);
+        } else {
+            ledger.asked.remove(name);
         }
         if polled.is_err() {
             for key in &collector.windows {

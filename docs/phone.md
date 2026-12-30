@@ -53,7 +53,7 @@ spool remote pair
 | Write to a job, pause, go on, stop, cancel or retry | A paired phone |
 | See what the [improvement loop](improve.md) released and what waits, and pause it | A paired phone |
 | Start work, for some hours or until the queue is empty | `--start` |
-| Ask the leader, and read the last 20 questions and answers | `--leader` with the workers that may answer |
+| Ask the leader, read the last 20 questions and answers, and do what it offers there or take that back | `--leader` with the workers that may answer |
 
 The computer decides which workers and accounts count, how many jobs agents work on at
 once (`--jobs`, as many as the pool has places) and after how many hours at the latest no
@@ -87,6 +87,8 @@ how old everything is. It goes on by itself once there is a connection again.
 - It can [tell you when something waits](inbox.md#be-told-while-you-look-elsewhere) while it
   is closed. That is off until you turn it on in **Inbox**.
 - What you type stays on the phone until it has arrived, even if you close the page.
+- If you serve another factory at the same address for a while, the phone keeps its key to this
+  one. It can be paired with both.
 - **Stop** and **Cancel job** take a second tap.
 - While it is open, it says when a job finished, when something needs you and when the
   leader answered, also to a screen reader.

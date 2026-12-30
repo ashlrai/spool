@@ -469,6 +469,13 @@ fn talk(place: &Place, name: &str) -> Vec<(String, Value)> {
         .collect()
 }
 
+/// Which lines of a talk were only written down for whoever reads it.
+fn notes(place: &Place, name: &str) -> Vec<bool> {
+    let said = place.run(&["teammates", "--talk", name]).unwrap();
+    let lines = said["lines"].as_array().unwrap().iter();
+    lines.map(|l| l["note"] == true).collect()
+}
+
 /// As if all that was said and seen had been so many seconds before.
 fn rewind(place: &Place, seconds: u64) {
     let back = |row: &mut Value| {
@@ -544,6 +551,11 @@ fn two_issues_that_a_person_hands_to_one_both_stay_with_it() {
     assert_eq!(
         talk(&place, "dot")[3..],
         ["again", "again", "back"].map(|step| (step.into(), json!(12)))
+    );
+    // That one is closed and that one is lost were no messages, and nobody has to look for them.
+    assert_eq!(
+        notes(&place, "dot"),
+        [false, false, true, false, false, true]
     );
 }
 
@@ -1056,6 +1068,7 @@ fn one_that_lost_its_issue_gets_work_again_when_a_person_says_so() {
         (&talk[2]["by"], &talk[3]["issue"], &talk[3]["sent"]),
         (&json!("you"), &json!(13), &json!(true))
     );
+    assert_eq!(notes(&place, "dot"), [false, true, true, false]);
 
     // One that is there again by itself needs nobody.
     lost();
@@ -1738,6 +1751,40 @@ fn a_person_writes_to_an_agent_once_and_no_agent_does() {
     );
     // Whoever wrote it knows, so the inbox says nothing more.
     assert_eq!(waits(&place), Vec::<Value>::new());
+}
+
+#[test]
+fn a_reader_hears_with_whom_a_person_can_talk_but_no_address() {
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"},
+        "scout":{"kind":"instinct","project":"acme/app","messages":"scout@example.com"},
+        "far":{"kind":"instinct","project":"acme/app"}}));
+    let mates = place.run(&["teammates"]).unwrap();
+    let status = place.run(&["status"]).unwrap();
+    for rows in [&mates["teammates"], &status["teammates"]] {
+        assert_eq!(rows["dot"]["talk"], "dot");
+        assert_eq!(rows["scout"]["talk"], "scout");
+        assert!(rows["far"]["talk"].is_null(), "{rows:#}");
+    }
+    // The row of the account has the same, under a name of its own.
+    let accounts = status["accounts"].as_array().unwrap().iter();
+    let dot = accounts.clone().find(|a| a["id"] == "chatgpt-dot").unwrap();
+    assert_eq!(dot["teammate"]["talk"], "dot");
+
+    // Messages took it and said nothing, so nobody knows. That is no note.
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    put("says", "");
+    put("hello", &json!({"text":"Hi"}).to_string());
+    let write = ["teammates", "--write", "dot"];
+    let error = place.run_with(&write, "hello").unwrap_err();
+    assert!(error.contains("Nobody knows"), "{error}");
+    let said = place.run(&["teammates", "--talk", "dot"]).unwrap();
+    assert!(said["lines"][0]["sent"].is_null(), "{said:#}");
+    assert_eq!(notes(&place, "dot"), [false]);
+    for out in [mates, status, said] {
+        let out = out.to_string();
+        assert!(!out.contains("+1555") && !out.contains("scout@"), "{out}");
+    }
 }
 
 #[test]
