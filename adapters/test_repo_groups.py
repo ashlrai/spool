@@ -109,6 +109,66 @@ class RepoGroups(unittest.TestCase):
         self.assertEqual(out["state"], "unverified")
         self.assertIn("lib/1 was verified on another base", out["problems"])
 
+    def test_a_repository_without_missions_is_never_verified(self):
+        # One letter is enough, and an empty list says as little.
+        _, base = self.repository("lib")
+        repo = self.repo("lib", base)
+        repo["mission"] = repo.pop("missions")
+        file = self.change([repo])
+        for out in (repo_groups.plan(file), repo_groups.verdict(file, {})):
+            self.assertEqual(out["state"], "invalid")
+            self.assertEqual(out["problems"],
+                             ["lib has the unknown field mission", "lib names no missions"])
+        file = self.change([self.repo("lib", base, missions=[])])
+        self.assertEqual(repo_groups.verdict(file, {})["problems"], ["lib names no missions"])
+
+    def test_an_unknown_field_is_named(self):
+        _, base = self.repository("lib")
+        repo = dict(self.repo("lib", base, missions=[self.mission(verify_file=["code.py"], id="app/1")]),
+                    needs=["app"])
+        file = self.here / "change.json"
+        file.write_text(json.dumps({"version": 1, "repositories": [repo], "order": []}))
+        out = repo_groups.plan(file)
+        self.assertEqual(out["state"], "invalid")
+        self.assertEqual(out["problems"], [
+            "the change has the unknown field order", "lib has the unknown field needs",
+            "lib/1 has the unknown field verify_file", "lib/1 has the unknown field id"])
+
+    def test_a_result_may_name_the_base_commit_in_short(self):
+        folder, base = self.repository("lib")
+        file = self.change([self.repo("lib", base[:8])])
+        for said in (base, base[:8], base[:12].upper()):
+            with self.subTest(said):
+                out = repo_groups.verdict(file, {"lib/1": {"state": "verified", "base": said}})
+                self.assertEqual((out["state"], out["problems"]), ("verified", []))
+        # A branch is here now, and nobody knows where it was when the check passed.
+        for said in ("main", "HEAD", "", "--all", None, 7, "0" * 8):
+            with self.subTest(said):
+                out = repo_groups.verdict(file, {"lib/1": {"state": "verified", "base": said}})
+                self.assertEqual(out["problems"], ["lib/1 was verified on another base"])
+        (folder / "code.py").write_text("x = 2\n")
+        git(folder, "commit", "-qam", "two")
+        moved = git(folder, "rev-parse", "--short", "HEAD")
+        out = repo_groups.verdict(file, {"lib/1": {"state": "verified", "base": moved}})
+        self.assertEqual(out["problems"], ["lib/1 was verified on another base"])
+
+    def test_an_absolute_path_counts_by_where_it_ends(self):
+        folder, base = self.repository("lib")
+        other, _ = self.repository("other")
+        (self.here / "way-in").symlink_to(folder)
+        (folder / "way-out").symlink_to(other)
+        file = self.change([self.repo("lib", base, missions=[
+            self.mission(root=str(folder), verify_files=[str(folder / "code.py")]),
+            self.mission(verify_files=[str(self.here / "way-in/code.py")])])])
+        self.assertEqual(repo_groups.plan(file)["problems"], [])
+        outside = [str(other / "code.py"), str(folder / "way-out/code.py"), str(folder / "../lib/code.py")]
+        file = self.change([self.repo("lib", base, missions=[self.mission(verify_files=outside)])])
+        self.assertEqual(repo_groups.plan(file)["problems"],
+                         [f"lib/1 leaves its repository: {path}" for path in outside])
+        # What an agent gets is named from the root of the mission, and the queue takes nothing else.
+        file = self.change([self.repo("lib", base, missions=[self.mission(files=[str(folder / "code.py")])])])
+        self.assertEqual(repo_groups.plan(file)["state"], "invalid")
+
     def test_a_path_outside_its_repository_is_named(self):
         _, base = self.repository("lib")
         file = self.change([self.repo("lib", base, missions=[
@@ -172,6 +232,17 @@ class RepoGroups(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["state"], "verified")
+        # Results that nobody can read say nothing about a mission.
+        for text in (None, '{"lib/1": ', '["lib/1"]'):
+            with self.subTest(text):
+                results.unlink() if text is None else results.write_text(text)
+                done = subprocess.run([sys.executable, "-B", program, str(file), str(results)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                out = json.loads(done.stdout)
+                self.assertEqual(out["state"], "unverified")
+                self.assertEqual(out["problems"],
+                    ["the results cannot be read: the file is not there or holds no JSON object"])
 
 
 if __name__ == "__main__":
