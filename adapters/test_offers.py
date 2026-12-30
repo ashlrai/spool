@@ -569,6 +569,29 @@ class OfferReaderTests(unittest.TestCase):
                 compiles += run.stderr.count(b"compiled")
         self.assertEqual(compiles, 1)
 
+    def test_unreadable_input_says_standard_input_could_not_be_read(self):
+        plain = [sys.executable, "-I", "-S", "-O", SCRIPT]
+        closed = [sys.executable, "-I", "-S", "-c",
+                  "import runpy, sys; sys.stdin = None; runpy.run_path(sys.argv.pop(), run_name='__main__')",
+                  str(SCRIPT)]
+        write_only = os.open(os.devnull, os.O_WRONLY)
+        read_fd, write_fd = os.pipe()
+        try:
+            cases = [("write only", plain, write_only), ("closed", closed, subprocess.DEVNULL)]
+            if hasattr(os, "set_blocking"):
+                os.set_blocking(read_fd, False)  # Nothing has arrived and the writer is still open.
+                cases.append(("non-blocking", plain, read_fd))
+            for name, command, stdin in cases:
+                with self.subTest(stdin=name):
+                    bad = subprocess.run(command, stdin=stdin, capture_output=True, timeout=10)
+                    self.assertEqual(bad.returncode, 1)
+                    self.assertEqual(bad.stdout, b"")
+                    self.assertIn(b"could not be read from standard input", bad.stderr)
+                    self.assertNotIn(b"Could not confirm", bad.stderr)
+        finally:
+            for fd in (write_only, read_fd, write_fd):
+                os.close(fd)
+
     def test_duplicate_json_keys_are_rejected(self):
         body = json.dumps(current())
         payload = ('{"timezone":"PRIVATE",' + body[1:]).encode()

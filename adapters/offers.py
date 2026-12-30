@@ -166,7 +166,13 @@ if __name__ == "__main__":
         if len(sys.argv) > 1:
             sys.exit("adapters/offers.py reads JSON from standard input and takes no arguments. "
                      "Pipe the Usage dialog labels to stdin.")
-        raw = sys.stdin.buffer.read(8193)
+        try:
+            raw = sys.stdin.buffer.read(8193)
+        except (AttributeError, OSError):  # Standard input is closed or cannot be read.
+            raw = None
+        if raw is None:  # A non-blocking read also gives this before any data arrives.
+            sys.exit("Claude offer labels could not be read from standard input. "
+                     "Pipe the Usage dialog object to it and run the command again.")
         if len(raw) > 8192:
             sys.exit("Claude offer labels were longer than 8192 bytes. "
                      "Send only labels from the Usage dialog.")
