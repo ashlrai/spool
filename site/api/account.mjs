@@ -47,6 +47,38 @@ function includedOf(plan) {
 // Match adapters/cloud_onboarding_state.py. The API stores no repository installation, so that step is left out.
 const STARTED = new Set(['running', 'done', 'verified'])
 
+// The default grace a failed payment keeps before a factory is cut off, matching site/api/cloud/lease.mjs.
+const PAST_DUE_GRACE = 259200
+// A paid period ending inside this window is worth warning about.
+const PERIOD_ENDING = 72 * 3600
+
+/** Payment and renewal warnings from the stored entitlement. `at` is the moment that matters; Stripe ids stay out. */
+function billingNotices(row, now) {
+  if (!row) return []
+  const until = Number(row.until_at) || 0
+  switch (row.status) {
+    case 'past_due': {
+      const graceEnd = until > 0 ? until + PAST_DUE_GRACE : null
+      const kind = graceEnd !== null && now >= graceEnd ? 'payment_grace_ended' : 'payment_failed'
+      return [{ kind, action: 'payment_method', at: graceEnd }]
+    }
+    case 'incomplete':
+      return [{ kind: 'payment_incomplete', action: 'manage', at: null }]
+    case 'canceled':
+    case 'incomplete_expired':
+      return [{ kind: 'subscription_ended', action: 'choose_plan', at: null }]
+    case 'active':
+    case 'trialing': {
+      if (!row.stripe_subscription_id || until <= 0) return []
+      if (until <= now) return [{ kind: 'period_update_pending', action: 'manage', at: null }]
+      if (until - now <= PERIOD_ENDING) return [{ kind: 'period_ending', action: 'manage', at: until }]
+      return []
+    }
+    default:
+      return []
+  }
+}
+
 // A stored checkpoint that cannot be read counts as no started job.
 function jobStarted(body) {
   try {
@@ -93,6 +125,7 @@ export function handler(options = {}) {
     if (!current) return fail('Sign in required', 401)
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
     const entitlement = await readEntitlement(ctx.store, current.user.user_id, pricing)
+    const entitlementRow = await ctx.store.entitlement(current.user.user_id)
     const factories = await ctx.store.factories(current.user.user_id)
     const quotas = {}
     const plan = pricing?.plans.find(item => item.id === entitlement.planId)
@@ -134,6 +167,7 @@ export function handler(options = {}) {
       byo_compute_billed: billed,
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
+      billing_notices: billingNotices(entitlementRow, Math.floor(ctx.now() / 1000)),
       onboarding: await onboardingState(ctx.store, current.user.user_id, entitlement, factories, hosted),
     })
   }

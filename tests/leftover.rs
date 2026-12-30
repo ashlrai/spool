@@ -4,6 +4,7 @@ use std::{
     fs,
     io::Write,
     process::{Command, Stdio},
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -38,6 +39,11 @@ elif sys.argv[1] == "beside":
         print(json.dumps({"version": 1, "status": "quota_paused"}))
         sys.exit(75)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "slow-check":
+    (here / "checking").touch()
+    end = time.monotonic() + 20
+    while (here / "hold").exists() and time.monotonic() < end: time.sleep(0.02)
+    sys.exit(Path("code").read_text() != "fixed")
 elif sys.argv[1] == "stop":
     print(json.dumps({"version": 1, "status": "worker_stopped"}))
     sys.exit(68)
@@ -676,6 +682,74 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     plan.cli(&["queue", "add", "mission.json", "--id", "other"]);
     plan.cli(&["queue", "work", "--all-in"]);
     assert_eq!(job("other")["writer"], "local");
+}
+
+/// Its agent can be gone again before it asks for the first time.
+#[test]
+fn a_job_that_changes_its_agent_at_the_start_leaves_that_tenth_too() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    plan.day(200, 900, end);
+    plan.read(900, end, true);
+    let at = |name: &str| plan.0.path().join(name);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(at("mission.json")).unwrap()).unwrap();
+    mission["verify"][4] = json!("slow-check");
+    plan.write("mission.json", &mission.to_string());
+    plan.write("hold", "");
+    let work = |id: &str| {
+        let work = ["queue", "work", "--all-in"];
+        thread::scope(|scope| {
+            let work = scope.spawn(|| plan.cli(&work));
+            let start = Instant::now();
+            while !at("checking").exists() && start.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            // It has its agent, and looks at what is there before it asks.
+            plan.cli(&["pool", "--off", "local"]);
+            let _ = fs::remove_file(at("hold"));
+            work.join().unwrap();
+        });
+        plan.cli(&["queue", "status", id])
+    };
+    plan.cli(&["queue", "add", "mission.json", "--id", "any"]);
+    let any = work("any");
+    assert_eq!(
+        (&any["status"], &any["units"]),
+        (&json!("paused"), &json!(0)),
+        "{any}"
+    );
+    // It goes on as soon as somebody else can take it.
+    plan.cli(&["pool", "--on", "local"]);
+    plan.cli(&["queue", "work", "--all-in"]);
+    let any = plan.cli(&["queue", "status", "any"]);
+    assert_eq!(
+        (&any["status"], &any["writer"]),
+        (&json!("verified"), &json!("local")),
+        "{any}"
+    );
+
+    // What a person puts first takes what there is.
+    for name in ["hold", "checking"] {
+        let _ = fs::remove_file(at(name));
+    }
+    plan.write("hold", "");
+    let first = [
+        "queue",
+        "add",
+        "mission.json",
+        "--id",
+        "first",
+        "--priority",
+        "1",
+    ];
+    plan.cli(&first);
+    let first = work("first");
+    assert_eq!(
+        (&first["status"], &first["writer"]),
+        (&json!("verified"), &json!("opus")),
+        "{first}"
+    );
 }
 
 #[test]

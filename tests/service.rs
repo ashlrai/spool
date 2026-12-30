@@ -12,7 +12,7 @@ use std::{
     process::{Command, Output, Stdio},
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Reads an entry as the real one does, and starts what it says with hardly
@@ -395,9 +395,15 @@ impl Place {
 
     /// Another program at the same path, as an update leaves it.
     fn update(&self) {
+        self.update_from(SystemTime::now());
+    }
+    fn update_from(&self, date: SystemTime) {
         let new = self.tools().join("newer");
         fs::write(self.tools().join("kept"), "").unwrap();
         executable(&new, NEWER);
+        let file = File::options().write(true).open(&new).unwrap();
+        file.set_modified(date).unwrap();
+        drop(file);
         fs::rename(new, self.program()).unwrap();
     }
     /// How the newer program was called: process, umask, folder, `PATH` and
@@ -2224,29 +2230,30 @@ fn an_update_ends_no_shift_that_somebody_else_started() {
 fn status_names_the_older_process_a_kept_command_waits_on() {
     let place = Place::new();
     place.start("usage --watch 60");
-    place.until_status("usage", "running");
     let old = place.pid("usage");
     assert!(kill(old, libc::SIGSTOP));
     let _wake = Wake(old);
-    place.update();
+    // An installer keeps the date of the download.
+    place.update_from(SystemTime::now() - Duration::from_secs(3600));
 
     let mut status = Value::Null;
     place.until("word of the older process", || {
         status = place.status();
-        says(&status, "summary", &old.to_string())
-            && (says(&status, "summary", env!("CARGO_PKG_VERSION"))
-                || says(&status, "summary", "older"))
+        !status["commands"]["usage"]["waiting_on"].is_null()
     });
-    let summary = status["summary"].as_str().unwrap_or_default();
-    assert!(summary.contains(&old.to_string()), "{status}");
-    assert!(
-        summary.contains(env!("CARGO_PKG_VERSION")) || summary.contains("older"),
-        "{status}"
-    );
+    let version = cfg!(target_os = "linux").then_some(env!("CARGO_PKG_VERSION"));
+    let row = &status["commands"]["usage"]["waiting_on"];
+    assert_eq!(row, &json!({"pid":old,"version":version}));
+    let who = version.map_or("an older Spool".into(), |version| {
+        format!("Spool {version}")
+    });
+    let line = format!("waits on {who} (pid {old}), then starts on this version");
+    assert!(says(&status, "summary", &line), "{status}");
 
     assert!(kill(old, libc::SIGCONT));
     place.until("usage on the new program", || {
         !kill(old, 0) && place.pid("usage") != old
     });
+    assert!(place.status()["commands"]["usage"]["waiting_on"].is_null());
     place.end();
 }

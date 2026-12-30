@@ -111,11 +111,19 @@ export const POST = route('POST', async ({user: {user_id}, store, body, query}) 
   const {factory_id} = body
   if (!factory_id) return json({error: 'missing'}, 400)
   if (!await ownedFactory(store, user_id, factory_id)) return json({error: 'unlinked'}, 400)
+  const base = query.get('base')
+  if (base !== null && !/^[0-9a-f]{64}$/.test(base)) return json({error: 'base'}, 400)
   const stored = JSON.stringify(result.checkpoint)
-  await store.saveCheckpoint({user_id, factory_id, body: stored})
   const version = sha256(stored)
+  const row = await store.checkpointOf(user_id, factory_id)
+  // A named base guards the write: only what it saw may be replaced.
+  if (base !== null && (!row || sha256(row.body) !== base)) {
+    return json({error: 'checkpoint_changed', version: row ? sha256(row.body) : null}, 409)
+  }
   const response = {stored: true, factory_id}
   if (result.dropped.length) response.dropped = result.dropped
   if (query.get('versioned') === '1') response.version = version
+  if (row?.body === stored) response.unchanged = true
+  else await store.saveCheckpoint({user_id, factory_id, body: stored})
   return tagged(response, version)
 })
