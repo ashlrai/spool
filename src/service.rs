@@ -167,7 +167,11 @@ impl Order {
                 "spool {line} ends by itself, so there is nothing to keep going. Name a command that can run for long, such as queue work, improve run or remote serve"
             ),
         };
-        let args = without_time(command);
+        let mut args = without_time(command);
+        // Then nobody would know the shift that it begins, or could stop it.
+        if matches!(leaf.try_get_one("background"), Ok(Some(true))) {
+            args.retain(|arg| !["--background", "--wait"].contains(&arg.as_str()));
+        }
         // These end when somebody stops the queue.
         let stops = matches!(words[0], "queue" | "improve");
         let stops = stops.then(|| Queue::new(state).stop_generation());
@@ -813,9 +817,14 @@ pub fn await_pool(pool: &Path) -> bool {
 
 static KEPT: AtomicBool = AtomicBool::new(false);
 
+/// Whether `spool service` started this command.
+pub(crate) fn kept() -> bool {
+    KEPT.load(Ordering::Acquire)
+}
+
 /// Whether this command starts again once its time is up.
 pub(crate) fn goes_on() -> bool {
-    KEPT.load(Ordering::Acquire) && queue::ENDED.load(Ordering::Acquire) == 0
+    kept() && queue::ENDED.load(Ordering::Acquire) == 0
 }
 
 /// Ends this command, and no other, once the supervisor closes its input or is
@@ -992,7 +1001,6 @@ struct Keeper<'a> {
     own: Stamp,
     /// The program that new runs start with.
     program: Stamp,
-    handing: bool,
     turns: Option<Turns>,
     looked: Option<Instant>,
 }
@@ -1010,7 +1018,6 @@ impl<'a> Keeper<'a> {
             stop_checks: 0,
             own: None,
             program: None,
-            handing: false,
             turns: None,
             looked: None,
         }
@@ -1115,7 +1122,6 @@ impl<'a> Keeper<'a> {
         }
         let own = stamp(if copied { &self.book.program } else { &this });
         (self.own, self.program) = (own, own);
-        handover::clear(self.state);
         // Status still calls the last run running until this is written. Do it
         // before `began`, so whoever waits for that sees how those runs ended.
         if self.book.commands.values().any(|kept| kept.since.is_some())
@@ -1229,8 +1235,7 @@ impl<'a> Keeper<'a> {
             if changed.is_some() && changed != self.program {
                 // Each of them ends by itself, also a shift. One that somebody
                 // else started goes on.
-                handover::note(self.state)?;
-                (self.program, self.handing) = (changed, true);
+                self.program = changed;
                 for run in runs.values_mut() {
                     (run.leaves, run.child.stdin) = (true, None);
                 }
@@ -1258,9 +1263,6 @@ impl<'a> Keeper<'a> {
                     .partition(|(name, run)| run.leaves && let_go(name));
                 runs = others;
                 finishing.extend(handed);
-            } else if self.handing && finishing.is_empty() {
-                self.handing = false;
-                handover::clear(self.state);
             }
             let stops = if self
                 .book
@@ -1316,12 +1318,16 @@ impl<'a> Keeper<'a> {
             let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
             let left = began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()));
             // One without an end of its own goes on until the others are done.
-            let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
+            let mut all = runs.values().chain(finishing.values());
+            let last = left == 0 && all.all(|run| run.order.seconds == 0);
             for (name, run) in &mut runs {
                 let same = |(id, kept): (&String, &Kept)| id == name && kept.order == run.order;
-                if last || !self.book.wanted().any(same) {
+                let leaves = !self.book.wanted().any(same);
+                if last || leaves {
                     run.child.stdin = None;
                 }
+                // Its last jobs keep nothing from the one that takes its place.
+                run.leaves |= leaves;
             }
             if last {
                 for run in finishing.values_mut() {
@@ -1376,8 +1382,6 @@ impl<'a> Keeper<'a> {
                 && finishing.is_empty()
                 && (left == 0 || self.book.wanted().next().is_none())
             {
-                self.handing = false;
-                handover::clear(self.state);
                 return Ok(true);
             }
             thread::sleep(Duration::from_millis(500));

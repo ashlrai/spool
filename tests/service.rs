@@ -422,6 +422,29 @@ impl Place {
         fs::write(self.at("hold"), "").unwrap();
         self.json(&["queue", "add", "m.json", "--id", "job"]);
     }
+    /// A job whose first answer does not pass the check. Each answer waits until the test
+    /// wants it.
+    fn job_in_two_calls(&self) {
+        executable(
+            &self.0.path().join("agents/helper"),
+            &HELPER
+                .replace(
+                    "json.load(sys.stdin)",
+                    "json.load(sys.stdin)\nturn = len(list(root.glob('call-*'))) + 1",
+                )
+                .replace(r#"(root / "started")"#, r#"(root / f"call-{turn}")"#)
+                .replace(
+                    r#"(root / "hold").exists()"#,
+                    r#"not (root / f"go-{turn}").exists()"#,
+                )
+                .replace(r#""fixed\n""#, r#""fixed\n" if turn > 1 else "worse\n""#),
+        );
+        let mission = fs::read(self.at("m.json")).unwrap();
+        let mut mission: Value = serde_json::from_slice(&mission).unwrap();
+        mission["attempts"] = json!(2);
+        fs::write(self.at("m.json"), mission.to_string()).unwrap();
+        self.json(&["queue", "add", "m.json", "--id", "job"]);
+    }
     fn job(&self) -> String {
         let job = self.json(&["queue", "status", "job"]);
         job["status"].as_str().unwrap_or_default().to_owned()
@@ -553,20 +576,22 @@ fn a_crash_ends_nothing_for_good() {
     assert_eq!(seconds, 14400, "a round takes four hours if nobody says");
 
     // The one that supervises. What it left behind finishes its job alone, and
-    // the next one waits for that.
-    let old = place.supervisor();
+    // the next one takes the queue.
+    let (old, shift) = (place.supervisor(), place.pid("queue"));
     assert!(kill(old, libc::SIGKILL));
-    let row = place.until_status("queue", "waiting");
-    assert!(says(&row, "error", "busy"));
-    assert_eq!(pause(&row), 60, "another one at work is no failure");
-    assert_ne!(place.supervisor(), old);
-    fs::remove_file(place.at("hold")).unwrap();
-    place.until("end of the shift", || {
-        place.json(&["status", "--jobs"])["queue"]["consumer_active"] == false
+    place.until("the next shift", || {
+        let row = &place.status()["commands"]["queue"];
+        if row["status"] == "waiting" {
+            // It came before the old one had let go. That is no failure.
+            assert!(says(row, "error", "busy"));
+            place.hurry();
+        }
+        place.pid("queue") != shift && row["status"] == "running"
     });
-    assert_eq!(place.job(), "verified");
-    place.hurry();
-    place.until_status("queue", "running");
+    assert_ne!(place.supervisor(), old);
+    assert_eq!(place.job(), "running", "its worker goes on");
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the job", || place.job() == "verified");
 
     // The one that is kept. What it printed last is not why it ended.
     place.start("remote serve --port 0");
@@ -685,16 +710,16 @@ fn stop_lets_the_work_finish_and_answers_at_once() {
     });
     assert_eq!(place.entries().len(), 1, "the phone is still served");
 
-    // Somebody changes their mind. The old one has to finish first.
-    let again = place.start("queue work --live");
-    assert_eq!(
-        (&again["status"], &again["starts"]),
-        (&json!("waiting"), &json!(0))
-    );
-    assert_eq!(place.events("started").len(), 2);
+    // Somebody changes their mind. The new one begins while the old one finishes its job.
+    let old = place.pid("queue");
+    place.start("queue work --live");
+    place.until("a new one beside it", || {
+        place.pid("queue") != old && place.status()["commands"]["queue"]["status"] == "running"
+    });
+    assert_eq!(place.job(), "running");
+    assert!(kill(old, 0));
     fs::remove_file(place.at("hold")).unwrap();
-    place.until_status("queue", "running");
-    assert_eq!(place.job(), "verified");
+    place.until("end of the job", || place.job() == "verified");
 
     // Somebody else is so quick that the supervisor cannot have seen the stop.
     let old = place.pid("queue");
@@ -796,26 +821,7 @@ fn a_schedule_is_kept_going_beside_the_shift() {
 #[test]
 fn a_round_ends_after_the_call_that_runs_and_the_next_one_goes_on_with_the_job() {
     let place = Place::new();
-    // The first answer does not pass the check. Each one waits until the test wants it.
-    executable(
-        &place.0.path().join("agents/helper"),
-        &HELPER
-            .replace(
-                "json.load(sys.stdin)",
-                "json.load(sys.stdin)\nturn = len(list(root.glob('call-*'))) + 1",
-            )
-            .replace(r#"(root / "started")"#, r#"(root / f"call-{turn}")"#)
-            .replace(
-                r#"(root / "hold").exists()"#,
-                r#"not (root / f"go-{turn}").exists()"#,
-            )
-            .replace(r#""fixed\n""#, r#""fixed\n" if turn > 1 else "worse\n""#),
-    );
-    let mission = fs::read(place.at("m.json")).unwrap();
-    let mut mission: Value = serde_json::from_slice(&mission).unwrap();
-    mission["attempts"] = json!(2);
-    fs::write(place.at("m.json"), mission.to_string()).unwrap();
-    place.json(&["queue", "add", "m.json", "--id", "job"]);
+    place.job_in_two_calls();
     place.start("queue work --live --for-seconds 5");
     let starts = || {
         let row = &place.status()["commands"]["queue"];
@@ -836,6 +842,51 @@ fn a_round_ends_after_the_call_that_runs_and_the_next_one_goes_on_with_the_job()
     fs::write(place.at("go-2"), "").unwrap();
     place.until("the job", || place.job() == "verified");
     assert!(!place.at("call-3").exists(), "it began anew");
+    place.end();
+}
+
+#[test]
+fn the_next_round_begins_although_an_older_shift_still_has_a_job() {
+    let place = Place::new();
+    place.job_in_two_calls();
+    place.start("remote serve --port 0");
+    place.start("queue work --live --for-seconds 10");
+    place.until("the first call", || place.at("call-1").exists());
+    let old = place.pid("queue");
+    // With other options a new shift begins, and the old one keeps its job.
+    place.start("queue work --live --for-seconds 10 --jobs 3");
+    place.until("the new options", || {
+        place.pid("queue") != old && place.status()["commands"]["queue"]["status"] == "running"
+    });
+    let (new, phone) = (place.pid("queue"), place.pid("remote"));
+    // By now the time of that round is over, and only the call is left.
+    place.until("end of the new one", || !kill(new, 0));
+    thread::sleep(Duration::from_secs(2));
+    assert!(kill(old, 0));
+    assert!(kill(phone, 0), "the phone is served as long as it lasts");
+    fs::write(place.at("go-1"), "").unwrap();
+    place.until("the second call", || place.at("call-2").exists());
+    assert!(!kill(old, 0), "the older shift went on with the whole job");
+    assert_ne!(place.pid("queue"), new);
+    fs::write(place.at("go-2"), "").unwrap();
+    place.until("the job", || place.job() == "verified");
+    assert!(!place.at("call-3").exists(), "it began anew");
+    place.end();
+}
+
+#[test]
+fn a_kept_shift_stays_in_sight_whatever_somebody_typed() {
+    let place = Place::new();
+    let queue = place.start("queue work --live --background --wait");
+    assert_eq!(queue["command"], "spool queue work --live");
+    place.until_status("queue", "running");
+    // It would be over by now if it had begun another one and left.
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(place.until_status("queue", "running")["starts"], 1);
+    place.json(&["service", "stop", "queue"]);
+    place.until("end of the shift", || {
+        place.json(&["status", "--jobs"])["queue"]["consumer_active"] == false
+    });
     place.end();
 }
 
@@ -2220,6 +2271,24 @@ fn an_update_hands_kept_commands_over_while_a_job_goes_on() {
 }
 
 #[test]
+fn new_options_begin_at_once_while_a_job_goes_on() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    let old = place.pid("queue");
+    place.start("queue work --live --jobs 3");
+    place.until("the new options", || {
+        let queue = &place.status()["commands"]["queue"];
+        place.pid("queue") != old && queue["status"] == "running"
+    });
+    assert_eq!(place.job(), "running", "its worker goes on");
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the job", || place.job() == "verified");
+    place.end();
+}
+
+#[test]
 fn each_update_starts_a_kept_command_again_once() {
     let place = Place::new();
     place.start("usage --watch 60");
@@ -2250,6 +2319,12 @@ fn an_update_ends_no_shift_that_somebody_else_started() {
     let old = place.pid("usage");
     place.update();
     place.until("usage on the new program", || place.pid("usage") != old);
+
+    // One that is kept waits for it, and that is no failure.
+    place.start("queue work --live");
+    let row = place.until_status("queue", "waiting");
+    assert!(says(&row, "error", "busy"), "{row}");
+    assert_eq!(pause(&row), 60);
 
     let queue = place.json(&["queue", "status"]);
     assert_eq!(
