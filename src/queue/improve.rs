@@ -1759,9 +1759,14 @@ impl Round<'_> {
                 .or_default()
                 .push(index);
         }
+        let units = self.pool.resources.values().map(|r| u64::from(r.units));
+        // A turn has two calls at most.
+        let most = 2 * units.max().unwrap_or(1);
         let mut woke = false;
         for (why, rows) in groups {
-            if rows.len() < 2 || self.progress.heard.get(&why).copied().unwrap_or(0) >= rows.len() {
+            // Each turn costs something, and one more failure is no news.
+            let heard = self.progress.heard.get(&why).copied().unwrap_or(1);
+            if rows.len() < 2 * heard || !self.affords(most) {
                 continue;
             }
             let last = *rows.last().context("missing failure")?;
@@ -1779,7 +1784,8 @@ impl Round<'_> {
                 continue;
             };
             match crate::lead::repeats(self.pool, self.q.state, &facts, &mission) {
-                Ok(_) => {
+                Ok(turn) => {
+                    self.progress.granted += turn["units"].as_u64().unwrap_or(most);
                     self.progress.heard.insert(why, rows.len());
                     self.save()?;
                     woke = true;

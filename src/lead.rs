@@ -1310,7 +1310,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
     let record = engine.execute(&id, Some(choice))?;
     let mut result = json!({
         "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
+        "units":record.counted()
     });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;

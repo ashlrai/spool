@@ -5168,6 +5168,38 @@ fn several_failures_for_one_reason_wake_the_leader_with_spool_facts() {
     assert_eq!(family_of(&f, "repeats-"), "repeats");
 }
 
+#[test]
+fn the_leader_hears_of_one_reason_again_only_when_it_is_twice_as_many() {
+    let f = Factory::new();
+    // One agent costs two units, so a turn of the leader can cost four. After two changes
+    // the first budget does not have that left.
+    edit(&f.root().join("pool.json"), |pool| {
+        pool["resources"]["bob"]["units"] = json!(2);
+    });
+    let told = || {
+        let turns = f.requests("answer");
+        let facts = turns
+            .iter()
+            .map(|t| t["files"]["facts.json"].as_str().unwrap());
+        let facts = facts.map(|facts| serde_json::from_str::<Value>(facts).unwrap());
+        facts
+            .map(|facts| facts["how_many"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    f.fails("Nothing new.");
+    f.program(json!({"attempts":1, "budget":4}));
+    f.turns(2);
+    assert_eq!(f.pass()["granted_units"], 2);
+    assert_eq!(told(), [0; 0]);
+    f.program(json!({"attempts":1}));
+    f.turns(5);
+    let done = f.pass();
+    assert_eq!(told(), [2, 4]);
+    // One for each change, the open one too, and one for each turn of the leader.
+    let changes = f.asked(false).len() as u64 + 1;
+    assert_eq!(done["granted_units"], changes + 2);
+}
+
 fn family_of(f: &Factory, prefix: &str) -> String {
     let dir = fs::read_dir(f.root().join(".spool/runs"))
         .unwrap()
