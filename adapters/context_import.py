@@ -345,7 +345,9 @@ def section(lines, title):
                 while first and re.match(text, lines[first - 1]):
                     first -= 1
                 headings.append((first, 1 if underline[1][0] == "=" else 2, None))
-    start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
+    matches = [(i, depth) for i, depth, label in headings if label == title]
+    require(matches, "select_one_heading")
+    start, depth = only(matches, "duplicate_heading_use_lines")
     end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
     return lines[start:end]
 

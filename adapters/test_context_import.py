@@ -340,8 +340,11 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
         self.note.write_text("# Summary\nfirst\n# Summary #\nsecond\n", encoding="utf-8")
-        with self.assertRaisesRegex(converter.Refused, "select_one_heading"):
+        with self.assertRaisesRegex(converter.Refused, "duplicate_heading_use_lines"):
             self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "duplicate_heading_use_lines")
+        chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))
+        self.assertEqual(chosen["memories"][0]["sha256"], converter.digest(b"second"))
         self.note.write_text("# #\n" + ANS + "\n", encoding="utf-8")
         with self.assertRaisesRegex(converter.Refused, "select_one_heading"):
             self.convert(*self.args("markdown", self.note, "--heading", "#"))
