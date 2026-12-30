@@ -249,7 +249,8 @@ Three meters, all counted on the server:
 
 A plan spends included units first. Extra units bill at the overage rate
 through Stripe Billing Meters and the metered prices named in the config.
-Pay as you go has no included units; every unit is metered. Prepaid credit
+Pay as you go has no included units; every unit is metered. Checkout does
+not sell Pay as you go, because that plan has no subscription price. Prepaid credit
 packs of $20, $50 and $100 sit on the customer and draw down before a card
 is charged for metered use. Checkout can sell a pack without changing the
 plan.
