@@ -1057,20 +1057,29 @@ if (checks !== 4) process.exit(2);
 const all = e => [e, ...e.kids.flatMap(all)];
 const node = (text, ...kids) => {
     const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
-        closest:s => s.includes("busy") ? null : panel,
+        closest(s) {
+            for (let e = self; e; e = e.parentElement) {
+                if (e.tag && s.split(",").includes(e.tag)) return e;
+                if (e === panel && s.includes('[role="dialog"]')) return e;
+            }
+            return null;
+        },
         querySelector:s => all(self).find(e => e.tag && s.split(",").includes(e.tag)) || null,
         get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
     for (const kid of kids) kid.parentElement = self;
     return self;
 };
 const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+const form = child => Object.assign(node("", child), {tag:"form"});
 let panel;
-function project(extra) {
+function project(extra, wrap) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
     const card = node("", node("This week"), meter(), node("Resets Monday 3:30 PM"), ...(extra ? [extra] : []));
-    panel = node("", card);
+    const heading = node("Usage");
+    panel = node("", heading, wrap === "card" ? form(card) : card);
+    if (wrap === "dialog") form(panel);
     const meters = panel.querySelectorAll;
-    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    panel.querySelectorAll = s => s.startsWith("h1") ? [heading] : meters();
     const document = {querySelectorAll:() => [panel]};
     BODY
     return JSON.stringify(rows);
@@ -1079,6 +1088,8 @@ if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.
 for (const tag of ["form", "iframe"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }
+if (project(null, "card") !== "[]") process.exit(3);
+if (project(null, "dialog") !== "") process.exit(4);
 """
         self.node(harness, visible._METERS)
 
