@@ -194,6 +194,8 @@ class SourceTests(unittest.TestCase):
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
+                    "src/Target/a.rs", "desktop/src/Node_Modules/demo.ts", "src/GEN/a.rs",
+                    "desktop/src/Dist/app.mjs", "adapters/__PyCache__/worker.py",
                     "desktop/src/../../private.ts", "src/Lead.rs", "desktop/.npmrc",
                     "src/lead.rs/nested.rs", "src/Lead.rs/nested.rs",
                     "adapters/.spool/probe.py", "desktop/src-tauri/binaries/spool"]

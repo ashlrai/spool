@@ -79,7 +79,7 @@ class SourceBuild:
         parts = path.split("/")
         return (len(path) <= 210 and len(parts) <= 12
                 and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_@.+-]*", p)
-                        and p not in {"target", "node_modules", "gen", "dist", "__pycache__"}
+                        and p.casefold() not in {"target", "node_modules", "gen", "dist", "__pycache__"}
                         for p in parts)
                 and bool(path in cls.REQUIRED or cls.ALLOWED.fullmatch(path)))
 
