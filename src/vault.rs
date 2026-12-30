@@ -15,7 +15,8 @@ use std::{
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::mpsc::channel,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Subcommand)]
@@ -121,6 +122,9 @@ const KNOWN: &[(&str, &str, Base)] = &[
     ("XAI_API_KEY", "api.x.ai", None),
     ("ZAI_CODING_PLAN_KEY", "api.z.ai", None),
 ];
+
+/// Python needs less than a second, and on a full computer a few.
+const STARTS_WITHIN: Duration = Duration::from_secs(30);
 
 /// Left in a cleaned .env file. Values already in the environment win over it.
 const CLEANED: &str = "kept-in-spool-vault";
@@ -500,15 +504,16 @@ impl Loan {
             .stderr(Stdio::null())
             .spawn()?;
         let mut input = child.stdin.take().context("missing proxy input")?;
-        writeln!(input, "{setup}")?;
+        // A program that ended already does not read this. Below it names no port.
+        let _ = writeln!(input, "{setup}");
         child.stdin = Some(input);
-        let mut port = String::new();
         let output = child.stdout.take().context("missing proxy output")?;
         self.proxy = Some(child);
-        BufReader::new(output).read_line(&mut port)?;
-        port.trim()
-            .parse()
-            .context("the vault's local proxy did not start")
+        // Which Python it was is all that a person needs to look further.
+        port(output, STARTS_WITHIN).with_context(|| {
+            let python = proxy.get_program().display();
+            format!("the vault's local proxy did not start with {python}")
+        })
     }
 
     /// Run the program to its end and leave with its exit code.
@@ -553,6 +558,17 @@ impl Loan {
         let signal = 1;
         std::process::exit(status.code().unwrap_or(128 + signal))
     }
+}
+
+/// The port that the proxy names first. A Python that hangs names none.
+fn port(output: impl Read + Send + 'static, limit: Duration) -> Result<u16> {
+    let (told, line) = channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = BufReader::new(output).read_line(&mut line);
+        let _ = told.send(read.map(|_| line));
+    });
+    Ok(line.recv_timeout(limit)??.trim().parse()?)
 }
 
 impl Drop for Loan {
@@ -965,6 +981,19 @@ pub fn run(action: Action, pool: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_that_names_no_port_is_not_waited_for_without_end() {
+        let soon = Duration::from_millis(50);
+        let (output, proxy) = std::io::pipe().unwrap();
+        assert!(port(output, soon).is_err());
+        drop(proxy);
+        let (output, mut proxy) = std::io::pipe().unwrap();
+        proxy.write_all(b"8124\n").unwrap();
+        assert_eq!(port(output, STARTS_WITHIN).unwrap(), 8124);
+        let (output, _) = std::io::pipe().unwrap();
+        assert!(port(output, STARTS_WITHIN).is_err());
+    }
 
     #[test]
     fn a_key_goes_only_to_a_plain_host() {

@@ -5,6 +5,10 @@ the same one twice. Use the same command by hand, in CI and for
 [what lands by itself](improve.md#checks). It needs Git and one file, and no
 account, agent or network of its own.
 
+Git reads a folder of another user of this computer only after you said `git config --global
+--add safe.directory` and its path. That counts for Spool too, here and in every other
+command. What the project says of itself does not.
+
 ## Get a first list
 
 ```sh
