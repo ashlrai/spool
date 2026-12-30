@@ -268,7 +268,7 @@ class Mission:
             for folder in self.dirs:
                 key = ("dir", folder)
                 if key not in seen:
-                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                    require(directory(folder, False))
                     seen[key] = True
             marks = []
             updates = {}
@@ -289,8 +289,7 @@ class Mission:
                 require(remaining >= 0)
                 marks.append(entry)
             if updates:
-                for folder in self.dirs:
-                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                require(all(directory(d, False) for d in self.dirs))
                 self.cache.update(updates)
                 seen.update(updates)
             return marks
@@ -302,14 +301,9 @@ class Mission:
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
             try:
-                for folder in self.dirs:
-                    require(stat.S_ISDIR(folder.lstat().st_mode))
-                total = 0
-                for path in self.sources:
-                    mark = stamp(path)
-                    require(mark[5] == 1)
-                    total += mark[2]
-                large = total > MAX
+                require(all(directory(d, False) for d in self.dirs))
+                marks = [stamp(path) for path in self.sources]
+                large = all(m[5] == 1 for m in marks) and sum(m[2] for m in marks) > MAX
             except (OSError, ValueError):
                 large = False
             return "unstable", 1, "input_too_large" if large else "input_unstable"
