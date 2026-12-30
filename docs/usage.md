@@ -235,7 +235,8 @@ An API key has [workers of its own](providers.md#api-credits).
 the known reset, Spool counts on from the last reading. After that it takes the limit for
 full, until the provider says that it is used up. Spool allows this only for a group with
 `"billing": "subscription"`, and it cannot see whether such a plan charges for extra usage.
-So turn that off at the provider first.
+So turn that off at the provider first. While there is no reading, `goes_on` in the JSON is
+the number of units that jobs can take.
 
 ## When a limit comes back early
 

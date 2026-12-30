@@ -725,6 +725,14 @@ impl Ledger {
                 rows[key]["unavailable_at"] = json!(self.failures.get(key).map(|f| f.at));
             }
         }
+        // What a limit takes jobs with while nobody can read it.
+        for id in pool.windows.keys() {
+            let stopped = self.failures.get(id).is_some_and(|f| f.disabled);
+            if crate::quota::estimates(pool, id) && !stopped && !rows[id]["error"].is_null() {
+                let left = self.usage.remaining(pool, id, at);
+                rows[id]["goes_on"] = json!(left.unwrap_or(0));
+            }
+        }
         for (id, check) in &self.grant_checks {
             if observed(pool, id) {
                 rows[id]["grant_check"] = json!(check);

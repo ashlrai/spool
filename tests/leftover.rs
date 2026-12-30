@@ -198,10 +198,18 @@ fn an_early_reset_is_known_before_a_second_reading_agrees() {
     assert_eq!(week["past"][0]["early"], true);
     let text = week["summary"].as_str().unwrap();
     // The five days before it tell the pace.
-    let start = "At this pace 23% of Claude's week is left in 7 days. It started over early, ";
+    let start = "At this pace 23% of Claude's week is left in 7 days. \
+                 One reading says that it started over early, ";
     assert!(text.starts_with(start), "{text}");
     let end = " with 45% left. Spool goes on with the new time once another reading says the same.";
     assert!(text.ends_with(end), "{text}");
+    // Until then the jobs go by the one before.
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    let table = table.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says = "A reading of claude-week does not fit the one before. \
+                Until a second one confirms it, the one that leaves less counts. Run";
+    assert!(table.contains(says), "{table}");
+    assert!(!table.contains("No units are offered"), "{table}");
 }
 
 #[test]
