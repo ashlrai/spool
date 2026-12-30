@@ -590,6 +590,37 @@ fn a_stopped_queue_distinguishes_blocked_from_ready_work_without_changing_its_ac
 }
 
 #[test]
+fn a_job_whose_sandbox_does_not_start_says_so() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    let pool = fs::read(f.root().join("pool.json")).unwrap();
+    let mut pool: Value = serde_json::from_slice(&pool).unwrap();
+    pool["check_inside"] = json!(["false"]);
+    f.write("pool.json", &pool);
+    f.became("one", "held", "execution_error");
+    // What the queue says of it is what everybody else hears of this sandbox.
+    let why = f.json(&["doctor"])["checks"]["blocked"].take();
+    assert!(why.is_string(), "{why}");
+    f.change(".spool/queue/jobs/one/receipt.json", |receipt| {
+        receipt["why"] = why.clone();
+    });
+    let entry = f.entry("held");
+    let ask = entry["ask"].as_str().unwrap();
+    assert!(
+        ask.starts_with("The sandbox for checks does not start."),
+        "{ask}"
+    );
+    for key in ["why", "best"] {
+        let says = entry[key].as_str().unwrap();
+        assert!(!says.contains("good"), "nothing was made: {says}");
+    }
+    assert!(entry["why"].as_str().unwrap().contains("spool doctor"));
+    // It goes on as any other job that is held.
+    f.answer(&entry, "I repaired it");
+    assert_eq!(f.job("one")["status"], "queued");
+}
+
+#[test]
 fn a_job_that_stays_too_large_for_a_day_is_asked_about_once() {
     const DAY: u64 = 24 * 3600;
     let f = Factory::new(&["a"]);

@@ -635,6 +635,18 @@ print(json.dumps(%r))
                     usage.fetch("codex", 1)
                 self.assertEqual(launch.called, found == installed)
 
+    def test_failed_initialization_stops_before_the_usage_request(self):
+        for read in (usage.read_codex, usage.read_muse):
+            send = Mock()
+            ask = Mock(return_value={"error": PRIVATE})
+            with self.subTest(read=read), _DIRECT, patch.object(
+                usage, "rpc_client", return_value=(send, ask)
+            ):
+                with self.assertRaises(ValueError):
+                    read(Mock())
+                ask.assert_called_once()
+                send.assert_not_called()
+
     def test_invalid_replies_fail_without_logging(self):
         for frame in (
             {"id": 1, "error": {"message": PRIVATE}},
@@ -883,6 +895,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     usage.fetch("codex", 1)
             self.assertEqual(str(stopped.exception), message)
 
+    def test_whole_decimals_skip_fraction_conversion(self):
+        values = [usage.Decimal(f"{i}.0") for i in range(64)]
+        values.append(usage.Decimal("32.000000000000000000000000000001"))
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as convert:
+            balances = [usage.remaining_bps(value) for value in values]
+        self.assertEqual(convert.call_count, 1)
+        self.assertEqual(balances, [10000 - i * 100 for i in range(64)] + [6799])
+        with self.assertRaises(ValueError):
+            usage.remaining_bps(usage.Decimal("0e-129"))
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
@@ -909,6 +931,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         raw = json.dumps(data).replace("32.001", "32.000000000000000000000000000001")
         self.check(raw.encode(), *CLAUDE, short=6799)
         self.check(json.dumps(data).replace("32.001", "32.01").encode(), *CLAUDE, short=6799)
+
+    def test_codex_without_a_default_says_how_to_select_a_bucket(self):
+        bucket = {"primary": {"usedPercent": 5, "resetsAt": RESET}}
+        data = {"rateLimitsByLimitId": {PRIVATE: bucket}}
+        why = ("Codex reported no default bucket. Use --limit-id with a bucket ID "
+               "from rateLimitsByLimitId.")
+        self.assertEqual(self.reject(data, *CODEX, why=why), 1)
+        self.check(data, *CODEX, "--limit-id", PRIVATE, short=9500)
+        self.reject({"rateLimitsByLimitId": {}}, *CODEX)
 
     def test_codex_single_and_rpc_with_explicit_bucket(self):
         default = {"limitId": "codex", "primary": {"usedPercent": 5, "resetsAt": RESET}}
@@ -1781,6 +1812,24 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models["gpt-6.0-sol"]["efforts"], ["medium", "low"])
         self.assertLessEqual(len(hashes), 5 * len(rows))
+
+    def test_read_codex_keeps_fast_models_without_service_tier_ids(self):
+        for tier in ("fast", "priority"):
+            row = {
+                "model": "gpt-6.3-astra",
+                "isDefault": True,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+                "defaultServiceTier": tier,
+                "serviceTiers": [{}],
+            }
+            ask = Mock(side_effect=[{}, {}, {"data": [row]}])
+            with self.subTest(tier=tier), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
+                _, models = usage.read_codex(Mock())
+                self.assertTrue(models["gpt-6.3-astra"]["fast"])
+                self.assertFalse(models["gpt-6.3-astra"]["faster"])
 
     def test_read_codex_scans_each_service_tier_once_per_model(self):
         scans = []

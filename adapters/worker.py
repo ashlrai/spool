@@ -281,7 +281,7 @@ def command_step(text, room, nested=False):
 
 def grok_piece(event):
     """A part of what Grok says. All of it follows once more as one message."""
-    return event["type"] == "assistant" and "timestamp_ms" in event and "model_call_id" not in event
+    return event.get("type") == "assistant" and "timestamp_ms" in event and "model_call_id" not in event
 
 
 # What the makers call the same count, and which of these are a part of the input.
@@ -391,7 +391,8 @@ class Steps:
                 row = {k: v for k, v in row.items() if k not in ("output", "thinking")}
             self.record(message.get("id"), row)
         elif change.get("usage"):
-            self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
+            index = change.get("step_index")
+            self.record(index if index is not None else object(), counts(change["usage"], model=change.get("model")))
 
     def add_usage(self, row):
         sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
@@ -1240,12 +1241,16 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     ]
     reading.stage = "event_shape"
     require(all(isinstance(line, dict) for line in lines))
-    events = [line for line in lines if not shows_only(line)]
+    # Before the first event nothing was asked yet, and a status says only that it is now.
+    events, shown = [], False
+    for line in lines:
+        if not shows_only(line):
+            events.append(line)
+        elif events and line.get("subtype") != "status":
+            shown = True
     reading.stage = "stream_decode"
     require(2 <= len(events) <= 256)
     init, result = events[0], events[-1]
-    # Before the first event nothing was asked yet, and a status says only that it is now.
-    shown = [line for line in lines[lines.index(init):] if shows_only(line) and line.get("subtype") != "status"]
     reading.stage = "session"
     session = init["session_id"]
     require(
@@ -2350,7 +2355,7 @@ def hands_request(args, request, tmp):
     scratch.mkdir()
     # What the operator's pool passed on, except SSH details and keys. A key
     # could turn a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.upper().startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
@@ -2668,7 +2673,7 @@ def options():
         "--project", type=Path, metavar="REPOSITORY",
         help="let Claude Code, Codex or Grok use its own tools in a private, sandboxed copy of this Git repository",
     )
-    parser.add_argument("--at", default="HEAD", metavar="COMMIT", help="with --project, the commit or branch to copy")
+    parser.add_argument("--at", metavar="COMMIT", help="with --project, the commit or branch to copy")
     parser.add_argument(
         "--no-subagents", action="store_true", help="with --project, disable built-in sub-agents in Claude Code, Codex or Grok"
     )
@@ -2762,6 +2767,10 @@ def options():
     require(args.provider not in ANY or args.project, "acp and command need --project")
     require(args.provider not in ANY or not args.model or "{model}" in program, "this agent takes its model from its own words after --")
     require(args.provider in ANY or not args.keep, "--keep needs acp or command")
+    if args.at is None:
+        args.at = "HEAD"
+    else:
+        require(args.project, "--at needs --project")
     if args.project:
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")

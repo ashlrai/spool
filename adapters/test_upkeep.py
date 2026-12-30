@@ -220,6 +220,11 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("Use --check without --apply to preview updates.", text)
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
+        self.assertIn(
+            "For busy_inside, the app or one of its subprocesses started recently. "
+            "Retry when all have run for at least 15 minutes.",
+            text,
+        )
         self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
         self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
         self.assertIn(
@@ -1018,6 +1023,19 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
         read.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_inventory_refuses_a_linked_plist_before_checking_its_target(self):
+        app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        plist = app / "Contents/Info.plist"
+        outside = plist.rename(self.root / "PRIVATE")
+        plist.symlink_to(outside)
+        with (
+            patch.object(Path, "is_file", autospec=True, side_effect=Path.is_file) as check,
+            self.assertRaisesRegex(u.Refusal, "invalid_metadata"),
+        ):
+            u.mac_app("claude-duet")
+        check.assert_not_called()
+
     def test_missing_or_malformed_bundle_metadata_is_named(self):
         app = u.MAC_APPS / "Claude Duet.app"
         folder = app / "Contents"
@@ -1101,6 +1119,26 @@ class UpkeepTests(unittest.TestCase):
             row = self.cli("--check", "--tool", "cursor")["cursor"]
         read.assert_called_once_with("updates.example", "/cursor/latest-mac.yml")
         self.assertEqual((row["available"], row["detail"]), ("1.3.0", "use_vendor_updater"))
+
+    def test_cursor_keeps_the_query_after_the_update_path(self):
+        app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
+        install = u.mac_app("cursor")
+        resources = app / "Contents/Resources"
+        resources.mkdir()
+        config = resources / "app-update.yml"
+        query = "?channel=stable"
+        for path, yml, product in (
+            ("/updates", "/updates/latest-mac.yml", "/updates/api/update/darwin-arm64/stable/abc1234"),
+            ("/feed.json", "/feed.json", "/feed.json"),
+        ):
+            url = f"https://updates.example{path}{query}"
+            config.write_text(f"url: {url}\n")
+            self.assertEqual(u.named_feed(install), ("updates.example", yml + query))
+            config.unlink()
+            meta = {"updateUrl": url, "quality": "stable", "commit": "abc1234"}
+            (resources / "product.json").write_text(json.dumps(meta))
+            with patch.object(u.platform, "machine", return_value="arm64"):
+                self.assertEqual(u.named_feed(install), ("updates.example", product + query))
 
     def test_cursor_skips_malformed_feed_urls(self):
         app = self.bundle(
@@ -2218,6 +2256,17 @@ time.sleep(60)"""
                 u.ensure_stopped(gemini, self.root)
             live.clear()
             u.ensure_stopped(gemini, self.root)
+
+    def test_process_scan_checks_each_executable_for_node_once(self):
+        rows = "".join(f"{pid} /usr/bin/python3\n" for pid in range(100, 130)).encode()
+        rows += b"200 /usr/bin/node\n201 /usr/bin/node\n"
+        with (
+            patch.object(u, "command", side_effect=[rows, b"node -e 1\nnode -e 2\n"]) as ps,
+            patch.object(os.path, "basename", wraps=os.path.basename) as basename,
+        ):
+            u.process_images(self.root)
+        self.assertEqual(basename.call_count, 2)
+        self.assertEqual(ps.call_args.args[0][-2:], ["-p", "200,201"])
 
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {

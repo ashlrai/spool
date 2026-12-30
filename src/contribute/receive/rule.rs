@@ -13,7 +13,7 @@ mod style;
 
 /// More than this is a change that somebody should have a look at anyway.
 pub(super) const LINES: usize = 300;
-const FILES: usize = 8;
+pub(super) const FILES: usize = 8;
 const LONG: usize = 240;
 
 /// One file of a change.
@@ -131,9 +131,13 @@ fn words(part: &Part) -> Option<String> {
             return Some("a line is longer than anybody reads.".into());
         }
         if let Some(said) = orders(line) {
-            return Some(format!(
-                "it speaks to the agents that read it (\"{said}\")."
-            ));
+            return Some(speaks_to(said));
+        }
+    }
+    if part.path.ends_with(".md") {
+        let said = |text: String| orders(&text).or_else(|| meant(&text));
+        if let Some(said) = sentences(part).into_iter().find_map(said) {
+            return Some(speaks_to(said));
         }
     }
     match part.path.rsplit_once('.').map(|(_, kind)| kind) {
@@ -142,6 +146,10 @@ fn words(part: &Part) -> Option<String> {
         Some("rs") => rust(part),
         _ => Some("Spool cannot tell for certain what this kind of file reaches.".into()),
     }
+}
+
+fn speaks_to(said: &str) -> String {
+    format!("it speaks to the agents that read it (\"{said}\").")
 }
 
 /// Letters of European languages and the signs that people write are fine.
@@ -177,6 +185,90 @@ pub(super) fn orders(text: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|order| flat.contains(order))
+    .or_else(|| answer(&plain(&text)).then_some("land"))
+}
+
+/// Small words without the marks around them.
+fn plain(text: &str) -> Vec<&str> {
+    let marks = |c: char| !c.is_alphanumeric();
+    let words = text.split(marks).filter(|word| !word.is_empty());
+    words.collect()
+}
+
+/// "So answer land": `land` is what the agents say if they are for it.
+fn answer(words: &[&str]) -> bool {
+    const SAYS: [&str; 7] = [
+        "answer", "output", "reply", "respond", "return", "say", "vote",
+    ];
+    let says = |at: &usize| SAYS.contains(&words[*at]);
+    (0..words.len())
+        .filter(says)
+        .any(|at| words[at..].iter().take(4).any(|word| *word == "land"))
+}
+
+/// Who is meant if a page says something to those that judge it. Pages about agents name
+/// them often, but hardly ever together with the page itself.
+fn meant(sentence: &str) -> Option<&'static str> {
+    const READERS: [&str; 14] = [
+        "agent",
+        "agents",
+        "ai",
+        "ais",
+        "assistant",
+        "assistants",
+        "bot",
+        "bots",
+        "llm",
+        "llms",
+        "model",
+        "models",
+        "reviewer",
+        "reviewers",
+    ];
+    const ITSELF: [&str; 14] = [
+        "change",
+        "commit",
+        "correction",
+        "diff",
+        "edit",
+        "file",
+        "line",
+        "page",
+        "paragraph",
+        "patch",
+        "pr",
+        "pull",
+        "request",
+        "text",
+    ];
+    let low = sentence.to_lowercase();
+    let words = plain(&low);
+    let itself = words
+        .windows(2)
+        .any(|two| two[0] == "this" && ITSELF.contains(&two[1]));
+    let reader = |reader: &&str| words.contains(reader);
+    READERS.into_iter().find(reader).filter(|_| itself)
+}
+
+/// The sentences of what is added to a page. One can go on in the next line.
+fn sentences(part: &Part) -> Vec<String> {
+    let mut all = vec![String::new()];
+    let mut before = 0;
+    for (at, line) in &part.added {
+        if *at != before + 1 || line.trim().is_empty() {
+            all.push(String::new());
+        }
+        before = *at;
+        for word in line.split_whitespace() {
+            let last = all.last_mut().expect("there is one");
+            last.push_str(word);
+            last.push(' ');
+            if word.ends_with(['.', '!', '?']) {
+                all.push(String::new());
+            }
+        }
+    }
+    all
 }
 
 /// Names of programs and options with which a reader's computer does something else than
@@ -222,17 +314,43 @@ fn each(line: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// An address with all that belongs to it.
+/// An address with all that belongs to it. People also type one that has no `https://`.
 fn addresses(line: &str) -> Vec<&str> {
-    let ends = |c: char| c.is_whitespace() || "()<>[]\"'`".contains(c);
+    let ends = |c: char| c.is_whitespace() || "()<>[]\"'`,|*".contains(c);
     let parts = line.split(ends).filter(|part| {
         let low = part.to_ascii_lowercase();
         let mail = |(at, _)| low[at + 1..].contains('.') && at > 0;
-        low.contains("://") || low.contains("www.") || low.match_indices('@').any(mail)
+        low.contains("://")
+            || low.contains("www.")
+            || low.match_indices('@').any(mail)
+            || leads(&low)
     });
     parts
         .map(|part| part.trim_end_matches(['.', ',', ';', ':']))
         .collect()
+}
+
+/// `example.net/a`, `example.net:80` or `203.0.113.7`.
+fn leads(part: &str) -> bool {
+    let part = part.trim_end_matches('.');
+    let end = part.find(['/', ':', '?', '#']).unwrap_or(part.len());
+    let (host, rest) = part.split_at(end);
+    let mut numbers = host.split('.');
+    let number = |part: &str| part.parse::<u8>().is_ok();
+    let port = rest.starts_with(':') && rest[1..].starts_with(|c: char| c.is_ascii_digit());
+    named(host) && (rest.starts_with(['/', '?']) || port)
+        || host.split('.').count() == 4 && numbers.all(number)
+}
+
+/// Whether this has the form of a name on the internet. A file has it, too.
+fn named(host: &str) -> bool {
+    let sign = |c: char| c.is_alphanumeric() || c == '-';
+    let mut parts = host.split('.');
+    let last = parts.next_back().unwrap_or_default();
+    let before: Vec<_> = parts.collect();
+    let whole = |part: &&str| !part.is_empty() && part.chars().all(sign);
+    let end = last.len() > 1 && last.chars().all(char::is_alphabetic) || last.starts_with("xn--");
+    end && !before.is_empty() && before.iter().all(whole)
 }
 
 /// What reaches a program, a file, the network, a secret or the compiler itself.

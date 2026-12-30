@@ -112,7 +112,9 @@ def remaining_bps(value, *, fraction=False):
         exact = value
     else:
         require(abs(value.as_tuple().exponent) <= 128)
-        exact = Fraction(value)
+        exact = int(value)
+        if exact != value:
+            exact = Fraction(value)
     return int(exact * 10000 if fraction else 10000 - exact * 100)
 
 
@@ -134,9 +136,14 @@ def reset_seconds(text):
     return int(datetime.fromisoformat(date + "T" + clock + offset).timestamp())
 
 
+def checked_record(record):
+    require(isinstance(record, dict) and "error" not in record)
+    return record
+
+
 def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
-    require(isinstance(record, dict) and "error" not in record)
+    checked_record(record)
     for flag in ("spendControlReached", "disabled", "permissionDenied"):
         require(record.get(flag) is None or record[flag] is False)
     for flag in ("hasPermission", "enabled"):
@@ -164,6 +171,9 @@ def codex_limits(data, limit_id):
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
     require(buckets is None or isinstance(buckets, dict))
+    if limit_id is None and default is None and buckets:
+        raise Reason("Codex reported no default bucket. Use --limit-id with a bucket ID "
+                     "from rateLimitsByLimitId.")
     key = limit_id
     if limit_id is None or buckets is None:
         require_codex_access(default)
@@ -345,7 +355,7 @@ def mappings_for(provider, mappings):
 
 
 def normalize(data, provider, mappings, limit_id, group, now, *, require_complete=False):
-    require(isinstance(data, dict) and "error" not in data)
+    checked_record(data)
     observed = now
     absent = []
     if provider == "codex":
@@ -367,8 +377,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     elif provider == "agy":
         limits = agy_limits(data, group)
     elif provider == "muse":
-        limits = data["usage"]
-        require(isinstance(limits, dict) and "error" not in limits)
+        limits = checked_record(data["usage"])
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
         observed = limits["observedAtMs"] // 1000
@@ -377,15 +386,13 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
             observed = now
         require(0 < observed <= now)
     else:
-        limits = data["rate_limits" if provider == "claude" else "quota"]
-        require(isinstance(limits, dict) and "error" not in limits)
+        limits = checked_record(data["rate_limits" if provider == "claude" else "quota"])
 
     windows = {}
     disabled = []
     exhausted = False
     for source, target in mappings.items():
-        window = limits[source]
-        require(isinstance(window, dict) and "error" not in window)
+        window = checked_record(limits[source])
         if provider == "agy" and window.get("disabled") is True:
             # When weekly quota is gone the CLI can omit the shorter
             # reset and still show a positive, unusable fraction.
@@ -442,7 +449,8 @@ def read_muse(child):
     send, ask = rpc_client(
         child, MAX_BYTES, lambda raw: reply(raw, codex=False), require, lambda value: json.dumps({"jsonrpc": "2.0", **value}).encode()
     )
-    ask("initialize", 1, {"clientInfo": {"name": "spool", "version": "1"}, "capabilities": {"experimentalApi": True}})
+    client = {"name": "spool", "version": "1"}
+    checked_record(ask("initialize", 1, {"clientInfo": client, "capabilities": {"experimentalApi": True}}))
     send("initialized")
     return ask("usage/refresh", 2, {}), {}
 
@@ -456,7 +464,7 @@ def read_codex(child, *, want_models=True):
         child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
     )
     client = {"name": "spool", "title": "Spool", "version": "1"}
-    ask("initialize", 1, {"clientInfo": client})
+    checked_record(ask("initialize", 1, {"clientInfo": client}))
     send("initialized")
     limits, models = ask("account/rateLimits/read", 2, {}), {}
     if want_models and os.environ.get("SPOOL_MODELS") == "1":
@@ -505,8 +513,9 @@ def read_codex(child, *, want_models=True):
                 faster = False
                 for tier in row.get("serviceTiers") or ():
                     require("error" not in tier)
-                    faster = faster or tier["id"] == "priority"
-                uses["faster"] = not fast and faster
+                    if not fast and not faster:
+                        faster = tier["id"] == "priority"
+                uses["faster"] = faster
                 found[model] = uses
                 if default:
                     require("default" not in found)

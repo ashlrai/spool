@@ -898,7 +898,8 @@ if (project(more(31)) !== "" || checks !== 5) process.exit(4);
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         body = body.replace("ACCOUNT_CHECK", "")
         harness = r"""
-function project() {
+let list;
+function project(ambiguous = false) {
     let checks = 0;
     const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
     const makeTable = headers => ({
@@ -910,10 +911,13 @@ function project() {
     });
     const visible = () => { checks++; return true; };
     const text = item => item.value;
-    const rows = [], accounts = [], list = [];
+    const rows = [], accounts = [];
+    list = [];
     for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
     for (let i = 0; i < 40; i++) list.push(makeTable(["Received", "State", "Balance", "Notes"]));
-    list.push(makeTable(["Received", "State", "Balance", "Expires"]));
+    const grant = () => makeTable(["Received", "State", "Balance", "Expires"]);
+    if (ambiguous) list.unshift(grant(), grant());
+    else list.push(grant());
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
     if (list.some(table => table.reads !== 1)) process.exit(3);
@@ -923,6 +927,9 @@ const {checks, count} = project();
 if (count !== 1) process.exit(1);
 // 4 header cells, 1 table, 1 body row, and 4 body cells for the matching table only.
 if (checks !== 10) process.exit(2);
+// Two visible matches rule out a unique table regardless of the remaining headers.
+if (project(true) !== "") process.exit(4);
+if (list.reduce((n, table) => n + table.reads, 0) !== 2) process.exit(5);
 """
         self.node(harness, body)
 
@@ -1179,9 +1186,10 @@ const node = (text, ...kids) => {
 };
 const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
 const form = child => Object.assign(node("", child), {tag:"form"});
-function project(extra, wrap) {
+function project(extra, wrap, resetTag) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
-    const card = node("", node("This week"), meter(), node("Resets Monday 3:30 PM"), ...(extra ? [extra] : []));
+    const reset = Object.assign(node("Resets Monday 3:30 PM"), {tag:resetTag});
+    const card = node("", node("This week"), meter(), reset, ...(extra ? [extra] : []));
     const heading = node("Usage");
     const panel = node("", heading, wrap === "card" ? form(card) : card);
     panel.tag = wrap === "native" ? "dialog" : '[role="dialog"]';
@@ -1196,6 +1204,8 @@ function project(extra, wrap) {
 const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
 if (project() !== read || project(null, "native") !== read) process.exit(1);
 if (project(null, "nested") !== "[]") process.exit(5);
+for (const tag of ["dialog", '[role="dialog"]'])
+    if (project(null, null, tag) !== "[]") process.exit(6);
 for (const tag of ["form", "iframe"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }
@@ -1360,13 +1370,21 @@ class VisibleTests(unittest.TestCase):
         self.observe(expected=246)
         first, second = self.spawn.call_args_list
         self.assertEqual(first.args[0][:-3], second.args[0][:-3])
-        self.assertEqual(first.args[0][-3:], ["chrome", URL, LABEL])
-        self.assertEqual(second.args[0][-3:], ["safari", self.args[3], self.args[5]])
+        self.assertEqual(first.args[0][-3:], ["chrome", URL, "stdin"])
+        self.assertEqual(second.args[0][-3:], ["safari", self.args[3], "stdin"])
         self.assertNotIn(LABEL, first.args[0][4])
-        self.assertEqual(first.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(first.kwargs["stdin"], subprocess.PIPE)
         self.assertEqual(first.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(set(first.kwargs["env"]), {"PATH"})
         self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
+
+    def test_private_label_never_reaches_the_browser_command_line(self):
+        visible.read_visible("chrome", URL, PRIVATE)
+        argv = self.spawn.call_args.args[0]
+        self.assertTrue(all(PRIVATE not in word for word in argv))
+        self.assertEqual(argv[-1], "stdin")
+        self.assertEqual(self.child.stdin.write.call_args.args[0],
+                         json.dumps([PRIVATE], separators=(",", ":")).encode() + b"\n")
 
     def test_untrusted_label_never_reaches_the_browser_command(self):
         for label in ("", " credits", "Promotional credits\n", "a" * 97,
@@ -1374,6 +1392,18 @@ class VisibleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 visible.read_visible("chrome", URL, label)
         self.spawn.assert_not_called()
+
+    def test_broken_input_pipe_kills_osascript_before_context_exit(self):
+        def check_exit(*args):
+            self.child.kill.assert_called_once_with()
+
+        self.spawn.return_value.__exit__.side_effect = check_exit
+        for method in ("write", "close"):
+            self.child.kill.reset_mock()
+            with patch.object(self.child.stdin, method, side_effect=BrokenPipeError(PRIVATE)):
+                with self.assertRaises(visible._ReadFailed) as caught:
+                    visible.read_visible("chrome", URL, PRIVATE)
+                self.assertIsNone(caught.exception.__context__)
 
     def test_read_visible_timeout_keeps_the_label_private(self):
         def wait(timeout):
@@ -1554,6 +1584,17 @@ class VisibleTests(unittest.TestCase):
                             "Open the exact page given by --url in the front tab, keep that tab "
                             "focused, check the exact label given by --label, and retry.\n"))
 
+    def test_missing_osascript_names_the_executable(self):
+        self.spawn.side_effect = FileNotFoundError(2, PRIVATE, "/usr/bin/osascript")
+        message = "/usr/bin/osascript was not found. Check your macOS installation and retry."
+        self.observe(error=message + "\n")
+        for read, args in ((visible.read_visible, ("chrome", URL, LABEL)),
+                           (visible.capture_dashboard, ("safari", "claude"))):
+            with self.assertRaises(ValueError) as caught:
+                read(*args)
+            self.assertEqual(str(caught.exception), message)
+            self.assertIsNone(caught.exception.__context__)
+
     def test_osascript_launch_error_reports_browser_read_failure(self):
         self.spawn.side_effect = OSError("missing")
         self.observe(error=READ_FAILED)
@@ -1630,12 +1671,14 @@ class VisibleTests(unittest.TestCase):
         for account in ("Sample   Org", "-e Another Org"):
             self.assertEqual(visible.capture_dashboard("chrome", "openai", account), rows)
         first, second = self.spawn.call_args_list
-        self.assertEqual(first.args[0][:-1], second.args[0][:-1])
-        self.assertEqual(first.args[0][-1], "Sample Org")
+        self.assertEqual(first.args[0], second.args[0])
+        self.assertEqual(first.args[0][-1], "stdin")
         self.assertEqual(first.args[0][-4:-1], ["--", "chrome", visible._PROFILES["openai"][0]])
-        self.assertEqual(second.args[0][-1], "-e Another Org")
-        self.assertNotIn("Sample Org", first.args[0][4])
+        self.assertTrue(all("Sample Org" not in word for word in first.args[0]))
+        self.assertTrue(all("Another Org" not in word for word in first.args[0]))
         self.assertIn("querySelectorAll('button", first.args[0][4])
+        self.assertEqual([call.args[0] for call in self.child.stdin.write.call_args_list],
+                         [b'["Sample Org"]\n', b'["-e Another Org"]\n'])
 
     def test_dashboard_rejects_unknown_scopes_before_reading(self):
         cases = (

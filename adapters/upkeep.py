@@ -136,7 +136,7 @@ def decode(raw, *, allow_empty_error=False):
 
 
 def bounded(path):
-    require(path.is_file() and not path.is_symlink())
+    require(not path.is_symlink() and path.is_file())
     with path.open("rb") as file:
         data = file.read(LIMIT + 1)
     require(len(data) <= LIMIT)
@@ -419,7 +419,7 @@ def downloaded(install):
     return None
 
 
-def https_feed(url):
+def https_feed(url, suffix=""):
     if not isinstance(url, str) or len(url) > 512 or re.search(r"[\x00-\x20\x7f]", url):
         return None
     try:
@@ -437,6 +437,8 @@ def https_feed(url):
     ):
         return None
     path = parts.path or "/"
+    if suffix and not path.endswith((".yml", ".yaml", ".json", ".xml")):
+        path = path.rstrip("/") + suffix
     if parts.query:
         path += "?" + parts.query
     return parts.hostname, path
@@ -468,22 +470,15 @@ def named_feed(install):
     yml = root / "Resources/app-update.yml"
     if not yml.is_symlink() and yml.is_file():
         fields = yml_fields(bounded(yml))
-        base = https_feed(fields.get("url"))
+        suffix = "/latest-mac.yml" if fields.get("provider", "generic") == "generic" else ""
+        base = https_feed(fields.get("url"), suffix)
         if base:
-            host, path = base
-            if fields.get("provider", "generic") == "generic" and not path.endswith((".yml", ".yaml", ".json", ".xml")):
-                path = path.rstrip("/") + "/latest-mac.yml"
-            return host, path
+            return base
     for product in (root / "Resources/app/product.json", root / "Resources/product.json"):
         if product.parent.is_symlink() or product.is_symlink() or not product.is_file():
             continue
         meta = decode(bounded(product))
-        base = https_feed(meta.get("updateUrl"))
-        if not base:
-            continue
-        host, path = base
-        if path.endswith((".yml", ".yaml", ".json", ".xml")):
-            return host, path
+        suffix = ""
         quality, commit = meta.get("quality"), meta.get("commit")
         if (
             isinstance(quality, str)
@@ -493,8 +488,10 @@ def named_feed(install):
         ):
             arch = {"arm64": "darwin-arm64", "x86_64": "darwin"}.get(platform.machine())
             if arch:
-                return host, f"{path.rstrip('/')}/api/update/{arch}/{quality}/{commit}"
-        return host, path
+                suffix = f"/api/update/{arch}/{quality}/{commit}"
+        base = https_feed(meta.get("updateUrl"), suffix)
+        if base:
+            return base
     return None
 
 
@@ -549,6 +546,7 @@ def feed_release(install):
 
 # Seconds without a key or a pointer before a quiet restart. The same wait as Quit uses.
 REST = 300
+PROCESS_AGE_MINUTES = 15
 # What Quit in the menu of an app does. macOS asks nobody for a permission, and an app
 # with something that is not saved can stay open. A person may have come back meanwhile.
 QUIT = """ObjC.import('AppKit'); ObjC.import('CoreGraphics')
@@ -643,7 +641,7 @@ def quiet(install, cwd, now):
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
         # Days are before a dash.
         hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
-        young = "-" not in age and not hours and minutes < 15
+        young = "-" not in age and not hours and minutes < PROCESS_AGE_MINUTES
         own = seen.get(image)
         if own is None:
             norm = path_key(image)
@@ -1027,6 +1025,11 @@ def process_images(cwd):
     # the same image. Both can contain private input.
     if PLATFORM == "windows":
         return list(windows_images())
+
+    @cache
+    def is_node(image):
+        return os.path.basename(image) == "node"
+
     # A launcher may point elsewhere on the next scan.
     resolve = cache(os.path.realpath)
     if PLATFORM == "linux" and (PROC / "self/exe").exists():
@@ -1036,7 +1039,7 @@ def process_images(cwd):
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
-            if os.path.basename(images[-1]) == "node":
+            if is_node(images[-1]):
                 try:
                     with path.with_name("cmdline").open("rb", buffering=0) as file:
                         words = proc_words(file)
@@ -1051,7 +1054,7 @@ def process_images(cwd):
     rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]
     require(all(len(row) == 2 for row in rows), "process_state_unavailable")
     images = [image for _, image in rows]
-    nodes = [pid for pid, image in rows if os.path.basename(image.strip()) == "node"]
+    nodes = [pid for pid, image in rows if is_node(image.strip())]
     if nodes:
         try:
             raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
@@ -1406,10 +1409,7 @@ def package_source(install, target, meta):
 def fetch_package(source, output, deadline):
     host, path, expected = source
     if path.endswith(".tar.gz"):
-        try:
-            publisher = public(host, path + ".sha256").decode("ascii").strip()
-        except UnicodeDecodeError as exc:
-            raise Refusal("checksum_mismatch") from exc
+        publisher = public(host, path + ".sha256").decode("ascii", "replace").strip()
         require(publisher == f"{expected}  agent-cli-package.tar.gz", "checksum_mismatch")
     with closing(http.client.HTTPSConnection(host, timeout=15, context=trust())) as conn:
         response = get(conn, path)
@@ -2028,6 +2028,8 @@ def parse(argv):
             "without keyboard or pointer input. "
             "For app_in_front, switch to another app and leave the Mac idle "
             f"for {REST // 60} minutes before retrying. "
+            "For busy_inside, the app or one of its subprocesses started recently. "
+            f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),

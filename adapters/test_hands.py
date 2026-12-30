@@ -14,7 +14,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, Steps, filled
+from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -173,7 +173,8 @@ exec {shutil.which("git")} "$@"
         (self.home / ".local").mkdir()
         (self.home / ".local/bin").symlink_to(self.bin)
         ssh = {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22", "SSH_CLIENT": "192.0.2.1 1234 22",
-               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock"}
+               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock",
+               "ssh_connection": "192.0.2.3 5678 192.0.2.2 22", "Ssh_Agent_Pid": "1234"}
         self.assertEqual(self.work("pathlib.Path('new.py').write_text('x')", env=ssh)[0], 0)
         self.assertFalse(ssh.keys() & self.seen["env"].keys())
         self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
@@ -334,6 +335,15 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(names.items.call_count, 1)
         self.assertEqual(steps.used(), [dict(input=5, output=2)])
 
+    def test_numbered_and_unnumbered_steps_keep_their_own_counts(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        steps.spend(dict(step_update=dict(usage=dict(input_tokens=1))))
+        for n in (1, 2):
+            steps.spend(dict(step_update=dict(step_index=None, usage=dict(input_tokens=1))))
+            steps.spend(dict(step_update=dict(step_index=0, usage=dict(output_tokens=n))))
+            self.assertEqual(steps.used(), [dict(input=1 + n, output=n)])
+
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
             scans = 0
@@ -455,6 +465,22 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
         used = [step["used"] for step in map(json.loads, done.stderr.splitlines()[:-1]) if "used" in step]
         self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
 
+    def test_claude_classifies_each_line_once_when_checking_a_rate_limit(self):
+        init = dict(type="system", subtype="init", session_id="s", tools=[], mcp_servers=[])
+        redraw = dict(type="system", subtype="redraw")
+        statuses = [dict(type="system", subtype="status")] * 100
+        usage = dict(input_tokens=0, output_tokens=0)
+        message = dict(content=[dict(type="text", text="Busy")], stop_reason=None, usage=usage)
+        assistant = dict(type="assistant", session_id="s", parent_tool_use_id=None, error="rate_limit", message=message)
+        result = dict(type="result", session_id="s", subtype="success", is_error=True, num_turns=0, result="Busy",
+                      api_error_status=429, stop_reason=None, total_cost_usd=0, modelUsage={}, usage=usage)
+        for first, second, expected in (redraw, init, QuotaPaused), (init, redraw, Refusal):
+            lines = [first, second, *statuses, assistant, result]
+            with patch("worker.shows_only", wraps=shows_only) as checks, self.assertRaises(Refusal) as stopped:
+                claude_result("\n".join(map(json.dumps, lines)), 1)
+            self.assertIs(type(stopped.exception), expected)
+            self.assertEqual(checks.call_count, len(lines))
+
     def test_a_claude_rate_limit_needs_no_result_text(self):
         do = """
 limit = dict(status="rejected", rateLimitType="five_hour", resetsAt=1234)
@@ -464,6 +490,12 @@ print(json.dumps(dict(type="result", subtype="error_during_execution", is_error=
 sys.exit(1)
 """
         self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+
+    def test_a_json_notice_without_a_type_does_not_hide_a_finished_turn(self):
+        do = "print(json.dumps(dict(notice='ready'))); pathlib.Path('new.py').write_text('x')"
+        code, reply = self.work(do, "codex")
+        self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
+        self.assertEqual(self.work(do + "; 'FAIL'", "codex")[0], 68)
 
     def test_a_list_of_messages_can_start_with_whitespace(self):
         do = """
@@ -795,10 +827,14 @@ pathlib.Path('new.py').write_text('x')
                 self.assertIsNone(self.seen)
 
     def test_the_options_need_a_project(self):
-        for options in (["--setup", "true"], ["--carry", ".env"]):
+        setup, at = "--setup and --carry need --project", "--at needs --project"
+        for options, why in (
+            (["--setup", "true"], setup), (["--carry", ".env"], setup),
+            (["--at", "main"], at), (["--at", "HEAD"], at),
+        ):
             done = subprocess.run([sys.executable, "-I", WORKER, "grok", "--allow-remote", *options],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
-            self.assertEqual((done.returncode, done.stderr), (1, "--setup and --carry need --project\n"))
+            self.assertEqual((done.returncode, done.stderr), (1, why + "\n"))
         for agent, *project in ("claude",), ("codex",), ("grok", "--project", str(self.repo)):
             done = subprocess.run([sys.executable, "-I", WORKER, agent, "--allow-remote", "--shell", *project],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
