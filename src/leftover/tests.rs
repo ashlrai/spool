@@ -748,6 +748,44 @@ fn a_plan_tells_four_weeks_of_resets_and_which_of_them_nobody_saw() {
 }
 
 #[test]
+fn a_period_that_an_early_reset_cut_short_did_not_end_with_something_left() {
+    let pool = pool();
+    let (first, second, third) = (NOW - 20 * DAY, NOW - 13 * DAY, NOW - 2 * DAY);
+    let readings = |odd: Option<Level>| {
+        let mut levels = vec![];
+        for level in [
+            // The first week runs to its end. The second starts over four days before that.
+            Some(Level::new(first - 60, 1200, first)),
+            Some(Level::new(second - 4 * DAY - 60, 4500, second)),
+            Some(Level::new(second - 4 * DAY, FULL, third)),
+            Some(Level::new(third - 180, 100, third)),
+            Some(Level::new(third - 120, 100, third)),
+            odd,
+            Some(Level::new(third - 60, 100, third)),
+            Some(Level::new(NOW, 9000, NOW + 5 * DAY)),
+        ] {
+            level.into_iter().for_each(|level| note(&mut levels, level));
+        }
+        told(&pool, history(vec![("google-week", levels)]))
+    };
+    let data = readings(None);
+    let past = data["windows"]["google-week"]["past"].as_array().unwrap();
+    let past: Vec<_> = past.iter().map(|p| (&p["left_bps"], &p["early"])).collect();
+    assert_eq!(
+        json!(past),
+        json!([[100, false], [4500, true], [1200, false]])
+    );
+    assert!(
+        summary(&data, "google-week")
+            .ends_with("Its last periods ended with 1%, 12% left, the latest first."),
+        "{data:#}"
+    );
+    // One odd reading is no reset.
+    let odd = Level::new(third - 90, FULL, third + 7 * DAY);
+    assert_eq!(readings(Some(odd)), data);
+}
+
+#[test]
 fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
     let pool = pool();
     let end = NOW + DAY;

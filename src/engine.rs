@@ -537,7 +537,13 @@ pub(crate) fn compact_input_size(why: &str) -> Option<String> {
     (!parts.is_empty() && parts.len() <= 2).then(|| input_note(&parts))
 }
 
-fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>, sizes: &Map<InputTooLarge>) -> String {
+fn nobody(
+    pool: &Pool,
+    m: &Mission,
+    files: &Map<String>,
+    excluded: Map<String>,
+    sizes: &Map<InputTooLarge>,
+) -> String {
     let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
                   \"disabled\" from it in pool.json.";
     if pool.resources.values().all(|r| r.disabled) {
@@ -551,6 +557,10 @@ fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>, sizes: &Map<InputTooL
     if let Some(note) = size_note(&on, sizes) {
         text.push('\n');
         text.push_str(&note);
+        if let Ok(Some(reason)) = InputSizes::too_large(pool, m, files) {
+            text.push('\n');
+            text.push_str(&reason);
+        }
     }
     for (id, why) in &on {
         // The app knows them by these names.
@@ -1365,6 +1375,7 @@ impl Engine<'_> {
             bail!(NoEligibleAction(nobody(
                 pool,
                 self.mission,
+                &self.files,
                 excluded,
                 &input_rejections
             )));
