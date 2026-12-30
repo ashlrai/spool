@@ -3337,7 +3337,7 @@ def poetry_lock_fix(root, workspace, name, fixed):
         words = " ".join(result.stdout.decode("utf-8", "replace").split())
         after = poetry_moved(manifest, name, fixed)
         if after == manifest or (result := relock(after + alone)).returncode:
-            asked = re.search(rf"(\S+) \(([^()\s]+)\) depends on {re.escape(name)} \(([^()]+)\)", words)
+            asked = re.search(rf"(\S+) \(([^()\s]+)\)(?: @ \S+)?(?: which)? depends on {re.escape(name)} \(([^()]+)\)", words)
             locked = asked and {row[0]: row[1] for row in poetry_blocks(before)}.get(pypi_name(asked[1]), asked[2])
             raise ValueError(f"{OUTSIDE}: {pypi_name(asked[1])}@{locked} asks for {asked[3]}" if asked
                              else f"poetry lock exited {result.returncode}")

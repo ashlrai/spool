@@ -592,7 +592,7 @@ class PoetryRepairTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.command, self.version, self.day, self.ran = news.repair_command, "2.5.4", "", []
-        self.package, self.installs, self.python, self.comma = True, [], ">=3.9", ","
+        self.package, self.installs, self.python, self.comma, self.asker = True, [], ">=3.9", ",", "middle (1.0.0)"
         self.registry = {
             "direct": {"1.0.0": {}, "1.0.1": {}, "1.4.0": {}, "2.0.1": {"helper": ">=1"}},
             "helper": {"1.0.0": {}},
@@ -675,8 +675,8 @@ class PoetryRepairTests(unittest.TestCase):
         if args[1] == "lock":
             self.assertEqual(args[2:], ["--no-update"] if self.version < "2" else [])
             if not self.lock(root, locked):
-                return subprocess.CompletedProcess(args, 1, b"\nBecause middle (1.0.0) depends on deep (>=1,<2)\n and no "
-                                                   b"versions of middle match >1.0.0,<2.0.0, version solving failed.\n")
+                return subprocess.CompletedProcess(args, 1, f"\nBecause {self.asker} depends on deep (>=1,<2)\n and no "
+                                                   "versions of middle match >1.0.0,<2.0.0, version solving failed.\n".encode())
             path.write_text(re.sub(r'(?ms)^\[\[package\]\]\nname = "python"\n.*?(?=^\[)', "", path.read_text(encoding="utf-8")), encoding="utf-8")
         if args[1] == "install":
             self.installs.append(" ".join(args[2:]))
@@ -778,9 +778,11 @@ class PoetryRepairTests(unittest.TestCase):
     def test_who_brings_a_package_and_who_leaves_the_fix_out_is_named(self):
         self.fixes["deep"] = ["2.0.0"]
         self.project('middle = "^1.0"\n', middle="1.0.0", deep="1.0.0")
-        repair, = self.repairs()
-        self.assertEqual((repair["brought_by"], repair["status"]), (["middle@1.0.0"], "no_tested_repair"))
-        self.assertEqual(repair["attempts"][0]["reason"], "the fixed version is outside of a range: middle@1.0.0 asks for >=1,<2")
+        # A package in a folder is named with that. The version that is locked counts, because Poetry can speak of several.
+        for self.asker in "middle (1.0.0)", "fixture depends on middle (1.0.3) @ file:///home/me/lib which":
+            repair, = self.repairs()
+            self.assertEqual((repair["brought_by"], repair["status"]), (["middle@1.0.0"], "no_tested_repair"))
+            self.assertEqual(repair["attempts"][0]["reason"], "the fixed version is outside of a range: middle@1.0.0 asks for >=1,<2")
         self.fixes["deep"] = ["1.0.1"]
         repair, = self.repairs()
         self.assertEqual((repair["status"], repair["fixed"]), ("tested", "1.0.1"))
