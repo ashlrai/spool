@@ -1135,6 +1135,26 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(calls, ["0% used"])
 
+    def test_claude_normalize_parses_shared_meter_amounts_once(self):
+        calls = []
+        real_dollars = D["dollars"]
+
+        def counted(value):
+            calls.append(value)
+            return real_dollars(value)
+
+        rows = [
+            [f"Meter {i}", f"${i} / $25 USD used", "Resets Thursday 6:00 PM"]
+            for i in range(1, 21)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(1, 21)]
+        with mock.patch.dict(D["normalize"].__globals__, {"dollars": counted}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(result["windows"]["win_1"]["remaining_bps"], 9600)
+        self.assertEqual(len(calls), 21)
+        self.assertEqual(calls.count("$25"), 1)
+
     def test_invalid_command_names_the_failing_option(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
