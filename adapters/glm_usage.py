@@ -105,6 +105,7 @@ def fetch(connections=None):
     if connections is not None:
         connections.append(connection)
     try:
+        connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()

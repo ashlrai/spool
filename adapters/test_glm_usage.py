@@ -430,6 +430,17 @@ class GlmTests(unittest.TestCase):
         self.response.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
         self.connection.close.assert_called_once_with()
 
+    def test_fetch_keeps_the_key_out_of_http_debug_output(self):
+        self.mock("glm_usage.http.client.HTTPConnection.debuglevel", 1)
+        # Exercise the real request writer with a mock socket.
+        connection = glm_usage.http.client.HTTPConnection("api.z.ai")
+        connection.sock = self.connection.sock
+        connection.getresponse = self.connection.getresponse
+        self.https.return_value = connection
+        self.response.status = 401
+        self.invoke(b"", "--fetch", reason="Plan Overview")
+        self.assertEqual(glm_usage.http.client.HTTPConnection.debuglevel, 1)
+
     def test_no_key_fallback_or_fetch_on_bad_arguments(self):
         for args in (
             ("--url", PRIVATE),
