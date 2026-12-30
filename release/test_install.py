@@ -1099,6 +1099,20 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"unexpected")
         self.assertTrue(self.app().run("status", None)["pending"])
 
+    def test_rollback_keeps_the_prior_hold_if_the_mac_app_reopens(self):
+        self.kind, self.target = "desktop", updater.MAC
+        self.install("v1.0.0")
+        current = self.install("v1.1.0")
+        app = self.app()
+        keeper = updater.Keeper(self.home, self.target)
+        keeper.hold(app.destination, "1.1.0", "1.2.0", None)
+        with patch.object(updater, "in_use", side_effect=[False, True]):
+            with self.assertRaisesRegex(updater.Stop, "desktop_running"):
+                app.run("rollback", None)
+        keeper.load()
+        self.assertEqual(keeper.data["held"], "1.2.0")
+        self.assertEqual(updater.fingerprint(app.destination), current["installed_sha256"])
+
     def test_macos_swap_waits_for_exit_and_restores_the_complete_bundle(self):
         self.kind, self.target = "desktop", updater.MAC
         first = self.install("v1.0.0")

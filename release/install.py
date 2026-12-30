@@ -1206,7 +1206,7 @@ class Installer:
             return self.result("manual", row, asset, verified=True)
         app = self.kind == "desktop"
         if app and in_use(path):
-            require(replacement is None, "desktop_running")
+            require(replacement is None and not rollback, "desktop_running")
             return self.result("staged", row, asset, verified=True, reason="desktop_running")
         old = self.state["installed"]
         expected = old["payload"] if old else None
