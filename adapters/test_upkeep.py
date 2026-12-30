@@ -1724,6 +1724,12 @@ time.sleep(60)"""
                 finally:
                     child.communicate()
 
+    def test_node_inline_code_and_arguments_are_not_script_paths(self):
+        for flag in ("-e", "--eval", "-p", "--print", "-pe"):
+            self.assertEqual(u.node_script([flag, "/PRIVATE/"]), [], flag)
+        for flag in ("--eval=0", "--print=0"):
+            self.assertEqual(u.node_script([flag, str(self.bin / "gemini")]), [], flag)
+
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {
             "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n 444 /Applications/A B.app/A B\n",

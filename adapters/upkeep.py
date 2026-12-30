@@ -946,8 +946,10 @@ def node_script(words):
     for word in words:
         if word in {"-r", "--require", "--import", "--loader"}:
             next(words, None)
+        elif word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
+            # Inline code and its arguments can look like paths.
+            return []
         elif not word.startswith("-"):
-            # What follows `-e` is no path.
             return [os.path.realpath(word)] if os.path.isabs(word) else []
     return []
 
