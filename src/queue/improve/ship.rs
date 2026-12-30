@@ -542,6 +542,14 @@ impl Watch {
 }
 
 impl<'a> Seen<'a> {
+    /// Whether all of them passed, or all of them ran `here` because GitHub had none.
+    fn passed(&self, here: bool) -> bool {
+        if self.checks.is_empty() {
+            return here;
+        }
+        self.bad().is_empty() && !self.checks.iter().any(|c| running(c))
+    }
+
     /// The checks that did not pass.
     pub fn bad(&self) -> Vec<&'a Value> {
         let mut bad = self.checks.clone();
@@ -1548,8 +1556,9 @@ impl<'a> Hub<'a> {
         vec![(None, reason(&lines))]
     }
 
-    /// Write down how long the changes in this merge were under way.
-    fn arrived(&self, d: &mut Delivery, merge: &str) -> Result<()> {
+    /// Write down how long the changes in this merge were under way, and whether every
+    /// check had passed.
+    fn arrived(&self, d: &mut Delivery, merge: &str, passed: bool) -> Result<()> {
         d.wait(false);
         let times = std::mem::take(&mut d.sent);
         // One that was open before this was measured says nothing.
@@ -1558,6 +1567,8 @@ impl<'a> Hub<'a> {
             times: &times,
             queued: d.queued_seconds.unwrap_or(0),
             merged: store::now(),
+            request: d.url.as_deref(),
+            passed,
         };
         let state = self.dir.ancestors().nth(2).context("missing state")?;
         for (_, text) in self.tree.made(&format!("{merge}^1..{merge}"))? {
@@ -1581,7 +1592,8 @@ impl<'a> Hub<'a> {
             .context("missing merge commit")?;
         self.fetch(&self.ship.into)?;
         self.tree.take(&self.there())?;
-        _ = self.arrived(d, commit);
+        let passed = self.seen(now).is_ok_and(|seen| seen.passed(d.unchecked));
+        _ = self.arrived(d, commit, passed);
         d.stage = Stage::Idle;
         d.queued = false;
         d.why = None;
