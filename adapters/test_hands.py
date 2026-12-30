@@ -604,6 +604,12 @@ pathlib.Path('new.py').write_text('x')
                 self.assertEqual((done.returncode, done.stderr), (1, why))
                 self.assertIsNone(self.seen)
 
+    def test_at_rejects_a_revision_starting_with_a_dash(self):
+        done = self.start("pass", options=("--at=--all",))
+        why = "--at needs a commit or branch without a leading dash\n"
+        self.assertEqual((done.returncode, done.stderr), (1, why))
+        self.assertIsNone(self.seen)
+
     def test_a_project_probe_rejects_a_range_of_commits(self):
         done = self.start("pass", options=("--at", "HEAD..HEAD", "--probe"))
         reply = json.loads(done.stdout)

@@ -2676,7 +2676,8 @@ def options():
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
         require(not (args.replace or args.quota_events), "--project returns whole files")
-        require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
+        require(args.project.is_absolute(), "--project needs an absolute path")
+        require(not args.at.startswith("-"), "--at needs a commit or branch without a leading dash")
     require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
     require(
         not args.no_subagents or args.project and args.provider in ("claude", "codex", "grok"),
