@@ -1971,7 +1971,13 @@ def parse(argv):
     )
     parser.add_argument("--apply", action="store_true", help="Update one named installation")
     parser.add_argument(
-        "--now", action="store_true", help="Restart an app for its update though it is in use"
+        "--now",
+        action="store_true",
+        help=(
+            "Let --apply restart a Mac app while it is in use. "
+            "Even with --now, upkeep will not quit the app that launched it. "
+            "For asked_from_inside, retry from a terminal outside the app."
+        ),
     )
     parser.add_argument(
         "--expect-current", help="Require this installed version from --check before --apply"
