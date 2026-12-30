@@ -1682,6 +1682,54 @@ impl<'a> See<'a> {
                 )
             });
         }
+        for tool in upkeep::hindered(self.state, self.pool, &seen) {
+            let name = crate::topology::title(&tool.tool);
+            let (key, at) = match tool.host.as_str() {
+                "local" => (String::new(), String::new()),
+                host => (format!("-{host}"), format!(" on {host}")),
+            };
+            let out_now = format!("{name} is {}, and {} is out.", tool.from, tool.to);
+            let (ask, why) = match tool.detail.as_str() {
+                "npm_too_old" => (
+                    format!("Update npm{at}, so that Spool can update {name}."),
+                    format!(
+                        "{out_now} Spool needs npm 11 or newer for that. This brings it: npm install --global npm@11"
+                    ),
+                ),
+                "npm_not_found" => (
+                    format!("Update {name}{at} by hand, because Spool finds no npm there."),
+                    format!(
+                        "{out_now} It came with npm, and the PATH that Spool has leads to none."
+                    ),
+                ),
+                "not_writable" => (
+                    format!("Update {name}{at} by hand, because Spool may not write there."),
+                    format!(
+                        "{out_now} npm put it there with more rights than Spool has, as with sudo."
+                    ),
+                ),
+                _ => (
+                    format!("Install {name}{at} again, because it does not start."),
+                    format!(
+                        "npm put {} there, and it does not even tell its version.",
+                        tool.from
+                    ),
+                ),
+            };
+            out.push(Entry {
+                answers: vec![
+                    Answer::open("Look at it", "updates", &["upkeep", "status"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "updater",
+                    // The same with each new version, so it asks once.
+                    &format!("{}-{}{key}", tool.tool, tool.detail.replace('_', "-")),
+                    ask,
+                    why,
+                )
+            });
+        }
         for app in upkeep::stuck(self.state, &seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             let run = [
