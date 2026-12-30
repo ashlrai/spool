@@ -747,7 +747,7 @@ fn cause(rec: &Record, calls: &[activity::Call]) -> Option<String> {
         "lost" => "nobody knows how its call ended",
         _ => "nothing says why it was not enough",
     });
-    Some(format!("{}: {why}.", last.worker))
+    Some(format!("{}: {}.", last.worker, why.trim_end_matches('.')))
 }
 
 #[cfg(test)]

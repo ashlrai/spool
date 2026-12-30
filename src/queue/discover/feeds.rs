@@ -301,7 +301,7 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
     }
 }
 
-fn authority_changed(error: &anyhow::Error) -> bool {
+pub(super) fn authority_changed(error: &anyhow::Error) -> bool {
     error
         .chain()
         .any(|cause| cause.to_string() == "discovery profile, mission, pool or verifier changed")
@@ -327,7 +327,7 @@ fn source_paths(t: &Campaign) -> impl Iterator<Item = PathBuf> {
         .flat_map(|t| t.files.keys().map(|p| t.mission.root.join(p)))
 }
 
-fn source_missing(t: &Campaign) -> bool {
+pub(super) fn source_missing(t: &Campaign) -> bool {
     // An interrupted write can leave a source that is no longer valid text.
     source_paths(t).any(|path| !path.is_file() || fs::read_to_string(path).is_err())
 }
@@ -484,7 +484,7 @@ pub(in crate::queue) fn follow(
                 feed.scan = Scan::Ready;
             }
             if feed.scan == Scan::Ready {
-                feed.template = match feed.scanner.reload() {
+                feed.template = match feed.scanner.settled(&feed.template) {
                     Ok(template) => template,
                     // Changed authority still ends the shift.
                     Err(error) if deferrable_source_failure(&feed.template, &error) => {
