@@ -286,6 +286,8 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
+        // The reason names them.
+        "waiting_for" => map.contains_key("reason"),
         // The app picks a picture with it.
         "mark" if map.contains_key("kind") => true,
         // And `steered` says where a person typed last.
@@ -361,7 +363,30 @@ fn waits(row: &Map<String, Value>, key: &str, value: &Value) -> Option<String> {
     if key != "reason" || !waits.contains(&status) {
         return None;
     }
-    crate::words::waiting(value.as_str()?).map(str::to_owned)
+    waits_for(row).or_else(|| crate::words::waiting(value.as_str()?).map(str::to_owned))
+}
+
+/// Whom a job waits for that has begun. The reason alone would only say that nobody has
+/// room, though its limits may leave room for others.
+fn waits_for(row: &Map<String, Value>) -> Option<String> {
+    let teams = row
+        .get("waiting_for")?
+        .as_array()
+        .filter(|t| !t.is_empty())?;
+    let names = |team: &Value| {
+        let names = team.as_array().into_iter().flatten();
+        names
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    let names: Vec<_> = teams.iter().map(names).collect();
+    let told = format!("Waits for {}", names.join(" or "));
+    Some(match told.chars().count() <= CELL {
+        true => told,
+        false if names.len() > 1 => format!("Waits for one of {} agents", names.len()),
+        false => "Waits for its agents".into(),
+    })
 }
 
 /// A value that fits on one line.
@@ -896,6 +921,19 @@ sentence that is long
         assert!(!text.contains("waiting_for_capacity"), "{text}");
         // What no longer waits keeps its code.
         assert!(text.contains("no_new_change"), "{text}");
+        let one = |teams: Value| {
+            let job = json!({"status": "paused", "reason": "waiting_for_capacity",
+                "waiting_for": teams});
+            page(&job, 80)
+        };
+        let named = one(json!([["codex", "review"], ["glm"]]));
+        assert_eq!(
+            named,
+            "Status  paused\nReason  Waits for codex and review or glm"
+        );
+        let long = |i: u8| json!([format!("a-worker-with-a-long-name-{i}")]);
+        let many = one(json!([long(1), long(2), long(3)]));
+        assert!(many.ends_with("Waits for one of 3 agents"), "{many}");
         let one = page(&json!({"status": "held", "reason": "asked"}), 80);
         assert!(one.contains("Its agent asked you something"), "{one}");
     }
