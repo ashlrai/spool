@@ -704,6 +704,25 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["weekly"]["remaining_bps"], 0)
             self.assertEqual(row.reads, 1)
 
+    def test_reset_time_is_read_once_for_mapping_and_summary(self):
+        class CountingRow(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key == "nextResetTime":
+                    self.reads += 1
+                return super().get(key, default)
+
+        unused = CountingRow(SHORT, percentage=0, nextResetTime=None)
+        windows = glm_usage.readings([unused], NOW, mapped=True)
+        self.assertEqual(windows["5h"]["reset_at"], NOW + 300)
+        self.assertEqual(unused.reads, 1)
+
+        elapsed = CountingRow(WEEK, nextResetTime=NOW * 1000)
+        windows = glm_usage.readings([elapsed], NOW, summary=True)
+        self.assertEqual(windows["weekly"]["state"], "reset_elapsed")
+        self.assertEqual(elapsed.reads, 1)
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):

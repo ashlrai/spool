@@ -210,10 +210,9 @@ def reset_time(milliseconds, now, period):
     return None
 
 
-def summary_state(row, used, reset, now, period):
+def summary_state(milliseconds, used, reset, now, period):
     if reset is not None:
         return "exhausted" if used == 100 else "reported"
-    milliseconds = row.get("nextResetTime")
     if milliseconds is None:
         return "reported" if used == 0 else "reset_missing"
     if (
@@ -258,15 +257,16 @@ def readings(rows, now, *, summary=False, mapped=False):
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         numerator, denominator = used.as_integer_ratio()
         remaining = (100 * denominator - numerator) * 100 // denominator
-        reset = reset_time(row.get("nextResetTime"), now, period)
-        if mapped and used == 0 and row.get("nextResetTime") is None:
+        milliseconds = row.get("nextResetTime")
+        reset = reset_time(milliseconds, now, period)
+        if mapped and used == 0 and milliseconds is None:
             # Keep this. Z.ai names a reset only after the first use. Without a reading Spool
             # gives the plan no job, so nothing uses it, and no reading would ever come.
             # It claims no reset. It stands in until the next reading.
             reset = int(now) + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, used, reset, now, period)
+            windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
