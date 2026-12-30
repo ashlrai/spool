@@ -24,6 +24,8 @@ use std::{
 };
 
 const EVERY: Duration = Duration::from_secs(600);
+const EMPTY: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(30);
 /// The words of a request end at 64 KB, and quoting can double a text.
 const LONGEST: usize = 16 << 10;
 /// What GitHub calls those who work on the project.
@@ -140,6 +142,7 @@ impl Tracker {
 #[derive(Default)]
 pub struct Watch {
     pub next: Option<Instant>,
+    failures: u32,
     pub found: BTreeMap<u64, Found>,
     pub teammates: BTreeMap<u64, String>,
     /// When GitHub gave all of them, or zero.
@@ -452,7 +455,7 @@ fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// See which issues are open and have the label, every ten minutes.
+/// Look for open issues with the label. Ask sooner if the list was empty or the call failed.
 fn look(
     tracker: &mut Tracker,
     watch: &mut Watch,
@@ -461,21 +464,26 @@ fn look(
     if watch.next.is_some_and(|t| Instant::now() < t) {
         return;
     }
-    watch.next = Some(Instant::now() + EVERY);
     let at = now();
-    match ask() {
+    let delay = match ask() {
         Ok(found) => {
             tracker.why = None;
             tracker.issues.values_mut().for_each(|i| i.status = None);
             (watch.found, watch.at) = (found, at);
+            watch.failures = 0;
+            if watch.found.is_empty() { EMPTY } else { EVERY }
         }
         Err(error) => {
             // Nobody can say whether the labels are still there.
             watch.found.clear();
             watch.at = 0;
             note(&mut tracker.why, &error);
+            let delay = RETRY * 2u32.saturating_pow(watch.failures);
+            watch.failures = watch.failures.saturating_add(1);
+            delay.min(EVERY)
         }
-    }
+    };
+    watch.next = Some(Instant::now() + delay);
 }
 
 /// Make an idea of each issue that is ready, and note how all of them stand.
@@ -857,6 +865,36 @@ mod tests {
         watch.next = None;
         look(&mut tracker, &mut watch, || Ok(BTreeMap::new()));
         assert_eq!(tracker.view(), None);
+    }
+
+    #[test]
+    fn failed_or_empty_issue_polls_look_again_sooner() {
+        let (mut tracker, mut watch) = (Tracker::default(), Watch::default());
+        let mut poll = |answer, seconds| {
+            watch.next = None;
+            let delay = Duration::from_secs(seconds);
+            let before = Instant::now();
+            look(&mut tracker, &mut watch, || answer);
+            let after = Instant::now();
+            let next = watch.next.unwrap();
+            assert!(
+                (before + delay..=after + delay).contains(&next),
+                "expected {delay:?}, got {:?}",
+                next - before
+            );
+            watch.found.len()
+        };
+        let failed = || Err(anyhow::anyhow!("No answer."));
+        for seconds in [30, 60, 120, 240, 480, 600, 600] {
+            poll(failed(), seconds);
+        }
+
+        // Either kind of success starts the next run of failures at 30 seconds.
+        poll(Ok(BTreeMap::new()), 60);
+        poll(failed(), 30);
+        let found = listed(page().to_string().as_bytes(), "agent ready");
+        assert_eq!(poll(found, 600), 1);
+        assert_eq!(poll(failed(), 30), 0);
     }
 
     #[test]

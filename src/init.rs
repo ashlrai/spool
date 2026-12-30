@@ -3,7 +3,7 @@ use crate::kit;
 use crate::quota::Window;
 use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
 use crate::store::save;
-use crate::transport::PYTHON;
+use crate::transport::{self, PYTHON};
 use crate::{agents, factories, map, meter};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use std::{
     fmt::Write,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 pub(crate) const CONSOLE: &str = "claude-console";
@@ -86,7 +87,16 @@ pub struct Options {
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
+    /// Show a pack of mission templates. Nothing in the pack runs.
+    #[arg(long, value_name = "PACK")]
+    pack: Option<PathBuf>,
+    /// The sha256 that showing the pack printed. Copies that pack into the new kit.
+    #[arg(long, requires = "pack", value_name = "SHA256")]
+    expect: Option<String>,
 }
+
+/// Reads a pack of mission templates. The adapter never runs a command from it.
+const PACKS: &str = include_str!("../adapters/template_packs.py");
 
 const CLAUDE_INSTALL: [&str; 8] = [
     "npm",
@@ -818,7 +828,19 @@ pub fn init(options: Options) -> Result<Value> {
         devin_preview,
         devin_free,
         replace,
+        pack,
+        expect,
     } = options;
+    let shown = pack
+        .as_ref()
+        .map(|pack| pack_report(pack, None))
+        .transpose()?;
+    if let (Some(shown), Some(expect)) = (&shown, &expect) {
+        ensure!(
+            shown["sha256"].as_str() == Some(expect.as_str()),
+            "the pack changed since it was shown"
+        );
+    }
     let described = agents::described(&connect);
     if let Some(agent) = described.first() {
         ensure!(
@@ -1217,6 +1239,10 @@ pub fn init(options: Options) -> Result<Value> {
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
     save(&root.join("pool.json"), &pool.file()?)?;
+    let installed = match (&pack, &expect) {
+        (Some(pack), Some(expect)) => Some(pack_report(pack, Some((&root.join("pack"), expect)))?),
+        _ => shown,
+    };
     cleanup.armed = false;
     factories::remember(&root.join("pool.json"), &pool);
     let peer_info: Vec<_> = team
@@ -1257,14 +1283,44 @@ pub fn init(options: Options) -> Result<Value> {
     for step in &steps {
         write!(summary, "\n{}:\n  {}\n", step.why, step.argv.join(" "))?;
     }
-    Ok(json!({
+    let mut result = json!({
         "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": enabled,
         "peers":peer_info, "worker": script, "worker_sha256":digest(&fs::read(&script)?), "contacted":false,
         "pool_sha256": hash(&pool)?, "steps": steps, "next": steps[0].command,
         "team_plan": steps.iter().find(|s| s.id == "team-plan").map(|s| &s.command)
-    }))
+    });
+    if let Some(pack) = installed {
+        result["pack"] = pack;
+    }
+    Ok(result)
+}
+
+fn pack_report(pack: &Path, install: Option<(&Path, &str)>) -> Result<Value> {
+    let pack = pack.to_str().context("expected a UTF-8 path to the pack")?;
+    let mut args = vec![pack.to_owned()];
+    if let Some((dir, expect)) = install {
+        let dir = dir.to_str().context("expected a UTF-8 path for the pack")?;
+        args.extend([
+            "--install".into(),
+            dir.into(),
+            "--expect".into(),
+            expect.into(),
+        ]);
+    }
+    let mut command = Command::new(PYTHON);
+    command.args(["-I", "-S", "-B", "-X", "utf8", "-c", PACKS]);
+    command.args(&args);
+    let out = transport::run(command, b"", 30_000, 16 << 20)
+        .context("Python 3.9 or later is required")?;
+    let said: Value = transport::object(&out.stdout).context("the pack could not be read")?;
+    if said["status"] == "error" {
+        let reason = said["reason"].as_str().unwrap_or("pack_unreadable");
+        anyhow::bail!("the pack was refused: {reason}");
+    }
+    ensure!(out.success, "the pack could not be read");
+    Ok(said)
 }
 
 #[cfg(test)]
