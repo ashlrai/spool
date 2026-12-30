@@ -127,6 +127,28 @@ class Import(unittest.TestCase):
             with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
                 converter.chatgpt(b"", args)
 
+    def test_chatgpt_active_branch_looks_up_each_node_once(self):
+        class Nodes(dict):
+            lookups = 0
+
+            def __contains__(self, key):
+                self.lookups += 1
+                return super().__contains__(key)
+
+            def __getitem__(self, key):
+                self.lookups += 1
+                return super().__getitem__(key)
+
+        row = conversation()
+        row["mapping"] = Nodes(row["mapping"])
+        args = converter.parse(self.args("chatgpt", self.chat, *SCOPE))
+        with mock.patch.object(converter, "decode", return_value=[row]):
+            self.assertEqual(converter.chatgpt(b"", args), ("chatgpt-assistant", ANS))
+            self.assertEqual(row["mapping"].lookups, 3)
+            del row["mapping"]["start"]
+            with self.assertRaisesRegex(converter.Refused, "invalid_branch"):
+                converter.chatgpt(b"", args)
+
     def test_missing_conversation_says_to_check_id_and_file(self):
         other = self.root / "conversations-002.json"
         row = conversation()

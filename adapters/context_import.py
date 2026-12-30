@@ -281,9 +281,12 @@ def chatgpt(raw, args):
     seen, selected = set(), None
     current = row["current_node"]
     while current is not None:
-        require(isinstance(current, str) and current in nodes and current not in seen, "invalid_branch")
+        require(isinstance(current, str) and current not in seen, "invalid_branch")
+        try:
+            node = nodes[current]
+        except KeyError:
+            raise Refused("invalid_branch") from None
         seen.add(current)
-        node = nodes[current]
         require(isinstance(node, dict) and node.get("id") == current and "parent" in node)
         if current == args.message:
             selected = node.get("message")
