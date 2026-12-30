@@ -2447,6 +2447,17 @@ def gem_check_fix(before, after, name, fixed, moved):
         raise ValueError("the fixed version needs another vulnerable gem")
 
 
+def gem_tests(root):
+    """What runs the tests of a project, how, and the line that says how many ran and how many of them did nothing."""
+    minitest = ("rake test", [], rb"(?m)^([0-9]+) runs?, [0-9]+ assertions?, 0 failures?, 0 errors?, ([0-9]+) skips?\r?$")
+    rspec = ("rspec", ["--no-color", "--format", "progress"], rb"(?m)^([0-9]+) examples?, 0 failures(?:, ([0-9]+) pending)?\r?$")
+    locked = gem_graph(gem_lock_sections(rubygems_repair_files(root)[1])[1])
+    if "rspec-core" not in locked or not any((root / "spec").rglob("*_spec.rb")):
+        return [minitest]
+    named = re.compile(r"test_.+\.rb|.+_test\.rb")
+    return [minitest, rspec] if any(named.fullmatch(path.name) for path in (root / "test").rglob("*.rb")) else [rspec]
+
+
 def rubygems_test_fix(clone, relative, name, fixed):
     root, workspace = clone / relative, clone.parent
     _, lock = rubygems_repair_files(root)
@@ -2464,16 +2475,19 @@ def rubygems_test_fix(clone, relative, name, fixed):
     bundle_repair_command(root, workspace, ["install"])
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("Bundler installation changed the repair diff")
-    result = bundle_repair_command(root, workspace, ["exec", "rake", "test"], capture=True, check=False)
-    if result.returncode:
-        return {"status": "tests_failed", "test_exit": result.returncode}
-    summaries = re.findall(rb"(?m)^([0-9]+) runs?, [0-9]+ assertions?, 0 failures?, 0 errors?, ([0-9]+) skips?\r?$",
-                           result.stdout)
-    if not any(int(runs) > int(skips) for runs, skips in summaries):
-        raise ValueError("RubyGems repair needs at least one passing Minitest test from bundle exec rake test")
+    tests = gem_tests(root)
+    for command, options, summary in tests:
+        args = ["exec", *command.split(), *options]
+        result = bundle_repair_command(root, workspace, args, capture=True, check=False)
+        if result.returncode:
+            return {"status": "tests_failed", "test_exit": result.returncode}
+        if not any(int(runs) > int(skips or 0) for runs, skips in re.findall(summary, result.stdout)):
+            kind = "RSpec example" if command == "rspec" else "Minitest test"
+            raise ValueError(f"RubyGems repair needs at least one passing {kind} from bundle exec {command}")
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
-    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    return {"status": "tested", "test_exit": 0, "patch": patch.decode("utf-8"),
+            "test_command": " && ".join(f"bundle exec {command}" for command, _, _ in tests)}
 
 
 def rubygems_repair(project, name, advisory, fixed):

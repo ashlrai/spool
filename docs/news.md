@@ -256,8 +256,9 @@ repair, and the reason says who asks for which version.
 Each candidate clones the scanned checkout and gets its own bundle path and
 gem home. Spool rejects a patch if it changes a gem that could have stayed, takes
 one back to an older version or brings in another vulnerable gem. It runs
-`bundle exec rake test` after a frozen install. It returns no patch if the
-command fails or does not report at least one passing Minitest test. After 25
+`bundle exec rake test` after a frozen install, or `bundle exec rspec` where the
+project has RSpec and its `spec` folder, or both where it has both. It returns no
+patch if one fails or does not report at least one passing test. After 25
 minutes no other repair starts, and what is left says `not_tried`. Run this
 only if you trust the project's Gemfile and tests. The report suggests removing
 or replacing the gem if OSV lists no fix.

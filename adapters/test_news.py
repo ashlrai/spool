@@ -681,6 +681,8 @@ class RubygemsRangeRepairTests(StandInBundler, unittest.TestCase):
         }
         self.fixes = {"direct": ["1.0.1"], "deep": ["1.0.1"], "part": ["7.0.5"]}
         self.affected = {("direct", "1.0.0"), ("deep", "1.0.0"), ("part", "7.0.4")}
+        self.ran, self.output = [], {"rake": b"1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n",
+                                     "rspec": b"Finished in 0.1 seconds\n3 examples, 0 failures, 1 pending\n"}
         for mock in (
             patch.object(news, "repair_command", side_effect=self.bundle),
             patch.object(news, "osv_matches", side_effect=lambda pins, _: [
@@ -703,7 +705,9 @@ class RubygemsRangeRepairTests(StandInBundler, unittest.TestCase):
             return self.command(root, args, **options)
         if args[1:] == ["lock"]:
             return subprocess.CompletedProcess(args, 6 if self.bundle_lock(root, self.gems) else 0)
-        return subprocess.CompletedProcess(args, 0, b"1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n")
+        if args[1] == "exec":
+            self.ran.append(args[2])
+        return subprocess.CompletedProcess(args, 0, self.output.get(args[2]) if args[1] == "exec" else b"")
 
     def repairs(self):
         return news.rubygems_repair_all(self.root)["repairs"]
@@ -755,6 +759,28 @@ class RubygemsRangeRepairTests(StandInBundler, unittest.TestCase):
         self.assertEqual([line for line in self.changed(repair) if line[0] == "+"],
                          ["+    other (7.0.5)", "+    part (7.0.5)", "+    whole (7.0.5)",
                           "+      other (= 7.0.5)", "+      part (= 7.0.5)"])
+
+    def test_the_specs_of_a_project_with_rspec_are_its_tests(self):
+        self.gems["rspec-core"] = {"3.13.0": {}}
+        (self.root / "spec" / "models").mkdir(parents=True)
+        (self.root / "spec" / "models" / "one_spec.rb").write_text("RSpec.describe('one') {}\n", encoding="utf-8")
+        self.project('gem "direct"\ngem "rspec-core"\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"], self.ran), ("tested", "bundle exec rspec", ["rspec"]))
+        # Specs that are all pending say nothing.
+        self.output["rspec"] = b"3 examples, 0 failures, 3 pending\n"
+        repair, = self.repairs()
+        self.assertIn("at least one passing", repair["attempts"][0]["reason"])
+        # Who has both kinds of tests gets both.
+        self.output["rspec"] = b"1 example, 0 failures\n"
+        (self.root / "test").mkdir()
+        (self.root / "test" / "one_test.rb").write_text("require 'minitest/autorun'\n", encoding="utf-8")
+        for args in (["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Test"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+        self.ran.clear()
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"], self.ran),
+                         ("tested", "bundle exec rake test && bundle exec rspec", ["rake", "rspec"]))
 
     def test_a_fix_that_needs_another_vulnerable_gem_is_none(self):
         self.fixes["direct"] = ["2.0.1"]
