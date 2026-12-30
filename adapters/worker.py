@@ -87,10 +87,27 @@ Required reply: {"brief":"your fix","edits":{"file name":"full corrected text"}}
 ASKS = re.compile(r"(?im)^[ \t*_#>]*ask the operator:")
 
 
+def asks_nothing(text):
+    """Whether an agent only filled in the line, as in "None." or "N/A - all is done". A real
+    question can begin like that too, as in "None of the names fit". So up to the first stop
+    there may be no other words, and no question after it. `src/inbox.rs` does the same."""
+    first, *rest = re.split("[.!;:(\n–—]", re.sub(r"^[\W_]+", "", text.lower().replace(" -", ". ")), maxsplit=1)
+    words = re.findall(r"[^\W_]+", first)
+    if words in ([], ["no"]):
+        return not re.search(r"[^\W_]", "".join(rest))
+    enough = {*"none nothing n na question questions need needed required necessary applicable".split()}
+    more = {*"no not a input action change further more other open at this the time moment for now so far from you operator to ask is are thanks".split()}
+    return words[0] in ("no", "not", "none", "nothing", "n", "na") and bool(enough & {*words}) and {*words} <= enough | more and "?" not in text
+
+
 def asked(brief):
     """What an agent says, and what it asks the operator after that."""
     at = max((found.start() for found in ASKS.finditer(brief)), default=len(brief))
-    return brief[:at].rstrip(), brief[at:]
+    question = brief[at:]
+    text = re.split(r"\n[ \t]*\n", question.partition(":")[2].strip())[0]
+    if asks_nothing(text) and not re.search(r"(?m)^[ \t]*- ", question):
+        return brief, ""
+    return brief[:at].rstrip(), question
 
 
 class Refusal(Exception):
@@ -113,7 +130,7 @@ class EditRejected(Ended, Refusal):
 
 
 class ProposalRejected(Ended):
-    """A complete answer is no proposal for this request."""
+    """A complete answer is no proposal for this request. It can say why there is none."""
 
     code, status = 66, "proposal_rejected"
 
@@ -321,7 +338,7 @@ class Steps:
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
-        self.spent, self.said = {}, []
+        self.spent, self.said, self.recount = {}, [], False
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -340,6 +357,11 @@ class Steps:
             step.update(more, end=int((time.monotonic() - self.start) * 1000))
             self.changed.append(step)
 
+    def record(self, key, row):
+        if self.spent.get(key) != row:
+            self.spent[key] = row
+            self.recount = True
+
     def spend(self, event):
         """Keep what the agent says it used. Each of its answers counts for itself,
         until the end of the call counts all of them again. A stopped call has no end."""
@@ -350,15 +372,17 @@ class Steps:
             for row in rows:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
-            self.spent = dict(enumerate(rows)) or self.spent
+            if rows:
+                self.spent = dict(enumerate(rows))
+                self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
             row = counts(message.get("usage"), model=message.get("model"))
             if not message.get("stop_reason"):  # Until it is complete, these two only hold a place.
                 row = {k: v for k, v in row.items() if k not in ("output", "thinking")}
-            self.spent[message.get("id")] = row
+            self.record(message.get("id"), row)
         elif change.get("usage"):
-            self.spent[change.get("step_index", len(self.spent))] = counts(change["usage"], model=change.get("model"))
+            self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
 
     def used(self):
         """One row for each model, with the most tokens first."""
@@ -370,12 +394,12 @@ class Steps:
         return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
-        used = self.used()
-        if self.on and used != self.said:
+        if self.on and self.recount and (used := self.used()) != self.said:
             self.said = used
             while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
                 used = used[:-1]
             self.write({"used": used})
+        self.recount = False
         changed, self.changed = self.changed, []
         for step in {id(step): step for step in changed}.values() if self.on else ():
             # A tool can answer in no time. The model cannot, so that is no step.
@@ -549,9 +573,10 @@ class Steps:
             at, rest = 0, b""
             while True:
                 last = done.wait(0.1)
-                while data := os.pread(output.fileno(), 1 << 20, at):
+                while (data := os.pread(output.fileno(), 1 << 20, at)) or (last and rest):
                     at += len(data)
-                    *lines, rest = (rest + data).split(b"\n")
+                    # Only at the end can a line be complete without a newline.
+                    *lines, rest = (rest + (data or b"\n")).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
                             named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
@@ -569,6 +594,12 @@ class Steps:
         finally:
             done.set()
             thread.join()
+
+
+def whole(text):
+    """Text that can be written down. Two halves of a letter become one again, and one
+    without its other half becomes a sign for that."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def model_feedback(request):
@@ -662,7 +693,7 @@ def expand_replacements(request, operations):
 
 
 def proposal(request, content, tokens, *, replace=False):
-    require(isinstance(content, str) and len(content.encode()) <= LIMIT, "invalid model reply")
+    require(isinstance(content, str) and len(content.encode(errors="replace")) <= LIMIT, "invalid model reply")
     require(tokens is None or type(tokens) is int and 0 <= tokens < 2**64, "invalid token usage")
     try:
         result = decode(content)
@@ -671,7 +702,7 @@ def proposal(request, content, tokens, *, replace=False):
     field = "replacements" if replace and request["role"] == "writer" else "edits"
     require(isinstance(result, dict) and result.keys() == {"brief", field})
     require(isinstance(result["brief"], str) and result["brief"].strip())
-    brief = result["brief"]
+    brief = whole(result["brief"])
     said, question = asked(brief)
     if question:
         # It comes last, so what is before it gets shorter.
@@ -827,12 +858,17 @@ def wake(args):
     if not args.models_in or answers(args.port):
         return
     require(ollama_program(), "Ollama is not installed")
-    # In a session of its own it outlives this call, unless that is stopped. On Windows
-    # it always ends with it.
-    subprocess.Popen(
-        [sys.executable, "-I", str(HERE), *sys.argv[1:], "--serve"], cwd=key("HOME"),
+    # Other calls use it too, so it has to outlive this one. In a session of its own, started
+    # by a shell that leaves at once, end_children does not take it for a part of this call.
+    # On Windows it always ends with it.
+    aside = [] if WINDOWS else ["/bin/sh", "-c", '"$@" &', "sh"]
+    started = subprocess.Popen(
+        [*aside, sys.executable, "-I", str(HERE), *sys.argv[1:], "--serve"], cwd=key("HOME"),
+        env={name: value for name, value in os.environ.items() if name != "TMPDIR"},
         start_new_session=not WINDOWS, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+    if aside:
+        started.wait()
     end = time.monotonic() + 30
     while not answers(args.port):
         require(time.monotonic() < end, "Ollama did not start")
@@ -968,7 +1004,7 @@ def api_request(args, task, role):
         args.steps.tell(model=data.get("model"))
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
-        args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
+        args.steps.record(0, counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1))
         return api_result(provider, data, strict=provider in GATEWAYS or args.replace and role == "writer")
     finally:
         conn.close()
@@ -994,11 +1030,21 @@ def validate_usage(usage):
             require(type(usage[key]) is int and 0 <= usage[key] < 2**64, "invalid token usage")
 
 
+def ended_early(end, refused=None):
+    """Whether its provider says that the answer was cut at its limit or refused. That is no
+    broken connection: it was paid, and the same question would end the same way."""
+    if end in ("length", "max_tokens"):
+        raise ProposalRejected("reply_size")
+    if refused or end in ("refusal", "content_filter"):
+        raise ProposalRejected("refused")
+
+
 def api_result(provider, data, *, strict=False):
     require("error" not in data)
     if strict:
         validate_usage(data if provider == "ollama" else data.get("usage", {}))
     if provider == "anthropic":
+        ended_early(data["stop_reason"])
         require(data["stop_reason"] == "end_turn")
         if strict:
             require(all(b["type"] in ("text", "thinking", "redacted_thinking") for b in data["content"]))
@@ -1014,15 +1060,18 @@ def api_result(provider, data, *, strict=False):
             require(tokens < 2**64, "invalid token usage")
         return content, tokens
     if provider == "ollama":
-        require(data["done"] is True and data.get("done_reason", "stop") == "stop")
+        require(data["done"] is True)
+        ended_early(data.get("done_reason"))
+        require(data.get("done_reason", "stop") == "stop")
         message = data["message"]
         tokens = usage_total(data, "prompt_eval_count", "eval_count")
     else:
         (choice,) = data["choices"]
-        require(choice["finish_reason"] == "stop")
         if strict:
             require("error" not in choice)
         message = choice["message"]
+        ended_early(choice["finish_reason"], message.get("refusal"))
+        require(choice["finish_reason"] == "stop")
         tokens = (data.get("usage") or {}).get("total_tokens")
     require(not message.get("tool_calls") and not message.get("refusal"))
     if strict:
@@ -1266,7 +1315,9 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         raise QuotaPaused(limit or until, model and limit is None)
 
     require(code == 0 and result["is_error"] is False)
-    require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
+    require(result["num_turns"] == 1)
+    ended_early(result["stop_reason"])
+    require(result["stop_reason"] == "end_turn")
     require((result.get("terminal_reason") or "completed") == "completed")
     require(assistants and not result.get("local_command"))
     # A concrete channel pin must match both the answer and its usage.
@@ -1478,11 +1529,20 @@ def claude_env(args):
     return env
 
 
+def cli_env(provider):
+    """What every CLI gets. Dedicated local sign-ins only: no ambient API credentials or
+    provider URL overrides for a subscription command. A second account of a tool has a
+    settings folder of its own. The variable for it is here only if the pool names it."""
+    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    folder = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}.get(provider)
+    if os.environ.get(folder or ""):
+        env[folder] = key(folder)
+    return env
+
+
 def cli_request(args, task, role, tmp):
     provider = args.provider
-    # Dedicated local sign-ins only. Do not pass ambient API credentials or
-    # provider URL overrides to a subscription command.
-    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    env = cli_env(provider)
     if WINDOWS:
         env.update(SYSTEMROOT=key("SYSTEMROOT"), USERPROFILE=env["HOME"])
     cwd = tmp
@@ -1758,10 +1818,10 @@ def stream_reply(provider, output, reading=None):
     if not speaks_in_events(output):
         return None
     for line in output:
+        if not looks_like_json(line):  # A notice of the tool, or of what it runs in.
+            continue
         if reading is not None:
             reading.stage = "stream_decode"
-        elif not looks_like_json(line):  # A notice of the tool, or of what it runs in.
-            continue
         value = decode(line.decode())
         if reading is not None:
             reading.stage = "event_shape"
@@ -1792,8 +1852,8 @@ def stream_reply(provider, output, reading=None):
         error, until, model = claude_error(decode(line.decode()) for line in output if looks_like_json(line))
         if error == "rate_limit":
             raise QuotaPaused(until, model)
-    require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
-    return said, total(steps.used())
+    require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")
+    return said or "", total(steps.used())
 
 
 def effort_word(value):
@@ -2019,22 +2079,27 @@ def prepare(args, request, room, env):
     steps.flush()
 
 
-def project_copy(args, request, room, agent_env):
-    """The project at one commit, with the request's own files on top. It reads
-    the original's history but cannot change it, and has nowhere to push.
-    Returns what lists the files that changed since."""
+def project_git():
+    """Git settings for checking a project and making its copy."""
     env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     # Git reads no folder of somebody else unless its reader trusts it. So this one of
     # the person's own settings counts. It is asked outside of every repository, because
     # one must not be able to name itself.
     places = ("PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
     told = subprocess.run(
-        ["git", "config", "-z", "--type=path", "--get-all", "safe.directory"], cwd=room.parent,
+        ["git", "config", "-z", "--type=path", "--get-all", "safe.directory"], cwd=os.sep,
         env={**{name: os.environ[name] for name in places if name in os.environ}, "GIT_DIR": os.devnull},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     # An empty one takes back those before it, so the order counts.
     folders = os.fsdecode(told.stdout).split("\0")[:-1] if told.returncode == 0 else []
-    trusted = [word for folder in folders for word in ("-c", "safe.directory=" + folder)]
+    return env, [word for folder in folders for word in ("-c", "safe.directory=" + folder)]
+
+
+def project_copy(args, request, room, agent_env):
+    """The project at one commit, with the request's own files on top. It reads
+    the original's history but cannot change it, and has nowhere to push.
+    Returns what lists the files that changed since."""
+    env, trusted = project_git()
 
     def git(where, *words):
         # A repository can name a program in its own config. Those settings
@@ -2057,7 +2122,7 @@ def project_copy(args, request, room, agent_env):
         done = subprocess.run(
             ["git", "-C", str(where), *flags, *words],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
-        return done.stdout.decode()
+        return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
     commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
     source = ["."]
@@ -2105,7 +2170,7 @@ def project_copy(args, request, room, agent_env):
             env["GIT_INDEX_FILE"] = kept.name
             found = git(args.project, "--work-tree", str(room), "ls-files", "-z", "--modified", "--others",
                         "--directory", "--no-empty-directory", "--exclude-standard")
-        return sorted(name for name in found.split("\0") if name)
+        return sorted(os.fsencode(name).decode(errors="replace") for name in found.split("\0") if name)
 
     return changed
 
@@ -2141,7 +2206,10 @@ def hands_prompt(request, args, apps):
     if request["briefs"]:
         parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
     if request["feedback"]:
-        parts.append(f"The last attempt was not accepted. What the checks said:\n{model_feedback(request)}")
+        said = model_feedback(request)
+        first = isinstance(said, dict) and said["stage"] == "baseline" and "proposal_rejections" not in said
+        what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
+        parts.append(f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()
 
 
@@ -2208,14 +2276,28 @@ def desk(args, room, scratch, env):
         server.wait()
 
 
+@contextmanager
+def leaving_nothing(args, scratch):
+    """End what an agent started and forgot, such as a server, whatever came of its work.
+    For those with a fence of Spool's own, the fence does it."""
+    if args.provider in ANY:
+        yield
+        return
+    args.mark = f"TMPDIR={scratch}".encode()
+    try:
+        yield
+    finally:
+        end_children(args, 3)
+
+
 def hands_request(args, request, tmp):
     """Let the agent work in a copy of the project with its own tools, and turn
     what it left in the writable files into an ordinary proposal."""
     room, scratch, prompt = tmp / "project", tmp / "scratch", tmp / "input.md"
     scratch.mkdir()
-    # What the operator's pool passed on, except keys. One of those could turn
-    # a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k)}
+    # What the operator's pool passed on, except SSH details and keys. A key
+    # could turn a call on the plan into a paid one.
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k != "SSLKEYLOGFILE"}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
@@ -2225,11 +2307,11 @@ def hands_request(args, request, tmp):
     if args.effort:  # Claude Code takes the variable before its own option.
         env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
     changed = project_copy(args, request, room, env)
-    with desk(args, room, scratch, env) as apps:
+    with leaving_nothing(args, scratch), desk(args, room, scratch, env) as apps:
         prompt.write_bytes(hands_prompt(request, args, apps))
         argv, given = hands_command(args, room, env, prompt)
         text, _, tokens = run_cli(args, argv, given, room, env, tmp)
-    require(text.strip(), "the agent said nothing")
+    text = whole(text).strip()
     edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
     for name in writable:
         path = room / name
@@ -2240,7 +2322,9 @@ def hands_request(args, request, tmp):
         after = path.read_bytes().decode()
         if after != request["files"][name]:
             edits[name] = after
-    brief, question = asked(text.strip())
+    # The check judges its work. Only without any its words are all there is.
+    require(text or edits, "the agent said nothing")
+    brief, question = asked(text or "The agent said nothing about its changes.")
     if request["role"] == "writer" and not edits and not question:
         raise EditRejected("nothing changed")
     # A reviewer should know when a change leans on a file that is not kept.
@@ -2296,16 +2380,6 @@ def fenced(args, *folders):
     return fence
 
 
-def any_state(args):
-    if not shutil.which(args.program[0]):
-        return "unavailable", "cli_missing"
-    try:
-        fenced(args)
-    except Refusal:
-        return "unavailable", "settings_missing"
-    return "available", "cli_present"
-
-
 def run_any(args, task, room, env, tmp):
     """Like run_cli. All that the agent started has ended when this returns."""
     scratch, speaks = Path(env["TMPDIR"]), args.provider == "acp"
@@ -2318,6 +2392,7 @@ def run_any(args, task, room, env, tmp):
         agent = subprocess.Popen(
             [*fence, "--", *argv], cwd=room, env=env,
             stdin=subprocess.PIPE if speaks else given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        args.fence = agent.pid
 
         def lines():
             for line in iter(lambda: agent.stdout.readline(16 * LIMIT), b""):
@@ -2345,7 +2420,7 @@ def run_any(args, task, room, env, tmp):
             if speaks:
                 with suppress(OSError):
                     agent.stdin.close()
-            if done:
+            if left:
                 with suppress(subprocess.TimeoutExpired):  # It may be saving a renewed sign-in.
                     agent.wait(min(3, left))
             agent.kill()
@@ -2626,7 +2701,8 @@ def options():
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
         require(not (args.replace or args.quota_events), "--project returns whole files")
-        require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
+        require(args.project.is_absolute(), "--project needs an absolute path")
+        require(not args.at.startswith("-"), "--at needs a commit or branch without a leading dash")
     require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
     require(
         not args.no_subagents or args.project and args.provider in ("claude", "codex", "grok"),
@@ -2742,7 +2818,7 @@ def grok_signed_out(args):
     none and says so. Only that exact sentence counts."""
     result = subprocess.run(
         cli_argv(["grok", "models"]),
-        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"},
+        env=cli_env("grok"),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -2772,9 +2848,9 @@ def console_signed_out(args):
 def project_ready(args):
     """Whether a job can begin with a copy of this commit. Git clones a repository
     from its top folder only, and with the same settings as here."""
-    env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    env, trusted = project_git()
     done = subprocess.run(
-        ["git", "-C", str(args.project), "rev-parse", "--show-prefix", args.at + "^{commit}"],
+        ["git", "-C", str(args.project), *trusted, "rev-parse", "--show-prefix", "--verify", "--end-of-options", args.at + "^{commit}"],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
     return done.returncode == 0 and done.stdout.startswith(b"\n")
 
@@ -2819,6 +2895,11 @@ def prerequisites(args):
             fenced(args)
         if args.project and not project_ready(args):
             return "unavailable", "project_invalid"
+        if args.provider in ANY:
+            if not shutil.which(args.program[0]):
+                return "unavailable", "cli_missing"
+            fenced(args)
+            return "available", "cli_present"
     except Refusal:
         return "unavailable", "settings_missing"
     if args.provider == "devin":
@@ -2826,8 +2907,6 @@ def prerequisites(args):
             require(empty_workspace(args.devin_workspace))
         except (Refusal, OSError):
             return "unavailable", "workspace_invalid"
-    if args.provider in ANY:
-        return any_state(args)
     if not cli_binary("claude" if args.provider == "glm" else args.provider):
         return "unavailable", "cli_missing"
     if args.provider == "devin" and args.devin_included and not devin_companion():
@@ -2901,12 +2980,23 @@ def processes():
         return []
 
 
-def end_children(args):
+def marked(args):
+    """What has the temp folder of this call among its variables, so that an agent of this
+    call started it, whoever its parent is now. Only Linux shows them."""
+    mark, found = getattr(args, "mark", None), set()
+    for variables in Path("/proc").glob("[0-9]*/environ") if mark else ():
+        with suppress(OSError):  # It has ended, or belongs to somebody else.
+            if mark in variables.read_bytes().split(b"\0"):
+                found.add(int(variables.parent.name))
+    return found
+
+
+def end_children(args, patience=0):
     """End all that this worker started, before anybody says that nothing of it
     runs. Many agents give their commands and servers a session of their own, and
-    once their parent is gone nobody knows whose they were. So call this while the
-    agent still runs. It is asked first, to save its sign-in and to end what only
-    it can find."""
+    once their parent is gone only Linux still tells whose they were. So call this while
+    the agent still runs. It is asked first, to save its sign-in and to end what only
+    it can find. When it has finished, what it started gets some seconds to end by itself."""
     if WINDOWS:
         return  # The supervisor's job object covers these.
     alarm(0)  # The deadline must not cut this short.
@@ -2915,8 +3005,9 @@ def end_children(args):
     # A group that it does not lead has others in it.
     ours, groups = set(), {me} if own == me else set()
     # Grok can take 10 s to stop its own work. A short job leaves less time until
-    # Spool ends the call itself.
-    for sign, seconds in ((signal.SIGTERM, min(12, args.timeout / 30)), (signal.SIGKILL, 1)):
+    # Spool ends the call itself. Signal 0 does nothing.
+    rounds = (signal.SIGTERM, min(12, args.timeout / 30)), (signal.SIGKILL, 1)
+    for sign, seconds in ((0, patience), *rounds) if patience else rounds:
         told, until = set(), time.monotonic() + seconds
         while True:
             table = processes()
@@ -2925,7 +3016,7 @@ def end_children(args):
                     os.killpg(me, signal.SIGTERM)
                     time.sleep(0.5)
                 return
-            found, before = {me}, 0
+            found, before = {me} | marked(args) & {pid for pid, _, _ in table}, 0
             while len(found) > before:
                 before = len(found)
                 found |= {pid for pid, parent, group in table if parent in found or group in groups or pid in ours}
@@ -2933,7 +3024,9 @@ def end_children(args):
             ours = found - {me}
             if not ours:
                 return
-            for pid in ours - told:
+            # Bubblewrap ends all inside with it, so while that saves something it stays.
+            fence = {getattr(args, "fence", None)} if sign == signal.SIGTERM and sys.platform == "linux" else set()
+            for pid in ours - told - fence:
                 with suppress(OSError):
                     os.kill(pid, sign)
             told |= ours
@@ -3072,7 +3165,7 @@ if __name__ == "__main__":
     except Ended as end:
         alarm(0)
         receipt = {"version": 1, "status": end.status}
-        if isinstance(end, WorkerStopped) and end.args[0]:
+        if isinstance(end, (WorkerStopped, ProposalRejected)) and any(end.args):
             receipt["stage"] = end.args[0]
         if isinstance(end, QuotaPaused) and end.until:
             receipt["resets_at"] = end.until

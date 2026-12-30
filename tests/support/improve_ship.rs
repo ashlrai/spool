@@ -1478,6 +1478,33 @@ fn a_search_takes_in_what_somebody_else_pushes_meanwhile() {
 
 #[cfg(unix)]
 #[test]
+fn what_a_search_sends_is_on_record_as_ours_before_it_goes_out() {
+    let f = four_go_out("b", "KeyError: 'nt'");
+    f.until("again", json!(true));
+    f.pass();
+    let record = || {
+        let file = f.root().join(".spool/improve/main/progress.json");
+        serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap()["delivery"].take()
+    };
+    let mut sent = vec![];
+    loop {
+        let known = record().to_string();
+        f.pass();
+        if record()["search"].is_null() {
+            break;
+        }
+        let there = f.git(&["ls-remote", "origin", "refs/heads/spool/improve"]);
+        let there = there.split('\t').next().unwrap().to_owned();
+        // If Spool had ended after sending it, the next one would still know whose it is.
+        assert!(known.contains(&there), "{there} is not in {known}");
+        sent.push(there);
+    }
+    sent.dedup();
+    assert!(sent.len() > 1, "{sent:?}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_search_takes_back_nothing_that_somebody_else_pushed() {
     let f = four_are_ready("other.py", "by hand", "KeyError: 'nt'");
     f.by_somebody_else("main", "other.py", "# by hand\n");

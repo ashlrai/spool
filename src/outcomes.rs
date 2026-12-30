@@ -289,10 +289,22 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
         let own = asked
             .iter()
             .filter(|call| workers(action).any(|id| *id == call.worker));
-        // It counts for the model that really answered, as the call's own event says.
+        // What was picked for a call counts for just that, whatever the tool says it did, or
+        // somebody would try it for ever. Without a pick it counts for what really answered.
+        // Some tools do not say which one. Then its effort is a part of its name all the same.
         let names = workers(action).map(|id| {
-            let mut calls = rec.events.iter().rev().map(|e| &e["detail"]);
-            let call = calls.find(|d| d["worker"] == **id && !d["model"].is_null());
+            let calls = rec.events.iter().rev().map(|e| &e["detail"]);
+            let to = |d: &&Value| {
+                let to = d["workers"].as_array();
+                to.is_some_and(|to| to.contains(&json!(id)))
+            };
+            let picked = calls.clone().find(to).map(|d| &d["picked"][id]);
+            let mut own = calls.filter(|d| d["worker"] == **id);
+            let any = |d: &&Value| !d["effort"].is_null() || !d["fast"].is_null();
+            let call = picked
+                .filter(|picked| !picked.is_null())
+                .or_else(|| own.clone().find(|d| !d["model"].is_null()))
+                .or_else(|| own.find(any));
             name::way(id, call.unwrap_or(&Value::Null))
         });
         Some(Line::Try(Try {
@@ -1083,6 +1095,36 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_whose_model_nobody_knows_is_found_by_its_effort() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::create_dir(temp.path().join("queue"))?;
+        let mut pool = accounts();
+        let fast = pool.resources.get_mut("fast").unwrap();
+        fast.command.extend(["--effort".into(), "high".into()]);
+        let mut said = json!({"worker":"fast"});
+        name::note(&mut said, fast, &[], &Ledger::default());
+        assert_eq!(
+            (&said["model"], &said["effort"]),
+            (&json!(null), &json!("high"))
+        );
+        let events = json!([
+            event("dispatch", 1, json!({"step":1})),
+            event("reply", 1, said),
+            event("joined", 1, json!({"elapsed_ms":1000})),
+            event("check", 1, json!({"passed":false})),
+        ]);
+        deciding_in(temp.path(), &pool, |engine| {
+            keep(engine, "one", &run("fast", events))
+        })?;
+        let mut history = History::default();
+        history.refresh(temp.path())?;
+        let way = &ways(&pool, &Ledger::default())["fast"];
+        assert_eq!(way, "fast high");
+        assert_eq!(history.recent(FAMILY, way, now()).jobs, 1);
+        Ok(())
+    }
+
+    #[test]
     fn a_job_keeps_what_all_calls_of_an_agent_cost() -> Result<()> {
         let temp = tempfile::tempdir()?;
         fs::create_dir(temp.path().join("queue"))?;
@@ -1619,6 +1661,64 @@ mod tests {
         assert_eq!(tries(&pool, &[known], &none, job), None, "that costs extra");
         pool.groups.get_mut("fast").unwrap().billing = "local".into();
         assert_eq!(tries(&pool, &[known], &none, job), None, "a plan goes on");
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_model_is_left_or_taken_after_its_tries_whatever_the_tool_says() -> Result<()> {
+        let mut pool = accounts();
+        pool.resources.get_mut("fast").unwrap().command =
+            ["worker.py", "grok"].map(str::to_owned).to_vec();
+        // This list names no efforts, so a call asks for the model alone.
+        let model = |id: &str| json!({"model":id});
+        let listed = json!({"grok":{"at":1,"models":{"grok-4.7":model("grok-4.7"),
+            "grok-4.6":model("grok-4.6"),"default":model("grok-4.7")}}});
+        let ledger = Ledger {
+            listed: serde_json::from_value(listed)?,
+            ..Default::default()
+        };
+        let own = |effort: &str| json!([{"from":"settings","effort":effort}]);
+        let other = json!([{"from":"tool","model":"grok-4.7"}]);
+        for said in [json!([]), own("high"), own("low"), other] {
+            let said: Vec<name::Said> = serde_json::from_value(said)?;
+            for passed in [false, true] {
+                let temp = tempfile::tempdir()?;
+                fs::create_dir(temp.path().join("queue"))?;
+                let mut history = results(&[("fast grok-4.7 high", 9, 9, 30)]);
+                let open = pick::open(&pool, &ledger, AT);
+                let mut tries = 0;
+                deciding_in(temp.path(), &pool, |engine| {
+                    for job in (0..2000)
+                        .map(|n| format!("job-{n}"))
+                        .filter(|job| drawn(job))
+                    {
+                        let new = history.untried(engine, &open, &Map::new(), &ledger, &job, AT);
+                        let Some((action, tried, _)) = new else {
+                            continue;
+                        };
+                        let mut sent = json!({"step":1,"workers":[&action]});
+                        crate::models::annotate(&tried, [&action].into_iter(), &mut sent);
+                        let mut reply = json!({"worker":&action});
+                        name::note(&mut reply, &tried.resources[&action], &said, &ledger);
+                        let events = json!([
+                            event("dispatch", 1, sent),
+                            event("reply", 1, reply),
+                            event("joined", 1, json!({"elapsed_ms":10_000})),
+                            event("check", 1, json!({"passed":passed})),
+                        ]);
+                        keep(engine, &job, &run(&action, events))?;
+                        tries += 1;
+                        history.refresh(temp.path())?;
+                    }
+                    Ok(())
+                })?;
+                assert_eq!(tries, if passed { TRIED } else { ENOUGH }, "{said:?}");
+                let picked = history.picked(&pool, &open, &ledger, FAMILY, (AT, true));
+                let model = if passed { "grok-4.6" } else { "grok-4.7" };
+                let way = &ways(&picked, &ledger)["fast"];
+                assert_eq!(way, &format!("fast {model} high"), "{said:?}");
+            }
+        }
         Ok(())
     }
 

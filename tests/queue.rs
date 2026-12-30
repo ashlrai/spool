@@ -52,7 +52,10 @@ if (root / (name + ".breaks")).exists():
 lost_backup = job == "study-loss" and name == "b"
 if lost_backup:
     (root / "backup.started").touch()
-if job in ("hold", "interrupted") or lost_backup or (root / "gate-worker").exists():
+if job.startswith("twice") and not req["feedback"]:
+    print(json.dumps(dict(brief="edit",edits={"code":"wrong\n"})))
+    sys.exit(0)
+if job.startswith("hold") or job == "interrupted" or lost_backup or (root / "gate-worker").exists():
     wait_for_release("release-" + job)
 if lost_backup:
     print('{"version":1,"status":"uncertain","stage":"terminal"}')
@@ -787,6 +790,58 @@ fn another_order_can_land_another_set() {
     let started = p.git(&["merge-base", "main", "other"]);
     assert_eq!(started, p.git(&["rev-parse", "main~1"]));
     p.spool("app", &["check", "--commit", "other"], 0);
+}
+
+/// The branch has the first change then, and the second starts from the same files as it.
+#[test]
+fn a_change_made_again_takes_back_what_only_the_first_one_did() {
+    for together in [false, true] {
+        let p = Project::new();
+        let edits = [
+            ("sums.py", "max(rows)", "max(rows, default=None)"),
+            ("sums.py", "NAMES = [", "NAMES = [\"all\", "),
+            ("docs/notes.txt", "Sums.", "All sums."),
+        ];
+        // `job` keeps one edit for each file, so the first file gets both here.
+        let twice = SUMS.replace(edits[0].1, edits[0].2);
+        let twice = twice.replace(edits[1].1, edits[1].2);
+        let claim = "from sums import top; assert top([]) is None";
+        p.job(
+            "first",
+            "app",
+            &[("sums.py", SUMS, &twice), edits[2]],
+            claim,
+        );
+        p.0.json(&["work"]);
+        if !together {
+            assert_eq!(p.land(&["first"])["landed"][0]["id"], "first");
+        }
+        // The next agent leaves the names and the notes as they were, and says more.
+        let more = SUMS.replace("max(rows)", "max(rows, default=None)  # None for no rows");
+        let reply = json!({"brief":"Only the empty list.","edits":{"sums.py":more}});
+        fs::write(p.0.root().join("first.reply"), reply.to_string()).unwrap();
+        p.0.revise("first", "second", "Leave the names and notes alone.", 0);
+        p.0.json(&["work"]);
+        let jobs: &[_] = if together {
+            &["first", "second"]
+        } else {
+            &["second"]
+        };
+        let done = p.land(jobs);
+        assert_eq!(p.on("spool/ready"), ["first", "second"], "{done}");
+        assert_eq!(p.git(&["show", "spool/ready:sums.py"]) + "\n", more);
+        let changed = p.git(&["diff", "--name-only", "main", "spool/ready"]);
+        assert_eq!(changed, "sums.py", "{done}");
+
+        // The first one would bring back what was sent back, so it stays away.
+        let late = p.land(&["first,second"]);
+        assert_eq!(late["already_there"], json!(["first", "second"]), "{late}");
+        let alone = p.land(&["second", "first", "--branch", "other"]);
+        assert_eq!(p.on("other"), ["second"], "{alone}");
+        let why = "second was made instead of it and is on the branch";
+        assert_eq!(alone["left_out"], json!([{"id":"first","reason":why}]));
+        assert_eq!(p.git(&["show", "other:sums.py"]) + "\n", more);
+    }
 }
 
 #[test]
@@ -3146,6 +3201,92 @@ fn a_new_shift_begins_while_the_old_one_finishes_its_jobs() {
     assert_eq!(left.unwrap().count(), 0);
 }
 
+/// How many calls began, also a while after something that must not begin another one.
+fn begun(q: &Queue, calls: usize) {
+    q.until("the next call", || q.calls().lines().count() >= calls);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(q.calls().lines().count(), calls, "{}", q.calls());
+}
+
+#[test]
+fn a_job_that_goes_on_after_its_check_waits_for_one_of_the_jobs_that_may_work_at_once() {
+    let q = Queue::new();
+    q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(8));
+    for id in ["twice-1", "twice-2"] {
+        q.define(id, &["a"]);
+        let path = q.root().join(id).join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["attempts"] = json!(2);
+        // The check of the first answer ends when the test says so.
+        mission["verify"] = json!([
+            "sh",
+            "-c",
+            r#"grep -qx fixed code && exit 0
+               grep -qx wrong code || exit 1
+               touch "$1/$2.checks"
+               while ! test -e "$1/checked"; do sleep 0.02; done
+               exit 1"#,
+            "check",
+            q.root(),
+            id
+        ]);
+        fs::write(&path, mission.to_string()).unwrap();
+        q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
+    }
+    q.shift(&["--all-in", "--jobs", "2"], || {
+        q.wait("twice-1.checks");
+        q.wait("twice-2.checks");
+        // Their agents have nothing to do meanwhile, so two others may work.
+        q.add("hold-1", &["a"], 0);
+        q.add("hold-2", &["a"], 0);
+        q.add("later", &["a"], 0);
+        q.wait("hold-1.started");
+        q.wait("hold-2.started");
+        fs::write(q.root().join("checked"), "").unwrap();
+        begun(&q, 4);
+        fs::write(q.root().join("release-hold-1"), "").unwrap();
+        // It comes before the job that has not begun.
+        q.wait("hold-1.finished");
+        q.until("the second answer", || q.calls().lines().count() > 4);
+        let calls = q.calls();
+        assert!(
+            calls.lines().nth(4).unwrap().starts_with("twice-"),
+            "{calls}"
+        );
+        fs::write(q.root().join("release-hold-2"), "").unwrap();
+        q.wait("later.finished");
+        q.wait("twice-1.finished");
+        q.wait("twice-2.finished");
+    });
+    for id in ["twice-1", "twice-2"] {
+        q.status(id, "verified", 2);
+    }
+}
+
+#[test]
+fn a_new_shift_counts_the_jobs_that_the_old_one_still_finishes() {
+    let q = Queue::new();
+    q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(8));
+    q.add("hold-1", &["a"], 1);
+    q.add("hold-2", &["a"], 1);
+    thread::scope(|scope| {
+        let old = scope.spawn(|| q.json(&["work", "--jobs", "2", "--for-seconds", "30"]));
+        q.wait("hold-1.started");
+        q.wait("hold-2.started");
+        q.add("hold-3", &["a"], 0);
+        q.add("hold-4", &["a"], 0);
+        assert_eq!(q.json(&["stop", "--hand-over"])["handed_over"], true);
+        // One without an end waits for them too, as there is nothing else in its way.
+        let new = scope.spawn(|| q.json(&["work", "--jobs", "2"]));
+        begun(&q, 2);
+        fs::write(q.root().join("release-hold-1"), "").unwrap();
+        begun(&q, 3);
+        fs::write(q.root().join("release"), "").unwrap();
+        assert_eq!(old.join().unwrap()["finished"], 2);
+        assert_eq!(new.join().unwrap()["finished"], 2);
+    });
+}
+
 #[test]
 fn a_job_goes_on_as_after_a_crash_when_its_old_shift_is_killed() {
     let q = Queue::new();
@@ -3799,6 +3940,18 @@ fn a_split_job_that_failed_is_split_again_for_a_second_try() {
     // Each smaller job hears what should be different.
     let asked = q.calls();
     assert_eq!(asked.matches("sent back").count(), 2, "{asked}");
+
+    // A piece cannot land by itself, so nobody works on one again.
+    let no = q.revise("wide-r2-s1", "piece", "Write it in capitals.", 2);
+    let why = no["error"].as_str().unwrap();
+    assert!(why.ends_with("Send wide-r2 back"), "{why}");
+    q.json(&[
+        "revise",
+        "wide-r2",
+        "--id",
+        "wide-r3",
+        "Write ok, not wrong.",
+    ]);
 }
 
 #[test]

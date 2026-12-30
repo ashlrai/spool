@@ -264,6 +264,13 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
+    def test_error_without_code_or_success_says_to_retry(self):
+        data = {"error": PRIVATE}
+        reason = "service reported an error. Try again later."
+        self.invoke(data, reason=reason)
+        self.invoke(data, "--summary", reason=reason)
+        self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_error_field_in_a_successful_envelope_says_service_reported_error(self):
         data = dict(envelope(SHORT), error=PRIVATE)
         self.invoke(data, reason="service reported an error")
@@ -349,7 +356,7 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), *MAPS)
 
     def test_non_json_input_is_named_instead_of_checked(self):
-        for bad in (b"{", b"\xff"):
+        for bad in (b"{", b"\xff", b"NaN", b"Infinity", b"-Infinity"):
             with self.subTest(bad=bad):
                 self.invoke(bad, reason="not valid JSON")
                 self.invoke(bad, "--summary", reason="not valid JSON")
@@ -388,9 +395,14 @@ class GlmTests(unittest.TestCase):
             b"[" * 5000,
             b" " * glm_usage.MAX_BYTES + raw,
             raw.replace(b"12.345", b"1e-99999999999"),
-            raw.replace(b'"percentage":', b'"percentage":0,"percentage":'),
         ):
             self.invoke(malformed)
+
+    def test_duplicate_percentage_reports_duplicate_json_keys(self):
+        raw = json.dumps(envelope(SHORT, WEEK)).encode()
+        bad = raw.replace(b'"percentage":', b'"percentage":0,"percentage":', 1)
+        self.invoke(bad, reason="duplicate JSON keys")
+        self.invoke(bad, "--fetch", *MAPS, reason="duplicate JSON keys")
 
     def test_fetch_reuses_the_tls_context_across_calls(self):
         expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
@@ -417,6 +429,17 @@ class GlmTests(unittest.TestCase):
         )
         self.response.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
         self.connection.close.assert_called_once_with()
+
+    def test_fetch_keeps_the_key_out_of_http_debug_output(self):
+        self.mock("glm_usage.http.client.HTTPConnection.debuglevel", 1)
+        # Exercise the real request writer with a mock socket.
+        connection = glm_usage.http.client.HTTPConnection("api.z.ai")
+        connection.sock = self.connection.sock
+        connection.getresponse = self.connection.getresponse
+        self.https.return_value = connection
+        self.response.status = 401
+        self.invoke(b"", "--fetch", reason="Plan Overview")
+        self.assertEqual(glm_usage.http.client.HTTPConnection.debuglevel, 1)
 
     def test_no_key_fallback_or_fetch_on_bad_arguments(self):
         for args in (
@@ -535,6 +558,11 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(self.connection.request.call_count, 2)
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_connection_reset_during_body_read_says_it_was_cut_short(self):
+        self.response.read.side_effect = ConnectionResetError(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch", reason="cut short")
+        self.connection.close.assert_called_once_with()
+
     def test_chunked_response_cut_short_says_it_was_cut_short(self):
         incomplete = glm_usage.http.client.IncompleteRead(PRIVATE.encode())
         self.response.read.side_effect = incomplete
@@ -569,6 +597,27 @@ class GlmTests(unittest.TestCase):
             windows = glm_usage.readings(glm_usage.limits(raw), NOW)
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
+
+    def test_integer_percentages_do_not_build_fractions(self):
+        fraction = self.mock("glm_usage.Fraction", wraps=glm_usage.Fraction)
+        for used in range(101):
+            windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
+            self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
+        self.assertEqual(fraction.call_count, 0)
+
+    def test_disabled_flag_is_read_once_per_model_row(self):
+        class CountingRow(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key == "disabled":
+                    self.reads += 1
+                return super().get(key, default)
+
+        for row in (CountingRow(WEEK), CountingRow(WEEK, disabled=False)):
+            windows = glm_usage.readings([row], NOW)
+            self.assertEqual(windows["weekly"]["remaining_bps"], 0)
+            self.assertEqual(row.reads, 1)
 
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
@@ -645,6 +694,26 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_missing_stdout_does_not_report_success(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        err = io.StringIO()
+        with redirect_stdout(None), redirect_stderr(err):
+            code = glm_usage.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("standard output", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+
+    def test_closed_text_streams_do_not_raise(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        out, err = io.StringIO(), io.StringIO()
+        out.close()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertIn("standard output", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+            err.close()
+            self.assertEqual(glm_usage.main([]), 1)
+
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
             def result(self, timeout):
@@ -655,6 +724,22 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--summary", reason="arrived on stdin")
             self.invoke(envelope(SHORT), *MAPS, reason="arrived on stdin")
         self.stdin.buffer.read.assert_not_called()
+
+    def test_stdin_timeout_tells_the_sender_to_close_the_pipe(self):
+        pending = self.mock("glm_usage.background").return_value
+        pending.result.side_effect = glm_usage.FutureTimeout(PRIVATE)
+        self.invoke(envelope(SHORT), reason="within 10 seconds. Close the pipe")
+        pending.result.assert_called_once_with(timeout=10)
+
+    def test_delayed_read_does_not_consume_the_next_jobs_stdin(self):
+        start = self.mock("glm_usage.background")
+        start.return_value.result.side_effect = glm_usage.FutureTimeout(PRIVATE)
+        self.invoke(envelope(SHORT), reason="arrived on stdin")
+        read = start.call_args.args[0]
+        with patch.object(glm_usage.sys, "stdin") as other:
+            read()
+            other.buffer.read.assert_not_called()
+        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
 
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
@@ -780,10 +865,24 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *MAPS, expected=expected)
         self.assertEqual(parse_args.call_count, 1)
 
+    def test_repeated_observations_validate_each_window_name_once(self):
+        glm_usage.parse_arguments.cache_clear()
+        names = self.mock("glm_usage.WINDOW_NAME", wraps=glm_usage.WINDOW_NAME)
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        for used in range(10):
+            data = envelope(dict(SHORT, percentage=used), WEEK)
+            short = {"remaining_bps": 10000 - used * 100, "reset_at": NOW + 600}
+            self.invoke(data, *MAPS, expected={"short": short, "week": week})
+        self.assertEqual(names.fullmatch.call_count, 2)
+
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
                 self.invoke(envelope(), *args, reason="No model quota")
+
+    def test_summary_points_to_zai_when_the_only_model_quota_is_disabled(self):
+        data = envelope(MCP, dict(SHORT, disabled=True))
+        self.invoke(data, "--fetch", "--summary", reason="disabled. Check Plan Overview in Z.ai")
 
     def test_only_disabled_rows_report_disabled_not_missing(self):
         for args in ((), ("--summary",), MAPS):

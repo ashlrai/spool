@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 
 
 VERSION = "2026-07-28"
@@ -125,7 +126,8 @@ def number(n, low=0, high=2**63 - 1):
 
 def plain(text, new=True):
     # Hebrew has marks for its direction. One in a saved note must not close the whole page.
-    return (isinstance(text, str) and 0 < len(text.encode("utf8")) <= 4096 and bool(text.strip())
+    return (isinstance(text, str) and 0 < len(text if text.isascii() else text.encode("utf8")) <= 4096
+            and not text.isspace()
             and not re.search(f"[{CONTROL}{TURNS}]|\r(?!\n)" if new else f"[{CONTROL}]", text))
 
 
@@ -156,7 +158,7 @@ def source_map(files):
     require(isinstance(files, dict) and 1 <= len(files) <= 128)
     seen = set()
     for path, text in files.items():
-        lowered = path.lower()
+        lowered = unicodedata.normalize("NFC", path.lower())
         require(visible(text) and visible(path) and lowered not in seen
                 and not re.search(r'[\\:*?"<>|\r\n\t]', path))
         for part, lowered_part in zip(path.split("/"), lowered.split("/")):
@@ -354,8 +356,8 @@ class Native:
                         child.stdin.write(body)
                     raw = child.stdout.read(OUTPUT_LIMIT + 1)
                     if len(raw) <= OUTPUT_LIMIT:
-                        output.append(raw if child.wait(timeout=1) == 0 else None)
-            except (OSError, subprocess.TimeoutExpired):
+                        output.append(raw if child.wait() == 0 else None)
+            except OSError:
                 pass
 
         thread = threading.Thread(target=exchange, daemon=True)
@@ -367,8 +369,13 @@ class Native:
                     raise Slow()
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
-            if output == [None] and self.proposal and fields:
-                raise Told("Refused, and the same edits will be again. The first answer counts. Read the request.")
+            if output == [None] and child.returncode > 0:
+                if self.proposal and fields:
+                    raise Told("Refused, and the same edits will be again. The first answer counts. Read the request.")
+                if "page" in fields:
+                    raise Told("There is no such page. Leave out `page` to list them all.")
+                if "version" in fields:
+                    raise Told("There is no such version. Leave out `version` to read the changelog.")
             require(output[0])
             if public:
                 return output[0].decode("utf8")
@@ -424,7 +431,11 @@ class Server:
 
     def write(self, packet):
         try:
-            self.stream.write(encode(packet) + b"\n")
+            raw = memoryview(encode(packet) + b"\n")
+            while raw:
+                n = self.stream.write(raw)
+                require(number(n, 1, len(raw)))
+                raw = raw[n:]
             self.stream.flush()
         except (OSError, ValueError):
             self.disconnected = True
@@ -432,11 +443,7 @@ class Server:
                 event.set()
 
     def serve_calls(self):
-        while True:
-            work = self.jobs.get()
-            if work is None:
-                return
-            request_id, modern, name, fields, cancelled, checked = work
+        for request_id, modern, name, fields, cancelled, checked in iter(self.jobs.get, None):
             try:
                 if not cancelled.is_set() and not self.disconnected:
                     view = self.native.call(name, fields, cancelled, checked)
@@ -452,10 +459,6 @@ class Server:
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
                     message = "Nothing read or changed. " + (
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
-                if "page" in fields and not isinstance(problem, (Slow, OSError)):
-                    message = "There is no such page. Leave out `page` to list them all."
-                if "version" in fields and not isinstance(problem, (Slow, OSError)):
-                    message = "There is no such version. Leave out `version` to read the changelog."
                 if isinstance(problem, Told):
                     message = str(problem)
                 if "revision" in fields:
@@ -503,9 +506,9 @@ class Server:
         version = meta.get(NAMESPACE + "protocolVersion")
         modern = NAMESPACE + "protocolVersion" in meta
         if modern:
-            if not matches(version, r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
-                return invalid
             if version != VERSION:
+                if not matches(version, r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
+                    return invalid
                 return error(idx, -32022, "Unsupported protocol version",
                              dict(supported=[VERSION, *LEGACY], requested=version))
             if not isinstance(meta.get(NAMESPACE + "clientCapabilities"), dict):
@@ -556,11 +559,13 @@ class Server:
                 raw = source.readline(FRAME_LIMIT + 1)
                 if not raw:
                     break
-                if len(raw) > FRAME_LIMIT or not raw.endswith(b"\n"):
+                oversized = len(raw) > FRAME_LIMIT
+                if oversized or not raw.endswith(b"\n"):
+                    why = f"Message exceeds {FRAME_LIMIT} bytes including newline" if oversized else "Missing newline"
                     while raw and not raw.endswith(b"\n"):
                         raw = source.readline(FRAME_LIMIT + 1)
                     with self.lock:
-                        self.write(error(None, -32700, "Invalid message framing"))
+                        self.write(error(None, -32700, why))
                     continue
                 with self.lock:
                     if self.disconnected:

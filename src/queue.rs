@@ -414,12 +414,9 @@ pub(crate) struct Queue<'a> {
     // finishes, even between the reader join and the writer's live probe.
     // These hints never debit capacity or outlive the active consumer.
     reviewing: std::sync::Mutex<Map<String>>,
-    // Runs whose last answer is only checked here just now.
-    checking: std::sync::Mutex<BTreeSet<String>>,
+    agents: std::sync::Mutex<Agents>,
     // The shift goes on as another version, or in its next round, once its calls have ended.
     changing: AtomicBool,
-    // Runs whose agent works on another job just now. They get its next place.
-    waiting: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
     closed: std::sync::Mutex<BTreeSet<String>>,
     // Receipts of jobs that wait, as long as their files stay the same. A shift looks at
@@ -429,6 +426,44 @@ pub(crate) struct Queue<'a> {
     // without opening every waiting job again.
     splits: std::sync::Mutex<BTreeSet<String>>,
     unrouted: std::sync::Mutex<BTreeSet<String>>,
+}
+
+/// Which jobs of this shift have an agent, and how many may have one at once.
+#[derive(Default)]
+struct Agents {
+    most: Option<usize>,
+    runs: BTreeSet<String>,
+    without: Map<Without>,
+}
+
+/// Why nobody works on a run just now.
+#[derive(Clone, Copy, PartialEq)]
+enum Without {
+    /// Its last answer is only checked here.
+    Checked,
+    /// Its agent works on another job. It gets the next place.
+    Busy,
+    /// As many jobs as may at once have an agent. It goes on before a new one begins.
+    Turn,
+}
+
+impl Agents {
+    fn forget(&mut self, run: &str) {
+        self.runs.remove(run);
+        self.without.remove(run);
+    }
+
+    /// Whether this run may ask an agent now. Then it counts as one that has one.
+    fn take(&mut self, run: &str) -> bool {
+        let works = |other: &&String| *other != run && !self.without.contains_key(*other);
+        let others = self.runs.iter().filter(works).count();
+        let free = self.most.is_none_or(|most| others < most);
+        match free {
+            true => self.without.remove(run),
+            false => self.without.insert(run.into(), Without::Turn),
+        };
+        free
+    }
 }
 
 /// What tells a file from every one that was there before it. A save makes a new file.
@@ -465,9 +500,8 @@ impl<'a> Queue<'a> {
             state,
             dir: state.join("queue"),
             reviewing: Default::default(),
-            checking: Default::default(),
+            agents: Default::default(),
             changing: Default::default(),
-            waiting: Default::default(),
             closed: Default::default(),
             open: Default::default(),
             splits: Default::default(),
@@ -475,31 +509,45 @@ impl<'a> Queue<'a> {
         }
     }
 
+    fn agents(&self) -> std::sync::MutexGuard<'_, Agents> {
+        self.agents.lock().expect("runs and their agents")
+    }
+
     /// Check an answer. Its agent has nothing to do meanwhile, so its place is
     /// free for another job.
     pub(crate) fn between_calls<T>(&self, run: &str, check: impl FnOnce() -> T) -> T {
-        let runs = || self.checking.lock().expect("runs between calls");
-        runs().insert(run.into());
+        let checked = Without::Checked;
+        self.agents().without.insert(run.into(), checked);
         let done = check();
-        runs().remove(run);
+        self.agents().without.remove(run);
         done
     }
 
     /// Wait a moment for an agent that is busy. Nobody works on the run meanwhile, so
     /// another job may begin with another agent.
     pub(crate) fn wait_for_agent(&self, run: &str, moment: Duration) {
-        let runs = || self.waiting.lock().expect("runs that wait for an agent");
-        runs().insert(run.into());
+        self.agents().without.insert(run.into(), Without::Busy);
         std::thread::sleep(moment);
-        runs().remove(run);
+        self.agents().without.remove(run);
     }
 
-    /// Whether an agent works on this run, as far as this shift knows.
+    /// Another job may have begun while this one had no agent. Then it waits until fewer
+    /// of them have one than may at once, or until it has to stop anyway.
+    pub(crate) fn take_turn(&self, run: &str, stops: impl Fn() -> Result<bool>) -> Result<()> {
+        while !self.agents().take(run) && !stops()? {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    fn is_checked(&self, run: &str) -> bool {
+        self.agents().without.get(run) == Some(&Without::Checked)
+    }
+
+    /// Whether an agent works on this run or soon will, as far as this shift knows.
     fn has_agent(&self, run: &str) -> bool {
-        let has = |runs: &std::sync::Mutex<BTreeSet<String>>| {
-            runs.lock().expect("runs without an agent").contains(run)
-        };
-        !has(&self.checking) && !has(&self.waiting)
+        let why = self.agents().without.get(run).copied();
+        why.is_none_or(|why| why == Without::Turn)
     }
 
     pub(crate) fn project_writer(&self, run: &str, key: &str) {
@@ -1263,12 +1311,12 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // Allow two attempts with the change and one without it, even in serial fallback.
+        // Allow two attempts with the change and two without it, even in serial fallback.
         let parallel = project.as_ref().and_then(|(_, _, seconds)| *seconds);
-        let proof_ms = parallel.map_or(0, |seconds| 3000 * seconds + PROOF_SETUP_MS);
+        let proof_ms = parallel.map_or(0, |seconds| 4000 * seconds + PROOF_SETUP_MS);
         mission.timeout_ms = mission
             .timeout_ms
-            .saturating_mul(3)
+            .saturating_mul(4)
             .max(proof_ms)
             .min(3_600_000);
         // Only the loop supplies optional history. A news job needs its whole note.
@@ -1684,14 +1732,24 @@ impl Queue<'_> {
     }
 }
 
+/// The same for a job in a report, where its state can say more than its receipt.
+pub(crate) fn finished(job: &Value) -> bool {
+    serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished)
+}
+
+/// Whether a job in a report belongs to this version of the pool. The next shift takes
+/// every open one along, but for those that were approved for the pool as it was.
+pub(crate) fn of_pool(job: &Value, pool: &Value) -> bool {
+    let pins = ["plan", "grant_sha256", "team_sha256"];
+    job["pool_sha256"] == *pool || !finished(job) && pins.iter().all(|pin| job[*pin].is_null())
+}
+
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
 fn brief(report: &mut Value, omitted: usize) {
     let Value::Array(mut jobs) = report["jobs"].take() else {
         return;
     };
-    let finished =
-        |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
     let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
     let older = omitted + show::latest(&mut jobs, ended);
     if older > 0 {
@@ -2116,14 +2174,15 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     repo,
                     text,
                 } => {
-                    let text = text.unwrap_or_default();
+                    let text = crate::words::heard(&text.unwrap_or_default(), state);
                     let asked = queue.asked(&job, number, repo.as_deref(), &text)?;
                     let mut row = queue.revise(&job, id, &asked.text, &pool)?;
                     row["pull"] = asked.told;
                     Ok(row)
                 }
                 Command::Revise { job, id, text, .. } => {
-                    let text = text.map_or_else(|| queue.said(&job), Ok)?;
+                    let heard = |text: String| Ok(crate::words::heard(&text, state));
+                    let text = text.map_or_else(|| queue.said(&job), heard)?;
                     queue.revise(&job, id, &text, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(

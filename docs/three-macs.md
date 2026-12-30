@@ -44,6 +44,17 @@ may still be at work. Check again until the status is `current`. After `changed`
 you built between two releases is `unmanaged` for the next one. Delete it there, and check
 again.
 
+Nothing is written while a path there is `unsafe`. **Why** says in one word what is wrong,
+and **Help** which command to run there:
+
+| Why | What it means |
+| --- | --- |
+| `others_can_write` | Other accounts may write to the home folder, `~/spool-home` or a file of Spool in it. Many Linux systems make folders like that |
+| `not_yours` | It belongs to another account |
+| `link` | The home folder or `~/spool-home` is a link or behind one. The account there needs the real path as its home folder |
+| `no_access` | This account may not read or write there |
+| `other` | Anything else, such as a folder where a file should be |
+
 ## Keep them up to date
 
 They follow by themselves. Once this computer has the

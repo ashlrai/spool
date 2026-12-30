@@ -72,7 +72,7 @@ struct Ended {
 
 /// The most that a call can cost: all the text that it may have, of which each token is
 /// at least one byte, and the longest answer. An agent with tools has no such end.
-fn most(r: &Resource, at: u64) -> Result<u64> {
+pub(crate) fn most(r: &Resource, at: u64) -> Result<u64> {
     let (answer, calls) = match integrations::adapter(r, "") {
         ("api", Some("openai" | "anthropic")) => (ANSWER, 1),
         ("cli", Some("claude-console")) => (CODE_ANSWER, CODE_CALLS),
@@ -112,6 +112,11 @@ impl Credit {
     pub(crate) fn next(&self) -> Option<(u64, u64)> {
         let comes = self.ends_at.filter(|_| self.monthly)?;
         Some((self.next.unwrap_or(self.of), comes))
+    }
+
+    /// What is left and all of it, in millionths of a dollar.
+    pub(crate) fn money(&self) -> (u64, u64) {
+        (self.left, self.of)
     }
 
     /// Of ten thousand.

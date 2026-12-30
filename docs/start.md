@@ -231,9 +231,10 @@ until you update.
 - **Watch.** Open the [app](../desktop/README.md), [Live](live.md) or your
   [phone](phone.md).
 - **Find it again.** `spool factories` lists the factories of this computer, the one
-  at work first, and starts nothing. With `--names` it looks into none of them. With
-  `--everywhere` it also asks the [other computers](three-macs.md) of this pool over SSH which
-  ones they have, and says which computer has none or gives no answer. The app
+  at work first, and starts nothing. One on a disk that is away comes back with its disk.
+  With `--names` it looks into none of them. With `--everywhere` it also asks the
+  [other computers](three-macs.md) of this pool over SSH which ones they have, and says
+  which computer has none and which gives no answer that it can read. The app
   [switches between them](../desktop/README.md#switch-factory).
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect
   an account that costs money.
