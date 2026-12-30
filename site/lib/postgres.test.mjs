@@ -219,6 +219,17 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     assert.equal((await other.checkpointOf('u1', 'f')).body, '{"jobs":[]}')
     await store.saveGrant({ user_id: 'u1', grant_id: 'g', ciphertext: 'c', scope: 'plan.claude' })
     assert.deepEqual((await other.grants('u1')).map(row => row.scope), ['plan.claude'])
+    // A name that somebody gave stays, also in a database from before there were names.
+    await ask('ALTER TABLE grants DROP COLUMN name')
+    const next = open()
+    await next.ready()
+    await next.saveGrant({ user_id: 'u1', grant_id: 'h', ciphertext: 'c', scope: 'computer.hetzner', name: 'Build box' })
+    assert.deepEqual((await other.grants('u1')).map(row => row.name), [null, 'Build box'])
+    // Without an ID it is about the factory that was at work last, whatever is written since.
+    for (const factory_id of ['g', 'h', 'i']) await store.addFactory({ user_id: 'u1', factory_id })
+    await store.beat('u1', 'h')
+    await store.addFactory({ user_id: 'u1', factory_id: 'f', pool_sha256: 'other' })
+    assert.deepEqual((await store.factories('u1')).map(row => row.factory_id), ['h', 'f', 'g', 'i'])
     assert.deepEqual((await Promise.all([store.takeLease(lease), other.takeLease(lease)])).sort(), [false, true])
   } finally {
     if (server) { const gone = new Promise(done => server.once('exit', done)); server.kill('SIGINT'); await gone }

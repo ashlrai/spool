@@ -13,18 +13,20 @@ const env = { DATABASE_URL: 'postgres://nobody@ep-test.eu-central-1.aws.neon.tec
 /** A database that knows which tables it has and which of them keep their rows to
  * themselves, and refuses to make one twice. */
 function database(down = []) {
-  const tables = new Set(), closed = new Set(), asked = []
+  const tables = new Set(), closed = new Set(), columns = new Map(), asked = []
   const fetcher = async (url, { body }) => {
     const { query } = JSON.parse(body)
     asked.push(query)
     if (down.shift()) return new Response('', { status: 500 })
-    if (query.includes('pg_class')) return Response.json({ rows: [...tables].map(name => ({ name, closed: closed.has(name) })) })
+    if (query.includes('pg_class')) return Response.json({ rows: [...tables].map(name => ({ name, closed: closed.has(name), columns: columns.get(name) ?? '' })) })
     const [, sure, made] = /^create table (if not exists )?(\w+)/i.exec(query) ?? []
     if (made && tables.has(made) && !sure) return new Response('', { status: 400 })
     if (made) tables.add(made)
     const about = /^(?:alter table|create policy \w+ on) (\w+)/i.exec(query)?.[1]
     if (about && !tables.has(about)) return new Response('', { status: 400 })
     if (/enable row level security$/.test(query)) closed.add(about)
+    const [, added] = /add column if not exists (\w+)/.exec(query) ?? []
+    if (added) columns.set(about, `${columns.get(about) ?? ''} ${added}`)
     return Response.json({ rows: [] })
   }
   // With a function of its own to ask, each is a process of its own.

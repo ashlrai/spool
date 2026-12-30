@@ -10,11 +10,13 @@ const schema = [new URL('../cloud/schema.sql', import.meta.url), new URL('../clo
 function statements() {
   return schema.flatMap(file => readFileSync(file, 'utf8').split(/;\s*(?:\n|$)/))
     .map(part => part.replace(/--.*$/gm, '').trim()).filter(Boolean)
-    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1], closes: /enable row level security$/i.test(text) }))
+    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1], closes: /enable row level security$/i.test(text), adds: /add column if not exists (\w+)/i.exec(text)?.[1] }))
 }
 
-/** The tables, and whether each keeps its rows to whoever owns it. Supabase shows all others to anybody with its public key. */
-const THERE = `SELECT relname AS name, relrowsecurity AS closed FROM pg_class
+/** The tables with their columns, and whether each keeps its rows to whoever owns it. Supabase shows all others to anybody with its public key. */
+const THERE = `SELECT relname AS name, relrowsecurity AS closed, (
+    SELECT string_agg(attname, ' ') FROM pg_attribute WHERE attrelid = pg_class.oid AND attnum > 0 AND NOT attisdropped
+  ) AS columns FROM pg_class
   WHERE relkind = 'r' AND relnamespace = current_schema()::text::regnamespace`
 const DAY = 24 * 3600_000
 
@@ -92,7 +94,11 @@ function memory() {
       const userId = [...billing.entries()].find(([, row]) => row.stripe_customer_id === customerId)?.[0]
       return userId ? this.entitlement(userId) : null
     },
-    async factories(userId) { return [...factories.values()].filter(row => row.user_id === userId) },
+    async factories(userId) {
+      const beat = row => beats.get(row.user_id + ':' + row.factory_id) ?? 0
+      const own = [...factories.values()].filter(row => row.user_id === userId)
+      return own.sort((a, b) => beat(b) - beat(a) || (a.factory_id < b.factory_id ? -1 : 1))
+    },
     async addFactory(row) { factories.set(row.user_id + ':' + row.factory_id, row) },
     async usage(userId, name) {
       if (name === 'factories') return (await this.factories(userId)).length
@@ -155,8 +161,8 @@ function tables(query) {
     async ready() {
       ready ??= (async () => {
         const there = new Map((await query(THERE)).map(row => [row.name, row]))
-        for (const { text, table, closes } of statements()) {
-          if (!there.has(table)) await query(text)
+        for (const { text, table, closes, adds } of statements()) {
+          if (!there.has(table) || adds && !there.get(table).columns.split(' ').includes(adds)) await query(text)
           else if (closes && !there.get(table).closed) {
             // Only its owner may do that. Everybody else can go on without it.
             try { await query(text) } catch (error) {
@@ -272,7 +278,12 @@ function tables(query) {
       const pay = await one('SELECT * FROM billing_customers WHERE stripe_customer_id = $1', [customerId])
       return pay ? this.entitlement(pay.user_id) : null
     },
-    factories: userId => query('SELECT factory_id, pool_sha256 FROM factories WHERE user_id = $1', [userId]),
+    /** The one that was at work last comes first. */
+    factories: userId => query(
+      `SELECT factory_id, pool_sha256 FROM factories LEFT JOIN heartbeats USING (user_id, factory_id)
+       WHERE user_id = $1 ORDER BY beat_at DESC NULLS LAST, factory_id`,
+      [userId],
+    ),
     addFactory: row => query(
       `INSERT INTO factories (user_id, factory_id, pool_sha256) VALUES ($1, $2, $3)
        ON CONFLICT (user_id, factory_id) DO UPDATE SET pool_sha256 = EXCLUDED.pool_sha256`,
@@ -323,10 +334,10 @@ function tables(query) {
       [userId, factoryId],
     ),
     saveGrant: row => query(
-      'INSERT INTO grants (user_id, grant_id, ciphertext, scope) VALUES ($1, $2, $3, $4)',
-      [row.user_id, row.grant_id, row.ciphertext, row.scope],
+      'INSERT INTO grants (user_id, grant_id, ciphertext, scope, name) VALUES ($1, $2, $3, $4, $5)',
+      [row.user_id, row.grant_id, row.ciphertext, row.scope, row.name],
     ),
-    grants: userId => query('SELECT user_id, grant_id, ciphertext, scope FROM grants WHERE user_id = $1 ORDER BY grant_id', [userId]),
+    grants: userId => query('SELECT user_id, grant_id, ciphertext, scope, name FROM grants WHERE user_id = $1 ORDER BY grant_id', [userId]),
   }
 }
 
