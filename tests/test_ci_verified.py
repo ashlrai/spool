@@ -144,10 +144,12 @@ class VerifiedCommentTests(unittest.TestCase):
             ci_verified.tell_main("ashlrai/spool", body, set(results), "tok", opener=opener)
             return [(method, where, sent.get("state"), sent.get("labels")) for method, where, sent in calls[1:]]
 
-        mine = {"number": 7, "body": ci_verified.MARKER}
+        mine = {"number": 7, "body": ci_verified.MARKER, "labels": [{"name": "agent ready"}, {"name": "bug"}]}
         other = {"number": 6, "body": None}
-        self.assertEqual(run(["success", "failure"], [other]), [("POST", "issues", None, ["agent ready"])])
-        self.assertEqual(run(["success", "failure"], [other, mine]), [("PATCH", "7", None, ["agent ready"])])
+        both = ["agent ready", "for the factory"]
+        self.assertEqual(run(["success", "failure"], [other]), [("POST", "issues", None, both)])
+        # An issue that is already open keeps the labels it had.
+        self.assertEqual(run(["success", "failure"], [other, mine]), [("PATCH", "7", None, None)])
         self.assertEqual(run(["success"], [other, mine]), [("PATCH", "7", "closed", None)])
         self.assertEqual(run(["success"], [other]), [])
         # What the merge queue has already run is skipped on `main`.
