@@ -646,6 +646,35 @@ fn a_receipt_says_what_its_calls_took_and_older_ones_are_read() {
 }
 
 #[test]
+fn a_job_that_no_queue_gave_out_is_in_every_list_and_number() {
+    let f = Factory::new();
+    // Nothing waits here afterwards. It only writes the mission.
+    f.add("waits", "good");
+    let alone = ["run", "mission.json", "--id", "alone", "--all-in"];
+    f.ask(&[&alone[..], &["--allow", "subscription"]].concat());
+
+    let jobs = f.map(&["jobs"]);
+    assert_eq!(ids(&jobs), ["job:waits", "job:alone"], "{jobs}");
+    let job = &jobs["things"][1];
+    assert_eq!(
+        (&job["state"], &job["from"]),
+        (&json!("verified"), &json!("record of its run"))
+    );
+    assert_eq!(linked(job, "done by"), ["agent:good"], "{job}");
+    assert_eq!(ids(&f.map(&["jobs", "--by", "good"]))[..], ["job:alone"]);
+    for whose in ["agent:good", "account:plan"] {
+        let week = &f.map(&[whose])["things"][0]["numbers"]["week"];
+        assert_eq!(week["jobs"], 1, "{whose} {week}");
+        assert_eq!((&week["good"], &week["calls"]), (&json!(1), &json!(1)));
+    }
+
+    // A question to the leader is no job.
+    let run = f.root().join(".spool/runs/alone");
+    fs::write(run.join("lead.json"), "{}").unwrap();
+    assert_eq!(ids(&f.map(&["jobs"])), ["job:waits"]);
+}
+
+#[test]
 fn answers_together_keep_to_their_size_and_the_first_goes_first() {
     let f = Factory::new().worked();
     let questions = ["jobs --failed", "accounts", "agents", "computers"];

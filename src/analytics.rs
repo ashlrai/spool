@@ -785,21 +785,10 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
                 return Ok(None);
             }
-            // The marker only decides where calls in the window are counted.
+            // This only decides where calls in the window are counted.
             let lead = match calls.first() {
                 None => false,
-                // A person can give a run of their own such a name.
-                Some(call) if apart(id) => {
-                    let family = call.family.as_deref();
-                    family.is_none_or(|family| [ASKS, REPEATS].contains(&family))
-                }
-                Some(_) => match dir.join("lead.json").symlink_metadata() {
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                    meta => {
-                        ensure!(meta?.is_file());
-                        true
-                    }
-                },
+                Some(call) => leads(&dir, id, call.family.as_deref())?,
             };
             Ok(Some((calls, earlier, lead, receipt)))
         })();
@@ -829,6 +818,21 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     };
     keep_heads(state, &heads, &next);
     Ok(())
+}
+
+/// Whether this run is a turn of the leader and no job. A person can give a run of their
+/// own such a name.
+pub(crate) fn leads(dir: &Path, id: &str, family: Option<&str>) -> Result<bool> {
+    if apart(id) {
+        return Ok(family.is_none_or(|family| [ASKS, REPEATS].contains(&family)));
+    }
+    match dir.join("lead.json").symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        meta => {
+            ensure!(meta?.is_file());
+            Ok(true)
+        }
+    }
 }
 
 /// What the last 24 hours cost, in words. A day of the report begins at midnight
