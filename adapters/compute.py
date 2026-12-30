@@ -762,9 +762,13 @@ def sample(machine):
         # Nor may it count as part of the gap, or the rates would be too low.
         start = time.monotonic()
         time.sleep(SAMPLE_SECONDS)
-        end = time.monotonic()
-        after = machine.snapshot()
-        elapsed = end - start
+        elapsed = time.monotonic() - start
+        # A sleep/wake boundary can make a short sample stale. Keep current
+        # memory, discard rates outside the observation window. A saturated
+        # machine wakes this process late, so leave room to still report it.
+        timely = 0.2 <= elapsed <= 2
+        # The Mac also gets current memory counts from the second snapshot.
+        after = machine.snapshot() if timely or machine.platform == "macos" else None
     memory = machine.memory()
     total = memory.get("ram_total_bytes") or optional(
         lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
@@ -783,10 +787,6 @@ def sample(machine):
     load = optional(lambda: os.getloadavg()[0]) if machine.platform != "windows" else None
     if load is not None and (not math.isfinite(load) or load < 0):
         load = None
-    # A sleep/wake boundary can make a short sample stale. Keep current
-    # memory, discard rates outside the observation window. A saturated
-    # machine wakes this process late, so leave room to still report it.
-    timely = 0.2 <= elapsed <= 2
     cpu = busy(before[0], after[0]) if timely else None
     disk = disk_fields(machine)
     storage = disk["disk_pressure"]

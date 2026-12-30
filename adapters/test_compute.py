@@ -600,6 +600,19 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["pressure"], "unknown")
         self.assertEqual(row["memory_pressure"], "normal")
 
+    def test_stale_samples_only_repeat_the_snapshot_for_mac_memory(self):
+        for platform, count in (("linux", 1), ("windows", 1), ("macos", 2)):
+            host = Fixture()
+            host.platform = platform
+            with patch.object(host, "snapshot", wraps=host.snapshot) as snapshot, \
+                    patch.object(m, "disk_fields", return_value={"disk_pressure": "normal"}):
+                row = sample(host, 2.5)
+            self.assertEqual(snapshot.call_count, count, platform)
+            self.assertIsNone(row["cpu_busy_bps"])
+            self.assertIsNone(row["swap_in_bytes_per_sec"])
+            self.assertIsNone(row["swap_out_bytes_per_sec"])
+            self.assertEqual(row["ram_available_bytes"], 4 * m.GIB)
+
     def test_a_late_wake_up_on_a_saturated_machine_still_reports_pressure(self):
         def read(seconds):
             host = Fixture()
