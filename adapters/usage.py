@@ -319,7 +319,7 @@ def agy_inventory(data, now):
         require(name == name.strip())
         disabled = group.get("disabled", False)
         require(type(disabled) is bool)
-        buckets = group["buckets"]
+        buckets = group.get("buckets", [] if "error" in group else None)
         require(isinstance(buckets, list) and len(buckets) <= 32)
         selected = unique(
             [(b["window"], b) for b in buckets if b.get("window") in ("5h", "weekly")]

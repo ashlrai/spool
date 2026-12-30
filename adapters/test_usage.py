@@ -1342,6 +1342,18 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         for period in ("5h", "weekly"):
             self.assertEqual(failed[period], {"state": "unknown"})
 
+    def test_agy_inventory_allows_only_failed_groups_to_omit_buckets(self):
+        data = agy()
+        group = data["command"]["data"]["groups"][-1]
+        del group["buckets"]
+        self.reject(data, *INVENTORY)
+        group["error"] = PRIVATE
+        self.reject(data, *AGY)
+        other, failed = self.inventory(data)
+        self.assertEqual(other["5h"]["remaining_bps"], 10000)
+        unknown = {"state": "unknown"}
+        self.assertEqual(failed, {"name": group["name"], "5h": unknown, "weekly": unknown})
+
     def test_agy_inventory_and_collector_reject_conflicting_evidence(self):
         data = agy()
         collision = agy()
