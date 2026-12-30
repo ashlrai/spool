@@ -160,20 +160,28 @@ impl Bridge {
 
     /// Keep what this person said about a factory. It holds for exactly this
     /// version of its file, so one that they only look at leaves alone what they
-    /// allowed for another.
-    pub(super) fn record(&self, ws: &Workspace) -> Result<()> {
-        // First what has the last word, in case Spool ends in between.
-        if !ws.found {
-            keep(&self.data, CHOICE, ws)?;
-        }
+    /// allowed for another. `taken` says that they took away what it had.
+    pub(super) fn record(&self, ws: &Workspace, taken: bool) -> Result<()> {
         let prior = self.allowed_version(&ws.file);
+        let taken = taken || !ws.access.trusted && prior.as_ref() == Some(&ws.token);
+        // First what has the last word, in case Spool ends in between.
+        if !ws.found
+            && let Err(error) = keep(&self.data, CHOICE, ws)
+        {
+            // Whoever takes access away on a full disk loses only which factory it was.
+            ensure!(taken, error);
+            let choice = self.data.join(CHOICE);
+            if choice.exists() {
+                fs::remove_file(choice)?;
+            }
+        }
         if ws.access.trusted {
             // A phone may do with this version what it could with the one before.
             if let Some(prior) = prior.filter(|prior| *prior != ws.token) {
                 self.phone_follow(&prior, &ws.token);
             }
             self.allow_version(ws, settings(ws))?;
-        } else if prior.as_ref() == Some(&ws.token) {
+        } else if taken && prior.is_some() {
             fs::remove_file(self.access(&ws.file))?;
         }
         Ok(())
@@ -243,7 +251,7 @@ impl Bridge {
                 {
                     let next = self.open(&ws.file)?;
                     if next.token == ws.token && next.access.trusted {
-                        return self.select(Workspace {
+                        return self.show(Workspace {
                             found: ws.found,
                             ..next
                         });
@@ -254,13 +262,13 @@ impl Bridge {
             // Its file changed. The factory stays open for all to see, and what
             // it may do now is another question.
             let found = ws.found;
-            return self.select(Workspace {
+            return self.show(Workspace {
                 found,
                 ..self.open(&ws.file)?
             });
         }
         let nothing = match self.choice() {
-            Ok(Some(ws)) => return self.select(ws),
+            Ok(Some(ws)) => return self.show(ws),
             // It is there, and a person can let Spool in.
             Err(error) if error.is::<Barred>() => return Err(error),
             other => other.map(|_| Value::Null),
@@ -274,7 +282,7 @@ impl Bridge {
         else {
             return nothing;
         };
-        self.select(Workspace {
+        self.show(Workspace {
             found: true,
             ..self.open(pool(row))?
         })
@@ -368,7 +376,7 @@ impl Bridge {
         match request {
             Request::OpenFactory { id } => {
                 let opened = self.open(&find(&id)?);
-                return self.or_barred(opened.and_then(|ws| self.select(ws)));
+                return self.or_barred(opened.and_then(|ws| self.show(ws)));
             }
             Request::NameFactory { id, name } => {
                 let name = format!("--name={name}");

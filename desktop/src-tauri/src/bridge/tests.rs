@@ -601,6 +601,55 @@ fn each_factory_keeps_the_access_that_was_given_to_it() -> Result<()> {
 }
 
 #[test]
+fn a_full_disk_closes_no_factory_and_keeps_nobody_from_taking_access_away() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let opens = |app: &Bridge| app.handle("", Request::Bootstrap {});
+    let full = root.path().join("app/full");
+    fs::write(&full, "")?;
+    // Nothing is new, so nothing has to be written.
+    assert_eq!(opens(&setup(root.path())?)?["access"]["trusted"], true);
+    let settings = |access| Request::Settings { access };
+    app.handle(&ws.token, settings(ws.access.clone()))?;
+    let refused = app.handle(&ws.token, settings(all_in())).unwrap_err();
+    assert!(refused.to_string().contains("No space left"));
+    assert_eq!(opens(&app)?["access"]["allIn"], false);
+
+    // It opens with a new version of its file too, for an app that is open and for the next one.
+    rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(2))?;
+    for app in [&app, &setup(root.path())?] {
+        let now = opens(app)?;
+        assert_eq!(now["access"]["trusted"], true);
+        app.handle(now["token"].as_str().unwrap(), pause())?;
+    }
+    assert_eq!(app.allowed_version(&ws.file).unwrap(), ws.token);
+    // Once there is room, a shift finds that version as well.
+    fs::remove_file(&full)?;
+    let token = app.selected()?.unwrap().token;
+    app.handle(&token, pause())?;
+    assert_eq!(app.allowed_version(&ws.file), Some(token));
+
+    // To take all of it away needs no room, whichever version the disk knows.
+    for limit in [2, 1] {
+        opens(&app)?;
+        fs::write(&full, "")?;
+        rewrite(&ws.file, |pool| {
+            pool["groups"]["cpu"]["limit"] = json!(limit)
+        })?;
+        let now = opens(&app)?;
+        assert_eq!(now["access"]["trusted"], true);
+        let token = now["token"].as_str().unwrap();
+        let none = app.handle(token, settings(Access::default()))?;
+        assert_eq!(none["access"]["trusted"], false);
+        assert_eq!(opens(&setup(root.path())?)?["access"]["trusted"], false);
+        fs::remove_file(&full)?;
+        app.handle(token, settings(ws.access.clone()))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn what_an_earlier_spool_saved_about_access_still_counts() -> Result<()> {
     let root = tempfile::tempdir()?;
     let start = || setup(root.path())?.handle("", Request::Bootstrap {});

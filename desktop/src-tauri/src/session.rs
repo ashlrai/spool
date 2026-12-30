@@ -35,11 +35,22 @@ pub fn alias(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// Replace a private file as a whole. A crash never leaves half of one.
+/// Replace a private file as a whole. A crash never leaves half of one. What it says
+/// already needs no room on the disk.
 pub fn keep(dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
+    let value = serde_json::to_vec(value)?;
+    if read_limited(&dir.join(name)).is_ok_and(|kept| kept == value) {
+        return Ok(());
+    }
+    // Only a mounted disk can really be full.
+    #[cfg(test)]
+    ensure!(
+        !dir.ancestors().take(2).any(|dir| dir.join("full").exists()),
+        "No space left on device"
+    );
     fs::create_dir_all(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
-    tmp.write_all(&serde_json::to_vec(value)?)?;
+    tmp.write_all(&value)?;
     tmp.as_file().sync_all()?;
     tmp.persist(dir.join(name))?;
     Ok(())

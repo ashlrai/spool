@@ -55,6 +55,8 @@ mod usage_access;
 
 struct Current {
     pool: Option<Workspace>,
+    /// The disk had no room for what `record` says of it.
+    unwritten: bool,
     draft: Option<Draft>,
     checked_case: Option<Value>,
 }
@@ -161,6 +163,7 @@ impl Bridge {
             session: RwLock::new(()),
             current: Mutex::new(Current {
                 pool: None,
+                unwritten: false,
                 draft: None,
                 checked_case: None,
             }),
@@ -192,10 +195,21 @@ impl Bridge {
     }
 
     fn select(&self, ws: Workspace) -> Result<Value> {
-        self.select_checked(ws, None)
+        self.select_checked(ws, None, true)
     }
 
-    fn select_checked(&self, ws: Workspace, expected_pool: Option<&str>) -> Result<Value> {
+    /// Open it as it is. Nobody said anything new about its access, so a full disk is no
+    /// reason to keep it closed.
+    fn show(&self, ws: Workspace) -> Result<Value> {
+        self.select_checked(ws, None, false)
+    }
+
+    fn select_checked(
+        &self,
+        ws: Workspace,
+        expected_pool: Option<&str>,
+        said: bool,
+    ) -> Result<Value> {
         let status = self.engine.json(Some(&ws.file), &["status"], None)?;
         ensure!(
             expected_pool.is_none_or(|pin| digest(pin) && status["pool_sha256"] == pin),
@@ -225,7 +239,14 @@ impl Bridge {
             .slack
             .try_lock()
             .map_err(|_| anyhow::anyhow!("Finish the current Slack operation first"))? = None;
-        self.record(&ws)?;
+        // The file still names an older version if there was no room for this one.
+        let open = state.pool.as_ref().filter(|open| open.token == ws.token);
+        let taken = !ws.access.trusted && open.is_some_and(|open| open.access.trusted);
+        let written = self.record(&ws, taken);
+        state.unwritten = written.is_err();
+        if said {
+            written?;
+        }
         state.draft = None;
         state.checked_case = None;
         let before = state.pool.replace(ws.clone());
@@ -254,6 +275,12 @@ impl Bridge {
     fn workspace(&self, token: &str) -> Result<Workspace> {
         let ws = self.current()?.pool.clone().context("Open a pool first")?;
         ws.validate(token)?;
+        let mut state = self.current()?;
+        // There can be room again.
+        if state.unwritten && state.pool.as_ref().is_some_and(|open| open.token == token) {
+            state.unwritten = self.record(&ws, false).is_err();
+        }
+        drop(state);
         Ok(ws)
     }
 
@@ -564,7 +591,7 @@ impl Bridge {
                 let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
-                return self.or_barred(self.open(&path).and_then(|ws| self.select(ws)));
+                return self.or_barred(self.open(&path).and_then(|ws| self.show(ws)));
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;
@@ -1143,9 +1170,10 @@ impl Bridge {
                     // A removed browser mapping must never prevent revocation.
                     ws.grant_bindings.remove(&source);
                 }
-                self.select_checked(ws, Some(&pool_sha256)).map_err(|_| {
-                    anyhow::anyhow!("Review this factory before saving grant monitoring")
-                })
+                self.select_checked(ws, Some(&pool_sha256), true)
+                    .map_err(|_| {
+                        anyhow::anyhow!("Review this factory before saving grant monitoring")
+                    })
             }
             Request::GrokDue {} => {
                 grok::require_host(&ws)?;
