@@ -150,7 +150,8 @@ def _label(labels, key, value):
     # Keep arbitrary formatting, links and service error text out of reviews.
     if (labels is not None and isinstance(value, str) and 0 < len(value) <= 80
             and value == value.strip() and any(c.isalnum() for c in value)
-            and all(c.isalnum() or c in " ._-" for c in value)):
+            and all(c.isalnum() or c in " ._-" for c in value)
+            and not re.search(SLACK_TOKEN, value)):
         labels[key] = value
 
 

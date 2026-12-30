@@ -42,6 +42,13 @@ class SlackTests(unittest.TestCase):
             response.getheader.return_value = None
             self.assertIsNone(bus.api(TOKEN, "conversations.info", {})["_service_time"])
 
+    def test_display_names_skip_slack_tokens_and_keep_ordinary_words(self):
+        labels = {}
+        bus._label(labels, "workspace_name", "ops xapp-1234567890")
+        bus._label(labels, "sender_name", "xoxb-123456789012-abcdefghijklmnop")
+        bus._label(labels, "channel_name", "linuxapp-configuration")
+        self.assertEqual(labels, {"channel_name": "linuxapp-configuration"})
+
     def test_private_display_names_are_optional_and_never_allow_links_or_controls(self):
         labels = {}
         for value in ("", " ", " #unexpected", "<@U0000001>", "a\nb", "https://example.org/",
