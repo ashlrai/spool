@@ -455,6 +455,10 @@ if __name__ == "__main__":
             if sys.argv[invalid] in help_flags:
                 print(f"No programs were checked because argument {invalid} is a help flag. "
                       "Use -h or --help alone, or remove the flag to check programs.", file=sys.stderr)
+            elif re.search(r"[\\/]", sys.argv[invalid]):
+                print(f"No programs were checked because argument {invalid} looks like a path. "
+                      "Add the program's folder to PATH using an absolute path. "
+                      "Pass only the program name, such as codex.", file=sys.stderr)
             else:
                 print(f"No programs were checked because argument {invalid} is not a valid program name. "
                       "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",

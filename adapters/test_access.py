@@ -1282,6 +1282,17 @@ class Readiness(unittest.TestCase):
         self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
+    def test_program_paths_explain_how_to_check_a_program_by_name(self):
+        for path in ("/PRIVATE/bin/codex", r"C:\PRIVATE\codex.exe"):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "claude", path],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"argument 2 looks like a path", proc.stderr)
+            self.assertIn(b"Add the program's folder to PATH using an absolute path", proc.stderr)
+            self.assertIn(b"Pass only the program name, such as codex", proc.stderr)
+            self.assertNotIn(b"PRIVATE", proc.stderr)
+
     def test_help_with_a_program_name_explains_how_to_run_them_separately(self):
         for args in (("-h", "codex"), ("codex", "--help")):
             proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, *args],
