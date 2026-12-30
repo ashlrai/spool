@@ -866,6 +866,14 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_memory(raw)["swap_used_bytes"], 3072)
         self.assertEqual(scanned, needed)
 
+    def test_linux_keeps_critical_memory_pressure_when_meminfo_read_fails_before_swap(self):
+        host = m.Linux.__new__(m.Linux)
+        with patch.object(m.Path, "open") as opened:
+            opened.return_value.readline.side_effect = [b"MemTotal: 8388608 kB\n", b"MemAvailable: 0 kB\n", OSError]
+            values = host.memory()
+        self.assertEqual(values, dict(ram_total_bytes=8 * m.GIB, ram_available_bytes=0,
+                                      swap_total_bytes=None, swap_used_bytes=None, memory_pressure="critical"))
+
     def test_a_bad_byte_in_meminfo_leaves_other_counters_readable(self):
         raw = b"MemTotal: 10 kB\nMemAvailable: 1\xff kB\nSwapTotal: 4 kB\nSwapFree: 1 kB\n"
         with patch.object(m.Path, "open", return_value=io.BytesIO(raw)):
