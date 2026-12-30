@@ -316,6 +316,68 @@ function Move-Item {
         self.assertIn("This system cannot run the download", done.stderr)
         self.assertFalse(self.program.exists())
 
+    @unittest.skipIf(WINDOWS, "uses a Unix shell stub")
+    def test_a_file_that_only_runs_where_it_will_be_is_installed(self):
+        # Some servers run nothing from the folder for temporary files.
+        self.release("v9.8.7", b'#!/bin/sh\ncase $0 in "$SPOOL_INSTALL_DIR"/*) echo "spool $1" ;; *) exit 126 ;; esac\n')
+        done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.installed("v9.8.7")
+        self.assertEqual([p.name for p in self.to.iterdir()], ["spool"])
+
+    @unittest.skipIf(WINDOWS, "uses a Unix shell stub")
+    def test_half_a_file_does_not_stay(self):
+        self.release("v9.8.7")
+        self.tool("cp", 'head -c 9 "$1" > "$2"; exit 1')
+        self.assertIn(f"Cannot write to {self.to}", self.install().stderr)
+        self.assertEqual(list(self.to.iterdir()), [])
+        # Two lines at once do not write to the same file.
+        self.tool("cp", 'echo "$2" >> ~/calls; exec /bin/cp "$@"')
+        for _ in range(2):
+            self.assertEqual(self.install().returncode, 0)
+            self.program.unlink()
+        self.assertEqual(len(set((self.root / "calls").read_text().splitlines())), 2)
+
+    @unittest.skipIf(WINDOWS, "uses a Unix shell stub")
+    def test_a_line_that_somebody_stops_leaves_nothing(self):
+        self.tool("mktemp", "mkdir ~/room && echo ~/room")
+        for name in ("INT", "TERM", "HUP"):
+            with self.subTest(signal=name):
+                self.tool("curl", f"[ -d ~/room ] && touch ~/began; kill -{name} $PPID")
+                self.assertNotEqual(self.install().returncode, 0)
+                self.assertFalse((self.root / "room").exists())
+                (self.root / "began").unlink()
+
+    @unittest.skipIf(WINDOWS, "a folder has another name there")
+    def test_a_folder_where_the_program_goes_is_named(self):
+        self.release("v9.8.7")
+        self.program.mkdir(parents=True)
+        done = self.install()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"{self.program} is a folder", done.stderr)
+        self.assertEqual((list(self.program.iterdir()), self.requests), ([], []))
+
+    @unittest.skipIf(WINDOWS, "the Windows installer has other words")
+    def test_a_page_in_place_of_the_release_is_not_a_missing_file(self):
+        self.release("v9.8.7")
+        self.files["/latest/download/SHA256SUMS"] = b"<html>Sign in to this network</html>"
+        done = self.install()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Something else answered", done.stderr)
+        self.assertNotIn("Build it from source", done.stderr)
+
+    @unittest.skipIf(WINDOWS, "stands in for the tools of a Mac")
+    def test_a_mac_without_developer_tools_is_not_asked_to_install_them(self):
+        self.release("v9.8.7")
+        self.tool("uname", "[ $1 = -s ] && echo Darwin || echo arm64")
+        # The python3 there is only a door to a window of Apple.
+        with patch.dict(os.environ, PATH="/usr/bin:/bin:/usr/sbin:/sbin"):
+            for tools, says in ((0, "See it work" if Path("/usr/bin/python3").exists() else ""), (1, "Install Python 3.9")):
+                self.tool("xcode-select", f"exit {tools}")
+                done = self.install()
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(says, done.stdout)
+
     def app(self):
         """The version of the app that is there."""
         app = self.root / "app"
@@ -379,6 +441,15 @@ function Move-Item {
         # Removed, with its settings left behind.
         with patch.dict(os.environ, STATE="config-files"):
             self.assertIn("The app is here", self.install(app="--app").stdout)
+
+    @unittest.skipIf(WINDOWS, "stands in for the tools of Debian")
+    def test_the_app_of_somebody_else_does_not_count_as_open(self):
+        self.linux()
+        self.release("v9.8.7")
+        self.tool("pgrep", 'case "$*" in "-u 0 -x spool-desktop") exit 1 ;; esac')
+        done = self.install(app="--app")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.app(), "9.8.7")
 
     @unittest.skipIf(WINDOWS, "stands in for the tools of Debian")
     def test_the_system_asks_for_the_password_where_somebody_sees_it(self):
