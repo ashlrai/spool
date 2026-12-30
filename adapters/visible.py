@@ -382,9 +382,9 @@ def _read(browser, script, url, limit, *extra):
             reader.start()
             try:
                 status = process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as error:
                 process.kill()
-                raise
+                raise subprocess.TimeoutExpired(argv[0], error.timeout) from None
             reader.join()
             if errors:
                 raise errors[0]

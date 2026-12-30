@@ -1306,6 +1306,17 @@ class VisibleTests(unittest.TestCase):
                 visible.read_visible("chrome", URL, label)
         self.spawn.assert_not_called()
 
+    def test_read_visible_timeout_keeps_the_label_private(self):
+        def wait(timeout):
+            raise subprocess.TimeoutExpired(self.spawn.call_args.args[0], timeout)
+
+        self.child.wait.side_effect = wait
+        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+            visible.read_visible("chrome", URL, PRIVATE)
+        self.assertNotIn(PRIVATE, str(caught.exception))
+        self.assertNotIn(PRIVATE, repr(caught.exception))
+        self.assertEqual(caught.exception.timeout, 5)
+
     def test_read_visible_explains_invalid_arguments(self):
         cases = (
             ("firefox", URL, LABEL, "^Unsupported browser\\. Use 'chrome' or 'safari'\\.$"),
