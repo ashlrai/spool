@@ -256,7 +256,10 @@ def readings(rows, now, *, summary=False, mapped=False):
         if disabled is True:
             windows[period] = {"state": "disabled"}
             continue
-        require(disabled is False)
+        if disabled is not False:
+            raise QuotaError(
+                "Invalid disabled flag on a model quota. Check for true or false without quotes."
+            )
         used = row["percentage"]
         if type(used) is Real:
             used = number(used.text)

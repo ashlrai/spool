@@ -709,6 +709,14 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
         self.assertEqual(fraction.call_count, 0)
 
+    def test_invalid_disabled_flag_explains_the_expected_values(self):
+        reason = "disabled flag on a model quota. Check for true or false without quotes."
+        for flag in (None, 0, 1, "false", PRIVATE):
+            with self.subTest(flag=flag):
+                data = envelope(dict(SHORT, disabled=flag), WEEK)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_disabled_flag_is_read_once_per_model_row(self):
         class CountingRow(dict):
             reads = 0
