@@ -454,7 +454,9 @@ mod tests {
         assert_eq!(old.has("usage.py"), "print('an earlier version')\n");
         assert_eq!(old.has(NOTES), before);
         assert!(!old.dir().join("fence.py").exists());
+        // A program that starts in another test can still have a copy of it.
         drop(shift);
+        assert!(crate::store::soon(|| !newest::leads(&state)));
         assert_eq!(old.renew().len(), 1);
         assert_eq!(old.has("usage.py"), ours("usage.py"));
     }

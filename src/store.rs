@@ -619,24 +619,26 @@ fn left(state: &Path, ledger: &mut Ledger) {
         let Some(call) = rec.open_end() else {
             continue;
         };
-        let ids: Vec<&str> = workers(&rec.events[call]).collect();
-        if ids.is_empty() {
-            continue;
-        }
         let steps = |id: &str| crate::trace::path(&dir, call, id);
         // A `.group` file is the agent on this computer. Elsewhere the agent is
-        // not that group, and a missing `.group` is how a remote call is known.
-        if ids
-            .iter()
-            .any(|id| steps(id).with_extension("group").exists())
+        // not that group, and a missing `.group` is how a remote worker is known.
+        let (here, there): (Vec<_>, Vec<_>) = workers(&rec.events[call])
+            .map(steps)
+            .partition(|steps| steps.with_extension("group").exists());
+        // With all of them here, their groups say it all. One that somebody waited for in
+        // vain keeps its time.
+        let vain = || rec.events[call..].iter().any(|e| e["event"] == "unknown");
+        let stopped = |steps: &PathBuf| crate::transport::ended(&steps.with_extension("group"));
+        if there.is_empty()
+            || !here.is_empty() && (vain() || !here.iter().all(stopped))
+            || !there.iter().all(|steps| crate::trace::ends(steps))
         {
             continue;
         }
-        if !ids.iter().all(|id| crate::trace::ends(&steps(id))) {
+        // While one may still be open, the worker behind it goes on.
+        let open = |steps: &&PathBuf| !crate::transport::end(&steps.with_extension("link"));
+        if there.iter().filter(open).count() > 0 {
             continue;
-        }
-        for id in &ids {
-            crate::transport::end(&steps(id).with_extension("link"));
         }
         if let Some(pending) = ledger.pending.get_mut(&run) {
             pending.until = pending.until.map(|until| until.min(now() + LAST_WORDS));

@@ -1723,6 +1723,12 @@ fn what_a_newer_spool_wrote_into_the_ledger_stays_there() {
 fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
     let q = Queue::new();
     let path = q.root().join(".spool/capacity.json");
+    // As any Spool does it. Without the lock, the shift can be about to write.
+    let write = |text: &[u8]| {
+        let lock = fs::File::create(q.root().join(".spool/capacity.lock")).unwrap();
+        lock.lock().unwrap();
+        fs::write(&path, text).unwrap();
+    };
     let shift = ["work", "--jobs", "2", "--for-seconds", "60"];
     q.add("hold", &["a"], 0);
     thread::scope(|scope| {
@@ -1731,14 +1737,14 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         let ledger = fs::read(&path).unwrap();
         q.json(&["pause"]);
         q.add("late", &["b"], 1);
-        fs::write(&path, r#"{"spent":"in another way"}"#).unwrap();
+        write(br#"{"spent":"in another way"}"#);
         q.json(&["resume"]);
         fs::write(q.root().join("release"), "").unwrap();
         q.wait("hold.finished");
         thread::sleep(Duration::from_secs(3));
         assert!(!q.root().join("late.started").exists());
         assert!(!running.is_finished());
-        fs::write(&path, ledger).unwrap();
+        write(&ledger);
         q.wait("late.finished");
         q.json(&["stop"]);
         let out = running.join().unwrap();
@@ -1767,7 +1773,7 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         let hears = scope.spawn(|| said.read_line(&mut line).unwrap());
         while !hears.is_finished() {
             if fs::read(&path).unwrap() != b"{" {
-                fs::write(&path, "{").unwrap();
+                write(b"{");
             }
             thread::sleep(Duration::from_millis(50));
         }

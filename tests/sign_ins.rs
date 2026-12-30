@@ -294,6 +294,21 @@ fn a_call_that_ended_without_a_cause_asks_the_tool_and_waits_for_the_sign_in() {
 }
 
 #[test]
+fn whoever_is_signed_out_reads_that_and_not_that_its_limits_are_unread() {
+    let mut place = Place::new();
+    place.pool["windows"]["week"] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    place.pool["groups"]["grok"]["windows"] = json!(["week"]);
+    let why = |place: &mut Place| place.run("grok").to_string();
+    let before = why(&mut place);
+    assert!(before.contains("how much is left of week"), "{before}");
+    place.cli(&["access", "--refresh"]);
+    assert_eq!(place.ledger()["signed_out"]["local"]["grok"]["told"], true);
+    let after = why(&mut place);
+    assert!(after.contains("nobody is signed in for grok"), "{after}");
+    assert!(!after.contains("left of week"), "{after}");
+}
+
+#[test]
 fn a_call_that_ended_for_another_reason_changes_nothing() {
     let mut place = Place::new();
     fs::write(place.root().join("signed-in"), "").unwrap();

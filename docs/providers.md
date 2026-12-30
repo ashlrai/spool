@@ -623,6 +623,10 @@ of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
 lines as its answer.
 
+If the trace of its first job says that it stopped before it was done, start what follows `--`
+yourself in the project. Spool does not keep what the agent wrote about its error, because
+that can hold keys.
+
 Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS and Linux.
 Spool puts [a fence](../adapters/fence.py) of its own around them:
 

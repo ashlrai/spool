@@ -6605,6 +6605,23 @@ fn a_plan_says_at_once_that_the_project_has_no_checks() {
     }
 }
 
+#[test]
+fn a_plan_says_at_once_what_is_wrong_with_the_checks() {
+    let f = Factory::new();
+    fs::write(
+        f.root().join("app/checks.json"),
+        r#"{"version":1,"groups":[]}"#,
+    )
+    .unwrap();
+    f.commit("Checks without a group");
+    for options in [&["--plan"][..], &[]] {
+        let out = f.run(&[&["improve", "run", "improve.json"], options].concat());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{options:?}");
+        assert!(said.contains("checks.json needs"), "{options:?}: {said}");
+    }
+}
+
 /// Replay of #408: two jobs rewrite the same lines, and the second undoes the first.
 #[cfg(unix)]
 #[test]
