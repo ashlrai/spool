@@ -241,15 +241,17 @@ fn what_a_call_did_not_need_comes_back_also_when_another_one_is_lost() {
 
 #[test]
 fn a_refusal_without_a_time_does_not_put_a_credit_aside_until_it_ends() {
-    let f = Fixture::new();
-    f.enter("180", now() + 20 * DAY, &[]);
-    let refuses = f.0.path().join("refuses");
-    fs::write(&refuses, "").unwrap();
-    assert!(!f.run("refused").0);
-    let (_, usage) = f.cli(&["usage"]);
-    let until = usage["groups"]["anthropic"]["paused_until"].as_u64();
-    let until = until.unwrap_or_else(|| panic!("{usage}"));
-    assert!((now()..=now() + 300).contains(&until), "{until}");
+    // The person can fill up one that is nearly used up.
+    for left in ["180", "1.50"] {
+        let f = Fixture::new();
+        f.enter(left, now() + 20 * DAY, &[]);
+        fs::write(f.0.path().join("refuses"), "").unwrap();
+        assert!(!f.run("refused").0);
+        let (_, usage) = f.cli(&["usage"]);
+        let until = usage["groups"]["anthropic"]["paused_until"].as_u64();
+        let until = until.unwrap_or_else(|| panic!("{usage}"));
+        assert!((now()..=now() + 300).contains(&until), "{left}: {until}");
+    }
 }
 
 #[test]
