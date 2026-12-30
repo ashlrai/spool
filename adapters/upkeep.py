@@ -639,7 +639,11 @@ def quiet(install, cwd, now):
     prefix = root.rstrip(os.sep) + os.sep
     rows = {}
     children = {}
-    seen = {}
+
+    @cache
+    def in_app(image):
+        norm = path_key(image)
+        return norm == root or norm.startswith(prefix)
 
     @cache
     def is_young(age):
@@ -652,12 +656,7 @@ def quiet(install, cwd, now):
 
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
-        young = is_young(age)
-        own = seen.get(image)
-        if own is None:
-            norm = path_key(image)
-            own = norm == root or norm.startswith(prefix)
-            seen[image] = own
+        young, own = is_young(age), in_app(image)
         pid_num, parent_num = int(pid), int(parent)
         require(pid_num not in rows, "process_state_unavailable")
         rows[pid_num] = young, own
