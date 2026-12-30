@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{IsTerminal, Read},
+    io::Read,
     path::{Path, PathBuf},
     sync::mpsc::{RecvTimeoutError, Sender, channel},
     thread,
@@ -77,10 +77,8 @@ pub struct Teammate {
     /// Its number or mail address in Messages. With it Spool may write to it from this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     messages: Option<String>,
-    /// The worker whose app list allows `app`. Without this any worker that lists the app may be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker: Option<String>,
-    /// Reach Claude Duet on the web when the desktop app is not available.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     web: bool,
     /// Whether Spool reads what it answers there. macOS asks for Full Disk Access for that.
@@ -141,15 +139,6 @@ impl Teammate {
             "`messages` of teammate {name} has to be a number such as +15550100000 or a mail address"
         );
         ensure!(
-            !self.answers || self.messages.is_some() || self.app.is_some() || self.web,
-            "`answers` of teammate {name} needs `messages`, `app` or `web` too"
-        );
-        ensure!(
-            !self.web || self.kind == "claude-duet",
-            "`web` of teammate {name} is only for Claude Duet"
-        );
-        self.worker.as_deref().map_or(Ok(()), identifier)?;
-        ensure!(
             self.work.is_none()
                 || self.unlimited
                 || self
@@ -173,19 +162,6 @@ impl Teammate {
     fn work(&self) -> Option<(&str, &str)> {
         self.reach()?;
         Some((self.project.as_deref()?, self.work.as_deref()?))
-    }
-
-    /// How Spool reaches it: Messages, an allowed app, or Duet on the web.
-    pub(crate) fn reach(&self) -> Option<()> {
-        (self.messages.is_some() || self.app.is_some() || self.web).then_some(())
-    }
-
-    pub(crate) fn web(&self) -> bool {
-        self.web
-    }
-
-    pub(crate) fn app(&self) -> Option<(&str, &str)> {
-        Some((self.app.as_deref()?, self.worker.as_deref()?))
     }
 
     /// What people call it.
@@ -742,10 +718,6 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "an agent cannot write for a person"
         );
         let by = if options.answer { "spool" } else { "you" };
-        ensure!(
-            !std::io::stdin().is_terminal(),
-            "pipe {{\"text\":\"…\"}} to stdin"
-        );
         return talk::write(pool, state, name, notes::stdin()?, by);
     }
     if !options.resume.is_empty() {

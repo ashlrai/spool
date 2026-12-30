@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
+    io::{self, IsTerminal},
     path::Path,
 };
 
@@ -74,6 +74,17 @@ pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
             "`channel` and `idle` of teammate {name} need `unlimited`"
         );
     }
+    ensure!(
+        !of.answers || of.messages.is_some() || of.app.is_some() || of.web,
+        "`answers` of teammate {name} needs `messages`, `app` or `web` too"
+    );
+    ensure!(
+        !of.web || of.kind == "claude-duet",
+        "`web` of teammate {name} is only for Claude Duet"
+    );
+    of.worker
+        .as_deref()
+        .map_or(Ok(()), crate::spec::identifier)?;
     Ok(())
 }
 
@@ -95,6 +106,18 @@ impl Teammate {
             self.work.as_deref().unwrap_or("agent ready"),
             self.channel.as_deref()?,
         ))
+    }
+
+    pub(crate) fn reach(&self) -> Option<()> {
+        (self.messages.is_some() || self.app.is_some() || self.web).then_some(())
+    }
+
+    pub(crate) fn web(&self) -> bool {
+        self.web
+    }
+
+    pub(crate) fn app(&self) -> Option<(&str, &str)> {
+        Some((self.app.as_deref()?, self.worker.as_deref()?))
     }
 }
 
@@ -953,6 +976,10 @@ pub(super) fn write(
     text: String,
     by: &str,
 ) -> Result<Value> {
+    ensure!(
+        !std::io::stdin().is_terminal(),
+        "pipe {{\"text\":\"…\"}} to stdin"
+    );
     let of = pool.teammates.get(name);
     let of = of.with_context(|| format!("the pool has no teammate {name}"))?;
     of.reach().with_context(|| {
