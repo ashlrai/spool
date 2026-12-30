@@ -550,6 +550,48 @@ fn turning_updates_off_prevents_a_staged_switch() {
 }
 
 #[test]
+fn failed_update_build_looks_for_another_green_commit_sooner() {
+    let f = Factory::new();
+    f.config(true);
+    let mut config = f.read("improve.json");
+    config["budget"] = json!(0);
+    config["ship"]["into"] = json!("updates");
+    config["newest"]["every_hours"] = json!(6);
+    f.save("improve.json", config);
+    f.json(&["improve", "continue"]);
+
+    // The first commit has the build script but no program to copy.
+    let failed = f.git(&["rev-parse", "main^"]);
+    f.git(&["push", "origin", "main^:refs/heads/updates"]);
+    let began = now();
+    success(f.run("20"));
+    let record = f.read(".spool/newest/record.json");
+    assert_eq!(record["bad"], json!([failed]));
+    assert_eq!(
+        record["why"],
+        "its build failed: see newest.log beside the progress of the loop"
+    );
+    let looked = record["looked"].as_u64().unwrap();
+    let due = looked + 6 * 3600;
+    assert!(
+        (began + 600..=now() + 600).contains(&due),
+        "next look due in {} seconds",
+        due.saturating_sub(now())
+    );
+
+    f.git(&["push", "origin", "main:updates"]);
+    f.change(|row| row["looked"] = json!(looked - 600));
+    let began = now();
+    success(f.run("20"));
+    let record = f.read(".spool/newest/record.json");
+    assert_eq!(record["stage"], "ready");
+    assert_eq!(record["commit"], f.git(&["rev-parse", "main"]));
+    assert_eq!(record["bad"], json!([failed]));
+    assert!(record["why"].is_null());
+    assert!((began..=now()).contains(&record["looked"].as_u64().unwrap()));
+}
+
+#[test]
 fn a_loop_with_nothing_left_to_improve_finishes_its_build() {
     let f = Factory::new();
     f.config(true);
