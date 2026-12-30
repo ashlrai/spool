@@ -1145,7 +1145,13 @@ impl<'a> Hub<'a> {
                 let found = self.tree.test_change(said, &range, own())?;
                 let found = match found {
                     Some(found) => Some(found),
-                    None => self.tree.pointed(said, &head, own())?,
+                    None => {
+                        let since = self
+                            .tree
+                            .text(&["merge-base", &base, &head])
+                            .unwrap_or_else(|_| base.to_owned());
+                        self.tree.pointed(said, &head, &since, own())?
+                    }
                 };
                 if let Some(change) = found {
                     d.exclude(Out {
@@ -1455,7 +1461,7 @@ impl<'a> Hub<'a> {
         for check in bad {
             for (id, said) in self.faults(check) {
                 let made = made.iter().map(|(c, _)| c);
-                if let Some(change) = self.tree.pointed(&said, &d.commit, made)? {
+                if let Some(change) = self.tree.pointed(&said, &d.commit, &base, made)? {
                     out.push(Out {
                         change: change.clone(),
                         why: why(named(check), &said),
