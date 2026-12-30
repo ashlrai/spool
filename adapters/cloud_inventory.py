@@ -265,8 +265,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
 
 def help_fields(text, usage):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
-    if "\r\n" in plain:
-        plain = plain.replace("\r\n", "\n")
+    plain = plain.replace("\r\n", "\n")
     tool, *rest = usage.split()
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
     tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
