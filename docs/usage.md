@@ -89,6 +89,8 @@ about all plans together, and each limit has its own sentence below the table.
   not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
+- If one of these is used up for days, such as a limit of your own, nobody can use the
+  other one meanwhile. The forecast begins when it starts over.
 - A reset that comes early ends a period too. You see when it came and what was left, and
   later it is not among the periods that ended with something left. If it brought a new
   end, Spool gives work there [after a second reading](#when-a-limit-comes-back-early).
@@ -147,7 +149,8 @@ Never add the rows. Two workers can live from the same plan. The mix below them 
 each limit once.
 
 `spool usage --resets` lists each account by what starts over or ends next on it, the
-soonest first, with how much is left of that. An account without a known reset comes last.
+soonest first, with how much is left of that. An account without a known reset comes last,
+and a credit that has ended says since when it has nothing left.
 
 ## What a job takes
 
@@ -200,7 +203,8 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
 - Name them in `windows` of a group, or of one worker if they hold for that model only.
   A call needs room in all of them. One name in two groups is one shared limit.
 - The times of a window stay fixed for its name, and so does the limit of an `observed`
-  one. To change them, use a new name.
+  one. To change them, use a new name. You can change the limit of the others at any time,
+  and what was used of it stays used.
 
 Nobody can read the limits of some accounts, such as Claude Code signed in with a token.
 Such an account gets no work until you choose a limit for it. In a new factory, `--limit`

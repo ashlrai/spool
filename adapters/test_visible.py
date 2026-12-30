@@ -191,7 +191,7 @@ if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
     def test_opaque_child_under_transparent_ancestor_is_read(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
-function capture(order) {
+function capture(order, filter = "none") {
     let next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
@@ -203,7 +203,8 @@ function capture(order) {
     ];
     const nodes = order ? items : items.slice().reverse();
     const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
-    const getComputedStyle = el => ({visibility:"visible", opacity:"1", color:el.color});
+    const getComputedStyle = el => ({visibility:"visible", opacity:"1", color:el.color,
+        filter:el === root ? filter : "none"});
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
@@ -214,6 +215,8 @@ function capture(order) {
 const read = '[["Promotional credits","$5"]]';
 if (capture(true) !== read) process.exit(1);
 if (capture(false) !== read) process.exit(2);
+if (capture(false, "opacity(0)") !== "[]") process.exit(3);
+if (capture(true, "opacity(0.5)") !== read) process.exit(4);
 """
         self.node(harness, body)
 
@@ -460,6 +463,8 @@ const usage = [["Usage: 0% used", true]];
 const busy = capture(usage, '[aria-busy="true"]');
 if (busy.result !== "[]" || busy.reads !== 0) process.exit(5);
 if (capture(usage, '[aria-busy="false"]').result !== '[["Usage","0% used"]]') process.exit(6);
+const offer = capture([["Credits: $50", true]], '[role="button"]');
+if (offer.result !== "[]" || offer.reads !== 0) process.exit(7);
 """
         self.node(harness, body)
 
@@ -636,6 +641,7 @@ if (capture({}) !== row) process.exit(1);
 if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
 if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "") process.exit(4);
+if (capture({filter:"grayscale(1) opacity(0%)"}) !== "") process.exit(5);
 """
         self.node(harness, body)
 
@@ -813,6 +819,8 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+for (const selector of ["progress", '[role="progressbar"]'])
+    if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
 const link = rel => (_,r,c) => {
     c.tagName = "A";
     c.getAttribute = name => name === "rel" ? rel : null;
@@ -973,13 +981,19 @@ const node = (text, ...kids) => {
     for (const kid of kids) kid.parentElement = self;
     return self;
 };
-const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+const meter = () => Object.assign(node(""), {meter:true,
+    getAttribute(name) {
+        if (name !== "aria-valuetext") return null;
+        reads++;
+        return "38% used";
+    }});
 const card = (name, reset) => node("", node(name), meter(), node(reset));
-let panel, loading = false, scans;
+let panel, loading = false, scans, reads;
 function project(...cards) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
     const group = node("", ...cards), scan = group.querySelectorAll;
     scans = 0;
+    reads = 0;
     group.querySelectorAll = s => { scans++; return scan(s); };
     panel = node("", group);
     node("", panel).busy = loading;
@@ -996,6 +1010,7 @@ if (project(card("Extra usage", ""), week()) !== read) process.exit(2);
 const incomplete = Array.from({length:20}, () => card("Extra usage", ""));
 if (project(...incomplete, week()) !== read) process.exit(6);
 if (scans !== 1) process.exit(7);
+if (reads !== 1) process.exit(9);
 // A reset beside another meter says nothing about a card that is still loading.
 if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "[]") process.exit(3);
 // A native meter or a non-div ARIA meter also makes the reset ambiguous.
@@ -1348,12 +1363,18 @@ class VisibleTests(unittest.TestCase):
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
-        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)"),
-                             (7, "../private")):
+        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)")):
             previous = self.args[index]
             self.args[index] = value
             self.observe(error=INVALID_OPTIONS)
             self.args[index] = previous
+        self.spawn.assert_not_called()
+
+    def test_invalid_window_explains_the_name_format(self):
+        for name in ("", "This week", "../private", "café", "a" * 97):
+            self.args[7] = name
+            self.observe(error=("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
+                                "underscores and retry.\n"))
         self.spawn.assert_not_called()
 
     def test_grant_and_percentage_rounding(self):

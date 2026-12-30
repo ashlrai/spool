@@ -233,7 +233,8 @@ the code now breaks a promise. Each fault becomes the next request for that part
 before any other idea, with the judge's words as information. If two tries bring no
 repair that passes, Spool takes the change back with a commit of its own. If that no
 longer fits either, the change stays, and its row in `spool improve status` says what
-is wrong with it. A job that you cancel before an agent had it is no try. It counts as
+is wrong with it. An area can get another name meanwhile. Then the request goes to the
+one that has the files, and waits while none has. A job that you cancel before an agent had it is no try. It counts as
 overtaken, and the repair or the issue goes out again.
 
 A judge that says nothing about a change is followed by one more, and then by nobody. It
@@ -253,9 +254,10 @@ may land:
 "areas": [{ "id": "keys", "judge": "before", "files": ["src/keys.py"], … }]
 ```
 
-Then each has a call of its own, and the judge says land or refuse, and why. Beside
-`areas`, `"judge": "before"` counts for all of them. In `judges` you can name the
-workers who may judge.
+Then each has a call of its own, and the judge says land or refuse, and why. Where the
+files are too long for that call, the judge gets the change without them. A change that is
+too long itself is refused. Beside `areas`, `"judge": "before"` counts for all of them. In
+`judges` you can name the workers who may judge.
 
 ## Give it full authority
 
@@ -394,6 +396,8 @@ of the loop's own:
 The label is your approval, so pick one that no bot or template sets. It counts for the
 text as it was then. After an edit, set it again. The text only says what is wanted.
 `improve.json` still decides which files may change and how the work is checked.
+Take the label away or close the issue, and what is being made for it stops. A change that
+has landed on the branch stays there, but its request closes the issue no more.
 
 A label with the name of an area sends the issue there. For any other issue, one worker
 is asked once which area fits. The loop asks GitHub every ten minutes and waits

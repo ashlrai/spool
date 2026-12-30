@@ -98,6 +98,8 @@ PYTHON = {
     "openai_agents": "openai-agents",
     "xai_sdk": "xai",
 }
+# SDK names may use hyphens or underscores after the first component.
+PYTHON_PREFIXES = tuple({name.partition("_")[0] for name in PYTHON})
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
     "@anthropic-ai/claude-agent-sdk": "claude-agent",
@@ -298,7 +300,7 @@ def python_sdks():
         with entries:
             for entry in entries:
                 lower = entry.name.lower()
-                if not lower.endswith(".dist-info"):
+                if not lower.endswith(".dist-info") or not lower.startswith(PYTHON_PREFIXES):
                     continue
                 version = re.search(r"-[0-9]", lower)
                 if not version:
@@ -326,8 +328,13 @@ def python_sdks():
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(filter(os.path.isabs, entries))
-    return filtered or os.pathsep.join(filter(os.path.isabs, os.defpath.split(os.pathsep)))
+
+    def absolute(entry):
+        # Before Python 3.13, Windows isabs accepted \bin on the current drive.
+        return os.path.isabs(entry) and (not WINDOWS or Path(entry).is_absolute())
+
+    filtered = os.pathsep.join(filter(absolute, entries))
+    return filtered or os.pathsep.join(filter(absolute, os.defpath.split(os.pathsep)))
 
 
 def executable(name, path=None):
@@ -389,15 +396,13 @@ def server(child, found):
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
-            if "error" in frame:
-                if "result" in frame or not isinstance(frame["error"], dict):
-                    raise MethodFailed()
-                if frame["error"].get("code") == -32601:
-                    raise Unsupported()
-                raise MethodFailed()
-            if not isinstance(frame.get("result"), dict):
-                raise MethodFailed()
-            return frame["result"]
+            result = frame.get("result")
+            if isinstance(result, dict) and "error" not in frame:
+                return result
+            error = frame.get("error")
+            if isinstance(error, dict) and "result" not in frame and error.get("code") == -32601:
+                raise Unsupported()
+            raise MethodFailed()
         raise ValueError()
 
     client = dict(name="spool", title="Spool", version="1")
@@ -498,14 +503,14 @@ def scan(cli, binary, keys, deadline, path=None):
     try:
         # Background services may start without HOME; use the account's own.
         home = os.environ.get("HOME", os.path.expanduser("~"))
-        if not home or not os.path.isabs(home):
+        if not home or not Path(home).is_absolute():
             if WINDOWS:
                 home = os.environ.get("USERPROFILE")
             else:
                 import pwd
 
                 home = pwd.getpwuid(os.getuid()).pw_dir
-        require(home and os.path.isabs(home))
+            require(home and Path(home).is_absolute())
         # Relative or empty entries resolve against the scratch directory below.
         env = {"HOME": home, "PATH": path or search_path()}
         if WINDOWS:

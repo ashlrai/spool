@@ -5,7 +5,7 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import subprocess
 import sys
@@ -555,6 +555,14 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
 
+    def test_windows_probes_reject_unc_profiles_and_temp_folders(self):
+        local = PureWindowsPath(r"C:\Users\operator")
+        share = PureWindowsPath(r"\\server\share\operator")
+        with patch.object(access, "WINDOWS", True), patch.dict(os.environ, clear=True):
+            for folder, home in ((local, share), (share, local)):
+                with patch.object(Path, "home", return_value=home), self.assertRaises(access.Unavailable):
+                    access.environment(folder, True)
+
     def test_windows_environment_rejects_relative_or_unc_system_folders(self):
         with patch.object(access, "WINDOWS", True):
             for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
@@ -631,13 +639,31 @@ class Readiness(unittest.TestCase):
 
         for windows in (False, True):
             with patch.object(access, "WINDOWS", windows), \
-                    patch.object(os, "listdir", return_value=files), \
+                    patch.object(os, "scandir") as scan, \
                     patch.object(access, "inspect", side_effect=inspect):
+                scan.return_value.__enter__.return_value = map(Path, files)
                 self.stub("goose")
                 report = access.observe(["goose"])
             self.assertEqual(report["providers"], {"goose": UNSUPPORTED})
         self.assertEqual([len(entries) for entries in kept], [1, 3])
         self.assertEqual(kept, [{"goose"}, {"goose.exe", "goose.cmd", "goose.bat"}])
+
+    def test_path_listing_stops_after_finding_all_requested_programs(self):
+        files = ["Codex", "Claude", *[f"other{i}" for i in range(98)]]
+        seen = []
+
+        def names():
+            for name in files:
+                seen.append(name)
+                yield name
+
+        with patch.object(access, "WINDOWS", False), \
+                patch.object(os, "listdir", side_effect=lambda parent: list(names())), \
+                patch.object(os, "scandir") as scan:
+            scan.return_value.__enter__.return_value = map(Path, names())
+            entries = access.path_listings(["codex", "claude"])
+            self.assertEqual(entries(self.root), {"codex", "claude"})
+        self.assertEqual(len(seen), 2)
 
     def test_unlisted_programs_need_no_candidate_paths(self):
         entries = access.path_listings()
@@ -1081,8 +1107,8 @@ class Readiness(unittest.TestCase):
             exec(compile(source, access.__file__, "exec"),
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
-        self.assertIn("could not write its report: standard output is closed",
-                      stderr.getvalue())
+        self.assertIn("could not write its report: standard output is closed. "
+                      "Retry without the pipe or redirect output to a file.", stderr.getvalue())
 
     def test_a_closed_help_pipe_says_usage_could_not_be_written(self):
         class Closed(io.StringIO):
@@ -1101,8 +1127,8 @@ class Readiness(unittest.TestCase):
             exec(compile(source, access.__file__, "exec"),
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
-        self.assertIn("could not write its usage: standard output is closed",
-                      stderr.getvalue())
+        self.assertIn("could not write its usage: standard output is closed. "
+                      "Retry without the pipe or redirect output to a file.", stderr.getvalue())
 
     def test_a_closed_pipe_on_both_streams_still_exits_with_status_one(self):
         class Closed(io.StringIO):

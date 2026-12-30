@@ -40,7 +40,7 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PWD)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
 HERE = Path(__file__).resolve()
 
@@ -366,15 +366,16 @@ class Steps:
         """Keep what the agent says it used. Each of its answers counts for itself,
         until the end of the call counts all of them again. A stopped call has no end."""
         change = event.get("step_update") or event.get("params", {}).get("update") or {}
-        if event.get("type") in ("result", "turn.completed") or event.get("event") == "result":
+        if event.get("type") in ("result", "turn.completed", "turn.failed") or event.get("event") == "result":
             rows = at_the_end(event if "type" in event else event["result"])
+            if not rows:
+                return
             fast = {row.get("model") for row in self.spent.values() if row.get("fast")}
             for row in rows:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
-            if rows:
-                self.spent = dict(enumerate(rows))
-                self.recount = True
+            self.spent = dict(enumerate(rows))
+            self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
             row = counts(message.get("usage"), model=message.get("model"))
@@ -2175,7 +2176,7 @@ def project_copy(args, request, room, agent_env):
     return changed
 
 
-HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need, run the project's own tools and tests, and edit files in place. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
+HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need and run the project's own tools and tests. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
 """
 
 
@@ -2199,7 +2200,7 @@ def hands_prompt(request, args, apps):
     parts = [request["goal"].strip(), HANDS, *([apps] if apps else []), *([SHELL] if args.shell else [])]
     if request["role"] == "writer":
         names = "\n".join(f"- {name}" for name in request["writable"])
-        parts.append(f"Only changes to these files are kept:\n{names}")
+        parts.append(f"Edit files in place. Only changes to these files are kept:\n{names}")
         end = "Finish with a few plain sentences: what you changed, why, and how you know it works."
     else:
         end = "Change nothing. Finish with what you found, naming files and lines."
@@ -2319,7 +2320,10 @@ def hands_request(args, request, tmp):
             continue
         require(not path.is_symlink() and path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
         require(path.stat().st_size <= LIMIT, "changed file too large")
-        after = path.read_bytes().decode()
+        try:
+            after = path.read_bytes().decode()
+        except UnicodeDecodeError:
+            raise Refusal("changed file is not valid UTF-8") from None
         if after != request["files"][name]:
             edits[name] = after
     # The check judges its work. Only without any its words are all there is.

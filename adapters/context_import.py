@@ -38,7 +38,7 @@ SENSITIVE = re.compile(
     r"|\b[0-9]{8,10}:[a-z0-9_-]{35}(?![a-z0-9_-])"
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
-    r"|[a-z][a-z0-9+.-]{1,20}://[^\s/]*:[^\s/]+@"
+    r"|//[^\s/]*:[^\s/]+@"
     r"|(?:authorization|set.cookie|cookie|password|passwd|passphrase|credentials?|private[ _-]?key|"
     r"api[ _-]?key|access[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
     r"signing[ _-]?key|client[ _-]?secret|recovery[ _-]?codes?|seed[ _-]?phrase)"
@@ -156,11 +156,9 @@ def source_file(path, limit, member=None):
 
 
 def archive_entries(stream):
-    stream.seek(0, os.SEEK_END)
-    size = stream.tell()
+    size = stream.seek(0, os.SEEK_END)
     width = min(size, 65535 + 22)
-    base = size - width
-    stream.seek(base)
+    base = stream.seek(size - width)
     tail = stream.read(width)
     start, span = 0, size
     entries = None
@@ -210,7 +208,9 @@ def archive_member(stream, name, limit):
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")
-        item = only([entry for entry in members if entry.filename == name], "select_one_member")
+        matches = [entry for entry in members if entry.filename == name]
+        require(matches, "member_not_found_check_full_path_in_zip")
+        item = only(matches, "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)
@@ -309,14 +309,14 @@ def section(lines, title):
         if line.startswith("    "):
             continue
         stripped = line.lstrip(" ")
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(("```", "~~~")) else None
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(fence or ("```", "~~~")) else None
         if marker:
             mark = marker[1]
             if fence is None:
                 # Backticks closed on the same line are inline code, not a fence.
                 if mark[0] == "~" or "`" not in marker[2]:
                     fence = mark
-            elif mark.startswith(fence) and not marker[2].strip():
+            elif not marker[2].strip():
                 fence = None
             continue
         if fence is not None:

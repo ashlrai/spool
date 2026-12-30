@@ -125,6 +125,7 @@ class HandsTests(unittest.TestCase):
                 self.assertNotIn("XAI_API_KEY", self.seen["env"])
                 self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
                 self.assertIn("- sum.py", self.seen["said"])
+                self.assertIn("edit files in place", self.seen["said"].lower())
                 self.assertNotIn("a - b", " ".join(self.seen["argv"]))
                 self.assertFalse(Path(self.seen["cwd"]).exists())
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
@@ -295,6 +296,26 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
+        self.assertNotIn("edit files in place", self.seen["said"].lower())
+
+    def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
+        class Spent(dict):
+            scans = 0
+
+            def values(self):
+                self.scans += 1
+                return super().values()
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        spent = steps.spent = Spent()
+        for n in range(100):
+            steps.record(n, dict(model="m", input=1, fast=True))
+            steps.spend(dict(type="turn.completed"))
+        self.assertEqual(spent.scans, 0)
+        steps.spend(dict(type="result", modelUsage={"m[1m]": dict(input_tokens=100)}))
+        self.assertEqual(spent.scans, 1)
+        self.assertEqual(steps.used(), [dict(model="m[1m]", input=100, fast=True)])
 
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
@@ -317,6 +338,12 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["tokens"], 7)
         used = [step["used"] for step in map(json.loads, done.stderr.splitlines()) if "used" in step]
+        self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
+
+    def test_the_trace_counts_tokens_when_a_codex_turn_fails(self):
+        done = self.start("'FAIL'", "codex", env={"LC_SPOOL_TRACE": "1"})
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
+        used = [step["used"] for step in map(json.loads, done.stderr.splitlines()[:-1]) if "used" in step]
         self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
 
     def test_work_without_a_last_word_is_still_checked(self):
@@ -460,6 +487,11 @@ pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read()
                 self.assertEqual(room.parent, Path(place).resolve())
                 self.assertFalse(room.exists())
 
+    def test_a_changed_file_with_invalid_utf8_stops_the_worker(self):
+        done = self.start("pathlib.Path('sum.py').write_bytes(bytes([255]))")
+        self.assertEqual((done.returncode, done.stderr), (68, "changed file is not valid UTF-8\n"))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+
     def test_no_change_a_link_and_a_failure_are_not_proposals(self):
         cases = [
             ("pass", 65),
@@ -515,7 +547,7 @@ pathlib.Path('new.py').write_text('x')
         self.assertEqual((self.home / "older").read_text(), ".gitignore sum.py")
 
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
-        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "SPOOL_KEYS": "2"}
+        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)

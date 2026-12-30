@@ -1310,7 +1310,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
     let record = engine.execute(&id, Some(choice))?;
     let mut result = json!({
         "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
+        "units":record.counted()
     });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;
@@ -1787,7 +1787,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             && saved.replies.is_empty()
             && !Ledger::load(state)?.pending.contains_key(id)
         {
-            snapshot.refresh(pool, state, &opts, saved.units)?;
+            snapshot.refresh(pool, state, &opts, saved.counted())?;
         }
         Ok(())
     })?;
@@ -1859,7 +1859,7 @@ pub(crate) fn settled_answer(
             && r.live
             && r.status == "verified"
             && r.units > 0
-            && r.units <= s.budget.into()
+            && r.counted() <= s.budget.into()
             && r.batch_sha256 == Some(s.binding(id, r.all_in(), r.live)?)
             && r.route()
                 .0
