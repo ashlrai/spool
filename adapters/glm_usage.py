@@ -341,9 +341,8 @@ def observe(argv):
                 mode = os.fstat(stdin.fileno()).st_mode
                 if stat.S_ISREG(mode):
                     problem = "Standard input is a saved file, not a fresh quota response."
-                elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
-                    raise ValueError()
                 else:
+                    require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
                     try:
                         raw = background(lambda: stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
                     except FutureTimeout:
