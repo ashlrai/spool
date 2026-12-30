@@ -47,9 +47,9 @@ export function handler(options = {}) {
     } else if (flow === 'change_plan') {
       // The price comes only from the server pricing config, never from the request.
       const plan = pricing?.plans.find(item => item.id === body.value.plan)
-      const { interval, seats = plan?.minSeats } = body.value
+      const { interval, seats } = body.value
       if (plan?.checkout !== true || !['month', 'year'].includes(interval)) return fail('Invalid request', 400)
-      if (!Number.isInteger(seats) || seats < plan.minSeats || seats > (plan.perSeat ? mostSeats : 1)) {
+      if (seats !== undefined && (!Number.isInteger(seats) || seats < plan.minSeats || seats > (plan.perSeat ? mostSeats : 1))) {
         return fail(plan.perSeat ? `${plan.name} has at least ${plan.minSeats} seats.` : `${plan.name} is for one person.`, 400)
       }
       const price = plan.prices[interval]
@@ -63,7 +63,8 @@ export function handler(options = {}) {
           type: 'subscription_update_confirm',
           subscription_update_confirm: {
             subscription: stripeSubscriptionId,
-            items: [{ id: base[0].id, price, quantity: seats }],
+            // Nobody loses a seat of the team because they did not say how many they have.
+            items: [{ id: base[0].id, price, quantity: seats ?? (plan.perSeat ? Math.max(plan.minSeats, base[0].quantity || 0) : 1) }],
           },
           after_completion: { type: 'redirect', redirect: { return_url: returnUrl } },
         }

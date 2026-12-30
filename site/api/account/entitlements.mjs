@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { fail, json } from '../../lib/cloud.mjs'
-import { currentSession, readEntitlement } from '../../lib/account.mjs'
+import { currentSession, readEntitlement, seatsOf } from '../../lib/account.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import defaultPricing from '../../pricing.json' with { type: 'json' }
 
@@ -11,7 +11,7 @@ const cents = usd => Math.round(usd * 100)
 const byPlan = (a, b) => a.plan.localeCompare(b.plan)
 const unavailable = () => fail('Pricing is unavailable', 503)
 
-function comparePlans(pricing, totals, repositories) {
+function comparePlans(pricing, totals, repositories, current) {
   const estimates = [], skipped = []
   for (const plan of pricing.plans) {
     if (plan.checkout !== true) continue
@@ -21,7 +21,7 @@ function comparePlans(pricing, totals, repositories) {
       continue
     }
 
-    const seats = plan.per_seat ? plan.min_seats : 1
+    const { seats, known } = seatsOf(plan, current)
     const fixed = plan.billing?.plan ?? (plan.monthly_usd > 0)
     if (!Number.isSafeInteger(seats) || seats < 1 || (fixed && !amount(plan.monthly_usd))) return null
     const fee = fixed ? cents(plan.monthly_usd * seats) : 0
@@ -50,7 +50,7 @@ function comparePlans(pricing, totals, repositories) {
     }
     if (!Number.isSafeInteger(fee + extra + outcome)) return null
     estimates.push({
-      plan: plan.id, seats, seats_estimated: true,
+      plan: plan.id, seats, seats_estimated: !known,
       plan_usd: fee / 100, usage_usd: extra / 100, outcome_usd: outcome / 100,
       total_usd: (fee + extra + outcome) / 100,
     })
@@ -82,7 +82,7 @@ export function handler(options = {}) {
     const pricing = options.pricing ?? (source ? JSON.parse(source) : defaultPricing)
     const period = new Date(now).toISOString().slice(0, 7)
     const [totals, factories] = await Promise.all([ctx.store.meterTotals(userId, period), ctx.store.factories(userId)])
-    const comparison = comparePlans(pricing, totals, factories.length)
+    const comparison = comparePlans(pricing, totals, factories.length, { plan: entitlement.planId, seats: entitlement.seats })
     return comparison ? json({ ...entitlement, comparison }) : unavailable()
   }
 }
