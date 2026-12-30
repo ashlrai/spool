@@ -268,7 +268,7 @@ def help_fields(text, usage):
             heading = line.strip().lower()
             section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
                        or (usage == "devin" and heading == "sessions:"))
-        if section:
+        elif section:
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:

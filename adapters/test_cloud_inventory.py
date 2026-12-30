@@ -859,6 +859,14 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
         self.assertIn(("exec", "--help"), self.calls)
 
+    def test_command_matching_skips_table_headings(self):
+        text = ("Usage: codex [OPTIONS]\nCommands:\n  exec   Run\n"
+                "Additional Commands:\n  cloud   Cloud\n")
+        with patch.object(cloud.re, "match", wraps=cloud.re.match) as match:
+            _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec", "cloud"})
+        self.assertEqual(match.call_count, 2)
+
     def test_qualified_commands_headings_are_command_tables(self):
         for heading in ("Available Commands:", "Additional Commands:"):
             _, commands = cloud.help_fields(f"Usage:\n  codex [command]\n\n{heading}\n  exec   Run\n", "codex")
