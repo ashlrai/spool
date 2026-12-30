@@ -163,7 +163,8 @@ spool improve run improve.json --plan
 The plan shows the first request and starts nothing. Each worker has its own
 `context_bytes` limit on the complete [serialized request](protocol.md#write-a-worker),
 including the goal, files and feedback. If every considered route rejects the
-request for size, the queue reports the required bytes and largest rejected limit.
+request for size, the queue reports the required bytes and largest rejected limit. It
+names the largest allowed route, and says whether the job has more than one file.
 Use an allowed worker
 that can already fit the request, or narrow the files or split the work into
 independently checkable jobs while keeping the original acceptance checks.

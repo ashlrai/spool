@@ -537,7 +537,13 @@ pub(crate) fn compact_input_size(why: &str) -> Option<String> {
     (!parts.is_empty() && parts.len() <= 2).then(|| input_note(&parts))
 }
 
-fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>, sizes: &Map<InputTooLarge>) -> String {
+fn nobody(
+    pool: &Pool,
+    m: &Mission,
+    excluded: Map<String>,
+    sizes: InputSizes,
+    rejected: &Map<InputTooLarge>,
+) -> String {
     let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
                   \"disabled\" from it in pool.json.";
     if pool.resources.values().all(|r| r.disabled) {
@@ -548,9 +554,11 @@ fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>, sizes: &Map<InputTooL
         on = excluded;
     }
     let mut text = "Nobody can take this job now.".to_owned();
-    if let Some(note) = size_note(&on, sizes) {
-        text.push('\n');
-        text.push_str(&note);
+    if let Some(note) = size_note(&on, rejected) {
+        // Others read the numbers from the second line, so nothing else stands in it.
+        for line in [Some(note), sizes.largest(m, pool, on.keys())] {
+            text.extend(line.map(|line| format!("\n{line}")));
+        }
     }
     for (id, why) in &on {
         // The app knows them by these names.
@@ -1366,6 +1374,7 @@ impl Engine<'_> {
                 pool,
                 self.mission,
                 excluded,
+                sizes,
                 &input_rejections
             )));
         }
@@ -2507,6 +2516,11 @@ mod tests {
                 compact_input_size(&why),
                 Some(input_note(&[("writer", needed, 1024)]))
             );
+            let largest = format!(
+                "The largest allowed route is b. It takes 1024 of the {needed} bytes that the \
+                 writer needs. The job has only one file."
+            );
+            assert_eq!(why.lines().nth(2), Some(&*largest));
             assert!(ledger.pending.is_empty());
             let mut fits = pool.clone();
             fits.resources.get_mut("b").unwrap().context_bytes = needed;

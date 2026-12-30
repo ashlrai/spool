@@ -230,6 +230,52 @@ fn a_mission_without_a_time_has_ten_minutes() {
 }
 
 #[test]
+fn a_job_too_large_for_every_route_hears_which_has_the_most_room() {
+    let mission = |files: &[&str]| -> Mission {
+        serde_json::from_value(
+            json!({"version":1,"family":"repair","goal":"Fix it.","root":".",
+            "files":files,"writable":[files[0]],"verify":["true"],"budget":2}),
+        )
+        .unwrap()
+    };
+    let pool = |most: usize| -> Pool {
+        let worker =
+            |room| json!({"group":"g","command":["unused"],"units":1,"context_bytes":room});
+        serde_json::from_value(json!({
+            "version":1,"default":"small",
+            "resources":{"small":worker(65_536),"large":worker(most),"reader":worker(131_072)},
+            "groups":{"g":{"slots":1,"limit":10,"billing":"local"}},
+            "actions":{"small":{"writer":"small"},"large":{"writer":"large"},
+                "team":{"readers":["large","reader"],"writer":"large"}}
+        }))
+        .unwrap()
+    };
+    let sizes = InputSizes {
+        reader: 426_800,
+        writer: 426_911,
+    };
+    let says = |files: &[&str], most: usize, routes: &[&str]| {
+        let routes: Vec<_> = routes.iter().map(|id| (*id).to_owned()).collect();
+        sizes.largest(&mission(files), &pool(most), routes.iter())
+    };
+    let all = ["large", "small", "team"];
+    assert_eq!(
+        says(&["a", "b"], 393_216, &all).unwrap(),
+        "The largest allowed route is large. It takes 393216 of the 426911 bytes that the writer \
+         needs. The job has 2 files, so smaller jobs may fit."
+    );
+    // The reader with the least room decides what a team takes.
+    assert_eq!(
+        says(&["a"], 393_216, &["small", "team"]).unwrap(),
+        "The largest allowed route is team. It takes 131072 of the 426800 bytes that the reader \
+         needs. The job has only one file."
+    );
+    // A job that fits one of them says nothing, and neither does one without a route.
+    assert_eq!(says(&["a", "b"], 426_911, &all), None);
+    assert_eq!(says(&["a", "b"], 393_216, &[]), None);
+}
+
+#[test]
 fn odd_missions_are_refused_or_name_files_that_are_there() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("src/a b")).unwrap();

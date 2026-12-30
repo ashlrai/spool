@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -890,6 +891,44 @@ impl InputSizes {
             reader: size("reader")?,
             writer: size("writer")?,
         })
+    }
+
+    /// For a job that none of these routes has room for: which of them has the most, and
+    /// whether the job has more than one file, since only then can smaller ones share them.
+    pub fn largest<'a>(
+        self,
+        m: &Mission,
+        pool: &Pool,
+        routes: impl Iterator<Item = &'a String>,
+    ) -> Option<String> {
+        let mut largest = None;
+        for id in routes {
+            let Action {
+                readers, writer, ..
+            } = &pool.actions[id];
+            let room = |keys: &[String]| {
+                let rooms = keys.iter().map(|key| pool.resources[key].input_limit());
+                rooms.min()
+            };
+            let parts = [
+                ("reader", self.reader, room(readers)),
+                ("writer", self.writer, room(std::slice::from_ref(writer))),
+            ];
+            // One that has room for all of it needs no word about the others.
+            let (role, bytes, room) = parts
+                .into_iter()
+                .filter_map(|(role, bytes, room)| Some((role, bytes, room?)))
+                .find(|(_, bytes, room)| room < bytes)?;
+            largest = largest.max(Some((room, Reverse(id), role, bytes)));
+        }
+        let (room, Reverse(id), role, bytes) = largest?;
+        let files = match m.files.len() {
+            1 => "only one file".into(),
+            n => format!("{n} files, so smaller jobs may fit"),
+        };
+        Some(format!(
+            "The largest allowed route is {id}. It takes {room} of the {bytes} bytes that the {role} needs. The job has {files}."
+        ))
     }
 }
 
