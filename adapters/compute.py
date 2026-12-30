@@ -932,6 +932,9 @@ def main(argv=()):
         elif getattr(error, "errno", None) == errno.ENOSPC:
             reason = ("the output device is full. "
                       "Redirect stdout to a volume with free space and try again")
+        elif hasattr(errno, "EDQUOT") and getattr(error, "errno", None) == errno.EDQUOT:
+            reason = ("the disk quota is exhausted. "
+                      "Redirect stdout to another volume or a pipe and try again")
         else:
             reason = ("the output is not writable. "
                       "Redirect stdout to a writable file or pipe and try again")

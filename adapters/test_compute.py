@@ -1685,6 +1685,18 @@ class ComputeTests(unittest.TestCase):
         self.assertIn("Redirect stdout to a volume with free space and try again.", err.getvalue())
         self.assertNotIn("private", err.getvalue())
 
+    @unittest.skipUnless(hasattr(errno, "EDQUOT"), "disk quotas")
+    def test_an_exhausted_disk_quota_explains_how_to_retry(self):
+        for method in ("write", "flush"):
+            out, err = Mock(closed=False), io.StringIO()
+            getattr(out, method).side_effect = OSError(errno.EDQUOT, "private path")
+            with patch.object(m, "collect", return_value={"disk_pressure": "normal"}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(["--disk-only"]), 1)
+            self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                             "because the disk quota is exhausted. "
+                                             "Redirect stdout to another volume or a pipe and try again.\n")
+
     def test_an_unsupported_system_says_where_sampling_works(self):
         for platform in ("freebsd14", "cygwin"):
             out, err = io.StringIO(), io.StringIO()
