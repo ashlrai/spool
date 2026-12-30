@@ -1,7 +1,9 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, again, health, holdings, inbox, integrations, meter,
+    Permissions, again,
+    flow::places,
+    health, holdings, inbox, integrations, meter,
     models::{name, pick},
     pace, queue, report, show, sign_ins,
     spec::{Map, Pool, left_of_limit},
@@ -123,6 +125,34 @@ fn guidance(
             "Nothing is waiting. Add a job with spool queue add or spool queue repair.",
         )
     }
+}
+
+/// How much of the time of all places was idle in the last day, and what took most of
+/// that. The same numbers as in `spool analytics`.
+fn idle(state: &Path) -> Value {
+    // A damaged record must not hide the status.
+    let report = places::report(state).unwrap_or_default();
+    let Some(whole) = report["ms"].as_u64() else {
+        return json!({"says":"no record of the last day"});
+    };
+    let rows = report["places"].as_array().into_iter().flatten();
+    let rows: Vec<_> = rows.filter(|row| row["does"] != places::WORKS).collect();
+    let ms = rows
+        .iter()
+        .filter_map(|row| row["ms"].as_u64())
+        .sum::<u64>();
+    // What took most of it is the first.
+    let Some(most) = rows.first() else {
+        return json!({"ms":0,"share_bps":0,"says":"none in the last day"});
+    };
+    let share = ms * 10_000 / whole;
+    let says = format!(
+        "{}% of the last day. Most of it, {}%: {}",
+        share / 100,
+        most["share_bps"].as_u64().unwrap_or(0) / 100,
+        most["what"].as_str().unwrap_or_default()
+    );
+    json!({"ms":ms,"share_bps":share,"most":most,"says":says})
 }
 
 pub fn cached(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Value> {
@@ -329,6 +359,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
         "updates":upkeep::tools::waiting(state, pool),"teammates":team,
         "again":again::today(state),
+        "idle":idle(state),
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
@@ -408,6 +439,9 @@ pub fn table(data: &Value) -> String {
     }
     if let Some(n) = data["again"].as_u64().filter(|n| *n > 0) {
         out += &format!("\nStarted again  {n} today");
+    }
+    if let Some(says) = data["idle"]["says"].as_str() {
+        out += &format!("\nIdle places  {says}");
     }
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];
