@@ -17,7 +17,7 @@ pub(crate) mod revise;
 mod work;
 pub use advance::Plan;
 pub use discover::Discovery;
-pub(crate) use receipt::open_receipt;
+pub(crate) use receipt::{held_why, open_receipt, proof_stage};
 
 use crate::{
     activity::{self, Spent},

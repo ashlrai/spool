@@ -43,3 +43,332 @@ fn a_nonzero_test_gets_one_more_try_in_the_same_folder() {
         );
     }
 }
+
+fn spool() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_spool"))
+}
+
+fn prove(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    spool()
+        .current_dir(dir)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .arg("prove")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn said(out: &std::process::Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn git_repo(dir: &std::path::Path) {
+    fs::create_dir(dir).unwrap();
+    fs::write(dir.join("code"), "old\n").unwrap();
+    let git = "git init -qb main && git add -A && git -c user.name=test \
+        -c user.email=test@localhost -c commit.gpgsign=false commit -qm Start";
+    assert!(
+        Command::new("sh")
+            .args(["-c", git])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn held(out: &std::process::Output, stage: &str, leak: &str) {
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(
+        said(out),
+        json!({"version":1,"status":"held","stage":stage}),
+        "{out:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains(leak), "{stdout}");
+    assert!(!stdout.contains('/'), "{stdout}");
+}
+
+#[test]
+fn proof_infrastructure_failures_name_only_a_fixed_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let [original, changed, project, memory] =
+        ["original", "changed", "project", "memory"].map(|name| root.join(name));
+    for folder in [&original, &changed] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("code"), "let old = 1;\nlet also = 2;\n").unwrap();
+    }
+    fs::write(changed.join("code"), "let new = 1;\n").unwrap();
+
+    let proven = prove(
+        &changed,
+        &[
+            "--original",
+            original.to_str().unwrap(),
+            "--shorter",
+            "--",
+            "true",
+        ],
+    );
+    assert!(proven.status.success(), "{proven:?}");
+    assert_eq!(said(&proven), json!({"version":1,"status":"proven"}));
+
+    fs::write(changed.join("code"), "let old = 1;\nlet also = 2;\nextra\n").unwrap();
+    let failed = prove(
+        &changed,
+        &[
+            "--original",
+            original.to_str().unwrap(),
+            "--shorter",
+            "--",
+            "true",
+        ],
+    );
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert_eq!(said(&failed), json!({"version":1,"failed":["not-shorter"]}));
+
+    let missing = root.join("missing");
+    let prerequisite = prove(
+        &changed,
+        &[
+            "--original",
+            missing.to_str().unwrap(),
+            "--shorter",
+            "--",
+            "true",
+        ],
+    );
+    held(&prerequisite, "prerequisites", missing.to_str().unwrap());
+
+    fs::write(changed.join("code"), "let new = 1;\n").unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&memory).unwrap();
+    let source = prove(
+        &changed,
+        &[
+            "--original",
+            original.to_str().unwrap(),
+            "--project",
+            project.to_str().unwrap(),
+            "--at",
+            "HEAD",
+            "--memory",
+            memory.to_str().unwrap(),
+            "--shorter",
+            "--",
+            "true",
+        ],
+    );
+    held(&source, "source", project.to_str().unwrap());
+
+    git_repo(&root.join("repo"));
+    fs::write(memory.join("built"), "no").unwrap();
+    let cache = prove(
+        &changed,
+        &[
+            "--original",
+            original.to_str().unwrap(),
+            "--project",
+            root.join("repo").to_str().unwrap(),
+            "--at",
+            "HEAD",
+            "--memory",
+            memory.to_str().unwrap(),
+            "--shorter",
+            "--",
+            "true",
+        ],
+    );
+    held(&cache, "cache", memory.to_str().unwrap());
+}
+
+const WORKER: &str = r#"
+import json, sys
+from pathlib import Path
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+req = json.load(sys.stdin)
+edit = Path(__file__).with_name("edit").read_text()
+print(json.dumps(dict(brief="edit", edits={"code": edit})))
+"#;
+
+struct Job {
+    dir: tempfile::TempDir,
+}
+
+impl Job {
+    fn new(verify: Value, edit: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("code"), "let old = 1;\nlet also = 2;\n").unwrap();
+        fs::write(root.join("edit"), edit).unwrap();
+        fs::write(root.join("worker.py"), WORKER).unwrap();
+        fs::create_dir(root.join("original")).unwrap();
+        fs::write(root.join("original/code"), "let old = 1;\nlet also = 2;\n").unwrap();
+        let worker = root.join("worker.py");
+        let pool = json!({
+            "version":1,"default":"write",
+            "groups":{"machine":{"billing":"local","slots":1,"limit":4}},
+            "resources":{"writer":{"group":"machine","units":1,"context_bytes":8192,
+                "probe":true,"command":["python3","-I","-S",worker]}},
+            "actions":{"write":{"writer":"writer"}}
+        });
+        let mission = json!({
+            "version":1,"family":"proof","goal":"Prove the change.","root":".",
+            "files":["code"],"writable":["code"],"budget":2,"timeout_ms":20000,
+            "verify":verify
+        });
+        fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+        fs::write(root.join("m.json"), mission.to_string()).unwrap();
+        Self { dir }
+    }
+
+    fn run(&self, args: &[&str]) -> Value {
+        let out = spool()
+            .current_dir(self.dir.path())
+            .env("TMPDIR", self.dir.path())
+            .env("XDG_CACHE_HOME", self.dir.path().join("cache"))
+            .args(["--pool", "pool.json", "queue"])
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stdout} {stderr}");
+        serde_json::from_str(&stdout).unwrap()
+    }
+
+    fn verify(&self, verify: Value) {
+        let path = self.dir.path().join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["verify"] = verify;
+        fs::write(path, mission.to_string()).unwrap();
+    }
+
+    fn finish(&self) -> Value {
+        self.run(&["add", "m.json", "--id", "proof"]);
+        self.run(&["work"]);
+        self.run(&["status", "proof"])
+    }
+}
+
+fn spool_prove(root: &std::path::Path, more: &[&str]) -> Value {
+    let mut verify = vec![
+        json!(env!("CARGO_BIN_EXE_spool")),
+        json!("prove"),
+        json!("--original"),
+        json!(root.join("original")),
+        json!("--shorter"),
+    ];
+    verify.extend(more.iter().copied().map(Value::from));
+    verify.extend([json!("--"), json!("true")]);
+    json!(verify)
+}
+
+fn script(root: &std::path::Path, body: &str) {
+    let path = root.join("check");
+    fs::write(&path, body).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_held_proof_keeps_only_a_recognized_stage_in_the_receipt() {
+    let shorter = "x\n";
+    let longer = "let old = 1;\nlet also = 2;\nextra line\n";
+
+    let proven = Job::new(json!(["true"]), shorter);
+    proven.verify(spool_prove(proven.dir.path(), &[]));
+    let proven = proven.finish();
+    assert_eq!(proven["status"], "verified", "{proven}");
+    assert_eq!(proven["units"], 1, "{proven}");
+
+    let failed = Job::new(json!(["true"]), longer);
+    failed.verify(spool_prove(failed.dir.path(), &[]));
+    let failed = failed.finish();
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["units"], 1, "{failed}");
+
+    let source = Job::new(json!(["true"]), shorter);
+    fs::create_dir(source.dir.path().join("project")).unwrap();
+    fs::create_dir(source.dir.path().join("memory")).unwrap();
+    source.verify(spool_prove(
+        source.dir.path(),
+        &[
+            "--project",
+            source.dir.path().join("project").to_str().unwrap(),
+            "--at",
+            "HEAD",
+            "--memory",
+            source.dir.path().join("memory").to_str().unwrap(),
+        ],
+    ));
+    held_receipt(&source.finish(), Some("source"));
+
+    let cache = Job::new(json!(["true"]), shorter);
+    git_repo(&cache.dir.path().join("repo"));
+    fs::create_dir(cache.dir.path().join("memory")).unwrap();
+    fs::write(cache.dir.path().join("memory/built"), "no").unwrap();
+    cache.verify(spool_prove(
+        cache.dir.path(),
+        &[
+            "--project",
+            cache.dir.path().join("repo").to_str().unwrap(),
+            "--at",
+            "HEAD",
+            "--memory",
+            cache.dir.path().join("memory").to_str().unwrap(),
+        ],
+    ));
+    held_receipt(&cache.finish(), Some("cache"));
+
+    let prerequisite = Job::new(json!(["true"]), shorter);
+    prerequisite.verify(json!([
+        env!("CARGO_BIN_EXE_spool"),
+        "prove",
+        "--original",
+        prerequisite.dir.path().join("missing"),
+        "--shorter",
+        "--",
+        "true"
+    ]));
+    held_receipt(&prerequisite.finish(), Some("prerequisites"));
+
+    let untrusted = Job::new(json!(["true"]), shorter);
+    script(
+        untrusted.dir.path(),
+        "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"status\":\"held\",\"stage\":\"source\"}'\nexit 2\n",
+    );
+    untrusted.verify(json!(["sh", "check"]));
+    held_receipt(&untrusted.finish(), None);
+
+    let malformed = Job::new(json!(["true"]), shorter);
+    script(
+        malformed.dir.path(),
+        "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"status\":\"held\",\"stage\":\"source\",\"error\":\"secret-token\"}'\nexit 2\n",
+    );
+    malformed.verify(json!(["sh", "check"]));
+    let malformed = malformed.finish();
+    held_receipt(&malformed, None);
+    assert!(
+        !malformed.to_string().contains("secret-token"),
+        "{malformed}"
+    );
+}
+
+fn held_receipt(job: &Value, stage: Option<&str>) {
+    assert_eq!(job["status"], "held", "{job}");
+    assert_eq!(job["reason"], "execution_error", "{job}");
+    let why = job["why"].as_str().unwrap();
+    match stage {
+        Some(stage) => assert_eq!(
+            why,
+            format!("verifier infrastructure failure: Some(2) {stage}"),
+            "{job}"
+        ),
+        None => assert_eq!(why, "verifier infrastructure failure: Some(2)", "{job}"),
+    }
+    assert!(!why.contains('/'), "{why}");
+}
