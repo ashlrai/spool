@@ -510,7 +510,9 @@ impl Source<'_> {
         }
         let set: Vec<_> = set.iter().flat_map(|one| ["-c", one]).collect();
         let git = |args: &[&str]| self.git_on(&index, &set, args, &[], 1 << 20);
-        git(&["add", "--all", "--", ":/"])?;
+        // What a build or an editor writes for a moment can be gone before Git reads it.
+        let look = || git(&["add", "--all", "--", ":/"]);
+        look().or_else(|_| look()).or_else(|_| look())?;
         Ok(String::from_utf8(git(&["write-tree"])?)?.trim().to_owned())
     }
 
