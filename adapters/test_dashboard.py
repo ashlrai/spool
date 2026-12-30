@@ -892,6 +892,10 @@ class Dashboard(unittest.TestCase):
     def test_stdout_write_failure_is_reported_before_success(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
 
+        class ShortWrite(io.StringIO):
+            def write(self, text):
+                return super().write(text[:1])
+
         class Closing:
             def write(self, text):
                 return len(text)
@@ -908,12 +912,13 @@ class Dashboard(unittest.TestCase):
         visible = {"capture_dashboard": lambda *args: rows}
         with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
                 mock.patch.object(D["time"], "time", lambda: NOW), \
-                mock.patch.object(D["sys"], "argv", argv), \
-                mock.patch.object(D["sys"], "stdout", Closing()), \
-                self.assertRaises(SystemExit) as raised:
-            run(path, run_name="__main__")
-        self.assertIn("could not be written to standard output", raised.exception.code)
-        self.assertNotIn("Check the focused page", raised.exception.code)
+                mock.patch.object(D["sys"], "argv", argv):
+            for output in (Closing(), ShortWrite()):
+                with self.subTest(output=output), contextlib.redirect_stdout(output):
+                    with self.assertRaises(SystemExit) as raised:
+                        run(path, run_name="__main__")
+                    self.assertIn("could not be written to standard output", raised.exception.code)
+                    self.assertNotIn("Check the focused page", raised.exception.code)
 
     def test_closed_stdout_is_never_reported_as_success(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]

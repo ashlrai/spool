@@ -524,9 +524,11 @@ def main():
             raise ReadingsMalformed() from None
         raise
     try:
-        # print() silently does nothing when standard output was closed at startup.
+        # print() silently skips missing stdout and ignores short writes.
         require(sys.stdout is not None)
-        print(observation, flush=True)
+        written = sys.stdout.write(observation + "\n")
+        require(written == len(observation) + 1)
+        sys.stdout.flush()
     except (OSError, ValueError):
         raise ObservationUnwritten()
 
