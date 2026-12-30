@@ -1116,6 +1116,7 @@ fn app(cli: Cli) -> Result<Value> {
         if let Some((ledger, at)) = snapshot {
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
         }
+        report["cloud"] = flow::requests::cloud(&pool, state, &m, &e.files)?;
         Ok(report)
     }
 }

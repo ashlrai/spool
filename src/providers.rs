@@ -413,8 +413,16 @@ const ROUTES: [(&str, &[&str]); 6] = [
     ("gemini", &["gemini"]),
 ];
 
+/// The session route a hosted provider belongs to. Jules is left out.
+pub(crate) fn session_route(provider: &str) -> Option<&'static str> {
+    ROUTES
+        .into_iter()
+        .find(|(_, ids)| ids.contains(&provider))
+        .map(|(name, _)| name)
+}
+
 /// Read the pool. Starts no session and runs no worker.
-fn sessions(pool: &Pool) -> Map<&'static str> {
+pub(crate) fn sessions(pool: &Pool) -> Map<&'static str> {
     ROUTES
         .into_iter()
         .map(|(name, ids)| (name.to_owned(), route(pool, ids)))
