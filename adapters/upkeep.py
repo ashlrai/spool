@@ -1939,6 +1939,9 @@ def apply(install, target):
 
 
 class Parser(argparse.ArgumentParser):
+    def refuse(self, problem):
+        self.exit(2, f"Nothing was updated. {problem}\n")
+
     def error(self, message):
         if message.startswith("argument --tool: invalid choice:"):
             problem = "The --tool value is not one of the supported tool names."
@@ -1956,11 +1959,7 @@ class Parser(argparse.ArgumentParser):
                 problem = "An option is missing its value or has an unexpected value."
         else:
             problem = "The command line is incomplete or inconsistent."
-        self.exit(
-            2,
-            f"Nothing was updated. {problem} "
-            "Run with --help for valid options and tool names.\n",
-        )
+        self.refuse(f"{problem} Run with --help for valid options and tool names.")
 
 
 def parse(argv):
@@ -1993,19 +1992,14 @@ def parse(argv):
     )
     args = parser.parse_args(argv)
     if args.apply and len(args.tool or []) != 1:
-        parser.exit(
-            2, "Nothing was updated. Use --apply with exactly one --tool, such as --apply --tool codex.\n"
-        )
+        parser.refuse("Use --apply with exactly one --tool, such as --apply --tool codex.")
     if args.now and not args.apply:
-        parser.exit(
-            2, "Nothing was updated. Use --now together with --apply and one --tool.\n"
-        )
+        parser.refuse("Use --now together with --apply and one --tool.")
     if args.expect_current is not None or args.expect_available is not None:
         if not args.apply or args.expect_current is None or args.expect_available is None:
-            parser.exit(
-                2,
-                "Nothing was updated. Use --expect-current and --expect-available together with --apply. "
-                "Copy both versions from --check.\n",
+            parser.refuse(
+                "Use --expect-current and --expect-available together with --apply. "
+                "Copy both versions from --check."
             )
         for flag, value in (
             ("--expect-current", args.expect_current),
@@ -2014,10 +2008,9 @@ def parse(argv):
             try:
                 version(args.tool[0], value)
             except Refusal:
-                parser.exit(
-                    2,
-                    f"Nothing was updated. The {flag} value is not a valid version for this tool. "
-                    "Copy the version from --check.\n",
+                parser.refuse(
+                    f"The {flag} value is not a valid version for this tool. "
+                    "Copy the version from --check."
                 )
     return args
 
