@@ -203,12 +203,15 @@ separate pull request, add:
 "npm_repair_prs": "main"
 ```
 
-Name the target branch on `origin` and run from its exact committed tip. Sign in
+Name the target branch on `origin` and run from a commit that is on it. Others may
+merge while the repairs are tested, as long as they leave the same files alone. Sign in
 to GitHub with `gh` before running the command. Each pull request lists the
 advisories, the fixed version, the test result, and the static import evidence.
 Package import evidence does not prove that the vulnerable code runs.
 Each affected pin has a stable branch on GitHub, so testing against a
-newer commit does not reopen or replace its pull request.
+newer commit does not reopen or replace its pull request. If a merge leaves an open
+one in conflict, the next look puts the newly tested repair on its branch, unless
+somebody else has worked on it.
 This command never queues or merges repair pull requests, even with `ship`.
 The patches were tested separately, not together.
 

@@ -966,7 +966,7 @@ impl<'a> Hub<'a> {
             "--state",
             state,
             "--json",
-            "number,url,isCrossRepository,baseRefName",
+            "number,url,isCrossRepository,baseRefName,state",
         ];
         let base = base.map(|base| ["--base", base]);
         let known = self.hub(
@@ -1005,7 +1005,9 @@ impl<'a> Hub<'a> {
         Ok((number, url.into()))
     }
 
-    pub(super) fn repair_repo(&self, base: &str) -> Result<String> {
+    /// The repository for repairs that were tested at `base`, and where its branch is now. Others
+    /// merge while a repair is tested, so the branch may have moved on.
+    pub(super) fn repair_repo(&self, base: &str) -> Result<(String, String)> {
         let origin = self.text(&["git", "remote", "get-url", self.remote()], &[])?;
         let push = self.text(
             &["git", "remote", "get-url", "--push", "--all", self.remote()],
@@ -1015,8 +1017,9 @@ impl<'a> Hub<'a> {
             origin == push,
             "repair delivery needs one matching origin fetch and push URL"
         );
+        let tip = self.fetch(self.target())?.unwrap_or_default();
         ensure!(
-            self.fetch(self.target())?.as_deref() == Some(base),
+            tip == base || (!tip.is_empty() && self.within(base, &tip)?),
             "repair delivery needs the tested baseline at origin/{}",
             self.target()
         );
@@ -1026,7 +1029,7 @@ impl<'a> Hub<'a> {
             .as_str()
             .and_then(|url| url.split_once("://"))
             .context("missing repository URL")?;
-        Ok(repo.trim_end_matches('/').into())
+        Ok((repo.trim_end_matches('/').into(), tip))
     }
 
     /// Publish a tested change without updating any pull request or enabling merge.
@@ -1040,29 +1043,49 @@ impl<'a> Hub<'a> {
         body: &str,
     ) -> Result<Value> {
         let forge = ["--repo", repo];
+        let id = crate::spec::hash(&(repo, branch))?;
+        let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
+        let ours = |seen: &str| -> Result<bool> {
+            let pushed = ["rev-parse", "--verify", "--quiet", &receipt];
+            let pushed = self.tree.git(&pushed, &[])?;
+            Ok(pushed.success && pushed.stdout.trim_ascii() == seen.as_bytes())
+        };
+        let push = |seen: Option<&str>| {
+            self.push(branch, commit, seen, &["--no-follow-tags"])?;
+            self.tree.text(&["update-ref", &receipt, commit])
+        };
         if let Some(open) = self.pull(&forge, branch, "all", None)? {
             if open["baseRefName"] != self.target() {
                 return Ok(
                     json!({"status":"retargeted","url":open["url"],"base":open["baseRefName"]}),
                 );
             }
+            // Repairs change the same lockfile, so what is merged can shut out the others for good.
+            // Nobody else's commit is replaced, and nothing that still fits.
+            if open["state"] == "OPEN"
+                && let Some(seen) = self.fetch(branch)?.filter(|seen| seen != commit)
+                && ours(&seen)?
+                && self.clashes(&json!("UNKNOWN"), &seen)?
+            {
+                let number = open["number"].as_u64().context("missing number")?;
+                let number = number.to_string();
+                let edit = ["gh", "pr", "edit", &number, "--title", title];
+                let edit = [&edit[..], &["--body-file", "-"], &forge].concat();
+                self.text(&edit, body.as_bytes())?;
+                push(Some(&seen))?;
+                return Ok(json!({"status":"renewed","url":open["url"]}));
+            }
             return Ok(json!({"status":"already_opened","url":open["url"]}));
         }
         let seen = self.fetch(branch)?;
         if seen.as_deref() != Some(commit) {
-            let id = crate::spec::hash(&(repo, branch))?;
-            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
             if let Some(seen) = &seen {
-                let owned = self
-                    .tree
-                    .git(&["rev-parse", "--verify", "--quiet", &receipt], &[])?;
                 ensure!(
-                    owned.success && owned.stdout.trim_ascii() == seen.as_bytes(),
+                    ours(seen)?,
                     "remote repair branch {branch} has a different commit"
                 );
             }
-            self.push(branch, commit, seen.as_deref(), &["--no-follow-tags"])?;
-            self.tree.text(&["update-ref", &receipt, commit])?;
+            push(seen.as_deref())?;
         }
         let (_, url) = self.open(&forge, branch, title, body)?;
         Ok(json!({"status":"opened","url":url}))
