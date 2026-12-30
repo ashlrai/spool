@@ -619,21 +619,25 @@ def inventory(refresh):
 
 
 def main(args):
+    def fail(status, message):
+        # print(file=None) would send diagnostics to stdout.
+        if sys.stderr is not None:
+            print(message, file=sys.stderr)
+        return status
+
     if args not in ([], ["--refresh"]):
-        print(
+        return fail(
+            2,
             "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
             "Add --refresh to also ask local CLIs for metadata.",
-            file=sys.stderr,
         )
-        return 2
 
     def write_error():
-        print(
+        return fail(
+            1,
             "Could not write the integration inventory. "
             "Redirect stdout to a writable file and retry.",
-            file=sys.stderr,
         )
-        return 1
 
     if sys.stdout is None:
         return write_error()
@@ -646,8 +650,7 @@ def main(args):
             else "From the adapters directory, run python3 -I -S integrations.py "
             "to retry the local SDK check in isolated mode."
         )
-        print("Integration inventory unavailable. " + hint, file=sys.stderr)
-        return 1
+        return fail(1, "Integration inventory unavailable. " + hint)
     try:
         print(result, flush=True)
         return 0
