@@ -735,6 +735,23 @@ print(json.dumps(packet))
             m.project(dict(brief, agent="other", enabled=True, share_all=True),
                       "send", "alice", SCOPE, 0)
 
+    def test_ascii_handoffs_skip_encoding_for_the_byte_limit(self):
+        class Counted(str):
+            encodes = 0
+
+            def encode(self, *args, **kwargs):
+                self.encodes += 1
+                return super().encode(*args, **kwargs)
+
+        text = Counted("x" * 4096)
+        for i in range(16):
+            row = {"id": f"h{i}", "from": "bob", "to": "alice", "at": 1, "text": text}
+            self.assertEqual(m.message(row, "alice"), row)
+        self.assertEqual(text.encodes, 0)
+        self.assertFalse(m.plain("x" * 4097))
+        self.assertTrue(m.plain("é" * 2048))
+        self.assertFalse(m.plain("é" * 2049))
+
     def test_inbox_checks_for_blank_text_without_trimming_handoffs(self):
         copied = []
 

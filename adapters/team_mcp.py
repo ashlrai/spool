@@ -126,7 +126,8 @@ def number(n, low=0, high=2**63 - 1):
 
 def plain(text, new=True):
     # Hebrew has marks for its direction. One in a saved note must not close the whole page.
-    return (isinstance(text, str) and 0 < len(text.encode("utf8")) <= 4096 and not text.isspace()
+    return (isinstance(text, str) and 0 < len(text if text.isascii() else text.encode("utf8")) <= 4096
+            and not text.isspace()
             and not re.search(f"[{CONTROL}{TURNS}]|\r(?!\n)" if new else f"[{CONTROL}]", text))
 
 
