@@ -532,7 +532,8 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
         self.end_headers()
         if empty:
-            answer.read()
+            # A 304 may describe chunked encoding, but no chunks follow.
+            answer.close()
             return
         while True:
             data = answer.read1(CHUNK)

@@ -52,6 +52,11 @@ class Service(BaseHTTPRequestHandler):
                     self.server.heard.wait(5)
             self.wfile.write(b"0\r\n\r\n")
             return
+        if self.path == "/unchanged":
+            self.send_response(304)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            return
         if self.path == "/packed":
             data = gzip.compress(SECRET.encode())
             self.send_response(200)
@@ -922,6 +927,10 @@ class VaultTests(unittest.TestCase):
             returned.set()
 
         with patch.object(vault, "connect", wrap), patch.object(self.door, "give_back", give_back):
+            with self.subTest("a 304 has no chunks to wait for"):
+                reply = self.ask(f"/{self.host}/unchanged", If_None_Match="*", Authorization=TICKET)
+                self.assertEqual((reply.status, reply.read()), (304, b""))
+                self.assertTrue(returned.wait(5))
             for _ in range(20):
                 returned.clear()
                 reply = self.ask(Authorization=TICKET)
