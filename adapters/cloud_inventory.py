@@ -318,18 +318,14 @@ def inspect(tool, exe, folder, deadline):
 
     flags, commands = help_for()
 
-    answered = set()
-
     def optional(*path):
         # Never request nested help for a command the top-level help omits.
         try:
             if path[0] in commands:
-                result = help_for(*path)
-                answered.add(path)
-                return result
+                return (*help_for(*path), True)
         except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
-        return set(), set()
+        return set(), set(), False
 
     evidence = []
     active = None
@@ -340,8 +336,8 @@ def inspect(tool, exe, folder, deadline):
         return found
 
     if tool == "codex":
-        command_flags, _ = optional("exec")
-        local = record(("exec",) in answered, "codex_exec")
+        command_flags, _, answered = optional("exec")
+        local = record(answered, "codex_exec")
         cloud = record("cloud" in command_flags, "codex_exec_cloud")
         record(cloud and "env" in command_flags, "codex_env")
         record("json" in command_flags, "codex_json")
@@ -353,7 +349,7 @@ def inspect(tool, exe, folder, deadline):
         cloud = record("cloud" in flags, "claude_cloud")
         record("environment" in flags, "claude_environment")
         record("remote-control" in flags | commands, "claude_remote_control")
-        agent_flags, _ = optional("agents")
+        agent_flags = optional("agents")[0]
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = user_home() / ".claude"
