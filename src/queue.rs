@@ -1808,6 +1808,17 @@ pub(crate) fn of_pool(job: &Value, pool: &Value) -> bool {
     job["pool_sha256"] == *pool || !finished(job) && pins.iter().all(|pin| job[*pin].is_null())
 }
 
+/// The command that shows what passed last, while somebody has only a few such jobs and may not
+/// know it yet. What the loop makes has its own way into the project.
+pub(crate) fn passed(jobs: &Value, counts: &Value) -> Option<String> {
+    let jobs = jobs.as_array().into_iter().flatten();
+    let own = jobs.filter(|job| job["status"] == "verified" && job["priority"] == 0);
+    let last = own.max_by_key(|job| job["updated_at"].as_u64())?;
+    let few = counts["verified"].as_u64().is_some_and(|n| n <= 3);
+    let id = last["id"].as_str().filter(|_| few)?;
+    Some(format!("spool queue patch {id}"))
+}
+
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
 fn brief(report: &mut Value, omitted: usize) {
@@ -1827,6 +1838,11 @@ fn brief(report: &mut Value, omitted: usize) {
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
     jobs.sort_by_key(finished);
+    if report["more"].is_null()
+        && let Some(patch) = passed(&json!(jobs), &report["counts"])
+    {
+        report["more"] = json!(patch);
+    }
     for job in &mut jobs {
         let mut row = show::pick(
             job,

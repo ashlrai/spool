@@ -435,7 +435,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         p.all_in && opts.refresh,
     );
     snapshot["next"] = json!(next);
-    snapshot["message"] = json!(message);
+    let passed = queue::passed(&snapshot["queue"]["jobs"], &snapshot["queue"]["counts"]);
+    let passed = passed.filter(|_| matches!(next, "idle" | "listening" | "check_capacity"));
+    snapshot["message"] = json!(match passed {
+        Some(patch) => format!("{message} See the change that passed last with {patch}."),
+        None => message.to_owned(),
+    });
     let jobs = &mut snapshot["queue"]["jobs"];
     if opts.jobs {
         if !opts.asking {

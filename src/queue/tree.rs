@@ -107,6 +107,46 @@ impl Tree {
         Ok(answer)
     }
 
+    /// Whether this project made the worktree, although that points to where nothing is. So
+    /// it is once the project's folder has another name.
+    fn known(&self, objects: &Path) -> bool {
+        let at = fs::read_to_string(self.dir.join(".git")).unwrap_or_default();
+        let Some(name) = at.trim().rsplit(['/', '\\']).next() else {
+            return false;
+        };
+        let kept = objects.with_file_name("worktrees").join(name);
+        let back = fs::read_to_string(kept.join("gitdir")).unwrap_or_default();
+        !back.trim().is_empty()
+            && kept.join(back.trim()).canonicalize().ok()
+                == self.dir.join(".git").canonicalize().ok()
+    }
+
+    /// A worktree has the branches and commits of the project it was made from, so work for
+    /// another one would land there and not here.
+    fn belongs(&self, repo: &Path) -> Result<()> {
+        let of = |dir: &Path| crate::checks::objects(dir);
+        let here = of(repo)?;
+        if of(&self.dir).is_err() && self.known(&here) {
+            transport::project_git(repo, &["worktree", "repair"], &[], None)?;
+        }
+        // One that cannot be read is told of below.
+        let Some(other) = of(&self.dir).ok().filter(|other| *other != here) else {
+            return Ok(());
+        };
+        // It is told as a person knows it: the folder that holds `.git`.
+        let name = |objects: &Path| {
+            let git = objects.parent().unwrap_or(objects);
+            let at = git.parent().filter(|_| git.ends_with(".git"));
+            at.unwrap_or(git).display().to_string()
+        };
+        bail!(
+            "{} holds the work for another project, {}. Start this one with `--id NAME`, so that {} has its own",
+            self.dir.display(),
+            name(&other),
+            name(&here)
+        );
+    }
+
     /// A worktree of Spool's own, on its own branch. Everything in it is a
     /// commit, so an interrupted round is undone by returning to the last one.
     pub(super) fn open(
@@ -164,6 +204,7 @@ impl Tree {
                 }
             }
         }
+        tree.belongs(repo)?;
         let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
         // With -q, Git exits 1 for a detached HEAD, but other failures (for
         // example an unreadable worktree) do not establish a detached state.

@@ -458,10 +458,14 @@ impl Program {
             "unknown worker in `judges`"
         );
         let groups: BTreeSet<_> = solo(pool).map(|(_, r)| &r.group).collect();
-        ensure!(
-            groups.len() > 1,
-            "a change is judged by a worker on another account, so enable workers on at least two"
-        );
+        if groups.len() < 2 {
+            let mut more = ["codex", "claude"].into_iter();
+            let more = more.find_map(|id| crate::init::later(pool, id));
+            bail!(
+                "a change is judged by a worker on another account, so enable workers on at least two{}",
+                more.map_or(String::new(), |run| format!(". `{run}` adds one"))
+            );
+        }
         Ok((p, repo))
     }
 
@@ -2301,17 +2305,12 @@ impl Round<'_> {
     /// The jobs without whose end nothing goes on, each with when its receipt was
     /// last written.
     fn awaited(&self) -> BTreeMap<String, Option<SystemTime>> {
-        let log = self.progress.log.iter();
-        let jobs = log.filter_map(|change| match change.state {
-            State::Writing => Some(&change.job),
-            State::Judging => change.judge.as_ref(),
-            _ => change.judge.as_ref().filter(|_| change.unread()),
-        });
-        jobs.map(|job| {
-            let written = self.q.receipt(job).metadata().and_then(|m| m.modified());
-            (job.clone(), written.ok())
-        })
-        .collect()
+        out(&self.progress)
+            .map(|job| {
+                let written = self.q.receipt(job).metadata().and_then(|m| m.modified());
+                (job.clone(), written.ok())
+            })
+            .collect()
     }
 
     /// Rest until something may have ended: the time, the check of a landing, a job
@@ -2373,6 +2372,42 @@ impl Round<'_> {
         tell_blocked_context(&mut report, self.q, &self.progress, self.pool);
         Ok(report)
     }
+}
+
+/// The jobs without whose end nothing goes on.
+fn out(progress: &Progress) -> impl Iterator<Item = &String> {
+    progress.log.iter().filter_map(|change| match change.state {
+        State::Writing => Some(&change.job),
+        State::Judging => change.judge.as_ref(),
+        _ => change.judge.as_ref().filter(|_| change.unread()),
+    })
+}
+
+/// Why none of its jobs can go on until a person does something.
+fn stuck(q: &Queue, progress: &Progress) -> Option<String> {
+    let jobs = out(progress).filter_map(|job| q.get(job).ok());
+    let jobs: Vec<_> = jobs.filter(|job| !job.status.finished()).collect();
+    let first = jobs.first()?;
+    let kept = || crate::service::kept_queue(q.state, q.stop_generation().unwrap_or(0));
+    if !q.consumer_active().ok()? && kept().is_none() {
+        return Some(
+            "Nobody works on its jobs. `spool queue work --all-in --live` starts a shift.".into(),
+        );
+    }
+    let blocked = |job: &Entry| job.status == Status::Blocked;
+    jobs.iter().all(blocked).then(|| {
+        let what = if progress
+            .log
+            .iter()
+            .any(|c| c.judge.as_ref() == Some(&first.id))
+        {
+            "Nobody else can read what an agent wrote, so it waits"
+        } else {
+            "No agent can take its jobs now"
+        };
+        let why = first.why.as_deref().unwrap_or_default();
+        format!("{what}. {}", line(&why.replace('\n', " "), 600))
+    })
 }
 
 /// Who wrote it, and why it failed, in Spool's own words.
@@ -2582,6 +2617,11 @@ fn tell_ended(report: &mut Value, q: &Queue, progress: &Progress) {
 
 fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool: &Pool) {
     let rows = blocked_routes(q, progress, pool);
+    // Like the look at blocked ones, this one reads only so many.
+    let few = out(progress).count() <= 32;
+    if let Some(why) = few.then(|| stuck(q, progress)).flatten() {
+        report["stuck"] = json!(why);
+    }
     // The improvement phase is still writing, but it is not an active writer.
     // Keep phase and queue status separate and never change a frozen request.
     if let Some(rows) = &rows
@@ -3190,6 +3230,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut looker = crate::still::Looker::new(state);
     let mut context_receipts = BTreeMap::new();
     let mut context_noted = BTreeSet::new();
+    let (mut waited, mut told) = (None, None);
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
     let need = u64::from(p.program.attempts) + 2;
@@ -3419,6 +3460,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if time_is_up {
             break if held && !busy { "paused" } else { "working" };
         }
+        // Whoever starts both needs a moment for the second.
+        let waits = stuck(&queue, &p.progress);
+        if waits.is_some() && waits == waited && told != waits {
+            eprintln!("{}", waits.as_deref().unwrap_or_default());
+            told.clone_from(&waits);
+        }
+        waited = waits;
         if !moved {
             let now = Instant::now();
             let wake = next_repair
