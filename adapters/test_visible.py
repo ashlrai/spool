@@ -765,6 +765,11 @@ for (const top of [14, 20])
     if (capture(paid, promo, ["$100", 0, top], ["$5", 50, top]) !== "[]") process.exit(1);
 if (capture(promo, ["$5", 50, 20]) !== read) process.exit(2);
 if (capture(["Promotional credits", 0, 0], ["$5", 50, 0]) !== read) process.exit(3);
+for (const gap of ["", " ", "\u00a0"]) {
+    const label = ["Promotional credits" + gap + ":", 50, 0];
+    if (capture(label, ["$5", 50, 20]) !== read) process.exit(4);
+    if (capture(label, ["$5", 0, 20]) !== "[]") process.exit(5);
+}
 """
         self.node(harness, body)
 
