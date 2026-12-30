@@ -140,7 +140,8 @@ spool usage --refresh --pace
 This shows for each worker how many calls it can still make, by when it should use them
 and how many of them in the next hour. For example, A has 40 calls left before its five
 hours are over, but only one for the week. B has 80 that end in an hour. B goes first,
-because A's one call stays good until the week is over.
+because A's one call stays good until the week is over. An API credit has as many calls
+as its money covers if each of them costs the most that it can.
 
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
