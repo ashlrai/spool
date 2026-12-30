@@ -1295,3 +1295,105 @@ fn a_comment_right_after_equals_is_not_a_key() {
     );
     assert!(holding(&home.join("config"), "#required").is_empty());
 }
+
+#[test]
+fn a_repository_of_somebody_else_is_read_when_this_person_trusts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    let site = home.join("site");
+    fs::create_dir(&site).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&site).output();
+        assert!(out.unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    // Behind a link it can belong to somebody else, whoever owns the link.
+    fs::rename(site.join(".git"), home.join("data")).unwrap();
+    symlink("../data", site.join(".git")).unwrap();
+    git(&["remote", "add", "origin", "git@github.com:Acme/site.git"]);
+    let add = ["account", "add", "work", "--owner", "acme"];
+    good(spool(home, &add).output().unwrap());
+
+    // Git's own tests say with this that a folder belongs to somebody else.
+    let real = Command::new("sh").args(["-c", "command -v git"]).output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let other = format!(
+        "#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec {} \"$@\"\n",
+        real.trim()
+    );
+    fs::create_dir(home.join("bin")).unwrap();
+    fs::write(home.join("bin/git"), other).unwrap();
+    fs::set_permissions(home.join("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        home.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let asked = |trusts: &str| {
+        fs::write(home.join(".gitconfig"), trusts).unwrap();
+        let mut command = spool(home, &["as", "--", "echo", "it is read"]);
+        command
+            .current_dir(&site)
+            .env("HOME", home)
+            .env("PATH", &path)
+            // Those of the computer that runs this test say nothing here.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL");
+        text(command.output().unwrap())
+    };
+    let refused = "Git cannot read this repository";
+    assert!(asked("").contains(refused));
+    // A repository cannot say so of itself, and another folder is not this one.
+    git(&["config", "safe.directory", "*"]);
+    assert!(asked("[safe]\n\tdirectory = ~/other\n").contains(refused));
+    for trusts in ["~/site", "*"] {
+        let said = asked(&format!("[safe]\n\tdirectory = {trusts}\n"));
+        assert_eq!(said, "it is read\n", "{trusts}");
+    }
+    // Whoever takes it back means it.
+    let back = "[safe]\n\tdirectory = *\n\tdirectory =\n";
+    assert!(asked(back).contains(refused));
+
+    // Only root can give a folder to somebody else.
+    fs::remove_file(site.join(".git")).unwrap();
+    fs::rename(home.join("data"), site.join(".git")).unwrap();
+    if std::os::unix::fs::chown(&site, Some(65534), None).is_ok() {
+        fs::remove_file(home.join("bin/git")).unwrap();
+        assert!(asked("").contains(refused));
+        assert_eq!(asked("[safe]\n\tdirectory = ~/site\n"), "it is read\n");
+    }
+}
+
+/// A version manager is one program behind many links, and the name of the link says
+/// which of its tools is meant.
+#[test]
+fn python_can_be_a_link_of_a_version_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["OPENAI_API_KEY"], KEY);
+    let real = Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let manager = format!(
+        "#!/bin/sh\n[ \"${{0##*/}}\" = python3 ] && exec {} \"$@\"\nexit 2\n",
+        real.trim()
+    );
+    let tool = home.join("manager");
+    fs::write(&tool, manager).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let shims = home.join("shims");
+    fs::create_dir(&shims).unwrap();
+    symlink("../manager", shims.join("python3")).unwrap();
+    let path = format!("{}:{}", shims.display(), std::env::var("PATH").unwrap());
+    let run = || {
+        let mut command = spool(home, &["vault", "run", "--", "echo", "it runs"]);
+        text(command.env("PATH", &path).output().unwrap())
+    };
+    assert_eq!(run(), "it runs\n");
+    // One that is no Python is named.
+    fs::write(&tool, "#!/bin/sh\nexit 2\n").unwrap();
+    let said = run();
+    let named = format!("did not start with {}", shims.join("python3").display());
+    assert!(said.contains(&named), "{said}");
+}
