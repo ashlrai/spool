@@ -117,13 +117,13 @@ class ScriptTests(unittest.TestCase):
         (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
         (self.tools / name).chmod(0o755)
 
-    def install(self, part=1.0, path="", app=None, stderr=subprocess.PIPE):
+    def install(self, part=1.0, path="", app=None, stderr=subprocess.PIPE, tools=""):
         script = (SITE / ("install.ps1" if WINDOWS else "install.sh")).read_text(encoding="utf-8")
         script = script[:int(len(script) * part)].replace("=/Applications", "=" + shlex.quote(str(self.everyone)))
         env = dict(os.environ, HOME=str(self.root), SPOOL_RELEASES=self.url, SPOOL_INSTALL_DIR=str(self.to),
                    PATH=os.pathsep.join([str(self.tools), path, os.environ["PATH"]]))
         if WINDOWS:
-            (self.root / "script").write_text(WINDOWS_TOOLS + script, encoding="utf-8")
+            (self.root / "script").write_text(WINDOWS_TOOLS + tools + script, encoding="utf-8")
             if app:
                 env["SPOOL_APP"] = "1"
             argv = ["powershell", "-NoProfile", "-Command", f"Get-Content -Raw '{self.root / 'script'}' | iex"]
@@ -174,6 +174,26 @@ class ScriptTests(unittest.TestCase):
         self.installed("v9.8.7")
         self.assertIn("Install Python 3.9 or newer", done.stdout)
         self.assertNotIn("spool up spool-demo", done.stdout)
+
+    @unittest.skipUnless(WINDOWS, "elsewhere one step replaces the program")
+    def test_a_new_program_that_cannot_be_moved_there_leaves_the_one_before(self):
+        self.release("v9.8.7")
+        self.install()
+        before = self.program.read_bytes()
+        self.release("v9.9.0")
+        # The first move puts the old one aside.
+        done = self.install(tools="""
+$global:moves = 0
+function Move-Item {
+  $global:moves += 1
+  if ($global:moves -eq 2) { throw 'The disk is full' }
+  Microsoft.PowerShell.Management\\Move-Item @args
+}
+""")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("The disk is full", done.stderr)
+        self.assertEqual(self.program.read_bytes(), before)
+        self.assertEqual([p.name for p in self.to.iterdir()], [self.program.name])
 
     def test_the_same_line_again_changes_nothing(self):
         self.release("v9.8.7")
@@ -421,6 +441,10 @@ class ScriptTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("Spool keeps this app up to date itself", done.stderr)
         self.assertEqual(self.app(), "9.8.7")
+        # Whoever turned that off has only this line.
+        (keeper.base.parent / "off").write_text("")
+        self.assertEqual(self.install(app="--app").returncode, 0)
+        self.assertEqual(self.app(), "9.9.0")
 
     @unittest.skipUnless(MAC, "needs ditto")
     def test_a_second_mac_app_is_named(self):

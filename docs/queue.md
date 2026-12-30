@@ -40,12 +40,12 @@ spool queue patch empty-mean > empty-mean.patch
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
 
-If the project keeps `.spool-workspace.json`, `--workspace DIR` shows the working
-copy it describes. `--expect-workspace HASH` makes that copy, on a branch
-`spool/ID`, in a folder outside the checkout:
+If the project keeps `.spool-workspace.json`, `--workspace DIR` only shows the working
+copy it describes. The same command with the hash that it printed makes that copy, on a
+branch `spool/ID`, in a folder outside the checkout, and adds the job:
 
 ```sh
-spool queue add ../my-project/mission.json --id empty-mean --workspace ../try
+spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy
 spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy --expect-workspace HASH
 ```
 
@@ -143,9 +143,11 @@ ended, so the account stays taken as long as the call may last. Tests that run j
 finish first, and if they pass, the job is done after all.
 
 A job that was too large for every worker can have been split into smaller ones, such as
-`ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
-as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
-that nothing counts twice.
+`ID-s1`. They are cancelled and put back together with it, and a note for it and
+`spool queue first` reach them too. If you have a job with such a name already, that one stays
+yours and the smaller job gets another name. `spool queue status ID` lists them as `parts`,
+with what each has used. In the list of all jobs that stands with them alone, so that nothing
+counts twice.
 
 ### Take over a local queue
 

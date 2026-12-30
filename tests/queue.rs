@@ -1448,11 +1448,19 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         .spawn()
         .unwrap();
     q.wait(".spool/queue/worker.json");
-    fs::write(&path, "{").unwrap();
-    // A busy computer can take long until the shift looks at its ledger.
+    // A busy computer can take long until the shift looks at its ledger. When it begins it
+    // writes one too, which may be right after this.
     let mut said = BufReader::new(running.stderr.take().unwrap());
     let mut line = String::new();
-    said.read_line(&mut line).unwrap();
+    thread::scope(|scope| {
+        let hears = scope.spawn(|| said.read_line(&mut line).unwrap());
+        while !hears.is_finished() {
+            if fs::read(&path).unwrap() != b"{" {
+                fs::write(&path, "{").unwrap();
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
     assert!(line.contains("Everything waits here"), "{line}");
     q.json(&["stop"]);
     said.read_to_string(&mut line).unwrap();
@@ -2846,7 +2854,10 @@ fn a_job_goes_on_as_after_a_crash_when_its_old_shift_is_killed() {
         assert!(start.elapsed() < Duration::from_secs(12));
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(q.json(&["status"])["finishing"], 1);
+    // The old shift writes down how the job ended before it lets go of it.
+    q.until("the end of the cancelled job", || {
+        q.json(&["status"])["finishing"] == 1
+    });
     old.kill().unwrap();
     old.wait().unwrap();
     assert_eq!(q.json(&["work"])["finished"], 0);
@@ -3551,6 +3562,8 @@ goal = req["goal"]
         "{told}"
     );
     assert_eq!(told["notes"][1]["state"], "waiting", "{told}");
+    let waits = q.json(&["notes", "wide-s2"]);
+    assert_eq!(waits["notes"][1]["text"], "Use tabs.", "{waits}");
     assert_eq!(first("wide-s2"), place);
     q.invoke(&["first", "wide", "--back"], 0);
     assert_eq!(first("wide-s2"), Value::Null);
@@ -3577,6 +3590,39 @@ goal = req["goal"]
     // The last job would have heard both, had it needed an agent.
     let last = q.json(&["notes", "wide-join"]);
     assert_eq!(last["notes"][1]["text"], "Use tabs.", "{last}");
+}
+
+#[test]
+fn a_note_that_no_smaller_job_has_room_for_says_so() {
+    let q = oversized_queue(393_216);
+    add_split_job(&q, "wide", 391_500, 391_500);
+    q.invoke(&["note", "wide", &"x".repeat(1900)], 0);
+    q.json(&["work"]);
+    q.status("wide", "verified", 2);
+    let told = q.json(&["notes", "wide"]);
+    assert_eq!(told["notes"][0]["state"], "too_large", "{told}");
+}
+
+#[test]
+fn a_split_that_was_stopped_halfway_goes_on_with_the_jobs_it_made() {
+    let q = oversized_queue(393_216);
+    let job = q.root().join(".spool/queue/jobs/wide");
+    add_split_job(&q, "wide", 220_000, 220_000);
+    let before = fs::read(job.join("receipt.json")).unwrap();
+    fs::write(q.root().join("hold"), "").unwrap();
+    let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("started");
+    shift.kill().unwrap();
+    shift.wait().unwrap();
+    // As if it had ended before it wrote down what it made.
+    fs::remove_file(job.join("split.json")).unwrap();
+    fs::write(job.join("receipt.json"), before).unwrap();
+    fs::write(q.root().join("release"), "").unwrap();
+    q.json(&["work"]);
+    let mut ids = job_ids(&q);
+    ids.sort();
+    assert_eq!(ids, ["wide", "wide-join", "wide-s1", "wide-s2"]);
+    q.status("wide", "verified", 3);
 }
 
 #[test]

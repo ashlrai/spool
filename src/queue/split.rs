@@ -308,8 +308,12 @@ pub(super) fn begin(
     let mut children = Vec::new();
     for (n, part) in parts.iter().enumerate() {
         let child = child(&cx, mission, files, part, &root)?;
-        // A shift that was stopped here may have made it already.
-        let own = |job: &Entry| job.matches_submission(&child.identity, entry.priority);
+        // A shift that was stopped here may have made it already. The rest of an identity
+        // holds the folder that the files were copied from, which is another one now.
+        let own = |job: &Entry| {
+            job.identity.input_sha256 == child.identity.input_sha256
+                && job.priority == entry.priority
+        };
         let Some(id) = free(queue, &entry.id, &format!("s{}", n + 1), own)? else {
             return Ok(false);
         };
@@ -323,7 +327,9 @@ pub(super) fn begin(
         join,
     };
     for (id, child) in children {
-        queue.publish(id, entry.priority, child)?;
+        if !queue.has_job(&id)? {
+            queue.publish(id, entry.priority, child)?;
+        }
     }
     save(&queue.path(&entry.id).join(PLAN), &plan)?;
     let mut next = entry.clone();
