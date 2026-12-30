@@ -2497,8 +2497,13 @@ def main(names):
                "--cargo-repair": (5, cargo_repair), "--cargo-repair-all": (2, cargo_repair_all),
                "--pypi-repair": (5, pypi_repair), "--pypi-repair-all": (2, pypi_repair_all),
                "--rubygems-repair": (5, rubygems_repair), "--rubygems-repair-all": (2, rubygems_repair_all)}
-    if names and names[0] in repairs and len(names) == repairs[names[0]][0]:
-        _, repair = repairs[names[0]]
+    if names and names[0] in repairs:
+        count, repair = repairs[names[0]]
+        if len(names) != count:
+            problem = "Too few" if len(names) < count else "Too many"
+            usage = "PROJECT_DIR" if count == 2 else "PROJECT_DIR DEPENDENCY ADVISORY_ID FIXED_VERSION"
+            print(f"{problem} arguments. Use {names[0]} {usage}", file=sys.stderr)
+            return 2
         try:
             report = repair(*names[1:])
         except (ValueError, RecursionError) as error:

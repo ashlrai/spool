@@ -2287,6 +2287,16 @@ class NewsTests(unittest.TestCase):
         many = news.excerpt("$1,234,567 " * 3000)
         self.assertEqual((len(many) <= news.PAGE, set(many.split())), (True, {"$1,234,567"}))
 
+    def test_repair_commands_explain_missing_and_extra_arguments(self):
+        for args, message in [
+            (["--npm-repair", "app", "example", "OSV-fixture"],
+             "Too few arguments. Use --npm-repair PROJECT_DIR DEPENDENCY ADVISORY_ID FIXED_VERSION"),
+            (["--go-repair-all", "app", "extra"], "Too many arguments. Use --go-repair-all PROJECT_DIR"),
+        ]:
+            with self.subTest(args), patch("sys.stderr", io.StringIO()) as err:
+                self.assertEqual(news.main(args), 2)
+                self.assertEqual(err.getvalue(), message + "\n")
+
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),
                                (["codex", "codex"], "A source is named twice. Name each one once."),
