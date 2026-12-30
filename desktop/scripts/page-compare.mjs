@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
+import { pipeline } from 'node:stream'
 import { parseArgs } from 'node:util'
 
 const USE = 'Name two pages and a new folder: --before URL --after URL --out DIR'
@@ -34,7 +35,7 @@ const guard = createServer((asked, answer) => {
   if (!url || !local(url)) return answer.writeHead(403).end()
   const on = request(url, { method: asked.method, headers: asked.headers }, came => {
     answer.writeHead(came.statusCode, came.rawHeaders)
-    came.pipe(answer)
+    pipeline(came, answer, () => {})
   })
   on.on('error', () => answer.destroy())
   answer.on('close', () => on.destroy())
