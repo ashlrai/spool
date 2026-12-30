@@ -1226,6 +1226,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         with self.assertRaises(ValueError):
             usage.agy_limits(data, None)
 
+    def test_agy_inventory_skips_missing_fractions(self):
+        data = agy()
+        week, short = data["command"]["data"]["groups"][-1]["buckets"]
+        del week["remaining_fraction"]
+        short["remaining_fraction"] = 0
+        with _DIRECT, patch.object(usage, "remaining_bps", wraps=usage.remaining_bps) as convert:
+            rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        self.assertEqual(convert.call_count, 2)
+        self.assertEqual([row["weekly"] for row in rows], [{"state": "unknown"}] * 2)
+        self.assertEqual([row["5h"]["state"] for row in rows], ["reported", "exhausted"])
+
     def test_agy_inventory_converts_only_decimal_balances_to_fractions(self):
         data = agy()
         groups = data["command"]["data"]["groups"]
