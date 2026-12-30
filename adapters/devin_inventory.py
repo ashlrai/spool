@@ -314,7 +314,7 @@ def inventory(included_only=False):
             report = project(catalog, plan)
         except FailedCommand:
             raise
-        except ValueError as err:
+        except (ValueError, RecursionError) as err:
             raise UnusableCatalog(
                 "Devin returned an unusable model catalog; "
                 "update the Devin CLI and try again"

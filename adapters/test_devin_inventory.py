@@ -1164,7 +1164,7 @@ class DevinCommandTests(unittest.TestCase):
             "Devin returned an unusable model catalog; "
             "update the Devin CLI and try again"
         )
-        for self.catalog in (PRIVATE, ""):
+        for self.catalog in (PRIVATE, "", "[" * 1000000):
             with (
                 patch.object(sys, "argv", [devin.__file__]),
                 self.assertRaises(SystemExit) as stopped,
