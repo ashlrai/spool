@@ -583,6 +583,16 @@ class GlmTests(unittest.TestCase):
             )
         alarm.assert_not_called()
 
+    def test_invalid_plan_keys_do_not_start_fetch_workers(self):
+        self.mock("glm_usage.WINDOWS", True)
+        start = self.mock("glm_usage.background", wraps=glm_usage.background)
+        for key in ("", "Bearer " + KEY, KEY + "\n", "café", "x" * 1025):
+            glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = key
+            for args in ((), ("--summary",)):
+                self.invoke(b"", "--fetch", *args, reason="ZAI_CODING_PLAN_KEY")
+        self.assertEqual(start.call_count, 0)
+        self.https.assert_not_called()
+
     def test_background_fetch_keeps_the_original_plan_key(self):
         background = glm_usage.background
 
