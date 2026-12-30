@@ -1392,6 +1392,18 @@ class Readiness(unittest.TestCase):
         self.assertEqual(ended.exception.code, 2)
         self.assertEqual(stdout.getvalue(), "")
 
+    def test_closed_stderr_still_exits_cleanly(self):
+        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
+        closed = io.StringIO()
+        closed.close()
+        for args, stdout, stderr, code in (([], closed, closed, 1), (["--help"], closed, None, 1),
+                                           (["PRIVATE"], io.StringIO(), closed, 2)):
+            with patch.object(sys, "argv", [access.__file__, *args]), \
+                    patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", stderr):
+                with self.assertRaises(SystemExit) as ended:
+                    exec(source, {"__name__": "__main__"})
+            self.assertEqual(ended.exception.code, code)
+
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", "PRIVATE", "claude"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)

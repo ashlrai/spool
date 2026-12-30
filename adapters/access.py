@@ -451,9 +451,10 @@ def observe(names=COMMANDS):
 
 if __name__ == "__main__":
     def closed_pipe(kind):
-        with suppress(OSError):
-            print(f"access.py could not write its {kind}: standard output is closed. "
-                  "Retry without the pipe or redirect output to a file.", file=sys.stderr)
+        if sys.stderr is not None and not getattr(sys.stderr, "closed", False):
+            with suppress(OSError):
+                print(f"access.py could not write its {kind}: standard output is closed. "
+                      "Retry without the pipe or redirect output to a file.", file=sys.stderr)
         if sys.stdout is not None:
             with suppress(OSError):
                 sys.stdout.close()
@@ -489,7 +490,7 @@ if __name__ == "__main__":
                 reason = ("is not a valid program name. "
                           "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.")
             # With stderr missing, print(file=None) writes to stdout.
-            if sys.stderr is not None:
+            if sys.stderr is not None and not getattr(sys.stderr, "closed", False):
                 print(f"No programs were checked because argument {invalid} {reason}", file=sys.stderr)
                 print(usage, file=sys.stderr)
         raise SystemExit(2)
