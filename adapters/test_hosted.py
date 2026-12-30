@@ -796,6 +796,15 @@ class ServiceTests(unittest.TestCase):
                 self.assertIn(key, said["why"])
         self.assertEqual(self.asked, [])
 
+    def test_a_stop_by_hand_says_where_to_stop_the_session(self):
+        for maker in ("claude", "codex"):
+            with self.subTest(maker):
+                said = self.say(maker, "stop")
+                self.assertEqual(said["state"], "by_hand")
+                self.assertIn(hosted.PAGES[maker], said["why"])
+                self.assertIn("stop it there", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_routine_of_claude_gets_the_task(self):
         claude, link = ["claude", "--routine", ROUTINE], "https://claude.ai/code/session_01Synthetic"
         self.replies = [(200, dict(type="routine_fire", claude_code_session_id="session_01Synthetic",
