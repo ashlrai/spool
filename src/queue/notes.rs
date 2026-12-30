@@ -83,7 +83,7 @@ fn recipients(rec: &Record, id: u8) -> Vec<Value> {
         for worker in detail["workers"].as_array().into_iter().flatten() {
             // One step can dispatch to several writers. Only this call's
             // outcome counts, so stop at the next dispatch.
-            let outcome = rec.events[at + 1..]
+            let end = rec.events[at + 1..]
                 .iter()
                 .take_while(|e| e["event"] != "dispatch")
                 .find(|e| {
@@ -101,9 +101,11 @@ fn recipients(rec: &Record, id: u8) -> Vec<Value> {
                                     | "worker_stopped"
                             )
                         )
-                })
-                .and_then(|e| e["event"].as_str());
-            if matches!(outcome, Some("quota_paused" | "dispatch_declined")) {
+                });
+            let outcome = end.and_then(|e| e["event"].as_str());
+            if matches!(outcome, Some("quota_paused" | "dispatch_declined"))
+                || end.is_some_and(crate::sign_ins::refused)
+            {
                 continue;
             }
             out.push(json!({
