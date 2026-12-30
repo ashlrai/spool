@@ -592,6 +592,21 @@ class Integrations(unittest.TestCase):
             self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
             self.safe(found)
 
+    def test_mcp_listing_stops_at_the_reply_byte_limit(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, SERVER, cursor=PRIVATE),
+        )
+        found = {}
+        with patch("integrations.LIMIT", len(child.stdout.getvalue())):
+            with self.assertRaises(ValueError):
+                scan.server(child, found)
+        self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+        self.assertNotIn(PRIVATE.encode(), child.stdin.getvalue())
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
+
     def test_mcp_listing_stops_at_the_first_unusable_page(self):
         child = wire(
             response(2, apps=[APP]),

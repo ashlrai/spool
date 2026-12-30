@@ -361,6 +361,7 @@ def server(child, found):
     budget, index = LIMIT, 0
 
     def send(method, **extra):
+        require(budget > 0)
         child.stdin.write(json.dumps(dict(method=method, **extra)).encode() + b"\n")
         child.stdin.flush()
 
