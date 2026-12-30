@@ -394,7 +394,12 @@ def _read(browser, script, url, limit, *extra):
     except OSError:
         raise _ReadFailed() from None
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
-    result = data[:-1].decode("utf-8")
+    try:
+        result = data[:-1].decode("utf-8")
+    except UnicodeDecodeError:
+        result = None
+    # Raise outside the handler to keep the raw bytes out of the exception chain.
+    require(result is not None)
     require(len(result.encode("utf-16-le")) // 2 <= limit)
     return result
 
