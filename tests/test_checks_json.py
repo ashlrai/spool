@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 import unittest
 
-GROUPS = json.loads((Path(__file__).resolve().parent.parent / "checks.json").read_text(encoding="utf-8"))["groups"]
+ROOT = Path(__file__).resolve().parent.parent
+GROUPS = json.loads((ROOT / "checks.json").read_text(encoding="utf-8"))["groups"]
 
 
 class ChecksJsonTests(unittest.TestCase):
@@ -21,6 +22,16 @@ class ChecksJsonTests(unittest.TestCase):
         for groups, needs in shared.items():
             with self.subTest(groups):
                 self.assertTrue(all(one == needs[0] for one in needs))
+
+    def test_a_workflow_that_runs_the_last_release_starts_only_for_its_own_files(self):
+        # Nothing it runs is built from the change, and each one takes runners from the checks that are.
+        action = next(group["needs"] for group in GROUPS if group["id"] == "action")
+        for name, files in {"example": action, "homebrew": ["Formula/**", ".github/workflows/homebrew.yml"]}.items():
+            with self.subTest(name):
+                text = (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+                push, pull_request = text.split("\npermissions:")[0].split("  pull_request:\n")
+                self.assertIn(f"paths: &paths [{', '.join(files)}]\n", push)
+                self.assertEqual(pull_request, "    paths: *paths")
 
 
 if __name__ == "__main__":

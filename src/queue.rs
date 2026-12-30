@@ -1383,6 +1383,15 @@ impl Queue<'_> {
 
     fn control(&self, id: &str, retry: bool) -> Result<Value> {
         let _lock = self.edit()?;
+        let mut told = self.control_one(id, retry)?;
+        let parts = split::control(self, id, retry)?;
+        if !parts.is_empty() {
+            told["parts"] = json!(parts);
+        }
+        Ok(told)
+    }
+
+    fn control_one(&self, id: &str, retry: bool) -> Result<Value> {
         let mut e = self.get(id)?;
         if retry {
             let back = e.status == Status::Cancelled && can_return(self.state, id);
