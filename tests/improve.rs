@@ -195,7 +195,10 @@ fn a_loop_whose_program_was_replaced_goes_on_with_the_new_one() {
     soon("it asks", &|| status()["open"][0].is_object());
     let job = status()["open"][0]["job"].as_str().unwrap().to_owned();
     let mission = f.root().join(".spool/queue/jobs").join(&job);
-    let mission = fs::read(mission.join("mission.json")).unwrap();
+    // The loop notes what it wants before it is in the queue.
+    let mission = mission.join("mission.json");
+    soon("the queue has it", &|| mission.is_file());
+    let mission = fs::read(mission).unwrap();
     let mission: Value = serde_json::from_slice(&mission).unwrap();
     let program = bin.canonicalize().unwrap().join("spool");
     assert_eq!(mission["verify"][0], json!(program));
