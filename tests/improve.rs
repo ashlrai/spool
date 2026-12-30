@@ -3046,6 +3046,34 @@ fn a_file_that_is_no_text_is_not_said_to_be_absent() {
 }
 
 #[test]
+fn a_deleted_file_can_have_any_letter_in_its_name() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/größe.py"), "x = 1\n").unwrap();
+    f.commit("A part that will go");
+    fs::remove_file(f.root().join("app/größe.py")).unwrap();
+    f.commit("Drop that part");
+    f.program(json!({"areas":[{
+        "id":"mean","files":["code_.py","größe.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"]
+    }]}));
+    let done = f.pass();
+    assert_eq!(done["open"][0]["area"], "mean", "{done}");
+}
+
+#[test]
+fn an_idea_that_is_too_long_is_refused_as_a_whole() {
+    let f = Factory::new();
+    let idea = |text: &str| f.run(&["improve", "idea", "mean", text]);
+    let refused = idea(&"word ".repeat(401));
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("room for 2000 characters"), "{said}");
+    assert!(said.contains("has 2004"), "{said}");
+    assert!(idea(&"word ".repeat(400)).status.success());
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
+}
+
+#[test]
 fn listed_tests_follow_the_command_when_the_listed_file_is_the_wrong_one() {
     let f = Factory::new();
     fs::write(f.root().join("app/other.py"), "assert True\n").unwrap();
