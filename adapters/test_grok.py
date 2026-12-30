@@ -4,6 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import concurrent.futures
 import io
 import json
+import ntpath
 import os
 from pathlib import Path
 import socket
@@ -208,6 +209,22 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         which.assert_called_once_with(str(self.root / name))
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
+
+    def test_windows_path_entries_written_with_slashes_are_searched(self):
+        windows = Mock(sep="\\", altsep="/", pathsep=";", path=ntpath, environ=os.environ)
+        binary = "C:\\Tools\\grok"
+        for entry in ("C:/Tools", "C:/Tools/"):
+            os.environ["PATH"] = entry
+            with (
+                patch.object(grok, "os", windows),
+                patch.object(grok, "WINDOWS", False),
+                patch("grok.shutil.which", return_value=binary) as which,
+                patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+            ):
+                result = self.invoke(["inventory"])
+            self.assertEqual(result["cli"], "ok")
+            which.assert_called_once_with(binary)
+            self.assertEqual(run.call_args.args[3]["PATH"], "C:\\Tools")
 
     def test_a_working_directory_match_never_shadows_absolute_path_entries(self):
         name = "grok.exe" if grok.WINDOWS else "grok"

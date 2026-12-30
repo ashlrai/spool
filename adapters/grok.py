@@ -285,13 +285,17 @@ def inventory(usage):
         return info
 
     try:
-        seps = os.sep + (os.altsep or "")
+        # Windows also takes "/" as a separator, and normpath() rewrites it.
+        def slashed(path):
+            return path.replace(os.sep, "/")
+
         entries = list(
             dict.fromkeys(
                 os.path.normpath(entry)
                 for entry in os.environ.get("PATH", "").split(os.pathsep)
                 if os.path.isabs(entry)
-                and os.path.normpath(entry) in (entry, entry.rstrip(seps))
+                and slashed(os.path.normpath(entry))
+                in (slashed(entry), slashed(entry).rstrip("/"))
             )
         )
         name = "grok.exe" if WINDOWS else "grok"
