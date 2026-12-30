@@ -108,7 +108,7 @@ class GitHubRequestsTests(unittest.TestCase):
         return github_requests.process(cfg, raw, since)
 
     def names(self):
-        return sorted(path.name for path in self.drafts.iterdir()) if self.drafts.exists() else []
+        return sorted(path.name for path in self.drafts.glob("*.json")) if self.drafts.exists() else []
 
     def read(self, name):
         return json.loads((self.drafts / name).read_text())
@@ -131,6 +131,11 @@ class GitHubRequestsTests(unittest.TestCase):
         self.assertIn("opened pull request o/r#13", request["goal"])
         self.assertIn(f"https://github.com/{REPO}/pull/13", request["goal"])
         self.assertIn("not fetched or run", request["goal"])
+        # Whoever decides about a draft sees who asked for what, without the mission.
+        self.assertEqual(self.read("from/mention-12-11.json"), {
+            "version": 1, "kind": "github_request", "by": "@maintainer", "place": "o/r#12",
+            "link": f"https://github.com/{REPO}/issues/12#c11", "request": "spool look at this"})
+        self.assertEqual(self.read("from/pull_request-13-12.json")["place"], "o/r#13")
 
     def test_a_repeated_run_produces_none(self):
         raw = stream([opened(13, "teammate", AT.format(n=1), 12)])

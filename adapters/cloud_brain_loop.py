@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""One turn of the hosted brain. The container runs this while Macs are offline.
+"""The hosted brain. It runs while Macs are offline.
 
-It reads a checkpoint, asks the lease, and starts each queued job once.
-A laptop that is still beating keeps the lease, and this turn starts nothing.
+It loads the last checkpoint, takes the lease when the laptop is quiet,
+starts each queued job once, and runs that job. A laptop that is still
+beating keeps the lease, and this turn starts nothing.
 """
 
 import json
 import os
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
-from cloud_brain import Refused, pull
+from cloud_brain import Refused, pull, run_started
 
 
 class HttpLease:
@@ -24,7 +28,11 @@ class HttpLease:
         request = urllib.request.Request(
             self.url,
             data=json.dumps(body).encode(),
-            headers={"authorization": "Bearer " + self.token, "content-type": "application/json"},
+            headers={
+                "authorization": "Bearer " + self.token,
+                "content-type": "application/json",
+                "user-agent": "spool-cloud-brain",
+            },
             method="POST",
         )
         try:
@@ -33,7 +41,11 @@ class HttpLease:
                 payload["ok"] = True
                 return payload
         except urllib.error.HTTPError as error:
-            payload = json.loads(error.read().decode() or "{}")
+            raw = error.read().decode()
+            try:
+                payload = json.loads(raw or "{}")
+            except json.JSONDecodeError:
+                payload = {"error": "the lease did not answer with JSON"}
             payload["ok"] = False
             return payload
 
@@ -49,24 +61,63 @@ class HttpLease:
     def checkpoint(self, factory, at):
         return self.call({"op": "checkpoint", "at": at})
 
+    def load_checkpoint(self):
+        answer = self.call({"op": "load_checkpoint"})
+        return answer.get("checkpoint")
+
+    def save_checkpoint(self, checkpoint):
+        return self.call({"op": "save_checkpoint", "checkpoint": checkpoint})
+
 
 def turn(lease, factory, checkpoint, at):
     return pull(lease, factory, checkpoint, at)
 
 
-def main(env=None):
-    env = os.environ if env is None else env
-    missing = [name for name in ("SPOOL_LEASE_URL", "SPOOL_LEASE_TOKEN", "SPOOL_FACTORY_ID", "SPOOL_CHECKPOINT") if not env.get(name)]
+def runner(env):
+    receipts = Path(env.get("SPOOL_RECEIPTS") or ".")
+    receipts.mkdir(parents=True, exist_ok=True)
+    command = env.get("SPOOL_RUN")
+
+    def run(job):
+        if command:
+            subprocess.run([command, job], check=True, timeout=120)
+        (receipts / (job + ".json")).write_text(json.dumps({"job": job, "ran": True}))
+
+    return run
+
+
+def load(env, lease):
+    path = env.get("SPOOL_CHECKPOINT")
+    if path:
+        return json.loads(open(path, encoding="utf-8").read())
+    checkpoint = lease.load_checkpoint()
+    if not checkpoint:
+        raise SystemExit("missing SPOOL_CHECKPOINT")
+    return checkpoint
+
+
+def once(env):
+    missing = [name for name in ("SPOOL_LEASE_URL", "SPOOL_LEASE_TOKEN", "SPOOL_FACTORY_ID") if not env.get(name)]
     if missing:
         raise SystemExit("missing " + ", ".join(missing))
-    checkpoint = json.loads(open(env["SPOOL_CHECKPOINT"], encoding="utf-8").read())
     lease = HttpLease(env["SPOOL_LEASE_URL"], env["SPOOL_LEASE_TOKEN"], env["SPOOL_FACTORY_ID"])
+    checkpoint = load(env, lease)
     try:
-        result = turn(lease, env["SPOOL_FACTORY_ID"], checkpoint, int(__import__("time").time()))
+        result = turn(lease, env["SPOOL_FACTORY_ID"], checkpoint, int(time.time()))
     except Refused as error:
-        print(json.dumps({"started": [], "error": str(error)}))
-        return 0
+        return {"started": [], "ran": [], "error": str(error)}
+    result["ran"] = run_started(result["started"], runner(env))
+    return result
+
+
+def main(env=None):
+    env = os.environ if env is None else env
+    result = once(env)
     print(json.dumps(result))
+    if env.get("SPOOL_BRAIN_LOOP") == "1":
+        while True:
+            time.sleep(5)
+            print(json.dumps(once(env)), flush=True)
     return 0
 
 
