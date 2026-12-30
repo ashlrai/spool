@@ -2508,8 +2508,8 @@ fn undo_of_a_leader_answer_asks_the_person_and_tells_the_job() {
     let text = notes.to_string();
     assert!(text.contains("The answer no longer holds."), "{text}");
 
-    // The person gives the same answer, takes it back and gives it once more. What the
-    // job hears last is what holds.
+    // The person gives the same answer. The job has heard it before, but what it hears
+    // last is what holds.
     let last = || {
         let notes = f.json(&["queue", "notes", "name"])["notes"].take();
         let last = &notes.as_array().unwrap().last().unwrap()["text"];
