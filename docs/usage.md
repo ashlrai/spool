@@ -287,6 +287,10 @@ In the app, press the row of the organization in the pool.
 From then on Spool takes off what its own calls cost at the prices of the provider, and
 says "about". It cannot see what other programs use. Say it again whenever you look.
 
+`spool credit anthropic --ended` says what was left of each credit when its last day came,
+and how much of it Spool's own calls used. It keeps the last twelve. What nobody entered is
+unknown.
+
 A call goes out only if the credit covers the most that it can cost, which is all the text
 it may have and the longest answer. What it did not need comes back when it ends. Spool
 also needs [the key](providers.md#api-credits) and a worker of the group.
