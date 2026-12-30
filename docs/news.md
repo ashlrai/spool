@@ -51,7 +51,8 @@ spool news advisories path/to/go.sum --fixes
 ```
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
-It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
+It supports npm lockfiles (versions 2 and 3), pnpm lockfiles (`pnpm-lock.yaml`,
+version 9, which pnpm 9 and newer write), Bundler lockfiles (`Gemfile.lock`
 or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), uv
 lockfiles (`uv.lock`, version 1), Pipenv lockfiles (`Pipfile.lock`, spec 6), the exact
 versions in a requirements file, and Go module files (`go.mod` and `go.sum`).
@@ -63,6 +64,9 @@ The report lists matching advisory IDs, the number of distinct versions checked
 and the number of lockfile entries skipped, such as local links or dependencies
 from other registries. Bundler sources that mix RubyGems.org and another registry
 are skipped because the lockfile does not say which registry supplied each gem.
+A pnpm lockfile does not say it either, so Spool reads where pnpm's settings for the
+project, your account and this computer name a registry. A scope with a registry of its
+own is skipped, and a project with another one for everything is not checked.
 Platform builds of the same gem version are checked once.
 Cargo entries are checked only if the lockfile records a crates.io source;
 local, Git and alternate registry entries are skipped.
@@ -104,6 +108,13 @@ committed files, without touching its checkout. The npm project may be inside
 a larger Git repository. It needs a version 2 or 3 lockfile, and it may have
 workspaces, which share that lockfile. Both versions are checked with OSV. Installation scripts are disabled;
 run this only on a project whose own `npm test` command you trust.
+
+A project with a `pnpm-lock.yaml` and no `package-lock.json` is repaired with your own
+pnpm in the same way, and tested with `pnpm test`. A version that its packages share in a
+`catalog` moves in `pnpm-workspace.yaml`. Settings of the project hold for the repair too:
+where `minimumReleaseAge` keeps out what was released a moment ago, the fix has to wait.
+Use the pnpm that wrote the lockfile. Another version can write more of it anew than the
+repair needs, and then Spool refuses the repair.
 
 A repair changes as little as it can:
 

@@ -24,6 +24,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import site
 import subprocess
@@ -643,6 +644,8 @@ def advisories(path, fixes=False):
         kind, ecosystem, parse = "uv", "PyPI", uv_versions
     elif re.fullmatch(r".*requirements.*\.txt", filename):
         kind, ecosystem, parse = "pip", "PyPI", requirements_versions
+    elif filename == "pnpm-lock.yaml":
+        kind, ecosystem, parse = "pnpm", "npm", lambda raw: pnpm_versions(raw, pnpm_registries(Path(path).resolve().parent))
     elif filename in ("go.sum", "go.mod"):
         kind, ecosystem, parse = "Go", "Go", go_sum_versions if filename == "go.sum" else go_mod_versions
     else:
@@ -997,17 +1000,17 @@ def npm_repair(project, name, advisory, fixed):
     if not NPM_NAME.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not SEMVER_VERSION.fullmatch(fixed):
         raise ValueError("expected an npm package, advisory ID and exact fixed version")
     with repair_checkout(project) as (clone, relative):
-        before = npm_repair_files(clone / relative)
-        _, packages = npm_project(before)
+        read, pins, brought_by, test_fix = npm_kind(clone / relative, Path(project).resolve())
+        before = read(clone / relative)
+        locked, _ = pins(before)
         require_npm_test(before)
-        locked = {npm_locked(place, entry) for place, entry in packages.items() if place} - {None}
         version = affected_version([pin for pin in locked if pin[0] == name], advisory, "npm")
         if fixed not in (osv_fixes(advisory, {name}, "npm").get(name) or []):
             raise ValueError("OSV does not list this fixed version for the package")
         if osv_matches([(name, fixed)], "npm")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        evidence = {**npm_brought_by(before, name, version), **npm_import_evidence(clone / relative, [name])[name]}
-        result = npm_test_fix(clone, relative, before, name, version, fixed)
+        evidence = {**brought_by(before, name, version), **npm_import_evidence(clone / relative, [name])[name]}
+        result = test_fix(clone, relative, before, name, version, fixed)
         return {"version": 1, "package": name, "advisory": advisory, "from": version, "fixed": fixed,
                 "tested_repairs": int(result["status"] == "tested"), **evidence, **result}
 
@@ -1032,10 +1035,21 @@ def npm_moved(text, group, key, spec, asked):
     data = json.loads(text)
     data[group][key] = asked
     pair = re.escape(json.dumps(key)) + r"\s*:\s*" + re.escape(json.dumps(spec))
-    moved = re.sub(pair, lambda found: found[0].removesuffix(json.dumps(spec)) + json.dumps(asked), text.decode("utf-8"))
+    here = lambda found: re.sub(pair, lambda row: row[0].removesuffix(json.dumps(spec)) + json.dumps(asked), found[0])
+    moved = re.sub(re.escape(json.dumps(group)) + r"\s*:\s*\{[^{}]*\}", here, text.decode("utf-8"))
     if json.loads(moved) != data:
         raise ValueError("package.json asks for this package in a way that the repair cannot change")
     return moved.encode("utf-8")
+
+
+def npm_named(spec, name, asked):
+    return f"npm:{name}@{asked}" if str(spec).startswith("npm:") else asked
+
+
+def npm_form(spec):
+    """Whether a range follows a package within its major version, its minor one, or not at all."""
+    spec = spec.rpartition("@")[2] if spec.startswith("npm:") else spec
+    return "" if SEMVER_VERSION.fullmatch(spec) else "~" if spec.startswith("~") else "^"
 
 
 def npm_lock_fix(root, before, name, version, fixed):
@@ -1066,17 +1080,10 @@ def npm_lock_fix(root, before, name, version, fixed):
         for place, group, key, spec in askers:
             asked = data["packages"].get(place, {}).get(group, {})
             if key in asked:
-                asked[key] = named(spec, fixed) if for_the_fix else spec
+                asked[key] = npm_named(spec, name, fixed) if for_the_fix else spec
         indent = re.match(r"\{\r?\n([ \t]*)", text)
         text = json.dumps(data, ensure_ascii=False, indent=indent and indent[1]) + "\n"
         lock.write_bytes(text.replace("\n", "\r\n" if indent and "\r" in indent[0] else "\n").encode("utf-8"))
-
-    def named(spec, asked):
-        return f"npm:{name}@{asked}" if str(spec).startswith("npm:") else asked
-
-    def form(spec):
-        spec = spec.rpartition("@")[2] if spec.startswith("npm:") else spec
-        return "" if SEMVER_VERSION.fullmatch(spec) else "~" if spec.startswith("~") else "^"
 
     if askers:
         ask(True)
@@ -1084,7 +1091,7 @@ def npm_lock_fix(root, before, name, version, fixed):
         folders = [arg for folder, *_ in owners if folder for arg in ("-w", folder)]
         if folders and any(not folder for folder, *_ in owners):
             folders.append("--include-workspace-root")
-        targets = sorted({f"{key}@{named(spec, fixed)}" for _, _, key, spec in owners})
+        targets = sorted({f"{key}@{npm_named(spec, name, fixed)}" for _, _, key, spec in owners})
         if len(targets) > 1:
             raise ValueError("package.json gives this package several names")
         npm("--save-exact", *folders, "--", *targets)
@@ -1093,14 +1100,14 @@ def npm_lock_fix(root, before, name, version, fixed):
     if askers:
         ask(False)
     forced = lock.read_bytes()
-    moved = [owner for owner in owners if not form(owner[3])]
+    moved = [owner for owner in owners if not npm_form(owner[3])]
     while True:
         for folder, text in own.items():
             (root / folder / "package.json").write_bytes(text)
         for folder, group, key, spec in moved:
             path = root / folder / "package.json"
-            path.write_bytes(npm_moved(path.read_bytes(), group, key, spec, named(spec, form(spec) + fixed)))
-        if len(moved) == len(owners) and not askers and not any(form(owner[3]) for owner in owners):
+            path.write_bytes(npm_moved(path.read_bytes(), group, key, spec, npm_named(spec, name, npm_form(spec) + fixed)))
+        if len(moved) == len(owners) and not askers and not any(npm_form(owner[3]) for owner in owners):
             return
         # What npm leaves as it is now fits every range that asks for it.
         lock.write_bytes(forced)
@@ -1178,6 +1185,26 @@ def npm_check_fix(before, after, own, new_own, name, version, fixed, askers=()):
     return fixed or taken_instead(*pins, name, "npm")
 
 
+def js_test_fix(clone, relative, lock, manifests, fixed, install, test, env=None):
+    """Runs the tests of a project with a repair, which may change its lockfile and these files."""
+    root, diff, tool = clone / relative, REPAIR_DIFF, install[0]
+    changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
+    lock, *allowed = (os.fsencode((relative / file).as_posix()) for file in (lock, *manifests))
+    changed = set(changed.split(b"\0")) - {b""}
+    if not lock in changed <= {lock, *allowed}:
+        raise ValueError(f"{tool} changed files outside the dependency")
+    patch = repair_command(clone, diff, capture=True).stdout
+    if not patch or len(patch) > 1024 * 1024:
+        raise ValueError("expected a small repair diff")
+    repair_command(root, install, env=env)
+    result = repair_command(root, test, check=False)
+    if result.returncode:
+        return {"status": "tests_failed", "test_exit": result.returncode}
+    if repair_command(clone, diff, capture=True).stdout != patch:
+        raise ValueError("the project tests changed the repair diff")
+    return {"status": "tested", "fixed": fixed, "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+
+
 def npm_test_fix(clone, relative, before, name, version, fixed):
     root = clone / relative
     own = npm_manifests(root, npm_project(before)[1])
@@ -1186,41 +1213,529 @@ def npm_test_fix(clone, relative, before, name, version, fixed):
         npm_lock_fix(root, before, name, version, fixed)
     after = npm_repair_files(root)
     fixed = npm_check_fix(before, after, own, npm_manifests(root, npm_project(after)[1]), name, version, fixed, askers)
-    diff = REPAIR_DIFF
-    changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    allowed = {os.fsencode((relative / folder / "package.json").as_posix()) for folder in own}
-    lock = os.fsencode((relative / "package-lock.json").as_posix())
-    changed = set(changed.split(b"\0")) - {b""}
-    if not lock in changed <= {lock, *allowed}:
-        raise ValueError("npm changed files outside the dependency")
-    patch = repair_command(clone, diff, capture=True).stdout
-    if not patch or len(patch) > 1024 * 1024:
-        raise ValueError("expected a small repair diff")
-    repair_command(root, ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"])
-    result = repair_command(root, ["npm", "test", "--if-present=false"], check=False)
+    manifests = [f"{folder}/package.json".lstrip("/") for folder in own]
+    return js_test_fix(clone, relative, "package-lock.json", manifests, fixed,
+                       ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+                       ["npm", "test", "--if-present=false"])
+
+
+NPM_REGISTRIES = ("https://registry.npmjs.org", "http://registry.npmjs.org", "https://registry.yarnpkg.com")
+PNPM_MORE = "pnpm changed more than the selected dependency"
+
+
+def yaml_word(word):
+    if word.startswith("'"):
+        return word[1:-1].replace("''", "'")
+    return json.loads(word) if word.startswith('"') else word
+
+
+def yaml_rows(lines, indent=0):
+    """The entries of a mapping as pnpm writes it: each key, what stands beside it, and the lines below it."""
+    rows = {}
+    for line in lines:
+        depth = len(line) - len(line.lstrip(" "))
+        if not line.strip():
+            continue
+        if depth > indent and rows:
+            rows[key][1].append(line)
+            continue
+        entry = re.fullmatch(r""" *('(?:[^']|'')*'|"(?:[^"\\]|\\.)*"|[^\s'"?#-].*?):(?: (.*))?""", line)
+        if depth != indent or not entry:
+            raise ValueError("invalid pnpm lockfile")
+        key, value = yaml_word(entry[1]), entry[2] or ""
+        rows[key] = (yaml_word(value) if value[:1] in ("'", '"') else value, [])
+    return rows
+
+
+def pnpm_registry_rows(text):
+    """The registries that one file of settings names, each with its scope. "" is for all other packages."""
+    found = re.findall(r"""(?m)^[ \t]*["']?(?:(@[^\s:=]+):)?registry["']?[ \t]*[=:][ \t]*["']?([^\s"'#]+)""", text)
+    for block in re.finditer(r"(?m)^registries:(.*)((?:\r?\n(?:[ \t#].*|))*)", text):
+        lines = [line for line in block[2].splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        try:
+            if re.sub("#.*", "", block[1]).strip():
+                raise ValueError
+            for key, (value, below) in yaml_rows(lines, len(lines[0]) - len(lines[0].lstrip()) if lines else 0).items():
+                if key == "default" or key.startswith("@"):
+                    found.append((key if key != "default" else "", re.match(r"""["']?([^\s"'#]*)""", value)[1]))
+                    continue
+                # A registry can also name its scopes. "@" stands for all other packages.
+                scopes = re.findall(r"""@[^\s"',\]]*""", " ".join([value, *below]))
+                if not key.startswith("http") or not scopes:
+                    raise ValueError
+                found += [(scope if scope != "@" else "", key) for scope in scopes]
+        except ValueError:
+            raise ValueError("cannot read which registries pnpm uses here") from None
+    return found
+
+
+def pnpm_registries(project):
+    """The scopes whose packages come from another registry than the public one. Nobody else may learn their names."""
+    env, home = {key.lower(): value for key, value in os.environ.items() if value}, Path(os.path.expanduser("~"))
+    above = [project, *project.parents]
+    top = next((n for n, folder in enumerate(above) if (folder / "pnpm-workspace.yaml").is_file()), 0)
+    places = [Path(env.get("xdg_config_home") or home / ".config") / "pnpm", home / "Library/Preferences/pnpm",
+              Path(env.get("localappdata") or home / "AppData/Local") / "pnpm/config",
+              *([Path(env["pnpm_config_home"])] if "pnpm_config_home" in env else [])]
+    node = shutil.which("node")
+    everywhere = env.get("npm_config_globalconfig") or node and Path(node).resolve().parent.parent / "etc/npmrc"
+    # What stands closer to the project comes first.
+    levels = [[folder / name for folder in above[:top + 1] for name in (".npmrc", "pnpm-workspace.yaml")],
+              [Path(env.get("npm_config_userconfig") or home / ".npmrc")],
+              [place / name for place in places for name in ("rc", "auth.ini", "config.yaml")] + ([Path(everywhere)] if everywhere else [])]
+    found = [[(name[1] or "", value) for key, value in env.items()
+              if (name := re.fullmatch(r"p?npm_config_(?:(@[^:]+):)?registry", key))]]
+    for level in levels:
+        found.append([])
+        for path in level:
+            try:
+                with path.open("rb") as file:
+                    text = file.read(LIMIT).decode("utf-8", "replace")
+            except OSError:
+                continue
+            found[-1] += pnpm_registry_rows(text)
+    other, known = set(), set()
+    for rows in found:
+        other |= {scope for scope, place in rows if scope not in known and place and place.rstrip("/") not in NPM_REGISTRIES}
+        known |= {scope for scope, _ in rows}
+    if "" in other:
+        raise ValueError("this project takes its packages from another registry than that of npm, which is not supported yet")
+    return other
+
+
+def pnpm_split(key):
+    """The name and the version of an entry such as "@a/b@1.0.0(c@2.0.0)", without its peers."""
+    key = pnpm_base(key)
+    at = key.find("@", 1)
+    return (key[:at], key[at + 1:]) if at > 0 else (key, "")
+
+
+def pnpm_lock(raw, other=()):
+    """A pnpm-lock.yaml. `asks` is what each project in it asks for, `packages` what it says of each version,
+    and `needs` what each of them needs, once for each set of peers. The rest has to stay as it is."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("invalid pnpm lockfile text") from None
+    # A first document can hold pnpm itself.
+    *first, text = re.split(r"(?m)^---[ \t]*\r?\n", text)
+    if not re.search(r"(?m)^lockfileVersion: '?9\.[0-9]+'?\r?$", text):
+        raise ValueError("expected a pnpm lockfile, version 9, as pnpm 9 and newer write it")
+    rest = yaml_rows(text.splitlines())
+    section = lambda name: yaml_rows(rest.pop(name, ("", []))[1], 2)
+    rows, snapshots, importers = section("packages"), section("snapshots"), section("importers")
+    packages = {}
+    for key, (_, lines) in rows.items():
+        name, version = pnpm_split(key)
+        public = (NPM_NAME.fullmatch(name) and SEMVER_VERSION.fullmatch(version) and name.partition("/")[0] not in other
+                  and any(re.fullmatch(r" {4}resolution: \{integrity: sha[0-9]+-[\w+/=]+(?:, tarball: https://registry\.npmjs\.org/\S+)?\}", line) for line in lines))
+        packages[key] = {"pin": (name, version) if public else None, "text": lines}
+
+    def found(name, version):
+        """The entry that a reference means. None for a folder of the project."""
+        return next((key for key in (f"{name}@{version}", version) if key in snapshots), None)
+
+    asks, needs = {}, {}
+    for folder, (_, lines) in importers.items():
+        for group, (_, lines) in yaml_rows(lines, 4).items():
+            for name, (_, lines) in yaml_rows(lines, 6).items() if group in NPM_GROUPS else ():
+                row = {key: value for key, (value, _) in yaml_rows(lines, 8).items()}
+                asks[folder, group, name] = row.get("specifier", ""), found(name, row.get("version", ""))
+    for key, (_, lines) in snapshots.items():
+        needs[key] = [(name, found(name, version)) for group, (_, lines) in yaml_rows(lines, 4).items()
+                      if group in NPM_GROUPS for name, (version, _) in yaml_rows(lines, 6).items()]
+    return {"asks": asks, "packages": packages, "needs": needs, "rest": (first, rest)}
+
+
+def pnpm_base(key):
+    """An entry without the peers that it stands beside, such as "a@1.0.0" for "a@1.0.0(b@2.0.0)"."""
+    return key and key.partition("(")[0]
+
+
+def pnpm_pins(lock):
+    pins = [row["pin"] for row in lock["packages"].values()]
+    return set(pins) - {None}, pins.count(None)
+
+
+def pnpm_versions(raw, other=()):
+    return pnpm_pins(pnpm_lock(raw, other))
+
+
+NPM_ASKED = re.compile(r"\s*(>=|<=|>|<|=|\^|~>|~|)\s*v?([0-9]+|[xX*])(?:\.([0-9]+|[xX*]))?(?:\.([0-9]+|[xX*]))?(-[\w.-]+)?(?:\+[\w.-]+)?(?=\s|$)")
+
+
+def npm_allows(asked, version):
+    """Whether a range of npm such as "^1.2.0 || >=3" takes this version. A word that is no range takes all."""
+    order, bump = lambda text: version_order(text, "npm"), lambda parts: ".".join(map(str, [*parts[:-1], parts[-1] + 1, 0, 0][:3]))
+    have = order(version)
+    for part in asked.split("||"):
+        part = re.sub(r"(\S+)\s+-\s+(\S+)", r">=\1 <=\2", part).strip()
+        fits, at = True, 0
+        while at < len(part):
+            match = NPM_ASKED.match(part, at)
+            if not match:
+                return True
+            at, sign = match.end(), match[1]
+            given = [int(number) for number in match.group(2, 3, 4) if number and number.isdecimal()]
+            low = ".".join(map(str, [*given, 0, 0, 0][:3])) + (match[5] or "")
+            # A short version such as 1.2 stands for all that begin with it.
+            line = given[:next((n for n, number in enumerate(given) if number), len(given) - 1) + 1] if sign == "^" else (
+                given[:2] if sign.startswith("~") else given)
+            whole = len(given) == 3 and sign in ("", "=", "<=", ">")
+            above = have > order(low) if whole or not given else have >= order(bump(line))
+            fits &= {">=": have >= order(low), "<": have < order(low), ">": above, "<=": not above}.get(
+                sign, not given or have >= order(low) and not above)
+        if fits:
+            return True
+    return False
+
+
+def pnpm_unmet(lock):
+    """Who stands beside a version that its peer range leaves out."""
+    peers = {key: yaml_rows(yaml_rows(row["text"], 4)["peerDependencies"][1], 6) for key, row in lock["packages"].items()
+             if "    peerDependencies:" in row["text"]}
+    return {(pnpm_base(key), name, peers[pnpm_base(key)][name][0]) for key, needs in lock["needs"].items()
+            for name, found in needs if found and name in peers.get(pnpm_base(key), ())
+            and SEMVER_VERSION.fullmatch(at := pnpm_base(found).rpartition("@")[2])
+            and not npm_allows(peers[pnpm_base(key)][name][0], at)}
+
+
+def pnpm_reach(lock, keys):
+    """These entries and all that they need, without their peers."""
+    reach, todo = set(keys), list(keys)
+    while todo:
+        fresh = {need for _, need in lock["needs"].get(todo.pop(), ()) if need} - reach
+        reach |= fresh
+        todo.extend(fresh)
+    return {pnpm_base(key) for key in reach}
+
+
+def pnpm_repair_files(root, other=()):
+    manifest, lock = root / "package.json", root / "pnpm-lock.yaml"
+    files = []
+    for path in manifest, lock:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"expected a regular {path.name}")
+        with path.open("rb") as file:
+            files.append(file.read(32 * 1024 * 1024 + 1))
+        if len(files[-1]) > 32 * 1024 * 1024:
+            raise ValueError(f"{path.name} is too large")
+    data = json.loads(files[0])
+    if not isinstance(data, dict):
+        raise ValueError("expected an object in package.json")
+    return data, pnpm_lock(files[1], other), files[1]
+
+
+def pnpm_brought_by(files, name, version):
+    _, lock, _ = files
+    here = lambda key: pnpm_base(key) == f"{name}@{version}"
+    if any(here(found) for _, found in lock["asks"].values()):
+        return {}
+    return {"brought_by": sorted({pnpm_base(key) for key, needs in lock["needs"].items()
+                                  if any(here(found) for _, found in needs)})}
+
+
+def pnpm_env():
+    # With `CI` pnpm asks nothing. A version that the project finds too new is refused, and not noted as an exception.
+    return dict(os.environ, CI="true", pnpm_config_minimum_release_age_strict="true")
+
+
+def pnpm_command(root, *args):
+    result = repair_command(root, ["pnpm", *args], capture=True, errors=True, check=False, env=pnpm_env())
     if result.returncode:
-        return {"status": "tests_failed", "test_exit": result.returncode}
-    if repair_command(clone, diff, capture=True).stdout != patch:
-        raise ValueError("the project tests changed the repair diff")
-    return {"status": "tested", "fixed": fixed, "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+        reason = re.search(rb"ERR_PNPM_\w+", result.stdout)
+        if reason and b"MATURE" in reason[0]:
+            raise ValueError("the fixed version is too new yet for the minimumReleaseAge of pnpm")
+        raise ValueError(f"pnpm {args[0]} exited {result.returncode}" + (f": {reason[0].decode('ascii')}" if reason else ""))
+    return result.stdout
+
+
+def pnpm_relock(root, *args):
+    pnpm_command(root, "install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts", *args)
+
+
+def pnpm_moved(text, ask, asked):
+    """A file of the project with another range for one package. Every other byte stays."""
+    file, group, key, spec = ask
+    if not group.startswith("catalog:"):
+        if json.loads(text).get(group, {}).get(key) != spec:
+            raise ValueError("package.json asks for this package in a way that the repair cannot change")
+        return npm_moved(text, group, key, spec, asked)
+    # A catalog is a block of its own, or one of several in a block.
+    text, start, end, last = text.decode("utf-8"), 0, None, ""
+    for name in ["catalog"] if group == "catalog:default" and re.search(r"(?m)^catalog:", text) else ["catalogs", group[8:]]:
+        head = re.compile(rf"""(?m)^({last and "[ ]+"})["']?{re.escape(name)}["']?:[ \t]*(?:#.*)?\r?\n""").search(text, start, len(text) if end is None else end)
+        if not head:
+            end = None
+            break
+        below = re.compile(rf"(?:{head[1]}[ ]+.*(?:\n|$)|[ \t]*(?:#.*)?\r?\n)*").match(text, head.end())
+        start, end, last = head.end(), below.end(), name
+    line = re.compile(rf"""(?m)^([ ]+(["']?){re.escape(key)}\2:[ \t]*(["']?)){re.escape(spec)}(?=\3[ \t]*(?:#.*)?\r?$)""")
+    if end is None or len(line.findall(text, start, end)) != 1:
+        raise ValueError(f"{file} asks for this package in a way that the repair cannot change")
+    return (text[:start] + line.sub(lambda found: found[1] + asked, text[start:end]) + text[end:]).encode("utf-8")
+
+
+def pnpm_overrides(root, overrides):
+    """Says for a moment which version certain packages get. pnpm keeps that version afterwards where their
+    own range allows it."""
+    version = re.search(rb"(?m)^([0-9]+)\.[0-9]+\.[0-9]+\S*\s*$", pnpm_command(root, "--version"))
+    if not version:
+        raise ValueError("cannot tell the version of pnpm")
+    path = root / "pnpm-workspace.yaml"
+    text = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    block = re.search(r"(?m)^overrides:[ \t]*(?:#.*)?\r?\n((?:[ \t]*(?:#.*)?\r?\n)*)([ \t]+)(?=[^\s#])", text)
+    # Up to version 10 they stand in package.json, unless the other file has some.
+    if int(version[1]) < 10 or int(version[1]) == 10 and not block:
+        path = root / "package.json"
+        data = json.loads(path.read_bytes())
+        data["pnpm"] = {**data.get("pnpm", {}), "overrides": {**data.get("pnpm", {}).get("overrides", {}), **overrides}}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return
+    rows = [f"'{key}': '{asked}'\n" for key, asked in overrides.items()]
+    if any(re.search(rf"""(?m)^[ \t]+["']?{re.escape(key)}["']?:""", text) for key in overrides):
+        raise ValueError(f"{OUTSIDE} that an override of the project sets")
+    if block:
+        at = block.end() - len(block[2])
+        text = text[:at] + "".join(block[2] + row for row in rows) + text[at:]
+    elif re.search(r"(?m)^overrides:", text):
+        raise ValueError("pnpm-workspace.yaml has overrides in a form that the repair cannot add to")
+    else:
+        text += "\noverrides:\n" + "".join("  " + row for row in rows)
+    path.write_bytes(text.encode("utf-8"))
+
+
+def pnpm_asks(root, lock, key):
+    """Where the project itself asks for this entry of the lockfile, or for another version of it where `key` is
+    a function: the file, the group in it, the name there and the range."""
+    asks, manifests = [], {}
+    for (folder, group, name), (spec, found) in lock["asks"].items():
+        if not found or not key(found):
+            continue
+        if spec.startswith("catalog:"):
+            catalog = spec[8:] or "default"
+            rows = yaml_rows(yaml_rows(lock["rest"][1]["catalogs"][1], 2)[catalog][1], 4)
+            ask = "pnpm-workspace.yaml", f"catalog:{catalog}", name, yaml_rows(rows[name][1], 6)["specifier"][0]
+        else:
+            file = f"{folder}/package.json".removeprefix("./")
+            data = manifests.setdefault(file, None) or json.loads((root / file).read_bytes())
+            manifests[file] = data
+            # pnpm installs what a package wants from its users too.
+            if name not in data.get(group, {}) and name in data.get("peerDependencies", {}):
+                group = "peerDependencies"
+            ask = file, group, name, spec
+        if ask not in asks:
+            asks.append(ask)
+    return asks
+
+
+def pnpm_lock_fix(root, lock, name, version, fixed):
+    """Locks the fixed version wherever the vulnerable one is. A range changes only where it leaves the fix
+    out, and it keeps its form. Says which files that touched."""
+    bad, good = f"{name}@{version}", f"{name}@{fixed}"
+    asks = pnpm_asks(root, lock, lambda found: pnpm_base(found) == bad)
+    overrides = {}
+    for key, needs in lock["needs"].items():
+        for need, found in needs:
+            if pnpm_base(found) == bad:
+                asker, at = pnpm_split(key)
+                overrides[f"{asker}@{at}>{need}" if SEMVER_VERSION.fullmatch(at) else f"{asker}>{need}"] = (
+                    fixed if need == name else f"npm:{good}")
+    texts = {}
+    for file in {"package.json", "pnpm-workspace.yaml", *(ask[0] for ask in asks)}:
+        path = root / file
+        if path.resolve() != path or root not in path.parents or path.is_file() and path.stat().st_size > LIMIT:
+            raise ValueError("expected regular files in the project")
+        texts[path] = path.read_bytes() if path.is_file() else None
+
+    def put(moved, form):
+        for path, text in texts.items():
+            for ask in moved:
+                if root / ask[0] == path:
+                    text = pnpm_moved(text or b"", ask, npm_named(ask[3], name, form(ask[3]) + fixed))
+            if text is not None:
+                path.write_bytes(text)
+            else:
+                path.unlink(missing_ok=True)
+
+    put(asks, lambda _: "")
+    if overrides:
+        pnpm_overrides(root, overrides)
+    pnpm_relock(root)
+    path = root / "pnpm-lock.yaml"
+    forced = path.read_bytes()
+    moved = [ask for ask in asks if not npm_form(ask[3])]
+    while True:
+        for _, group, key, spec in moved:
+            if group == "peerDependencies":
+                raise ValueError(f"{OUTSIDE}: package.json asks its users for {key} {spec}")
+        put(moved, npm_form)
+        # What pnpm leaves as it is now fits every range that asks for it.
+        path.write_bytes(forced)
+        pnpm_relock(root)
+        after = pnpm_lock(path.read_bytes())
+        still = {ask[:3] for ask in pnpm_asks(root, after, lambda found: pnpm_base(found) != good)}
+        left = [ask for ask in asks if ask not in moved and ask[:3] in still]
+        if not left:
+            break
+        moved += left
+    if good not in after["packages"] or bad in after["packages"]:
+        askers = pnpm_brought_by((None, lock, None), name, version).get("brought_by", [])[:3]
+        raise ValueError(f"{OUTSIDE}: " + (f"{', '.join(askers)} ask{'s' * (len(askers) == 1)} for another one" if askers
+                                           else "pnpm took another one"))
+    return {ask[0] for ask in moved}
+
+
+def pnpm_update_askers(root, lock, name, version):
+    """Updates who asks for the vulnerable version as far as every range allows, then who asks for those,
+    until nobody needs it. Says which packages these are."""
+    path, raw = root / "pnpm-lock.yaml", (root / "pnpm-lock.yaml").read_bytes()
+    level = {key for key in lock["needs"] if pnpm_base(key) == f"{name}@{version}"}
+    moved = set(level)
+    while level:
+        level = {key for key, needs in lock["needs"].items() if key not in moved and level & {found for _, found in needs}}
+        moved |= level
+        names = {pnpm_split(key)[0] for key in moved}
+        if level:
+            path.write_bytes(raw)
+            pnpm_command(root, "update", "--lockfile-only", "--no-save", "--ignore-scripts", "--recursive", "--depth",
+                         "Infinity", *sorted(names))
+            if f"{name}@{version}" not in pnpm_lock(path.read_bytes())["packages"]:
+                return names
+    raise ValueError("the newest versions of the packages that ask for it still need it")
+
+
+def pnpm_as_before(before, after):
+    """The new lockfile without the notices that came to packages that stay. pnpm asks anew which ones are deprecated."""
+    note = re.compile(r"(?m)^    deprecated:.*\n(?: {5,}.*\n|\n(?= {5}))*")
+
+    def rows(text):
+        *_, block = re.finditer(r"(?ms)^packages:\n.*?(?=^\S|\Z)", text)
+        return block, re.split(r"(?m)^(?=  \S)", block[0])
+
+    before, after = before.decode("utf-8"), after.decode("utf-8")
+    if not re.search(r"(?m)^packages:$", before) or not re.search(r"(?m)^packages:$", after):
+        return after.encode("utf-8")
+    old, (block, new) = {row.partition("\n")[0]: row for row in rows(before)[1]}, rows(after)
+    new = [old[key] if note.sub("", old.get(key := row.partition("\n")[0], "")) == note.sub("", row) else row for row in new]
+    return (after[:block.start()] + "".join(new) + after[block.end():]).encode("utf-8")
+
+
+def pnpm_check_fix(old, new, name, version, fixed, askers=()):
+    """Nothing may change but this package, or the ones that ask for it, and what they need."""
+    bad, good = f"{name}@{version}", f"{name}@{fixed}"
+    # pnpm can put the fixed version in the place of other old ones too.
+    ours = lambda key, one: pnpm_split(key)[0] in askers if askers else pnpm_base(key) == one
+    moved = [[key for key in old["needs"] if ours(key, bad) or pnpm_split(key)[0] == name and pnpm_base(key) not in new["packages"]],
+             [key for key in new["needs"] if ours(key, good)]]
+    if not moved[1] or bad in new["packages"]:
+        raise ValueError("pnpm kept the vulnerable version, because another package asks for it")
+    needed = pnpm_reach(old, moved[0]) | pnpm_reach(new, moved[1])
+    changed = {key for key in {*old["packages"], *new["packages"]}
+               if old["packages"].get(key) != new["packages"].get(key)}
+
+    def rest(lock, moved):
+        # A package that stays can now stand beside other peers.
+        moved = {pnpm_base(key) for key in moved}
+        short = lambda found: "moved" if pnpm_base(found) in moved else str(pnpm_base(found))
+        needs = {}
+        for key, found in lock["needs"].items():
+            if pnpm_base(key) not in needed:
+                needs.setdefault(pnpm_base(key), set()).add(tuple(sorted((need, short(at)) for need, at in found)))
+        own = {ask: ("moved" if short(found) == "moved" else spec, short(found)) for ask, (spec, found) in lock["asks"].items()}
+        first, others = lock["rest"]
+        times = {key: row for key, row in yaml_rows(others.get("time", ("", []))[1], 2).items() if pnpm_base(key) not in needed}
+        return own, needs, times, first, {key: value for key, value in others.items() if key not in ("catalogs", "time")}
+
+    if rest(old, [*moved[0], *moved[1]]) != rest(new, moved[1]) or changed - needed:
+        raise ValueError(PNPM_MORE)
+    file = lambda lock, key: [line for line in lock["packages"][key]["text"] if line.startswith("    resolution:")]
+    if any(file(old, key) != file(new, key) for key in changed & set(old["packages"]) & set(new["packages"])):
+        raise ValueError("the registry has another file now for a version that stays")
+    if any(new["packages"][key]["pin"] is None for key in changed & set(new["packages"])):
+        raise ValueError("the fixed version needs a package from outside the public registry")
+    unmet = [{(pnpm_split(asker)[0], *row): asker for asker, *row in pnpm_unmet(lock)} for lock in (old, new)]
+    for row in sorted(set(unmet[1]) - set(unmet[0])):
+        raise ValueError(f"{OUTSIDE}: {unmet[1][row]} asks for {row[1]} {row[2]} beside it")
+    pins = [pnpm_pins(lock)[0] for lock in (old, new)]
+    no_step_back(*pins, "npm")
+    if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "npm"):
+        raise ValueError("the fixed version needs another vulnerable package")
+    return fixed or taken_instead(*pins, name, "npm")
+
+
+def pnpm_held(lock, name):
+    """An override of the project itself that says which version this package has."""
+    rows = yaml_rows(lock["rest"][1].get("overrides", ("", []))[1], 2)
+    return next((f"{key}: {value}" for key, (value, _) in rows.items() if re.search(rf"(?:^|>){re.escape(name)}(?:@|$)", key)), None)
+
+
+def pnpm_writes_anew(root, before):
+    """Whether this pnpm changes the committed lockfile without any repair as soon as it has to work it out."""
+    workspace = root / "pnpm-workspace.yaml"
+    for overrides in {"nobody>nothing": "1.0.0"}, {}:
+        repair_command(root, ["git", "checkout", "--quiet", "HEAD", "--", ":!pnpm-lock.yaml" if not overrides else "."])
+        if repair_command(root, ["git", "cat-file", "-e", "HEAD:./pnpm-workspace.yaml"], check=False).returncode:
+            workspace.unlink(missing_ok=True)
+        if overrides:
+            pnpm_overrides(root, overrides)
+        pnpm_relock(root)
+    return pnpm_as_before(before, (root / "pnpm-lock.yaml").read_bytes()) != before
+
+
+def pnpm_test_fix(project, other, clone, relative, before, name, version, fixed):
+    root, (_, old, raw), lock = clone / relative, before, clone / relative / "pnpm-lock.yaml"
+    # Settings with a key in them are often not committed.
+    settings = project / ".npmrc"
+    if settings.is_file() and not (root / ".npmrc").exists():
+        shutil.copyfile(settings, root / ".npmrc")
+    try:
+        askers = pnpm_update_askers(root, old, name, version) if fixed is None else ()
+        files = set() if askers else pnpm_lock_fix(root, old, name, version, fixed)
+        lock.write_bytes(pnpm_as_before(raw, lock.read_bytes()))
+        fixed = pnpm_check_fix(old, pnpm_repair_files(root, other)[1], name, version, fixed, askers)
+    except ValueError as error:
+        if str(error) == PNPM_MORE and pnpm_writes_anew(root, raw):
+            raise ValueError("this pnpm writes the lockfile in another form than the pnpm that made it") from None
+        if OUTSIDE in str(error) or "cannot change" in str(error):
+            if held := pnpm_held(old, name):
+                raise ValueError(f"an override of the project holds it: {held}") from None
+        raise
+    fresh = repair_command(clone, ["git", "status", "--porcelain", "-z", "--untracked-files=all"], capture=True).stdout
+    if any(row.startswith(b"?? ") and not row.endswith(b".npmrc") for row in fresh.split(b"\0")):
+        raise ValueError("pnpm made files outside the dependency")
+    result = js_test_fix(clone, relative, lock.name, files, fixed, ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"],
+                         ["pnpm", "test"], pnpm_env())
+    return {**result, "test_command": "pnpm test"}
+
+
+def npm_kind(root, project):
+    """How to read a JavaScript project, what it holds, who brings a package and how to repair it, by its
+    committed lockfile. `project` is the folder that this copy is of, with settings that are not committed."""
+    committed = lambda file: not repair_command(root, ["git", "cat-file", "-e", f"HEAD:./{file}"], check=False).returncode
+    if committed("pnpm-lock.yaml") and not committed("package-lock.json"):
+        other = pnpm_registries(project)
+        return (lambda root: pnpm_repair_files(root, other), lambda files: pnpm_pins(files[1]), pnpm_brought_by,
+                lambda *args: pnpm_test_fix(project, other, *args))
+    return npm_repair_files, lambda files: npm_package_versions(npm_project(files)[1]), npm_brought_by, npm_test_fix
 
 
 def npm_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        before = npm_repair_files(root)
-        _, packages = npm_project(before)
-        versions, skipped = npm_package_versions(packages)
+        read, pins, brought_by, _ = npm_kind(root, Path(project).resolve())
+        before = read(root)
+        versions, skipped = pins(before)
         versions = sorted(versions)
         findings = advisory_findings(versions, "npm")
         evidence = npm_import_evidence(root, (finding["package"] for finding in findings))
         for finding in findings:
             del finding["reachability"]
-            finding.update(npm_brought_by(before, finding["package"], finding["version"]))
+            finding.update(brought_by(before, finding["package"], finding["version"]))
             finding.update(evidence[finding["package"]])
         add_fix_evidence(findings, "npm")
-        repairs = repairs_in_time(findings, lambda finding: npm_repair_cause(root, finding))
+        repairs = repairs_in_time(findings, lambda finding: npm_repair_cause(root, finding, Path(project).resolve()))
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
                 "skipped": skipped,
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
@@ -1575,11 +2090,12 @@ def repairs_in_time(findings, repair):
     return [repair(finding) if time.monotonic() < end else {**finding, "status": "not_tried"} for finding in findings]
 
 
-def npm_repair_cause(project, finding):
+def npm_repair_cause(project, finding, home):
     def test(clone, relative, name, fixed):
-        before = npm_repair_files(clone / relative)
+        read, _, _, test_fix = npm_kind(clone / relative, home)
+        before = read(clone / relative)
         require_npm_test(before)
-        return npm_test_fix(clone, relative, before, name, finding["version"], fixed)
+        return test_fix(clone, relative, before, name, finding["version"], fixed)
 
     return repair_cause(project, finding, "npm", test, askers=True)
 
@@ -1622,7 +2138,7 @@ def version_order(version, ecosystem):
 
 def also_changed(before, after, name, ecosystem):
     """The packages other than the repaired one that a repair moves, adds or removes, by their lockfile."""
-    kinds = {"npm": {"package-lock.json": npm_versions}, "crates.io": {"Cargo.lock": cargo_versions},
+    kinds = {"npm": {"package-lock.json": npm_versions, "pnpm-lock.yaml": pnpm_versions}, "crates.io": {"Cargo.lock": cargo_versions},
              "Go": {"go.mod": go_mod_versions}, "RubyGems": {"Gemfile.lock": gem_versions},
              "PyPI": {"uv.lock": uv_versions, "Pipfile.lock": pipenv_versions,
                       "requirements.txt": requirements_versions}}[ecosystem]
@@ -1790,7 +2306,10 @@ def go_test_fix(clone, relative, name, fixed):
     if changed - needed or others(before) != others(after):
         raise ValueError("Go changed more than the selected module and what it needs")
     added = go_sum_rows(go_repair_files(root)[1]) - go_sum_rows(sums)
-    if any(len(row) != 3 or row[0] not in needed for row in added):
+    # Two repairs that were merged one after the other can leave a checksum out. Go adds it now.
+    asked = {*graph, *(need for needs in graph.values() for need in needs)}
+    if any(len(row) != 3 or row[0] not in needed and f"{row[0]}@{row[1].removesuffix('/go.mod')}" not in asked
+           for row in added):
         raise ValueError("Go changed more than the checksums of the selected module and what it needs")
     pins = [set(versions.items()) for versions in (locked, versions)]
     if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "Go"):
