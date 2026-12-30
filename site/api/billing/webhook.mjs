@@ -22,12 +22,10 @@ function untilOf(object, fallback = 0) {
   return Number(end) || fallback || 0
 }
 
-function intervalOf(object, fallback = '') {
-  const named = object?.metadata?.interval
-  if (named === 'year' || named === 'month') return named
-  const recurring = object?.items?.data?.[0]?.price?.recurring?.interval
-  if (recurring === 'year' || recurring === 'month') return recurring
-  return fallback === 'year' || fallback === 'month' ? fallback : ''
+/** The price first. What the purchase named stays with a subscription also after its price changed. */
+function intervalOf(object, fallback) {
+  const given = [object?.items?.data?.[0]?.price?.recurring?.interval, object?.metadata?.interval, fallback]
+  return given.find(interval => interval === 'year' || interval === 'month') ?? ''
 }
 
 export function handler(options = {}) {
@@ -47,6 +45,8 @@ export function handler(options = {}) {
     if (!event || typeof event.id !== 'string' || typeof event.type !== 'string') return fail('Invalid request', 400)
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
     const object = event.data?.object ?? {}
+    // Stripe promises no order, and sends an event again for days if it could not be saved.
+    const at = Number.isInteger(event.created) ? event.created : undefined
     try {
       if (await ctx.store.hasEvent(event.id)) return json({ received: true, duplicate: true })
       if (checkoutActivatesPlan(event.type, object)) {
@@ -56,7 +56,7 @@ export function handler(options = {}) {
           if (planId) {
             const row = await ctx.store.entitlement(userId)
             await ctx.store.saveEntitlement({
-              user_id: userId, plan: planId, status: 'active',
+              user_id: userId, plan: planId, status: 'active', at,
               interval: intervalOf(object, row?.interval),
               until_at: untilOf(object, row?.until_at),
               stripe_customer_id: typeof object.customer === 'string' ? object.customer : null,
@@ -78,7 +78,7 @@ export function handler(options = {}) {
             : planFrom(pricing, priceId, object.metadata?.plan_id || row?.plan)
           if (planId) {
             await ctx.store.saveEntitlement({
-              user_id: userId, plan: planId,
+              user_id: userId, plan: planId, at,
               status: event.type === 'customer.subscription.deleted' ? 'canceled' : (object.status || 'active'),
               interval: event.type === 'customer.subscription.deleted' ? '' : intervalOf(object, row?.interval),
               until_at: event.type === 'customer.subscription.deleted' ? 0 : untilOf(object, row?.until_at),
