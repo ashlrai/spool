@@ -80,7 +80,7 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 11] = [
     Kind {
         name: NEWEST,
         says: "Spool went back to its former version",
@@ -147,6 +147,17 @@ const KINDS: [Kind; 10] = [
         helps: &[Help::Say("Stop the loop and start it again")],
     },
     Kind {
+        name: ISSUES,
+        says: "Places were free",
+        after: 10 * MINUTE,
+        fails: 30 * MINUTE,
+        source: Some("src/queue/improve/issues.rs"),
+        helps: &[
+            Help::Run(&["improve", "status"]),
+            Help::Say("Start the loop, or see why it does not take the issues"),
+        ],
+    },
+    Kind {
         name: REQUEST,
         says: "A pull request of the loop is open",
         after: 90 * MINUTE,
@@ -207,6 +218,7 @@ pub(crate) const ROUND: &str = "round";
 pub(crate) const REQUEST: &str = "request";
 pub(crate) const RELEASE: &str = "release";
 const WORKER: &str = "worker";
+const ISSUES: &str = "issues";
 
 fn kind(name: &str) -> &'static Kind {
     let found = KINDS.iter().find(|kind| kind.name == name);
@@ -445,6 +457,8 @@ impl Looker {
         found.extend(self.crashes.look());
         found.extend(crashes::guard());
         found.extend(improve::newest::event(state));
+        let free = idle(&ledger);
+        found.extend(waiting(state, free));
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
             true => last.began,
@@ -455,7 +469,7 @@ impl Looker {
             let old = all.find(|old| old.kind == event.kind && old.key == event.key);
             old.map(|old| old.since)
         };
-        let mut idle = idle(&ledger);
+        let mut idle = free;
         let (mut events, mut young) = (vec![], vec![]);
         for mut event in found {
             match known(&event) {
@@ -472,6 +486,10 @@ impl Looker {
             if !event.alone() {
                 // They wait for only one thing.
                 event.places = std::mem::take(&mut idle);
+            }
+            // Places that another standstill already names are not free for this one.
+            if event.kind == ISSUES && event.places == 0 {
+                continue;
             }
             events.push(event);
         }
@@ -615,6 +633,58 @@ pub(crate) fn plain(text: &str) -> String {
         }
     };
     text.split(' ').map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// Places stayed free while labeled issues waited and none of them was begun.
+fn waiting(state: &Path, places: u32) -> Vec<Event> {
+    if places == 0 {
+        return vec![];
+    }
+    let mut issues = 0u32;
+    let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
+    for dir in folders.flatten().map(|folder| folder.path()) {
+        let Ok(progress) = read::<Value>(&dir.join("progress.json")) else {
+            continue;
+        };
+        let Some(all) = progress["tracker"]["issues"].as_object() else {
+            continue;
+        };
+        for issue in all.values() {
+            let Some(status) = issue["status"].as_str().filter(|status| !status.is_empty()) else {
+                continue;
+            };
+            let open = matches!(
+                issue["state"].as_str(),
+                Some("writing" | "judging" | "landing")
+            );
+            let begun = open
+                || issue["sorting"].as_str().is_some()
+                || status == "It is being worked on."
+                || status == "It is taken.";
+            if begun {
+                return vec![];
+            }
+            issues += 1;
+        }
+    }
+    if issues == 0 {
+        return vec![];
+    }
+    let why = format!(
+        "{} and {} waited, and nothing was begun",
+        crate::trace::many(places.into(), "place"),
+        crate::trace::many(issues.into(), "labeled issue"),
+    );
+    vec![Event {
+        kind: ISSUES.into(),
+        key: "loop".into(),
+        places,
+        evidence: known([("places", json!(places)), ("issues", json!(issues))]),
+        ..Event::new(
+            &why,
+            "The loop takes an issue when it runs and a place is free.",
+        )
+    }]
 }
 
 /// Workers that rest because their calls broke off. Those with one reason are one event.

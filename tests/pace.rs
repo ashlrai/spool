@@ -138,7 +138,12 @@ fn all_in_plan_and_queue_prefer_the_earliest_binding_balance() {
     assert_eq!(pace["workers"]["a"]["limiting_windows"], json!(["week"]));
     assert_eq!(pace["workers"]["a"]["next_hour"], 1);
     assert_eq!(pace["workers"]["a"], pace["actions"]["a"]);
-    assert!(f.cli(&["usage"]).get("pace").is_none());
+    let resets = f.cli(&["usage", "--resets"])["resets"].clone();
+    let next = |n: usize| ["id", "percent_left", "resets_at"].map(|key| resets[n][key].clone());
+    assert_eq!(next(0), [json!("a"), json!(40.0), json!(f.at + 300)]);
+    assert_eq!(next(1), [json!("b"), json!(80.0), json!(f.at + 3500)]);
+    let plain = f.cli(&["usage"]);
+    assert!(plain.get("pace").is_none() && plain.get("resets").is_none());
     assert!(!f.root.path().join("calls").exists());
 
     f.cli(&["queue", "add", "job.json", "--id", "repair"]);
