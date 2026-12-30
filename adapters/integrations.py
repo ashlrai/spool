@@ -644,7 +644,7 @@ def main(args):
         )
         return 1
 
-    if sys.stdout is None:
+    if sys.stdout is None or getattr(sys.stdout, "closed", False):
         return write_error()
     try:
         result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)

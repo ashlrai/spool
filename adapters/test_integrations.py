@@ -1179,15 +1179,14 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, json.dumps(result))
 
     def test_missing_stdout_skips_the_inventory(self):
-        err = io.StringIO()
-        with (
-            patch("integrations.inventory", return_value={}) as inventory,
-            redirect_stdout(None),
-            redirect_stderr(err),
-        ):
-            self.assertEqual(scan.main(["--refresh"]), 1)
+        closed = io.StringIO()
+        closed.close()
+        with patch("integrations.inventory", return_value={}) as inventory:
+            for out in (None, closed):
+                with redirect_stdout(out), redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(scan.main(["--refresh"]), 1)
+                self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
         inventory.assert_not_called()
-        self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
 
     def test_missing_stderr_never_writes_errors_to_stdout(self):
         out = io.StringIO()
