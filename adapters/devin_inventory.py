@@ -242,28 +242,24 @@ def inventory(included_only=False):
         if os.name == "nt"
         else {"start_new_session": True}
     )
+
+    def temporary(create, **options):
+        try:
+            return create(**options)
+        except OSError as err:
+            raise FailedCommand(
+                "Could not create temporary storage for Devin output; "
+                "check the temporary directory and free disk space and try again"
+            ) from err
+
     deadline = time.monotonic() + 20
-    try:
-        scratch = tempfile.TemporaryDirectory(prefix="spool-devin-")
-    except OSError as err:
-        raise FailedCommand(
-            "Could not create temporary storage for Devin output; "
-            "check the temporary directory and free disk space and try again"
-        ) from err
-    with scratch as tmp:
+    with temporary(tempfile.TemporaryDirectory, prefix="spool-devin-") as tmp:
 
         def call(*args, stderr=False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Devin inventory deadline exceeded")
-            try:
-                output = tempfile.TemporaryFile(dir=tmp)
-            except OSError as err:
-                raise FailedCommand(
-                    "Could not create temporary storage for Devin output; "
-                    "check the temporary directory and free disk space and try again"
-                ) from err
-            with output as f:
+            with temporary(tempfile.TemporaryFile, dir=tmp) as f:
                 try:
                     result = subprocess.run(
                         [binary, *args],
