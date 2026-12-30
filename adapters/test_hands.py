@@ -342,6 +342,8 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         message = dict(id="a", content=[dict(type="text", text="x")], usage=dict(input_tokens=5))
         with patch.object(steps, "used", wraps=steps.used) as used:
             for n in range(100):
+                if n == 50:
+                    del message["usage"]
                 steps.feed(dict(type="assistant", timestamp_ms=n, message=message))
                 steps.flush()
             steps.feed(dict(type="result", usage=dict(input_tokens=5, output_tokens=2)))

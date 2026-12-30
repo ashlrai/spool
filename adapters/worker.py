@@ -358,7 +358,7 @@ class Steps:
             self.changed.append(step)
 
     def record(self, key, row):
-        if self.spent.get(key) != row:
+        if row and self.spent.get(key) != row:
             self.spent[key] = row
             self.recount = True
 
