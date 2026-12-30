@@ -573,9 +573,10 @@ class Steps:
             at, rest = 0, b""
             while True:
                 last = done.wait(0.1)
-                while data := os.pread(output.fileno(), 1 << 20, at):
+                while (data := os.pread(output.fileno(), 1 << 20, at)) or (last and rest):
                     at += len(data)
-                    *lines, rest = (rest + data).split(b"\n")
+                    # Only at the end can a line be complete without a newline.
+                    *lines, rest = (rest + (data or b"\n")).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
                             named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.

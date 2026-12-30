@@ -312,6 +312,13 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
         self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
 
+    def test_the_trace_counts_tokens_without_a_final_newline(self):
+        done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["tokens"], 7)
+        used = [step["used"] for step in map(json.loads, done.stderr.splitlines()) if "used" in step]
+        self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
+
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
             with self.subTest(agent):
