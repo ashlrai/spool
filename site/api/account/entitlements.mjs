@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fail, json } from '../../lib/cloud.mjs'
 import { currentSession, readEntitlement } from '../../lib/account.mjs'
-import { loadPricing, planById } from '../../lib/pricing.mjs'
+import { planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import defaultPricing from '../../pricing.json' with { type: 'json' }
 
@@ -11,6 +11,17 @@ const amount = value => Number.isFinite(value) && value >= 0
 const cents = usd => Math.round(usd * 100)
 const byPlan = (a, b) => a.plan.localeCompare(b.plan)
 const unavailable = () => fail('Pricing is unavailable', 503)
+
+function quotePricing({ pricing, env = process.env, read = readFileSync }) {
+  if (pricing) return pricing
+  if (env.SPOOL_PRICING?.trim()) {
+    try { return JSON.parse(env.SPOOL_PRICING) } catch { /* Try the file. */ }
+  }
+  if (env.SPOOL_PRICING_FILE?.trim()) {
+    try { return JSON.parse(read(env.SPOOL_PRICING_FILE, 'utf8')) } catch { /* Use the bundle. */ }
+  }
+  return defaultPricing
+}
 
 function monthBefore(end) {
   const date = new Date(end * 1000)
@@ -118,25 +129,32 @@ export function handler(options = {}) {
       source = file === env.SPOOL_PRICING_FILE ? (options.read ?? readFileSync)(file, encoding) : null
       return source ?? bundled
     }
-    const ctx = runtime(compare || quote ? { ...options, read } : options)
+    let settings = options
+    if (compare) settings = { ...options, read }
+    else if (quote) {
+      const pricing = quotePricing(options)
+      const valid = Array.isArray(pricing?.plans) && pricing.plans.every(plan => typeof plan?.id === 'string')
+      settings = { ...options, pricing: valid ? pricing : null }
+    }
+    const ctx = runtime(settings)
     const blocked = await guard(request, '/api/account/entitlements', 'GET', ctx)
     if (blocked) return blocked
     const now = ctx.now()
     const current = await currentSession(request, ctx.store, now, ctx.env.SESSION_SECRET)
     if (!current) return fail('Sign in required', 401)
     if (quote && compare) return fail('Invalid request', 400)
-    // The account loader stops on invalid inline pricing. Quotes can still use the file or bundle.
-    if (quote && !ctx.pricing && env.SPOOL_PRICING) {
-      ctx.pricing = loadPricing({ env: { ...env, SPOOL_PRICING: '' }, read })
-    }
     const userId = current.user.user_id
-    // Use the same stored period and plan for the quote and the public entitlement.
-    const row = await ctx.store.entitlement(userId)
-    const entitlement = await readEntitlement({ entitlement: () => row }, userId, ctx.pricing)
-    if (!compare && !quote) return json(entitlement)
+    if (quote) {
+      if (!settings.pricing) return unavailable()
+      // Use the same stored period and plan for the quote and the public entitlement.
+      const row = await ctx.store.entitlement(userId)
+      const entitlement = await readEntitlement({ entitlement: () => row }, userId, settings.pricing)
+      return quotePlan(params, settings.pricing, row, entitlement, Math.floor(now / 1000))
+    }
+    const entitlement = await readEntitlement(ctx.store, userId, ctx.pricing)
+    if (!compare) return json(entitlement)
     if (!ctx.pricing) return unavailable()
     const pricing = options.pricing ?? (source ? JSON.parse(source) : defaultPricing)
-    if (quote) return quotePlan(params, pricing, row, entitlement, Math.floor(now / 1000))
     const period = new Date(now).toISOString().slice(0, 7)
     const [totals, factories] = await Promise.all([ctx.store.meterTotals(userId, period), ctx.store.factories(userId)])
     const comparison = comparePlans(pricing, totals, factories.length)

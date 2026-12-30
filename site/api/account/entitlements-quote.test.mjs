@@ -94,11 +94,11 @@ test('a trial ending on March 31 starts on the last day of February at the same 
 })
 
 test('quotes prefer injected pricing, then inline, file and bundled prices', async () => {
-  const { store, options, get } = await signedIn()
+  const { store, options, get, request } = await signedIn()
   await store.saveEntitlement(pro)
   const pricing = price => ({ plans: [
     { id: 'pro', name: 'Pro', monthly_usd: 29 },
-    { id: 'team', name: 'Team', checkout: true, per_seat: true, min_seats: 3, monthly_usd: price },
+    { id: 'team', checkout: true, per_seat: true, min_seats: 3, monthly_usd: price },
   ] })
   const charge = async () => (await get('?quote=team')).quote.charge_cents
   options.pricing = pricing(10)
@@ -111,10 +111,14 @@ test('quotes prefer injected pricing, then inline, file and bundled prices', asy
   assert.equal(await charge(), 1500)
   delete options.pricing
   assert.equal(await charge(), 3000)
+  delete options.env.SPOOL_PRICING
+  assert.equal(await charge(), 4500)
   options.env.SPOOL_PRICING = '{'
   assert.equal(await charge(), 4500)
   options.read = () => { throw new Error('No pricing file') }
   assert.equal(await charge(), 3900)
+  options.env.SPOOL_PRICING = '{}'
+  assert.equal((await request('?quote=team')).status, 503)
 })
 
 test('a cheaper plan yields a credit after rounding each half cent to even', async () => {
