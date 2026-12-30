@@ -234,12 +234,13 @@ impl Factory {
         }
     }
 
-    fn open_in(&self, state: &str) -> usize {
+    /// How many changes are with a judge, or have been and wait for the loop.
+    fn judged(&self) -> usize {
         self.json(&["improve", "status", "--all"])["open"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|c| c["state"] == state)
+            .filter(|c| c["judge"].is_string())
             .count()
     }
 
@@ -284,17 +285,12 @@ fn report(done: &Value) -> String {
 fn two_changes_that_contradict_each_other_stay_out_and_the_rest_lands() {
     let f = Factory::new();
     for _ in 0..8 {
-        if f.open_in("judging") == 3 {
+        if f.judged() == 3 {
             break;
         }
         f.turns(1);
     }
-    assert_eq!(
-        f.open_in("judging"),
-        3,
-        "{}",
-        f.json(&["improve", "status", "--all"])
-    );
+    assert_eq!(f.judged(), 3, "{}", f.json(&["improve", "status", "--all"]));
     f.ships();
     f.json(&["improve", "continue"]);
     let _ = fs::remove_file(f.root().join("ran"));
