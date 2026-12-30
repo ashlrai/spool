@@ -15,6 +15,7 @@ import argparse
 from concurrent.futures import TimeoutError as FutureTimeout, wait
 from contextlib import closing, suppress
 from dataclasses import dataclass
+from functools import cache
 import hashlib
 import http.client
 import json
@@ -944,7 +945,7 @@ def windows_images():
                 kernel.CloseHandle(handle)
 
 
-def node_script(words):
+def node_script(words, resolve=os.path.realpath):
     """The program that Node.js runs, from the words after `node`. Only that one is kept."""
     words = iter(words)
     for word in words:
@@ -954,7 +955,7 @@ def node_script(words):
             # Inline code and its arguments can look like paths.
             return []
         elif not word.startswith("-"):
-            return [os.path.realpath(word)] if os.path.isabs(word) else []
+            return [resolve(word)] if os.path.isabs(word) else []
     return []
 
 
@@ -963,6 +964,8 @@ def process_images(cwd):
     # the same image. Both can contain private input.
     if PLATFORM == "windows":
         return list(windows_images())
+    # A launcher may point elsewhere on the next scan.
+    resolve = cache(os.path.realpath)
     if PLATFORM == "linux" and Path("/proc/self/exe").exists():
         images = []
         for path in Path("/proc").glob("[0-9]*/exe"):
@@ -970,7 +973,7 @@ def process_images(cwd):
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
                 if os.path.basename(images[-1]) == "node":
                     words = path.with_name("cmdline").read_bytes().split(b"\0")
-                    images.extend(node_script(map(os.fsdecode, words[1:])))
+                    images.extend(node_script(map(os.fsdecode, words[1:]), resolve))
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
         return images
@@ -984,7 +987,7 @@ def process_images(cwd):
         with suppress(Refusal):
             raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
             for line in raw.decode("utf-8", "replace").splitlines():
-                images.extend(node_script(line.split()[1:]))
+                images.extend(node_script(line.split()[1:], resolve))
     return images
 
 

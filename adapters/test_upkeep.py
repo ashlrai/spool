@@ -1810,6 +1810,17 @@ time.sleep(60)"""
         for flag in ("--eval=0", "--print=0"):
             self.assertEqual(u.node_script([flag, str(self.bin / "gemini")]), [], flag)
 
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    def test_each_scan_resolves_a_shared_node_script_once(self):
+        rows = "".join(f"{pid} node\n" for pid in range(100, 130)).encode()
+        args = b"node /nowhere/bin/gemini -p PRIVATE\n" * 30
+        with patch.object(u, "command", side_effect=[rows, args] * 2):
+            for target in ("/old/gemini.js", "/new/gemini.js"):
+                with patch.object(os.path, "realpath", return_value=target) as resolve:
+                    images = u.process_images(self.root)
+                resolve.assert_called_once_with("/nowhere/bin/gemini")
+                self.assertIn(target, images)
+
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {
             "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n 444 /Applications/A B.app/A B\n",
