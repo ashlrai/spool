@@ -98,6 +98,15 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(disk, dict(disk_total_bytes=1000 * m.GIB, disk_free_bytes=500 * m.GIB,
                                     disk_available_bytes=500 * m.GIB, disk_pressure="normal"))
 
+    def test_disk_only_skips_compute_setup_on_linux_and_macos(self):
+        for platform, kind, room in (("linux", m.Linux, 500), ("darwin", m.Mac, 600)):
+            with patch.object(m.sys, "platform", platform), \
+                    patch.object(kind, "__init__", return_value=None) as init, \
+                    patch.object(m, "mac_available", return_value=600 * m.GIB):
+                disk = m.collect(disk_only=True)
+            init.assert_not_called()
+            self.assertEqual(disk["disk_available_bytes"], room * m.GIB)
+
     def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
         with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
             row = sample(Fixture())

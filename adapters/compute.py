@@ -785,12 +785,13 @@ def sample(machine):
 
 
 def collect(disk_only=False):
+    # Only Windows needs an instance to read the disk.
     if sys.platform == "darwin":
-        machine = Mac()
+        machine = Mac if disk_only else Mac()
     elif sys.platform == "win32":
         machine = Windows()
     elif sys.platform.startswith("linux"):
-        machine = Linux()
+        machine = Linux if disk_only else Linux()
     else:
         # The fixed reply looks like a failed reading, which invites a retry.
         explain(f"Compute sampling does not support the {sys.platform} system. "
