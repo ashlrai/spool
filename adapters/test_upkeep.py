@@ -105,6 +105,14 @@ class UpkeepTests(unittest.TestCase):
     def test_invalid_expected_versions_name_the_rejected_option(self):
         for args, problem in (
             (
+                ["--apply", "--tool", "codex", "--expect-current", "", "--expect-available", "0.2.0"],
+                "The --expect-current value is not a valid version for this tool.",
+            ),
+            (
+                ["--apply", "--tool", "codex", "--expect-current", "0.1.0", "--expect-available="],
+                "The --expect-available value is not a valid version for this tool.",
+            ),
+            (
                 ["--apply", "--tool", "codex", "--expect-current", "v0.1.0", "--expect-available", "0.2.0"],
                 "The --expect-current value is not a valid version for this tool.",
             ),
