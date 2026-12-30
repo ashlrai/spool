@@ -210,6 +210,19 @@ class Wire(unittest.TestCase):
         text = submit["result"]["content"][0]["text"]
         self.assertEqual(text, "Proposal unconfirmed. Submit exactly the same edits again.")
 
+    def test_killed_proposal_submission_stays_unconfirmed(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True, proposal="repair",
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b""
+            child.returncode = child.wait.return_value = child.poll.return_value = -9
+            [submit] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits={"a": "b"}))
+        run.assert_called_once()
+        self.assertTrue(submit["result"]["isError"])
+        self.assertEqual(submit["result"]["content"][0]["text"],
+                         "Proposal unconfirmed. Submit exactly the same edits again.")
+
     def test_a_proposal_that_spool_refuses_is_not_sent_again(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True, proposal="repair",
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))

@@ -276,12 +276,22 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         expired = {"usedPercent": 37, "resetsAtMs": 1_700_000_060_000}
         for bad in (
             {"observedAtMs": 1_700_000_000_000, "window": expired},
-            {"observedAtMs": (int(time.time()) + 10) * 1000, "window": fresh},
+            {"observedAtMs": (int(time.time()) + 60) * 1000, "window": fresh},
             {"observedAtMs": 0, "window": fresh},
             {"observedAtMs": 999, "window": fresh},
             {"observedAtMs": -1000, "window": {"usedPercent": 37, "resetsAtMs": 0}},
         ):
             self.reject({"usage": bad}, *args)
+
+    def test_a_clock_that_is_a_few_seconds_off_costs_muse_no_reading(self):
+        for off in (-20, 20):
+            used = {"observedAtMs": (int(time.time()) + off) * 1000,
+                    "window": {"usedPercent": 37, "resetsAtMs": RESET * 1000}}
+            began = int(time.time())
+            said = json.loads(self.invoke({"usage": used}, "muse", "--map", "window=short").stdout)
+            # Whoever asked takes no reading from before that.
+            self.assertGreaterEqual(said["observed_at"], began)
+            self.assertLessEqual(said["observed_at"], int(time.time()))
 
     def test_error_snapshots_never_authorize_work(self):
         self.reject(
@@ -881,6 +891,22 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                 self.assertEqual(reading["windows"], {there: {"remaining_bps": 8500, "reset_at": RESET}})
                 self.assertEqual(reading["absent_windows"], [absent])
 
+    def test_codex_reads_a_single_limit_once_for_two_mappings(self):
+        primary = {"usedPercent": 15, "resetsAt": RESET, "windowDurationMins": 300}
+        named = {"primary": {"usedPercent": 25, "resetsAt": RESET + 1}}
+        data = {
+            "rateLimits": {"limitId": "codex", "primary": primary},
+            "rateLimitsByLimitId": {"codex": named},
+        }
+        mappings = {"primary": "short", "secondary": "week"}
+        with _DIRECT, patch.object(usage, "codex_reading", wraps=usage.codex_reading) as reading:
+            result = usage.normalize(
+                data, "codex", mappings, "codex", None, RESET - 60, require_complete=True
+            )
+        self.assertEqual(reading.call_count, 1)
+        self.assertEqual(result["windows"], {"short": {"remaining_bps": 7500, "reset_at": RESET}})
+        self.assertEqual(result["absent_windows"], ["week"])
+
     def test_codex_inventory_and_admission_agree_on_dual_limits(self):
         primary = {"usedPercent": 50, "resetsAt": RESET}
         week = {"usedPercent": 100, "resetsAt": RESET + 1, "windowDurationMins": 10080}
@@ -900,6 +926,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         for bad in (
             {"primary": primary}, dict(named, secondary=None),
             dict(named, secondary=dict(week, disabled=True)),
+            dict(named, secondary=dict(week, ordinaryUsageAllowed="no")),
             dict(named, secondary=dict(week, resetsAt=1)),
             dict(named, secondary=dict(week, windowDurationMins=60)),
             dict(named, spendControlReached=True),

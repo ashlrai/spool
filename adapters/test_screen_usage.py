@@ -114,7 +114,7 @@ class Reading(unittest.TestCase):
         reset = int(datetime(2031, 1, 2, 20, 21).timestamp())
         self.assertEqual(screen_usage.grok(GROK, NOW), (92, reset))
         # A line of another form is not read as this one.
-        for old, new in (("20:21", "8:21 PM"), ("8%", ""), ("Weekly", "Monthly")):
+        for old, new in (("20:21", "8:21 PM"), ("8%", ""), ("8%", "99.5%"), ("8%", "8,0%"), ("Weekly", "Monthly")):
             self.assertIsNone(screen_usage.grok(GROK.replace(old, new), NOW), new)
         for text in (GROK.replace("January 2", "March 2"), "Couldn't load usage"):
             with self.assertRaises(screen_usage.Reason):

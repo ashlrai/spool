@@ -41,6 +41,14 @@ impl Inventory {
         matches!(self, Self::Known(_))
     }
 
+    /// How many are known.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Known(jobs) => jobs.len(),
+            Self::Unknown => 0,
+        }
+    }
+
     pub(crate) fn protects(&self, id: &str) -> bool {
         match self {
             Self::Known(jobs) => jobs.contains(id),

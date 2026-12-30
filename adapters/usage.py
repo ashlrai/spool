@@ -185,7 +185,7 @@ def codex_window(window, now):
     reset = window["resetsAt"]
     require(type(reset) is int and now < reset <= 253402300799)
     remaining = remaining_bps(window["usedPercent"])
-    require(remaining == 0 or not codex_out(window))
+    require(not codex_out(window) or remaining == 0)
     return remaining, reset, duration
 
 
@@ -340,6 +340,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     absent = []
     if provider == "codex":
         limits, alias = codex_limits(data, limit_id)
+        single = None
         if require_complete:
             sources = codex_sources(limits, alias)
             if len(sources) > len(mappings):
@@ -348,7 +349,8 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
                              "Start over in a new folder with spool init.")
             if len(sources) < len(mappings):
                 # Codex calls the only limit primary, whatever its length.
-                _, _, minutes = codex_reading(limits, alias, "primary", now)
+                single = codex_reading(limits, alias, "primary", now)
+                _, _, minutes = single
                 short = minutes is not None and minutes < 24 * 60
                 absent = [mappings["secondary" if short else "primary"]]
                 mappings = {"primary": mappings["primary" if short else "secondary"]}
@@ -360,6 +362,9 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
         observed = limits["observedAtMs"] // 1000
+        # The clock of a computer is often a few seconds off.
+        if abs(observed - now) <= 30:
+            observed = now
         require(0 < observed <= now)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
@@ -380,7 +385,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
         elif provider == "codex":
-            remaining, reset, _ = codex_reading(limits, alias, source, now)
+            remaining, reset, _ = single or codex_reading(limits, alias, source, now)
         elif provider == "muse":
             require(type(window["usedPercent"]) is int and type(window["resetsAtMs"]) is int)
             remaining = remaining_bps(min(window["usedPercent"], 100))  # It counts on beyond the plan.
