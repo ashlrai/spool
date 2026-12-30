@@ -1102,6 +1102,26 @@ class UpkeepTests(unittest.TestCase):
         read.assert_called_once_with("updates.example", "/cursor/latest-mac.yml")
         self.assertEqual((row["available"], row["detail"]), ("1.3.0", "use_vendor_updater"))
 
+    def test_cursor_keeps_the_query_after_the_update_path(self):
+        app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
+        install = u.mac_app("cursor")
+        resources = app / "Contents/Resources"
+        resources.mkdir()
+        config = resources / "app-update.yml"
+        query = "?channel=stable"
+        for path, yml, product in (
+            ("/updates", "/updates/latest-mac.yml", "/updates/api/update/darwin-arm64/stable/abc1234"),
+            ("/feed.json", "/feed.json", "/feed.json"),
+        ):
+            url = f"https://updates.example{path}{query}"
+            config.write_text(f"url: {url}\n")
+            self.assertEqual(u.named_feed(install), ("updates.example", yml + query))
+            config.unlink()
+            meta = {"updateUrl": url, "quality": "stable", "commit": "abc1234"}
+            (resources / "product.json").write_text(json.dumps(meta))
+            with patch.object(u.platform, "machine", return_value="arm64"):
+                self.assertEqual(u.named_feed(install), ("updates.example", product + query))
+
     def test_cursor_skips_malformed_feed_urls(self):
         app = self.bundle(
             u.MAC_APPS / "Cursor.app", "cursor", "1.0.0", SUFeedURL="https://[broken/feed"

@@ -419,7 +419,7 @@ def downloaded(install):
     return None
 
 
-def https_feed(url):
+def https_feed(url, suffix=""):
     if not isinstance(url, str) or len(url) > 512 or re.search(r"[\x00-\x20\x7f]", url):
         return None
     try:
@@ -437,6 +437,8 @@ def https_feed(url):
     ):
         return None
     path = parts.path or "/"
+    if suffix and not path.endswith((".yml", ".yaml", ".json", ".xml")):
+        path = path.rstrip("/") + suffix
     if parts.query:
         path += "?" + parts.query
     return parts.hostname, path
@@ -468,22 +470,15 @@ def named_feed(install):
     yml = root / "Resources/app-update.yml"
     if not yml.is_symlink() and yml.is_file():
         fields = yml_fields(bounded(yml))
-        base = https_feed(fields.get("url"))
+        suffix = "/latest-mac.yml" if fields.get("provider", "generic") == "generic" else ""
+        base = https_feed(fields.get("url"), suffix)
         if base:
-            host, path = base
-            if fields.get("provider", "generic") == "generic" and not path.endswith((".yml", ".yaml", ".json", ".xml")):
-                path = path.rstrip("/") + "/latest-mac.yml"
-            return host, path
+            return base
     for product in (root / "Resources/app/product.json", root / "Resources/product.json"):
         if product.parent.is_symlink() or product.is_symlink() or not product.is_file():
             continue
         meta = decode(bounded(product))
-        base = https_feed(meta.get("updateUrl"))
-        if not base:
-            continue
-        host, path = base
-        if path.endswith((".yml", ".yaml", ".json", ".xml")):
-            return host, path
+        suffix = ""
         quality, commit = meta.get("quality"), meta.get("commit")
         if (
             isinstance(quality, str)
@@ -493,8 +488,10 @@ def named_feed(install):
         ):
             arch = {"arm64": "darwin-arm64", "x86_64": "darwin"}.get(platform.machine())
             if arch:
-                return host, f"{path.rstrip('/')}/api/update/{arch}/{quality}/{commit}"
-        return host, path
+                suffix = f"/api/update/{arch}/{quality}/{commit}"
+        base = https_feed(meta.get("updateUrl"), suffix)
+        if base:
+            return base
     return None
 
 
