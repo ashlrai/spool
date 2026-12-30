@@ -1609,7 +1609,10 @@ class VisibleTests(unittest.TestCase):
                     b'[["This week","PRIVATE_BROWSER_DATA","Resets later"]]\n',
                     b'[["This week","101% used","Resets later"]]\n',
                     b'[["This week","100.5%","Resets later"]]\n',
-                    b'[["This week","05% used","Resets later"]]\n'):
+                    b'[["This week","05% used","Resets later"]]\n',
+                    b'[["Fable","$3.48 USD used","Resets later"]]\n',
+                    b'[["Fable","$3.4 / $15 USD used","Resets later"]]\n',
+                    b'[["Fable","$3.48 / $15 EUR used","Resets later"]]\n'):
             self.read.return_value = raw
             with self.assertRaisesRegex(
                     ValueError,
@@ -1617,6 +1620,13 @@ class VisibleTests(unittest.TestCase):
                     "in the front tab, check the account, wait for it to finish loading, "
                     "and retry\\.$"):
                 visible.capture_dashboard("safari", "claude")
+
+    def test_a_credit_in_dollars_is_read_beside_the_week(self):
+        rows = [["This week", "41% used", "Resets Fri 6:00 PM"],
+                ["Claude Duet credit", "$3.48 / $15 USD used", "Resets Fri 6:00 PM"],
+                ["24-hour limit", "$0 / $1,000 USD used", "Resets at 9:08 AM"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "claude"), rows)
 
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
