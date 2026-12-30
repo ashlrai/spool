@@ -17,7 +17,8 @@ async function get(part) {
   hero.textContent = 'Choose installer'
   const files = one(`[data-system="${name}"] .files`, part)
   try {
-    const {architecture} = await navigator.userAgentData?.getHighEntropyValues(['architecture']) ?? {}
+    const {architecture, bitness} = await navigator.userAgentData?.getHighEntropyValues(['architecture', 'bitness']) ?? {}
+    if (bitness !== '64') return
     const links = all('a', files), link = links.find(el => el.dataset.chip === architecture)
     if (!link || !choice.checked) return
     for (const el of links) el.classList.toggle('button', el === link)
