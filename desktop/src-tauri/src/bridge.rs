@@ -3,6 +3,7 @@
 use crate::{
     dialog,
     engine::{Engine, digest, read_limited},
+    notify,
     requests::{Artifact, Control, Factory, Request},
     session::{Access, Draft, Workspace, alias, identifier, names},
 };
@@ -210,8 +211,15 @@ impl Bridge {
         self.record(&ws)?;
         state.draft = None;
         state.checked_case = None;
-        state.pool = Some(ws.clone());
+        let before = state.pool.replace(ws.clone());
         drop(state);
+        if before.is_some_and(|before| before.file != ws.file) {
+            // The button of a notification answers the open factory, so none of
+            // the one before stays on the screen.
+            let mut look = self.look.lock().unwrap();
+            (look.waits, look.shown) = (None, Some(vec![]));
+            notify::clear();
+        }
         self.look_again();
         // Phone access follows the factory and access it was allowed for.
         self.phone_sync(&ws);
