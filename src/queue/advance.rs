@@ -131,16 +131,32 @@ impl Suite {
         })
     }
 
+    // A verified candidate that cannot land stops the plan early: its
+    // target check runs first, then the checks it may not regress, then
+    // the rest, whose results are still promoted together.
     fn classify(
         &self,
         queue: &Queue,
         pool: &Pool,
         files: &Map<String>,
+        candidate: Option<(usize, &Passing)>,
         proceed: impl Fn() -> Result<bool>,
     ) -> Result<Option<Passing>> {
         crate::sandbox::prove(pool)?;
+        let count = self.missions.len();
+        let (order, required): (Vec<usize>, Passing) = match candidate {
+            Some((target, prior)) => (
+                [target]
+                    .into_iter()
+                    .chain(prior.iter().copied())
+                    .chain((0..count).filter(|i| *i != target && !prior.contains(i)))
+                    .collect(),
+                prior.iter().copied().chain([target]).collect(),
+            ),
+            None => ((0..count).collect(), Passing::new()),
+        };
         let mut passing = Passing::new();
-        for (index, mission) in self.missions.iter().enumerate() {
+        for index in order {
             if !proceed()? {
                 return Ok(None);
             }
@@ -148,15 +164,19 @@ impl Suite {
                 pool,
                 state: queue.state,
                 permissions: &Permissions::default(),
-                mission,
+                mission: &self.missions[index],
                 files: Map::new(),
                 verifier: self.verifier.clone(),
                 plans: Default::default(),
             };
-            if engine
+            let passed = engine
                 .check(files)
-                .with_context(|| format!("check {} failed to run", index + 1))?
-            {
+                .with_context(|| format!("check {} failed to run", index + 1))?;
+            ensure!(
+                passed || !required.contains(&index),
+                "candidate failed its target or regressed a passing check"
+            );
+            if passed {
                 passing.insert(index);
             }
         }
@@ -358,8 +378,8 @@ impl Producer<'_> {
         let priority = suite.plan.priority;
         let budget = u64::from(suite.plan.budget);
         // Only a registered plan can be deferred between checks.
-        let classify = |files: &Map<String>| {
-            suite.classify(queue, self.pool, files, || {
+        let classify = |files: &Map<String>, candidate: Option<(usize, &Passing)>| {
+            suite.classify(queue, self.pool, files, candidate, || {
                 Ok(!opts.enqueue || self.admission(deadline)?)
             })
         };
@@ -369,7 +389,7 @@ impl Producer<'_> {
             history
         } else {
             ensure!(!opts.patch, "{}", opts.not_yet());
-            let Some(baseline) = classify(&suite.files)? else {
+            let Some(baseline) = classify(&suite.files, None)? else {
                 return Ok(deferred());
             };
             checked = true;
@@ -421,7 +441,7 @@ impl Producer<'_> {
             }
             if e.status == Status::Verified {
                 let after = candidate(queue, &e, &job)?;
-                let Some(passing) = classify(&after)? else {
+                let Some(passing) = classify(&after, Some((target, history.passing())))? else {
                     return Ok(deferred());
                 };
                 monotone(history.passing(), &passing, target, suite.missions.len())?;
@@ -479,7 +499,7 @@ impl Producer<'_> {
             && !blocked
             && !self.admission(deadline)?;
         if !checked && history.pending.is_none() && !blocked && !held {
-            let Some(passing) = classify(&files)? else {
+            let Some(passing) = classify(&files, None)? else {
                 return Ok(deferred());
             };
             ensure!(passing == *history.passing(), "check results changed");
