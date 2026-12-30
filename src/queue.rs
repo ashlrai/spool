@@ -259,7 +259,7 @@ pub(crate) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    plan: Option<String>,
+    pub(crate) plan: Option<String>,
     pub(crate) run: String,
     priority: u8,
     /// When somebody put it first in line, after it had come. The last one wins.

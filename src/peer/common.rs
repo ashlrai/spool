@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// The mark that says whether the queue is paused, and the one for each agent that is off.
 const PAUSED: &str = "paused";
 const OFF: &str = "off/";
+/// The marks of the plans begin with this.
+const PLANS: &str = "plans/";
 /// How often one of the two took a checkpoint of the other. Their clocks can differ.
 const TIMES: &str = "times";
 
@@ -126,32 +128,50 @@ pub fn choose(
     let index = || (by_id(&ours.jobs), by_id(&theirs.jobs));
     let mut taken = BTreeSet::new();
     let mut both = Vec::new();
-    for (key, new) in &there.marks {
-        let better = match here.marks.get(key) {
+    // Each step of a plan builds on the words of the one before. So where a plan is not the same
+    // on both, all of its jobs come from where the plan does.
+    let mut plans = HashMap::new();
+    let all = there.marks.iter();
+    let (first, rest): (Vec<_>, Vec<_>) = all.partition(|(key, _)| key.starts_with(PLANS));
+    for (key, new) in first.into_iter().chain(rest) {
+        let own = here.marks.get(key);
+        let job = key.strip_prefix("jobs/");
+        let with_plan = job.filter(|_| !plans.is_empty() && own != Some(new));
+        let with_plan = with_plan.and_then(|id| {
+            let (_, theirs) = jobs.get_or_insert_with(index);
+            let plan = receipt(theirs.get(id)?).ok()?.plan?;
+            plans.get(&*plan).copied()
+        });
+        let better = match own {
             None => true,
             Some(own) if own == new => false,
             // Its jobs were approved for what it says, on either side.
             Some(_) if key.split('/').next() == Some(CAMPAIGNS) => {
                 bail!("{key} is another campaign here")
             }
-            Some(own) if old(key, own) => match key.strip_prefix("jobs/") {
+            Some(own) if old(key, own) => match job {
                 Some(id) if !guests.contains(id) => {
                     let (ours, theirs) = jobs.get_or_insert_with(index);
                     !left_alone(id, ours, theirs)?
                 }
                 _ => true,
             },
-            Some(_) => match key.strip_prefix("jobs/") {
+            Some(_) => match job {
                 // Only a job can be better there after it changed here.
                 Some(id) if !old(key, new) => {
                     both.push(id.to_owned());
                     let (ours, theirs) = jobs.get_or_insert_with(index);
-                    further(id, ours, theirs)?
+                    with_plan.map_or_else(|| further(id, ours, theirs), Ok)?
                 }
                 _ => false,
             },
         };
-        if better {
+        if let (Some(plan), Some(own)) = (key.strip_prefix(PLANS), own)
+            && own != new
+        {
+            plans.insert(plan, better);
+        }
+        if with_plan.unwrap_or(better) {
             taken.insert(key.clone());
         }
     }

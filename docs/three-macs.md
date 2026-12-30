@@ -186,13 +186,14 @@ spool queue work --all-in --live
   `spool queue status ID` on the other computer says what is missing there.
 - What the laptop did after the file was written is not in it.
 
-Back at the laptop, do the same the other way round: end the shift on the other computer,
-write a checkpoint there, and restore it on the laptop. Of each job it takes what changed on
-the other side, and what came to the laptop meanwhile stays. If both did the same job, the
-one that passed stays, and `changed_on_both` names it. Every call counts, wherever it was
-made, also in the [limits](usage.md#limits-of-your-own) of an account. If you pause the queue on one
-of them, or turn an agent off, that travels too, and so does the end of it. You can go on like this,
-back and forth, and also bring a standby up to date again while the laptop still works.
+Back at the laptop, do the same the other way round: end the shift on the other computer, write
+a checkpoint there, and restore it on the laptop. Of each job it takes what changed on the
+other side, and what came to the laptop meanwhile stays. If both did the same job, the one that
+passed stays, and `changed_on_both` names it. The steps of a plan stay together, so all of them
+come from the side that the plan is taken from. Every call counts, wherever it was made, also
+in the [limits](usage.md#limits-of-your-own) of an account. If you pause the queue on one of
+them, or turn an agent off, that travels too, and so does the end of it. You can go on like
+this, back and forth, and also bring a standby up to date again while the laptop still works.
 
 Start only one of the two, or both do the same jobs.
 

@@ -1486,6 +1486,82 @@ fn a_plan_that_began_at_the_standby_goes_on_at_the_laptop() {
     );
 }
 
+/// Both did its first step, each in its own words, and the next one builds on that.
+fn a_plan_that_both_began(goes_on_here: bool) {
+    let (laptop, standby) = (working(), working());
+    let (laptop, standby) = (laptop.path(), standby.path());
+    // No two answers are the same.
+    let numbered = WORKER.replace(
+        r#"name: "ok\n" for"#,
+        r#"name: "ok\n%d\n" % len(open(root / "calls").readlines()) for"#,
+    );
+    assert_ne!(numbered, WORKER);
+    fs::write(laptop.join("worker.py"), numbered).unwrap();
+    fs::copy(laptop.join("pool.json"), standby.join("pool.json")).unwrap();
+    let folder = laptop.join("code");
+    fs::create_dir(&folder).unwrap();
+    for name in ["a", "b"] {
+        fs::write(folder.join(name), "not yet\n").unwrap();
+        let check = format!("raise SystemExit(not open({name:?}).read().startswith('ok'))");
+        let mission = json!({"version":1,"family":"repair","goal":"Make this file ok.","root":".",
+            "files":["a","b"],"writable":[name],"budget":2,"timeout_ms":20000,"verify":[PYTHON,"-c",check]});
+        fs::write(folder.join(format!("{name}.json")), mission.to_string()).unwrap();
+    }
+    let plan = json!({"version":1,"missions":["a.json","b.json"],"budget":4});
+    fs::write(folder.join("plan.json"), plan.to_string()).unwrap();
+    let advance = ["advance", "code/plan.json", "--id", "both"];
+    assert!(control(laptop, &[&advance[..], &["--enqueue"]].concat()));
+
+    // The first step waits on both.
+    let agent = |how: &str| {
+        let out = invoke(laptop, &["--pool", "pool.json", "pool", how, "cpu"]);
+        assert!(out.status.success());
+    };
+    agent("--off");
+    work(laptop);
+    agent("--on");
+    hand_over(laptop, standby);
+    assert_eq!(work(standby)["plans"]["both"]["status"], "verified");
+    // The laptop still ends that one, and begins nothing more.
+    fs::write(laptop.join("hold"), "").unwrap();
+    fs::remove_file(laptop.join("started")).unwrap();
+    let mut shift = queue(laptop, &["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| laptop.join("started").exists());
+    assert!(control(laptop, &["stop"]));
+    fs::remove_file(laptop.join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+    if goes_on_here {
+        agent("--off");
+        work(laptop);
+        agent("--on");
+    }
+    assert_eq!(calls(laptop), 3);
+
+    hand_over(standby, laptop);
+    let report = work(laptop);
+    assert_eq!(report["plans"]["both"]["status"], "verified", "{report}");
+    assert_eq!(calls(laptop), 3 + usize::from(goes_on_here));
+    let patch = queue(laptop, &[&advance[..], &["--patch"]].concat())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&patch.stderr);
+    assert!(patch.status.success(), "{said}");
+}
+
+#[test]
+fn a_plan_comes_back_with_the_steps_that_it_is_made_of() {
+    a_plan_that_both_began(false);
+}
+
+#[test]
+fn a_plan_that_went_on_here_takes_no_step_from_there() {
+    a_plan_that_both_began(true);
+}
+
 #[test]
 fn nothing_is_taken_back_while_a_shift_finishes_its_jobs() {
     let (laptop, standby) = both();
