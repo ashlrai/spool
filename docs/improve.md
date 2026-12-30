@@ -30,12 +30,12 @@ What failed, was refused or taken back goes into the next request with the reaso
 the same idea does not come back. A job that touches lines another landed job wrote in
 the last three days sees that job's title and reason. If it decides otherwise, it says
 why. Without that reason the change is not written. A repair needs none for the change that it repairs. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
-its files change. If one of them is gone or not there yet, that part waits and the
-others go on. `missing` in `spool improve status` names the file. A path the project
+its files change. If one of them is gone, not there yet or no UTF-8 text, that part waits
+and the others go on. `missing` in `spool improve status` names the file. A path the project
 deleted is dropped from the area. If the listed tests are gone, or the area's command
 names another test, the loop uses the one that the command names, or the usual test
 beside the remaining source.
-An area left with no files is left out. Before a writer is asked, the area's test
+An area left with no files is left out, and `missing` names the first that it lacks. Before a writer is asked, the area's test
 command runs on the base. If it fails, no change can prove itself there, so the area waits
 and `failing` in `spool improve status` says so. It is tried again on every new commit,
 because the repair can be in another file, and after you change the command. An issue called
@@ -239,7 +239,10 @@ overtaken, and the repair or the issue goes out again.
 
 A judge that says nothing about a change is followed by one more, and then by nobody. It
 does not count if its calls ended within five seconds, its limit was used up or nobody is
-signed in to it. Then another account is asked.
+signed in to it. Then another account is asked. An account
+that is [shared](providers.md#an-account-that-shares-its-traffic) judges only what
+everybody can read, and one whose calls cost more than two units judges nothing. If there
+is no other, nobody does.
 
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
@@ -324,6 +327,10 @@ stay out. Other failures and timeouts are left to GitHub.
    goes on top of the same pull request.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
+9. A request that has failed for more than an hour gets a job of its own, which may
+   change any file. If you repair `main` before an agent begins that job, your repair goes
+   out and the job is cancelled. What was on `main` before the job goes out like this only
+   if nobody has begun it for an hour.
 
 Nobody is asked for approval. What stays is proof: the change's own test and the
 project's checks. A second opinion follows. To step in, push to the branch of the pull

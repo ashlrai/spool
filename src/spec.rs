@@ -408,8 +408,15 @@ impl Source {
 
     /// Whether GitHub says that everybody can read it. No answer means no.
     pub(crate) fn public(&self) -> bool {
-        let ask = |(dir, origin): &(PathBuf, String)| crate::contribute::public(dir, origin);
-        *self.open.get_or_init(|| self.at.as_ref().is_some_and(ask))
+        *self.open.get_or_init(|| self.visible() == Some(true))
+    }
+
+    /// The same, with None for no answer. One that is on no server is not public.
+    pub(crate) fn visible(&self) -> Option<bool> {
+        let Some((dir, origin)) = &self.at else {
+            return Some(false);
+        };
+        crate::contribute::public(dir, origin)
     }
 
     pub(crate) fn closed(&self) -> bool {
