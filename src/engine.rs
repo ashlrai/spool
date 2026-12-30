@@ -71,6 +71,13 @@ impl Attempt<'_> {
         Ok(())
     }
 
+    /// Whether the last tenth of a plan is not for this job.
+    fn leaves_last(&self, rec: &Record) -> bool {
+        let job = self.queue.zip(rec.id.strip_prefix("q-"));
+        rec.units == 0
+            && job.is_some_and(|(queue, id)| queue.get(id).is_ok_and(|job| job.leaves_last()))
+    }
+
     /// Read these right before building a request, so a note written during
     /// one call reaches the next. Only queue jobs can receive them.
     fn notes(&self, rec: &Record) -> Result<Vec<Note>> {
@@ -814,6 +821,7 @@ impl Engine<'_> {
         if self.permissions.all_in {
             let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
             (ledger.early, ledger.given) = (standing.early, standing.given);
+            ledger.last = standing.last;
         }
         Ok(ledger)
     }
