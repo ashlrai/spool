@@ -123,6 +123,9 @@ If the worker there is older than this version of Spool, nobody can tell whether
 ended, so the account stays taken as long as the call may last. Tests that run just then
 finish first, and if they pass, the job is done after all.
 
+A job that was too large for every worker can have been split into smaller ones, such as
+`ID-s1`. They are cancelled and put back together with it.
+
 ### Take over a local queue
 
 Start one `spool queue work --coordinator primary` and one

@@ -16,6 +16,7 @@ import { starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
 import contactForm from './contact-form.mjs'
+import { html as pricingHtml, load as loadPricing } from './pricing.mjs'
 import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -106,12 +107,12 @@ const list = parse(read('docs/README.md')).find(block => block.type === 'table')
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/pricing.md', '/pricing'], ['site/account.md', '/account'], ['site/account-device.md', '/account/device'], ['site/cloud-device.md', '/cloud/device'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
 /** What the website has of its own folder as it is. */
-const kept = name => !/^\.|\.(mjs|json|md|js|css)$|^(out|index\.html|404\.html)$/.test(name)
+const kept = name => !/^\.|\.(mjs|json|md|js|css|sql)$|^(out|api|lib|cloud|index\.html|404\.html|account\.html|account-device\.html|cloud-device\.html)$/.test(name)
 
 /** Where a link in a file of the repository leads on the website. What is not here is on GitHub,
     also the parts of the README, because the first page has others. */
@@ -274,8 +275,8 @@ const works = [
       ...examples.map(row => ({ ...row, status: 'Independent tool' }))], 'workspaces'],
   ['Models', 'With a key, with a plan, or at home without either. DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
   ['Chat', 'Pair a private chat to check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
-  ['Where it runs', 'Run on your computers or authorize cloud workers. Spool Cloud is in private beta.',
-    [{ name: 'Spool Cloud', mark: 'spool', status: 'Private beta', how: 'Contact the team about hosted Spool factory continuity.', page: 'docs/hosted.md#spool-cloud-private-beta' }, ...others.places], 'hosts'],
+  ['Where it runs', 'Run on your computers or authorize cloud workers. Spool Cloud is available with GitHub sign-in.',
+    [{ name: 'Spool Cloud', mark: 'spool', status: 'Sign in', how: 'Sign in with GitHub to use a hosted Spool factory.', page: 'docs/hosted.md#spool-cloud' }, ...others.places], 'hosts'],
 ]
 // The app says which marks have one color. Those turn white in the dark.
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
@@ -304,7 +305,7 @@ for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
   const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
   const links = rows.map((row, i) => worksRow(row, persistent ? 'persistent' : kind, i)).join('')
-  const contact = kind === 'hosts' ? ' <a href="/contact?topic=spool-cloud">Request access</a>.' : ''
+  const contact = kind === 'hosts' ? ' <a href="/account">Sign in</a>.' : ''
   sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}${contact}</p></div><ul${list}>${links}</ul></section>`)
 }
 facts['works with'] = sections.join('\n      ')
@@ -378,6 +379,40 @@ ${list.map(({ subject, pages }) => `<p>${safe(subject)}</p><ul>${pages.map(item)
 const crumbs = (...steps) => [{ '@type': 'BreadcrumbList', itemListElement: steps.map(([name, address], i) => ({ '@type': 'ListItem', position: i + 1, name, item: SITE + address })) }]
 
 /* Contact, with its own small script and field styles, outside the home page's first load. */
+const pricing = loadPricing(ROOT)
+page('site/pricing.md', '/pricing', {
+  title: 'Spool Cloud pricing', words: 'Spool Cloud pricing',
+  about: 'Plans for Spool Cloud: Local, pay as you go, Pro, Team and Enterprise.',
+  nodes: crumbs(['Spool', '/'], ['Spool Cloud pricing', '/pricing']),
+  main: `<link rel="stylesheet" href="${named('pricing.css')}">\n${pricingHtml(pricing)}`,
+})
+
+const accountCss = named('account.css'), accountJs = named('account.js')
+page('site/account.md', '/account', {
+  title: 'Spool Cloud account', words: 'Account', article: false,
+  about: 'Sign in with GitHub to use Spool Cloud, see your plan and linked factories.',
+  nodes: crumbs(['Spool', '/'], ['Account', '/account']),
+  main: `<link rel="stylesheet" href="${accountCss}">
+${read('site/account.html')}
+<script type="module" src="${accountJs}"></script>`,
+})
+page('site/account-device.md', '/account/device', {
+  title: 'Allow the command line - Spool', words: 'Allow the command line', article: false,
+  about: 'Approve a Spool command-line sign-in with the code it shows.',
+  nodes: crumbs(['Spool', '/'], ['Account', '/account'], ['Allow the command line', '/account/device']),
+  main: `<link rel="stylesheet" href="${accountCss}">
+${read('site/account-device.html')}
+<script type="module" src="${accountJs}"></script>`,
+})
+page('site/cloud-device.md', '/cloud/device', {
+  title: 'Allow this computer - Spool', words: 'Allow this computer', article: false,
+  about: 'Approve a Spool Cloud command-line sign-in with the code it shows.',
+  nodes: crumbs(['Spool', '/'], ['Account', '/account'], ['Allow this computer', '/cloud/device']),
+  main: `<link rel="stylesheet" href="${accountCss}">
+${read('site/cloud-device.html')}
+<script type="module" src="${accountJs}"></script>`,
+})
+
 page('site/contact.md', '/contact', {
   title: 'Contact the Spool team', words: 'Contact the Spool team', article: false,
   about: 'Get help with implementation, deployment, commercial licensing and enterprise support for Spool.',
@@ -453,7 +488,7 @@ write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
   size: `${Math.round(full.length / 1000)} KB`,
   'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status, page }) => `- ${name}: ${status ? status + '. ' : ''}${how} [Guide](${away(page, '')})`).join('\n')}`).join('\n\n'),
-  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
+  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
 const skill = read('skills/spool/SKILL.md'), skillAt = '/.well-known/agent-skills/spool/SKILL.md'
