@@ -443,7 +443,7 @@ class SourceBuild:
             package = checked / "Spool.app.zip"
             try:
                 cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
-                          and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
+                          and 0 < package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
                 with package.open("rb") as stream:
                     checksum = hashlib.file_digest(stream, "sha256").hexdigest()
                 sums = checked / "SHA256SUMS"

@@ -542,6 +542,25 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), package)
         self.assertEqual(outside.read_bytes(), b"keep")
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_empty_checked_package_does_not_replace_a_working_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        self.output.write_bytes(b"previous build")
+        digest = hashlib.sha256(b"").hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(b"")
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                self.assertRaisesRegex(Stop, "invalid_app"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(self.output.read_bytes(), b"previous build")
+
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_a_linked_checked_directory_is_refused(self):
         self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
