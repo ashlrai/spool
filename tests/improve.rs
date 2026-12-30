@@ -1077,6 +1077,45 @@ fn a_worktree_on_another_branch_says_how_to_go_on() {
 }
 
 #[test]
+fn a_loop_says_why_none_of_its_jobs_goes_on() {
+    let f = Factory::new();
+    f.lands_first();
+    let stuck = || {
+        let status = f.json(&["improve", "status"]);
+        status["stuck"].as_str().map(str::to_owned)
+    };
+    let run = ["improve", "run", "improve.json", "--interval-seconds", "1"];
+    let started = f.run(&[&run[..], &["--for-seconds", "3"]].concat());
+    let said = String::from_utf8_lossy(&started.stderr);
+    let nobody = "Nobody works on its jobs. `spool queue work --all-in --live` starts a shift.";
+    assert_eq!(said.matches(nobody).count(), 1, "{said}");
+    assert_eq!(stuck().as_deref(), Some(nobody));
+
+    // Only the one who wrote it is there, so nobody can read what landed.
+    f.json(&["pool", "--off", "bob"]);
+    let mut shift = f.spawn(&["queue", "work", "--live", "--for-seconds", "90"]);
+    let looping = f.spawn(&[&run[..], &["--for-seconds", "90"]].concat());
+    let end = Instant::now() + Duration::from_secs(60);
+    let why = loop {
+        let why = stuck().unwrap_or_default();
+        if why.starts_with("Nobody else can read") {
+            break why;
+        }
+        assert!(Instant::now() < end, "{why}");
+        sleep(Duration::from_millis(100));
+    };
+    assert!(why.contains("bob is turned off"), "{why}");
+    f.json(&["pool", "--on", "bob"]);
+    while stuck().is_some() {
+        assert!(Instant::now() < end);
+        sleep(Duration::from_millis(100));
+    }
+    f.json(&["queue", "stop"]);
+    shift.wait().unwrap();
+    looping.wait_with_output().unwrap();
+}
+
+#[test]
 fn a_loop_lands_nothing_in_a_project_that_its_file_no_longer_names() {
     let f = Factory::new();
     f.pass();

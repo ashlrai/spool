@@ -75,6 +75,9 @@ pub struct Observation {
     models: Map<Offer>,
     #[serde(skip)]
     recovery: bool,
+    /// The program that is not on this computer, so that nobody could be asked.
+    #[serde(skip)]
+    missing: Option<String>,
     /// The computer it was asked on, if that is another one.
     #[serde(skip)]
     host: Option<String>,
@@ -89,6 +92,7 @@ impl Observation {
             started: Instant::now(),
             models: Map::new(),
             recovery: false,
+            missing: None,
             host: None,
         }
     }
@@ -105,6 +109,10 @@ impl Observation {
         // Some workers can't use apps. Better to learn that before a task.
         let hands = crate::hands::offer(pool, id, "probe").unwrap_or_default();
         let Ok(out) = transport::worker(r, None, None, hands) else {
+            let here = r.command.first().filter(|_| r.host.is_none());
+            result.missing = here
+                .filter(|name| transport::program(name).is_none())
+                .cloned();
             return result;
         };
         if !out.success {
@@ -190,7 +198,14 @@ impl Observation {
                 ". See whether `ssh {host} true` works without a question, and with \
                  `spool peer --host {host} --check` whether its worker is there."
             ),
-            _ => String::new(),
+            _ => match self.missing.as_deref() {
+                Some(python) if python == transport::PYTHON => {
+                    ". It starts with Python 3.9 or newer, which is not on PATH. Install that"
+                        .into()
+                }
+                Some(name) => format!(". `{name}` is not on PATH. Install it"),
+                None => String::new(),
+            },
         };
         ensure!(
             self.ready(),
@@ -501,6 +516,27 @@ mod tests {
         report.require("writer").unwrap();
         report.started -= FRESH;
         assert!(report.require("writer").is_err());
+    }
+
+    #[test]
+    fn a_worker_whose_program_is_not_here_names_it() {
+        let pool = |program: &str| -> Pool {
+            serde_json::from_value(serde_json::json!({
+                "version":1, "default":"a", "actions":{"a":{"writer":"a"}},
+                "groups":{"a":{"slots":1,"limit":1,"billing":"local"}},
+                "resources":{"a":{"group":"a","command":[program],"units":1,"probe":true,"context_bytes":4096}},
+            }))
+            .unwrap()
+        };
+        let why = |program| {
+            let seen = Observation::observe(&pool(program), "a");
+            seen.require("a").unwrap_err().to_string()
+        };
+        let why = why("spool-has-no-such-program");
+        assert!(
+            why.contains("`spool-has-no-such-program` is not on PATH"),
+            "{why}"
+        );
     }
 
     #[test]

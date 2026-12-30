@@ -606,7 +606,12 @@ fn nobody(
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
-    if text.contains("observation for") || text.contains("how much is left of") {
+    // A reason that is known follows right behind.
+    if text.contains("observation for")
+        || text
+            .lines()
+            .any(|why| why.contains("nobody has read yet") || why.ends_with("could not be read"))
+    {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
     text
