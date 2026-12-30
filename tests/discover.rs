@@ -564,6 +564,9 @@ fn taking_one_result_leaves_the_next_one_that_reads_the_same_file() {
     }
     assert_eq!([0, 1].map(|i| d.invoke(&["patch", job(i)], 0)), patches);
     let mut land = Command::new(env!("CARGO_BIN_EXE_spool"));
+    // It keeps a worktree there.
+    let home = tempfile::tempdir().unwrap();
+    land.env("HOME", home.path()).env_remove("XDG_CACHE_HOME");
     land.current_dir(d.root()).args(["queue", "land"]);
     let landed = land.args([job(0), job(1)]).output().unwrap();
     assert!(landed.status.success(), "{landed:?}");
