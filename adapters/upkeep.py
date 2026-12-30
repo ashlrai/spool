@@ -1018,9 +1018,12 @@ def process_images(cwd):
     images = [image for _, image in rows]
     nodes = [pid for pid, image in rows if os.path.basename(image.strip()) == "node"]
     if nodes:
-        # ps fails when all of them have ended meanwhile.
-        with suppress(Refusal):
+        try:
             raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
+        except Refusal:
+            # ps can fail when every Node process has ended since the first scan.
+            require(not any(alive(int(pid)) for pid in nodes), "process_state_unavailable")
+        else:
             for line in raw.decode("utf-8", "replace").splitlines():
                 images.extend(node_script(line.split()[1:], resolve))
     return images
