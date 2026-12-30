@@ -18,6 +18,9 @@ const WAIT: u64 = 600;
 const TRIES: usize = 2;
 /// The angle of a change that takes another one back. No worker writes it.
 pub const UNDO: &str = "undo";
+/// A job that rewrites lines a landed job wrote this recently has to say why.
+pub const DAYS: u64 = 3;
+const DAY: u64 = 86_400;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -430,6 +433,129 @@ fn mend(p: &mut Round) {
     }
 }
 
+/// Jobs that wrote lines still in these files, in the last few days.
+pub fn recent(tree: &Tree, files: &[String]) -> String {
+    let mut seen = BTreeMap::new();
+    for file in files {
+        for (commit, at) in blamed(tree, file) {
+            if fresh(at)
+                && let Some(job) = wrote(tree, &commit)
+            {
+                seen.entry(commit).or_insert(job);
+            }
+        }
+    }
+    if seen.is_empty() {
+        return String::new();
+    }
+    let mut text = format!(
+        "\n\nThese lines were written in the last {DAYS} days. If you decide otherwise, say why:"
+    );
+    for (title, reason) in seen.into_values() {
+        text.push_str(&format!("\n- {} because {}", json!(title), json!(reason)));
+    }
+    text
+}
+
+/// Why this change is not written: it undoes a recent job and does not say why.
+pub fn held(tree: &Tree, before: &Map<String>, after: &Map<String>, brief: &str) -> Option<String> {
+    if says_why(brief) {
+        return None;
+    }
+    let title = undone(tree, before, after).into_iter().next()?;
+    Some(format!(
+        "It undoes \"{title}\", which landed in the last {DAYS} days, and does not say why."
+    ))
+}
+
+fn says_why(brief: &str) -> bool {
+    brief
+        .split_once(['.', '\n'])
+        .is_some_and(|(_, rest)| rest.trim().chars().count() >= 8)
+}
+
+fn fresh(at: u64) -> bool {
+    now().saturating_sub(at) <= DAYS * DAY
+}
+
+/// Titles of recent jobs whose lines this change removes.
+fn undone(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<String> {
+    let mut titles = Vec::new();
+    for (name, old) in before {
+        let new = after.get(name).map(String::as_str).unwrap_or("");
+        let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+        for line in new.lines() {
+            *left.entry(line).or_default() += 1;
+        }
+        let blamed = blamed(tree, name);
+        for (index, line) in old.lines().enumerate() {
+            if let Some(count) = left.get_mut(line).filter(|count| **count > 0) {
+                *count -= 1;
+                continue;
+            }
+            let Some((commit, at)) = blamed.get(index) else {
+                continue;
+            };
+            if fresh(*at)
+                && let Some((title, _)) = wrote(tree, commit)
+                && !titles.contains(&title)
+            {
+                titles.push(title);
+            }
+        }
+    }
+    titles
+}
+
+/// Each line of the file at HEAD, with the commit that wrote it and when.
+fn blamed(tree: &Tree, file: &str) -> Vec<(String, u64)> {
+    let Ok(text) = tree.text(&["blame", "--line-porcelain", "HEAD", "--", file]) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    let (mut commit, mut at) = (String::new(), 0);
+    for line in text.lines() {
+        if line.starts_with('\t') {
+            lines.push((commit.clone(), at));
+        } else if let Some(sha) = header(line) {
+            commit = sha.to_owned();
+        } else if let Some(time) = line.strip_prefix("committer-time ") {
+            at = time.parse().unwrap_or(0);
+        }
+    }
+    lines
+}
+
+fn header(line: &str) -> Option<&str> {
+    let (sha, rest) = line.split_once(' ')?;
+    let hex = sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    (hex && rest.starts_with(|c: char| c.is_ascii_digit())).then_some(sha)
+}
+
+/// Title and reason of a loop job, if this commit is one.
+fn wrote(tree: &Tree, commit: &str) -> Option<(String, String)> {
+    let body = tree.text(&["log", "-1", "--format=%B", commit]).ok()?;
+    let said = body.split("\n\nSpool-Job: ").next()?;
+    if said.len() == body.len() {
+        return None;
+    }
+    let mut parts = said.split("\n\n");
+    let title = parts.next()?.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let brief = parts.next().unwrap_or(title);
+    let judged = parts.find_map(|part| part.strip_prefix("Reviewed by ")?.split_once(": "));
+    let reason = judged.map(|(_, why)| why).unwrap_or_else(|| {
+        brief
+            .split_once(['.', '\n'])
+            .map(|(_, rest)| rest.trim())
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(brief)
+    });
+    Some((title.to_owned(), line(reason, 300)))
+}
+
 /// What the one who repairs it is told.
 pub fn repair(p: &Round, idea: &Idea) -> String {
     let mut log = p.progress.log.iter();
@@ -458,6 +584,14 @@ pub fn undo(p: &Round, undo: &Change) -> Result<(Vec<u8>, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brief_without_a_reason_after_its_title_says_nothing() {
+        assert!(!says_why("Raise on an empty list."));
+        assert!(says_why(
+            "Raise on an empty list. Zero would hide a missing reading."
+        ));
+    }
 
     #[test]
     fn a_truncation_marker_is_not_evidence_of_reading_a_diff() {

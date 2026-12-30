@@ -4658,3 +4658,46 @@ fn a_plan_says_at_once_that_the_project_has_no_checks() {
         assert!(said.contains("has no checks.json"), "{options:?}: {said}");
     }
 }
+
+/// Replay of #408: two jobs rewrite the same lines, and the second undoes the first.
+#[cfg(unix)]
+#[test]
+fn a_change_that_undoes_one_from_the_last_days_needs_a_reason() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+    let kept = f.git(&["rev-parse", "spool/improve"]);
+
+    let reverse = |brief: &str| {
+        let quote = "TestCase().assertRaises(ZeroDivisionError, mean, [])";
+        let test = format!(
+            "from code_ import mean\nfrom unittest import TestCase\nassert mean([1, 3]) == 2\n{quote}\n"
+        );
+        let answer = json!({"brief": brief, "edits": {"code_.py": CODE, "check.py": test}});
+        fs::write(f.root().join("change"), answer.to_string()).unwrap();
+        let said = json!({"verdict": "land", "reason": REASON, "quote": quote, "next": ""});
+        let verdict = json!({"brief": "Judged.", "edits": {"verdict.json": said.to_string()}});
+        fs::write(f.root().join("verdict"), verdict.to_string()).unwrap();
+        f.round()
+    };
+
+    // The job sees what landed, and a reverse with no reason is not written.
+    let done = reverse("Raise on an empty list.");
+    let asked = f.asked(false);
+    let goal = asked.last().unwrap()["goal"].as_str().unwrap();
+    assert!(goal.contains("Return zero for an empty list"), "{goal}");
+    assert!(
+        goal.contains("It divided by zero") || goal.contains(REASON),
+        "{goal}"
+    );
+    assert_eq!(done["landed"], 1, "{done}");
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), kept);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+    let why = done["recent"][0]["why"].as_str().unwrap_or("");
+    assert!(why.contains("does not say why"), "{done}");
+
+    // With a reason it may land.
+    let done = reverse("Raise on an empty list. Zero would hide a missing reading.");
+    assert_eq!(done["landed"], 2, "{done}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+}
