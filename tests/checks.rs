@@ -2133,6 +2133,53 @@ fn a_first_plan_list_shows_the_prepared_pytest_command() {
 }
 
 #[test]
+fn a_first_plan_leaves_no_test_of_python_unseen() {
+    let case = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n";
+    let plain = "from unittest import mock\ndef test_b():\n    assert mock\n";
+    let look = |more: &[(&str, &str)]| {
+        let repo = Repo::plain(&[&[("tests/test_a.py", case)], more].concat());
+        let (ok, said) = repo.check(&["--write", "--list"]);
+        assert!(ok, "{said}");
+        let runs = said["checks"][0]["runs"].as_str().unwrap().to_owned();
+        assert_eq!(said["checks"].as_array().unwrap().len(), 1, "{said}");
+        let left = said["left_out"].as_array().unwrap().iter();
+        let why = |row: &Value| format!("{}: {}", row["runs"], row["why"]).replace('"', "");
+        (runs, left.map(why).collect::<Vec<_>>())
+    };
+    let unittest = "python3 -m unittest discover -s tests".to_owned();
+    assert_eq!(look(&[]), (unittest.clone(), vec![]));
+    for file in [
+        ("tests/test_b.py", plain),
+        (
+            "tests/unit/test_b.py",
+            "class TestB:\n    def test_b(self): pass\n",
+        ),
+        ("tests/conftest.py", ""),
+        ("requirements-dev.txt", "black\npytest>=8\n"),
+    ] {
+        assert_eq!(
+            look(&[file]),
+            ("python3 -m pytest".into(), vec![]),
+            "{file:?}"
+        );
+    }
+    // What belongs to an example does not decide for all.
+    let left = "examples/app/test_b.py: Only pytest finds this test".to_owned();
+    let example = look(&[("examples/app/test_b.py", plain)]);
+    assert_eq!(example, (unittest.clone(), vec![left]));
+    // It looks only into folders that are packages.
+    let deep = [
+        ("tests/unit/test_c.py", case),
+        ("tests/unit/test_d.py", case),
+    ];
+    let left =
+        "tests/unit/test_c.py and 1 more beside it: None of the commands here finds this test";
+    assert_eq!(look(&deep), (unittest.clone(), vec![left.to_owned()]));
+    let package = [&deep[..], &[("tests/unit/__init__.py", "")]].concat();
+    assert_eq!(look(&package), (unittest, vec![]));
+}
+
+#[test]
 fn a_first_plan_list_works_when_a_plan_is_already_there() {
     let repo = Repo::new(
         json!([{"id":"old","run":["true"],"needs":["a"]}]),
