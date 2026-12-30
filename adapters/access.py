@@ -476,6 +476,8 @@ if __name__ == "__main__":
             elif re.search(r"[\\/]", sys.argv[invalid]):
                 reason = ("looks like a path. Add the program's folder to PATH using an absolute path. "
                           "Pass only the program name, such as codex.")
+            elif re.fullmatch(NAME + r"\.exe", sys.argv[invalid], re.I):
+                reason = "ends in .exe. Use the lowercase name without the extension, as in access.py codex."
             elif "," in sys.argv[invalid]:
                 reason = "contains a comma. Separate program names with spaces, as in access.py codex claude."
             else:
