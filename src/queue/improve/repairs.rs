@@ -61,7 +61,13 @@ impl Ecosystem {
     }
 
     fn accepts(self, files: &[String]) -> bool {
-        files == self.files() || matches!(self, Self::Go) && files == ["go.mod"]
+        // Where its range allows the fixed version, only the lock of npm changes.
+        let alone = match self {
+            Self::Npm => "package-lock.json",
+            Self::Go => "go.mod",
+            _ => return files == self.files(),
+        };
+        files == self.files() || files == [alone]
     }
 
     fn test(self) -> &'static str {
@@ -419,8 +425,22 @@ fn proposal(
             "missing repair test evidence"
         );
         let reached = reachability(repair);
+        let askers = repair["brought_by"].as_array().into_iter().flatten();
+        let askers: Vec<_> = askers
+            .filter_map(Value::as_str)
+            .map(|asker| format!("`{asker}`"))
+            .take(5)
+            .collect();
+        let brought = if askers.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\nThis project does not name it. It comes with {}.",
+                askers.join(", ")
+            )
+        };
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
@@ -571,12 +591,16 @@ esac
         git(&["tag", "-a", "-m", "Local only", "local-only"])?;
         git(&["config", "push.followTags", "true"])?;
         let first = patch("a 1.0.1\nb 1.0.0\n", true)?;
-        let second = patch("a 1.0.0\nb 1.0.1\n", true)?;
+        // Only another package asks for this one, so its fixed version is just locked.
+        patch("a 1.0.0\nb 1.0.0\n", false)?;
+        fs::write(root.join("package-lock.json"), "a 1.0.0\nb 1.0.1\n")?;
+        let second = git(&["diff", "--binary", "HEAD"])?;
+        assert!(!second.contains("package.json"), "{second}");
         let scan = |_: &Path| {
             Ok(json!({"base":base,"repairs":[
                 {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0,
                  "reached":"imported","reachability_location":{"file":"src/main.js","line":7},"reachability_method":"Static scan of committed JS/TS source"},
-                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,
+                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,"brought_by":["c@2.0.0"],
                  "reached":"imported","reachability_location":{"file":"src/types.ts","line":4},"reachability_type_reference":true,
                  "reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tests_failed","package":"c"}
@@ -629,6 +653,8 @@ esac
         ] {
                 assert!(body.contains(evidence), "{body}");
             }
+            let brought = body.contains("does not name it. It comes with `c@2.0.0`.");
+            assert_eq!(brought, advisory == "OSV-b", "{body}");
         }
         assert_eq!(prepare(&program, scan)?["opened"], 0);
         assert_eq!(branch_count()?, 2);
