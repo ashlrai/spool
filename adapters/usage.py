@@ -14,6 +14,7 @@ from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
+import io
 import json
 import os
 import re
@@ -527,22 +528,15 @@ def agy_models(binary, cwd, env, timeout=10):
     finally:
         stop(child)
     models = {}
-    place = 0
-    start = 0
-    while start < len(said):
-        end = said.find(b"\n", start)
-        if end < 0:
-            end = len(said)
-        line = said[start:end].decode(errors="replace")
-        start = end + 1
-        match = next(_AGY_MODEL.finditer(line), None)
+    # One line at a time, so nothing past the last row that fits is decoded.
+    for line in io.BytesIO(said):
+        match = _AGY_MODEL.search(line.decode(errors="replace"))
         if match is None:
             continue
         name = match.group(1)
         if "orchestrator" in name or name in models:
             continue
-        models[name] = {"model": name, "place": place}
-        place += 1
+        models[name] = {"model": name, "place": len(models)}
         if len(models) == _MODEL_ROWS:
             break
     return models
