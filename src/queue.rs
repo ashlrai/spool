@@ -17,6 +17,7 @@ pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
 mod work;
+mod workspace;
 pub use advance::Plan;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
@@ -153,6 +154,12 @@ pub struct Submission {
     /// Add it only with this definition_sha256, which inspect prints.
     #[arg(long)]
     expect_definition: Option<String>,
+    /// Folder outside the checkout for a working copy from `.spool-workspace.json`.
+    #[arg(long, value_name = "DIR")]
+    workspace: Option<PathBuf>,
+    /// The preview_sha256 of that working copy. Without it, the copy is only shown.
+    #[arg(long, requires = "workspace", value_name = "SHA256")]
+    expect_workspace: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1075,6 +1082,8 @@ impl Queue<'_> {
             expect_input,
             expect_pool,
             expect_definition,
+            workspace: _,
+            expect_workspace: _,
         } = submission;
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
@@ -2004,7 +2013,15 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) => {
+                    let workspace = if queue.has_job(&s.id)? {
+                        None
+                    } else {
+                        workspace::prepare(&s)?
+                    };
                     let mut job = queue.add(s, &pool)?;
+                    if let Some(workspace) = workspace {
+                        job["workspace"] = workspace;
+                    }
                     if job["duplicate"] != true {
                         let next = if queue.paused()? {
                             "The queue is paused. `spool queue resume` allows new jobs again."
