@@ -4078,8 +4078,6 @@ fn hosted_admission_rests_failed_probes_between_ticks() {
     println!("2 failed workers: one probe each on first tick, no probes on second tick");
 }
 
-include!("support/improve_ship.rs");
-
 #[test]
 fn the_longest_part_of_the_way_becomes_the_next_job() {
     let f = Factory::new();
