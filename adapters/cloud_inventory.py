@@ -269,7 +269,9 @@ def help_fields(text, usage):
     tool, *rest = usage.split()
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
     tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
-    require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
+    match = re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain)
+    require(match)
+    plain = plain[match.start():]
     flags = set()
     if "--" in plain:
         flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
