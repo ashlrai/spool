@@ -172,6 +172,8 @@ def archive_entries(stream):
             offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
             comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
             if pos + 22 + comment == len(tail) and offset + directory == base + pos:
+                # The current disk and the disk where the directory starts must both be zero.
+                require(tail[pos + 4:pos + 8] == b"\x00" * 4)
                 disk_entries = int.from_bytes(tail[pos + 8:pos + 10], "little")
                 entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
                 require(disk_entries == entries)
