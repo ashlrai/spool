@@ -291,14 +291,12 @@ def python_sdks():
                 lower = entry.name.lower()
                 if not lower.endswith(".dist-info"):
                     continue
-                name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
-                name = name.replace("-", "_")
+                version = re.search(r"-[0-9]", lower)
+                if not version:
+                    continue
+                name = lower[:version.start()].replace("-", "_")
                 with suppress(FileNotFoundError, NotADirectoryError):
-                    if (
-                        name in PYTHON
-                        and "0" <= version[:1] <= "9"
-                        and entry.is_dir(follow_symlinks=False)
-                    ):
+                    if name in PYTHON and entry.is_dir(follow_symlinks=False):
                         yield PYTHON[name]
 
     return sdks(
