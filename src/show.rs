@@ -266,7 +266,9 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
-        // The app picks a picture with it, and `steered` says where a person typed last.
+        // The app picks a picture with it.
+        "mark" if map.contains_key("kind") => true,
+        // And `steered` says where a person typed last.
         "mark" | "asked" | "seen" => map.contains_key("mark") && map.contains_key("tool"),
         // A sentence says what to do instead.
         "check_local_receipt" => true,
@@ -811,6 +813,10 @@ sentence that is long
         let names = "Id  Title  Folder  Tool   Steered  Agents  App";
         assert!(shown.contains(names), "{shown}");
         assert!(!shown.contains("1798041003"), "{shown}");
+        // Who works elsewhere has a kind, and the picture of it is for the app.
+        let row = json!({"name": "OpenAI Dot", "kind": "chatgpt-dot", "mark": "chatgpt-dot"});
+        let shown = page(&json!({"teammates": {"dot": row}}), 80);
+        assert!(shown.contains("Kind") && !shown.contains("Mark"), "{shown}");
     }
 
     #[test]
