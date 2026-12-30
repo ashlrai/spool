@@ -483,6 +483,65 @@ fn a_leader_that_looked_up_all_it_may_does_not_ask_for_a_larger_budget() {
 }
 
 #[test]
+fn what_nobody_can_read_beside_an_answer_does_not_take_it_away() {
+    let pause = json!({"do":"pause","why":"The tests on main are red."});
+    let with = |key: &str, value: Value| {
+        let mut step = pause.clone();
+        step[key] = value;
+        step
+    };
+    for odd in [
+        with("expect", Value::Null),
+        with("why", Value::Null),
+        with("why", json!("a".repeat(601))),
+        with("id", json!(1)),
+        json!({"do":"pause"}),
+        json!("pause"),
+        Value::Null,
+    ] {
+        let f = roomy();
+        f.write("steps", &json!([odd, pause]).to_string());
+        f.write("came", &json!([odd]).to_string());
+        let result = f.cli(&acting("turn"), TURN, 0);
+        assert_eq!(result["units"], 1, "{odd}");
+        assert!(result["answer"].is_string(), "{odd}");
+        let steps = result["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2, "{odd}");
+        assert_eq!(steps[0]["state"], "failed");
+        assert_eq!(steps[0]["failed"], "Spool could not read this step");
+        // The other one can depend on it, so that waits for a person.
+        assert_eq!(steps[1]["state"], "offered");
+        assert!(!paused(&f));
+        f.cli(&["lead", "--id", "turn", "--do", "1"], "", 2);
+        f.cli(&["lead", "--id", "turn", "--do", "2"], "", 0);
+        assert!(paused(&f));
+    }
+    // Null in place of a list is a list of nothing.
+    let f = roomy();
+    f.write("steps", "null");
+    f.write("came", "null");
+    let result = f.cli(&acting("turn"), TURN, 0);
+    assert!(result["answer"].is_string() && result.get("steps").is_none());
+    for (raw, code) in [
+        (
+            r#"{"answer":"A","action":"none","ask":null,"pass":null}"#,
+            0,
+        ),
+        (r#"{"answer":"A","action":"none","pass":[{"to":"q"}]}"#, 0),
+        (
+            r#"{"answer":"A","action":"none","do":[{"do":"on","do":"off","why":"x"}]}"#,
+            0,
+        ),
+        (r#"{"answer":"A","action":"none","do":[],"do":[]}"#, 1),
+        (r#"{"answer":"A","action":"none","do":"pause"}"#, 1),
+        (r#"{"answer":null,"action":"none"}"#, 1),
+    ] {
+        f.write("answer.json", raw);
+        f.cli(&["check-lead"], "", code);
+    }
+}
+
+#[test]
 fn a_step_that_finds_nothing_to_start_again_says_so() {
     let f = roomy();
     f.write(
