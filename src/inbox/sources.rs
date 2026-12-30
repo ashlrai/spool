@@ -146,7 +146,8 @@ impl<'a> See<'a> {
         for row in &self.jobs {
             let (id, status, reason) = (said(row, "id"), said(row, "status"), said(row, "reason"));
             // The loop takes care of its own jobs and tries something else.
-            if improve::origin(&self.loops, id).is_some() {
+            let whole = row["piece"]["of"].as_str();
+            if improve::origin(&self.loops, whole.unwrap_or(id)).is_some() {
                 continue;
             }
             let entry = |kind, answers: Vec<Answer>| Entry {
@@ -185,6 +186,8 @@ impl<'a> See<'a> {
                     ],
                 ),
                 ("failed" | "verified", _) if self.over(row) => continue,
+                // The whole job says what came of it.
+                ("failed" | "verified", _) if whole.is_some() => continue,
                 ("failed", _) => {
                     let text = self.again(row, "");
                     let again = Answer {
