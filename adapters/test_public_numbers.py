@@ -208,6 +208,15 @@ class Numbers(unittest.TestCase):
         self.assertEqual(self.project.git("rev-list", "--count", "numbers"), "2")
         self.assertEqual(self.project.git("status", "--short", cwd=self.project.clone), "")
 
+    def test_the_last_proof_counts_too_if_nobody_lent_an_agent_for_it(self):
+        self.project.requests[:] = [one for one in self.project.requests if one["number"] != 4]
+        first = self.project.main("--publish")
+        self.assertEqual(self.project.git("show", "numbers:verified.tsv").split()[-1], "Verified")
+        self.project.git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=self.project.clone)
+        for one in self.project.requests:
+            one["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        self.assertEqual(self.project.main("--publish"), first)
+
     def test_spools_numbers_branch_disables_git_deployments_without_changing_receipts(self):
         # Use the existing local-only Git origin and synthetic GitHub answers.
         # A first-party run creates the same six artifacts plus one config.
