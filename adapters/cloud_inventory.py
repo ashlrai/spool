@@ -431,6 +431,9 @@ def write_report(data):
         if error.errno == errno.ENOSPC:
             message = ("cloud inventory could not write its report because the disk is full. "
                        "Free space or redirect stdout to another disk and run it again.")
+        elif error.errno == errno.EFBIG:
+            message = ("cloud inventory could not write its report because the file size limit "
+                       "was reached. Raise the limit or redirect stdout to a new file and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):

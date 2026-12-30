@@ -669,6 +669,17 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
+    def test_file_size_limit_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EFBIG, "File too large")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "file size limit.*Raise the limit.*redirect stdout.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
             with self.subTest(windows=windows, code=code):
