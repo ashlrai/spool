@@ -451,6 +451,16 @@ class UpkeepTests(unittest.TestCase):
             ("manual", "use_vendor_updater", "app", "0.4.32+3"),
         )
 
+    def test_lmstudio_converts_the_installed_version_once_for_old_receipts(self):
+        self.bundle(u.MAC_APPS / "LM Studio.app", "lm-studio", "0.4.32+3")
+        for index in range(30):
+            (self.brew / f"Caskroom/lm-studio/0.4.{index},2").mkdir(parents=True)
+        with patch.object(u, "number", wraps=u.number) as convert:
+            found = u.mac_app("lm-studio")
+        self.assertEqual(found.manager, "app")
+        calls = [call.args[0] for call in convert.call_args_list]
+        self.assertEqual(calls.count(found.current), 1)
+
     def test_lmstudio_keeps_the_cask_receipt_that_matches_the_app(self):
         self.bundle(u.MAC_APPS / "LM Studio.app", "lm-studio", "0.4.32+3")
         cask = self.brew / "Caskroom/lm-studio"
