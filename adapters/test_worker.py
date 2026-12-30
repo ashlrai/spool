@@ -585,6 +585,7 @@ Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1]
             [user, step("tool"), done, final], [user, step("agent_response", tool_info={}), final],
             [user, step("agent_response", subagent_info={}), final],
             [user, dict(event="error"), done, final],
+            [user, done, final, display, done], [user, done, final, dict(display, error="PRIVATE")],
         ):
             with self.assertRaises(worker.Refusal):
                 parse(bad)
@@ -607,6 +608,7 @@ for kind in ["user_input", "agent_response"]:
 print(json.dumps(dict(event="result", result=dict(
     conversation_id="c", status="SUCCESS", num_turns=1,
     response=%r, usage=dict(total_tokens=11)))))
+print(json.dumps(dict(event="redraw")))
 """ % json.dumps(REPLACEMENT))
         self.expect_ok(
             self.invoke("agy", "--allow-remote", "--model", "gemini-4-test", "--replace"),

@@ -1432,9 +1432,12 @@ def agy_result(stream, session, *, strict=False, steps=None):
         if not line:
             break
         remaining -= len(line)
-        require(remaining >= 0 and result is None)
+        require(remaining >= 0)
         item = decode(line.decode())
         require(isinstance(item, dict) and "error" not in item)
+        if item.get("event") not in AGY_EVENTS:
+            continue
+        require(result is None)
         if steps:
             with suppress(Exception):
                 steps.feed(item)
@@ -1442,8 +1445,6 @@ def agy_result(stream, session, *, strict=False, steps=None):
         if item.get("event") == "result":
             result = item.get("result")
             require(complete and isinstance(result, dict))
-            continue
-        if item.get("event") not in AGY_EVENTS:
             continue
         step = item.get("step_update")
         require(item.get("event") == "step_update" and isinstance(step, dict))
