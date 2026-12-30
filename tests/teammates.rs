@@ -1866,6 +1866,7 @@ impl App {
             .env("HOME", root)
             .env("PATH", path)
             .env("SPOOL_HANDS_DESK", &self.desk)
+            .env("SPOOL_DUET_WEB", root.join("web.json"))
             .env_remove("SPOOL_WORKER")
             .stdin(fs::File::open(root.join("input")).unwrap())
             .output()
@@ -1941,6 +1942,35 @@ fn an_app_that_a_person_quit_stays_closed_while_spool_listens() {
     let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
     assert!(good, "{said}");
     assert_eq!(app.app()["log"][0], "Start hidden");
+}
+
+/// A stop of all apps holds for the browser too.
+#[test]
+fn a_teammate_is_left_alone_everywhere_while_the_person_stops_all_apps() {
+    let app = App::new("pool.json");
+    let root = app.place.root();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["teammates"]["duet"]["web"] = json!(true);
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let page = root.join("web.json");
+    fs::write(&page, r#"{"reply":"","texts":["Ready."]}"#).unwrap();
+    let before = fs::read_to_string(&page).unwrap();
+    assert!(app.spool("pool.json", &["hands", "stop"]).0);
+    let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+    assert!(!good, "{said}");
+    assert!(
+        said["error"]
+            .as_str()
+            .unwrap()
+            .contains("spool hands resume"),
+        "{said}"
+    );
+    assert!(app.spool("pool.json", &["teammates", "--refresh"]).0);
+    assert_eq!(app.app()["log"], json!([]));
+    assert_eq!(fs::read_to_string(&page).unwrap(), before);
+    assert!(app.spool("pool.json", &["hands", "resume"]).0);
+    assert!(app.spool("pool.json", &["teammates", "--write", "duet"]).0);
 }
 
 /// Only the pool of this command says which app may be used.

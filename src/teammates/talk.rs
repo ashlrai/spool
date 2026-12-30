@@ -365,6 +365,7 @@ fn send_web(state: &Path, text: &str) -> Result<Result<(), String>> {
 }
 
 fn web(state: &Path, action: &str, text: &str) -> Result<Web, String> {
+    hands::may_use_apps().map_err(|e| e.to_string())?;
     let argv = [transport::PYTHON, "-I", "-S", "-B", "-X", "utf8", "-c", WEB];
     let command = transport::command(
         &argv.map(str::to_owned),
