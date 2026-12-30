@@ -861,6 +861,15 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_claude_plugin_permission_error_skips_the_extra_help_check(self):
+        replies = [b"  plugin\n", PermissionError(PRIVATE), b"  --all\n"]
+        with patch("integrations.run_cli", side_effect=replies) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("failed"))
+        self.assertEqual(cli.call_count, 2)
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Retry without --refresh"),
