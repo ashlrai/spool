@@ -586,6 +586,10 @@ print(json.dumps(%r))
         for raw in (b"", b" "):
             with self.subTest(raw=raw):
                 self.assertEqual(self.reject(raw, *CLAUDE, why=why), 1)
+        with _DIRECT, patch.multiple(sys, argv=[str(FILTER), *CLAUDE], stdin=None):
+            with self.assertRaises(usage.Reason) as stopped:
+                usage.main()
+        self.assertEqual(str(stopped.exception), why)
 
     def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
         why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "

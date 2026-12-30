@@ -744,7 +744,7 @@ def main():
     if args.fetch:
         data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
-        raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        raw = b"" if sys.stdin is None else sys.stdin.buffer.read(MAX_BYTES + 1)
         if not raw or raw.isspace():
             raise Reason("No snapshot arrived on standard input. Pipe a fresh provider snapshot "
                          "into this command.")
