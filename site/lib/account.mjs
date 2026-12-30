@@ -27,7 +27,7 @@ export const subscribed = (subscription, status) => Boolean(subscription) && !ov
 
 /** The seats of a plan that this customer pays for, and whether Stripe said how many. Until then it is the least that the plan sells. */
 export function seatsOf(plan, row) {
-  if (plan.per_seat !== true) return { seats: 1, known: row?.plan === plan.id && Number(row.seats) > 0 }
+  if (plan.per_seat !== true) return { seats: 1, known: row?.plan === plan.id && Number(row?.seats) > 0 }
   const paid = row?.plan === plan.id ? Number(row.seats) || 0 : 0
   return { seats: Math.max(plan.min_seats, paid), known: paid > 0 }
 }

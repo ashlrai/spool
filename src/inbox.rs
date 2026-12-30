@@ -1660,7 +1660,7 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         ];
         let mut out = show::pick(entry, &keys);
         // The rest are Spool's own words.
-        let theirs = [QUESTION, MESSAGE, FAILING, STEP].map(|kind| entry["kind"] == kind);
+        let theirs = [QUESTION, DECISION, MESSAGE, FAILING, STEP].map(|kind| entry["kind"] == kind);
         let theirs = theirs.contains(&true);
         let clean = |row: &Value, key: &str| {
             json!(match said(row, key) {

@@ -103,7 +103,7 @@ pub fn run(path: &Path, opts: Options) -> Result<Value> {
     if let Some(id) = &opts.proposal {
         team::proposal::validate_offer(&pool, &state, &opts.agent, id)?;
     }
-    let exe = env::current_exe()?.canonicalize()?;
+    let exe = crate::upkeep::lasting(env::current_exe()?.canonicalize()?);
     ensure!(
         exe.is_file() && exe.to_str().is_some(),
         "MCP needs a UTF-8 executable path"

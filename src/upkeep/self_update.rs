@@ -122,13 +122,14 @@ fn call(
         argv.extend(["--expect-installed".into(), pin.to_owned()]);
     }
     if matches!(action, "status" | "rollback" | "recover") {
-        // These are about the one a person uses, wherever it is.
-        let program = keep::program()?.canonicalize()?;
+        // These are about the one a person uses, wherever it is. The installer knows
+        // each place on Windows by its plain path.
+        let program = transport::for_git(&keep::program()?.canonicalize()?);
         let program = program.to_str().context("non-UTF8 executable path")?;
         argv.extend(["--running-cli".into(), program.to_owned()]);
     }
     if matches!(action, "adopt" | "replace-local") {
-        let exe = env::current_exe()?.canonicalize()?;
+        let exe = transport::for_git(&env::current_exe()?.canonicalize()?);
         let path = exe.to_str().context("non-UTF8 executable path")?;
         let identity = |path: &std::path::Path| -> Result<String> {
             if action == "replace-local" {

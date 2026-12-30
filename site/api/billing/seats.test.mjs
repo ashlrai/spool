@@ -88,6 +88,12 @@ test('a team gets the units, the bill and the cap of the seats that it pays for'
   const team = comparison.estimates.find(row => row.plan === 'team')
   assert.deepEqual([team.seats, team.seats_estimated, team.total_usd], [5, false, 5 * 39])
 
+  const quote = async seats => (await page(entitlements, '/api/account/entitlements?quote=team' + seats)).quote
+  const same = await quote('')
+  assert.deepEqual([same.seats, same.due_cents], [5, 0])
+  const more = await quote('&seats=7')
+  assert.deepEqual([more.credit_cents, more.charge_cents], [same.credit_cents, Math.round(same.credit_cents / 5 * 7)])
+
   // 3,000 runs more cost $360. That is over the cap of three seats, and under the one of five.
   await runs(2, 3100)
   assert.equal((await mac(claim, { epoch: 1 }))[0], 200)
