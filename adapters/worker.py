@@ -40,7 +40,7 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PWD|_AUTH)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
 HERE = Path(__file__).resolve()
 
@@ -587,8 +587,10 @@ class Steps:
                     *lines, rest = (rest + (data or b"\n")).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
-                            named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
-                            self.tell(model=named and named[1])
+                            if line.startswith(b"Model: "):  # Aider prints no events.
+                                named = re.match(r"Model: (\S+) with ", line.decode())
+                                self.tell(model=named and named[1])
+                                continue
                             for event in common(json.loads(line)):
                                 self.feed(event)
                 self.flush()
@@ -1822,6 +1824,8 @@ def messages_reply(output):
     """The last thing the agent said, from a list of all messages, which some print at
     their end in place of events. None when it is something else."""
     first = output.read(1)
+    while first.isspace():
+        first = output.read(1)
     output.seek(0)
     if first != b"[":
         return None
@@ -2098,8 +2102,10 @@ def prepare(args, request, room, env):
                 path = room / name
                 same = path.resolve() == places[name] and path.is_file() and path.read_bytes() == text.encode()
                 require(same, "setup changed a file of the request")
-    except (TimeoutError, subprocess.TimeoutExpired):
-        reason = "setup took too long"
+    except subprocess.TimeoutExpired:
+        reason = f"--setup timed out after {args.setup_timeout}s. Shorten the command or increase --setup-timeout"
+    except TimeoutError:
+        reason = f"the worker reached its {args.timeout}s limit during setup. Check --timeout and the job's time limit"
     except Refusal as error:
         reason = str(error)
     except Exception:

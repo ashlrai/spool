@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -402,6 +403,21 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
                 code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
                 self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
 
+    def test_the_trace_skips_aider_model_checks_on_json_events(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        event = dict(event="step_update", step_update=dict(step_type="checkpoint", usage=dict(input_tokens=1)))
+        with tempfile.TemporaryFile() as output, patch("worker.re", wraps=re) as patterns:
+            with steps.follow(output, self.repo):
+                output.write(b"Model: m with diff edit format\n")
+                output.write((json.dumps(event) + "\n").encode() * 100)
+                output.flush()
+        self.assertEqual(patterns.match.call_count, 1)
+        self.assertIn({"from": "tool", "model": "m"}, lines)
+        self.assertEqual(steps.used(), [dict(input=100)])
+
     def test_the_trace_counts_tokens_without_a_final_newline(self):
         done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -424,6 +440,15 @@ print(json.dumps(dict(type="result", subtype="error_during_execution", is_error=
 sys.exit(1)
 """
         self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+
+    def test_a_list_of_messages_can_start_with_whitespace(self):
+        do = """
+messages = [dict(role="assistant", content="First"), dict(role="user", content=said), dict(role="assistant", content="Last")]
+print()
+print("  " + json.dumps(messages))
+sys.exit()
+"""
+        self.assertEqual(self.work(do, role="reader"), (0, dict(brief="Last", edits={})))
 
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
@@ -630,6 +655,7 @@ pathlib.Path('new.py').write_text('x')
 
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2",
+                 "RABBITMQ_DEFAULT_PASS": "hunter2", "db_pass": "hunter2",
                  "REDISCLI_AUTH": "hunter2", "npm_config__auth": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
         given["SPOOL_PROJECT"] = str(self.home / "other")
@@ -661,7 +687,10 @@ pathlib.Path('new.py').write_text('x')
                 self.refused(why, "--setup", setup)
         hang = 'echo $$ > "$HOME/shell"; sleep 60 & echo $! > "$HOME/helper"; wait'
         # The whole call has a limit too.
-        for limit in ("--setup-timeout", "--timeout"):
+        for limit, why in (
+            ("--setup-timeout", "--setup timed out after {}s. Shorten the command or increase --setup-timeout"),
+            ("--timeout", "the worker reached its {}s limit during setup. Check --timeout and the job's time limit"),
+        ):
             with self.subTest(limit):
                 (self.home / "helper").unlink(missing_ok=True)
                 # On a busy computer the time can be up before setup has begun.
@@ -669,7 +698,7 @@ pathlib.Path('new.py').write_text('x')
                     done = self.start("pass", options=("--setup", hang, limit, str(seconds)), env={"LC_SPOOL_TRACE": "1"})
                     if (self.home / "helper").exists():
                         break
-                step = self.stopped(done, "setup took too long")
+                step = self.stopped(done, why.format(seconds))
                 self.assertLess(step["end"] - step["at"], seconds * 1000 + 4000)
                 self.assertTrue(self.gone("shell") and self.gone("helper"))
 

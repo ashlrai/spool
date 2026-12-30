@@ -1614,6 +1614,7 @@ print(json.dumps(%r))
         self.assertIn(b"Claude Code (resets_at) and Codex (resetsAt) use Unix seconds", help_text)
         self.assertIn(b"Muse Code (resetsAtMs) uses Unix milliseconds", help_text)
         self.assertIn(b"Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset", help_text)
+        self.assertIn(b"signed-in Codex, agy or Muse Code", help_text)
 
     def test_unknown_cannot_become_available(self):
         for invalid in (True, None, "0", -0.1, 100.1, float("inf"), float("nan")):
@@ -1999,11 +2000,15 @@ print(json.dumps(%r))
         }
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
         bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
+        tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
         for listing in (
             {"data": [valid], "error": PRIVATE},
             {"data": [valid, failed]},
             {"data": [bad]},
             {"data": [dict(bad, defaultReasoningEffort="ultra")]},
+            {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
+            {"data": [dict(valid, serviceTiers=tiers)]},
+            {"data": [dict(valid, serviceTiers=tiers, defaultServiceTier="priority")]}, 
         ):
             ask = Mock(side_effect=[{}, limits, listing])
             with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(

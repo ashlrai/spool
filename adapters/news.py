@@ -2460,7 +2460,8 @@ def feed(url, text):
     # LM Studio has no feed. Its page has an <article> for each release, with the date last.
     kind = "entry|item" if url.endswith((".atom", ".xml")) else "article"
     # Stop at the next entry when a close tag is missing, so one gap cannot swallow it.
-    for row in re.findall(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+    for match in re.finditer(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+        row = match[0]
         if kind == "article":
             yield tag(row, "h2"), when(row[-60:]), row.split("</h2>", 1)[-1], None
             continue
@@ -2481,14 +2482,16 @@ def releases(url, text):
         except ValueError:
             return
         at = text.find("{", end)
-        title = row.get("name") or row.get("tag_name")
+        tag = row.get("tag_name")
+        title = row.get("name") or tag
         if not isinstance(title, str) or not title:
             continue
         # Its site shows a pull request as #123. A reader's answer may not hold a link.
         body = re.sub(r"https://github\.com/\S+/", "#", row["body"]) if isinstance(row.get("body"), str) else ""
         published, link = row.get("published_at"), row.get("html_url")
         # A preview may not say so in its name. It proves that the page has not moved.
-        title = "" if row.get("prerelease") is True else title
+        if row.get("prerelease") is True or (isinstance(tag, str) and EARLY.search(tag)):
+            title = ""
         yield title, when(published) if isinstance(published, str) else None, body, link if isinstance(link, str) else None
 
 
@@ -2498,7 +2501,8 @@ def sections(url, text):
     if tab := urlsplit(url).query.partition("=")[2]:
         text = "".join(re.findall(rf"(?ims)^## [\w ]*\b{tab}\r?$(.*?)(?=^## |\Z)", text))
     text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
-    heads, month, dated = [], None, False
+    previous, published, start = "", None, 0
+    month, dated = None, False
     for head in HEAD.finditer(text):
         title, at = head["under"] or head["title"] or head["bold"], when(head[0])
         if name := re.fullmatch(rf"({'|'.join(MONTHS)}),?(?: (20\d\d))?", title):
@@ -2517,10 +2521,11 @@ def sections(url, text):
             # Part of the notes. That goes for a bare version too where entries have dates.
             continue
         dated = dated or bool(at)
-        heads.append((head.start(), head.end(), title, at))
-    for (_, start, title, at), end in zip(heads, [h[0] for h in heads[1:]] + [len(text)]):
-        if title:
-            yield title, at, text[start:end], None
+        if previous:
+            yield previous, published, text[start:head.start()], None
+        previous, published, start = title, at, head.end()
+    if previous:
+        yield previous, published, text[start:], None
 
 
 def shown_at(url):
@@ -2542,11 +2547,13 @@ def read(source, since=None):
     for title, at, body, link in parser(url, fetch(url)):
         found = True
         # Eight is enough of what is older. Never keep more than 64.
-        enough = len(rows) >= 64 or len(rows) >= ENTRIES and at is not None and at < start
+        enough = len(rows) >= ENTRIES and at is not None and at < start
         if enough or EARLY.search(title + " " + (link or "").partition("/releases/tag/")[2]):
             continue
         if row := entry(source, page, title, at, body, link):
             rows.setdefault(row["id"], row)
+            if len(rows) == 64:
+                break
     # A list can hold only early versions. A page with no entries has moved.
     if not found:
         raise ValueError("the page has no entries")
@@ -2557,7 +2564,10 @@ def shown(url):
     if not url.startswith("https://"):
         raise ValueError("not a web page")
     # Without the space, a word would stick to the one in the next tag.
-    return " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    if not text:
+        raise ValueError("the page has no visible text")
+    return text
 
 
 def excerpt(text):
@@ -2604,8 +2614,13 @@ def main(names):
                "--cargo-repair": (5, cargo_repair), "--cargo-repair-all": (2, cargo_repair_all),
                "--pypi-repair": (5, pypi_repair), "--pypi-repair-all": (2, pypi_repair_all),
                "--rubygems-repair": (5, rubygems_repair), "--rubygems-repair-all": (2, rubygems_repair_all)}
-    if names and names[0] in repairs and len(names) == repairs[names[0]][0]:
-        _, repair = repairs[names[0]]
+    if names and names[0] in repairs:
+        count, repair = repairs[names[0]]
+        if len(names) != count:
+            problem = "Too few" if len(names) < count else "Too many"
+            usage = "PROJECT_DIR" if count == 2 else "PROJECT_DIR DEPENDENCY ADVISORY_ID FIXED_VERSION"
+            print(f"{problem} arguments. Use {names[0]} {usage}", file=sys.stderr)
+            return 2
         try:
             report = repair(*names[1:])
         except (ValueError, RecursionError) as error:

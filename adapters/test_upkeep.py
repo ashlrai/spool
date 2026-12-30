@@ -225,6 +225,10 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn(
             "For person_at_work, retry after 5 minutes without keyboard or pointer input.", text
         )
+        self.assertIn(
+            "For app_in_front, switch to another app and leave the Mac idle for 5 minutes before retrying.",
+            text,
+        )
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
@@ -923,6 +927,26 @@ class UpkeepTests(unittest.TestCase):
             folder.unlink()
             outside.rename(folder)
 
+    def test_mac_app_skips_directory_checks_for_hidden_cask_entries(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        receipt = cask / "1.261214,123"
+        receipt.mkdir(parents=True)
+        for i in range(30):
+            (cask / f".hidden-{i}").mkdir()
+        calls = []
+        is_dir = Path.is_dir
+
+        def counted(path):
+            if path.parent == cask:
+                calls.append(path)
+            return is_dir(path)
+
+        with patch.object(Path, "is_dir", counted):
+            found = u.mac_app("claude-duet")
+        self.assertEqual(found.receipt, receipt.name)
+        self.assertEqual(calls, [receipt])
+
     def test_a_cask_managed_app_never_uses_a_downloaded_self_update(self):
         app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         (self.brew / "Caskroom/claude-duet/1.261214,123").mkdir(parents=True)
@@ -1220,6 +1244,13 @@ class UpkeepTests(unittest.TestCase):
         caches = self.home / "Library/Caches"
         order = caches / "com.anysphere.sand.ShipIt/ShipItState.plist"
         new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        alias = caches / "other.app"
+        alias.symlink_to(new)
+        for path in (alias, order.parent / ".." / alias.name):
+            order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": path.as_uri()}))
+            with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:
+                self.assertIsNone(u.downloaded(install), path)
+            self.assertNotIn(path, [call.args[0] for call in resolve.call_args_list])
         order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}))
         sparkle = caches / "com.anysphere.sand/org.sparkle-project.Sparkle/Installation"
         self.bundle(sparkle / "a/b/Grok Bot.app", "grok-bot", "1.16.0")

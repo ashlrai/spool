@@ -1096,6 +1096,20 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(reads, [folder])
         self.assertEqual(stats, [])
 
+    def test_large_path_reads_each_folder_once_for_repeated_misses(self):
+        entries = tuple(self.root / str(index) for index in range(128))
+        reads = []
+
+        def listdir(path):
+            reads.append(Path(path))
+            return []
+
+        with patch.object(cloud, "SEARCH", entries), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir):
+                for index in range(16):
+                    self.assertIsNone(cloud.executable(f"missing{index}"))
+        self.assertEqual(reads, list(entries))
+
     def test_nonexistent_path_folder_skips_per_name_file_checks(self):
         missing = self.root / "missing"
         reads = []

@@ -269,10 +269,14 @@ def readings(rows, now, *, summary=False, mapped=False):
             raise QuotaError(
                 "Invalid disabled flag on a model quota. Check for true or false without quotes."
             )
-        used = row["percentage"]
+        used = row.get("percentage")
         if type(used) is Real:
             used = number(used.text)
-        require(type(used) in (int, Decimal) and 0 <= used <= 100)
+        if type(used) not in (int, Decimal) or not (0 <= used <= 100):
+            raise QuotaError(
+                "A model quota percentage is missing or invalid. "
+                "Check the plan in Z.ai before retrying."
+            )
         numerator, denominator = used.as_integer_ratio()
         remaining = (100 * denominator - numerator) * 100 // denominator
         milliseconds = row.get("nextResetTime")

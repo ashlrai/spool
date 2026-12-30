@@ -350,7 +350,7 @@ def mac_app(tool):
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
                 require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
-                markers = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")]
+                markers = [p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir()]
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)
@@ -382,6 +382,8 @@ def downloaded(install):
         app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
+            and app.is_relative_to(order.parent)
+            and ".." not in app.parts
             and app.resolve(strict=True).is_relative_to(order.parent)
         ):
             apps.append((app, order, order.parent))
@@ -594,11 +596,7 @@ def path_key(value, platform_name=None):
 
 def over_ssh():
     """Whether this process reached the computer through SSH."""
-    return bool(
-        os.environ.get("SSH_CONNECTION")
-        or os.environ.get("SSH_CLIENT")
-        or os.environ.get("SSH_TTY")
-    )
+    return any(os.environ.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
 
 
 def hid_idle(cwd):
@@ -2017,6 +2015,8 @@ def parse(argv):
             "Let --apply restart a Mac app while it is in use. "
             f"For person_at_work, retry after {REST // 60} minutes "
             "without keyboard or pointer input. "
+            "For app_in_front, switch to another app and leave the Mac idle "
+            f"for {REST // 60} minutes before retrying. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),

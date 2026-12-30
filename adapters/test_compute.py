@@ -813,6 +813,11 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
         self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
 
+    def test_linux_swap_counters_must_fit_in_64_bits_as_bytes(self):
+        limit = (2**64 - 1) // 4096
+        raw = f"pswpin {limit}\npswpout {limit + 1}\n"
+        self.assertEqual(m.linux_counters(raw, ("pswpin", "pswpout"), [], 4096), [limit * 4096, None])
+
     def test_linux_swap_counters_skip_unrelated_rows_before_splitting(self):
         splits = []
 
@@ -1590,7 +1595,7 @@ class ComputeTests(unittest.TestCase):
             )
 
     def test_linux_uses_the_ram_fallback_when_memtotal_is_too_large(self):
-        for total in ("9" * 400, str(2**64), "9" * 5000):
+        for total in (str(2**64 // 1024), "9" * 400, str(2**64), "9" * 5000):
             host = Fixture()
             host.memory = m.Linux.__new__(m.Linux).memory
             files = {"meminfo": f"MemTotal: {total} kB\nMemAvailable: 0 kB\n", "pressure/memory": ""}
@@ -1843,3 +1848,8 @@ class ComputeTests(unittest.TestCase):
         raw = "some avg10=bad avg60=0.00\nfull avg10=2.50 avg60=0.00\n"
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
+
+    def test_linux_cpu_counters_must_fit_in_64_bits(self):
+        limit = 2**64 - 1
+        self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
+        self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))

@@ -385,7 +385,7 @@ def linux_cpu(raw, selected=None):
             continue
         parts = line.split()
         numbers = list(map(int, parts[1:9]))
-        if len(numbers) < 4 or min(numbers) < 0:
+        if len(numbers) < 4 or min(numbers) < 0 or max(numbers) >= 2**64:
             return None
         idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
@@ -405,13 +405,13 @@ def linux_counters(raw, names, unit, size):
         parts = line.split()
         if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
             # A 64-bit counter needs at most 20 decimal digits.
-            value = within(int(parts[1]), 2**64 - 1) if len(parts[1]) <= 20 else None
+            value = within(pages(int(parts[1]), size), 2**64 - 1) if len(parts[1]) <= 20 else None
             if value is None:
                 continue
             values[parts[0]] = value
             if len(values) == len(names):
                 break
-    return [pages(values.get(name), size) for name in names]
+    return [values.get(name) for name in names]
 
 
 def linux_memory(raw):

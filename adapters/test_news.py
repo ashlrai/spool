@@ -2415,8 +2415,10 @@ class NewsTests(unittest.TestCase):
         def fetch(url):
             if url.endswith("closed"):
                 raise ValueError("the site answered HTTP 404")
+            if url.endswith("blank"):
+                return "<script>load()</script>"
             return page
-        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed")}
+        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed", "blank")}
         # An address that is no web page is never opened.
         pages["file:///etc/hosts"] = ["Ultra"]
         with patch.object(news, "fetch", fetch), patch("sys.stdin", io.StringIO(json.dumps(pages))), \
@@ -2426,7 +2428,7 @@ class NewsTests(unittest.TestCase):
 
         # What an agent gets is what the check looked at, up to a limit.
         long = page + "<p>" + "more " * news.PAGE
-        for name, text in [("open", long), ("closed", None)]:
+        for name, text in [("open", long), ("closed", None), ("blank", None)]:
             with patch.object(news, "fetch", lambda url: long if url.endswith("open") else fetch(url)), \
                     patch("builtins.print") as shown:
                 self.assertEqual(news.main(["--offer-page", "https://maker.example/" + name]), 0)
@@ -2448,6 +2450,16 @@ class NewsTests(unittest.TestCase):
         # No amount is cut, however many there are.
         many = news.excerpt("$1,234,567 " * 3000)
         self.assertEqual((len(many) <= news.PAGE, set(many.split())), (True, {"$1,234,567"}))
+
+    def test_repair_commands_explain_missing_and_extra_arguments(self):
+        for args, message in [
+            (["--npm-repair", "app", "example", "OSV-fixture"],
+             "Too few arguments. Use --npm-repair PROJECT_DIR DEPENDENCY ADVISORY_ID FIXED_VERSION"),
+            (["--go-repair-all", "app", "extra"], "Too many arguments. Use --go-repair-all PROJECT_DIR"),
+        ]:
+            with self.subTest(args), patch("sys.stderr", io.StringIO()) as err:
+                self.assertEqual(news.main(args), 2)
+                self.assertEqual(err.getvalue(), message + "\n")
 
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),
@@ -2477,11 +2489,31 @@ class NewsTests(unittest.TestCase):
                     found = json.loads(shown.call_args[0][0])["sources"]["ollama"]["entries"]
                     self.assertEqual(len(found), count, [e["title"] for e in found])
 
+    def test_a_github_tag_alone_can_mark_a_prerelease(self):
+        row = {"name": "Release", "tag_name": "v1.2.0-rc.1", "prerelease": False}
+        self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
+
     def test_a_release_that_github_marks_as_a_preview_is_not_news(self):
         row = {"name": "v0.20.0", "published_at": "2026-12-20T00:00:00Z", "body": "x", "prerelease": True}
         self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
         row["prerelease"] = False
         self.assertEqual(len(self.read("ollama", json.dumps([row]))["entries"]), 1)
+
+    def test_date_parsing_stops_after_64_distinct_entries(self):
+        day = "2026-12-21T00:00:00Z"
+        titles = [f"v1.{n}.0" for n in range(100, 0, -1)]
+        versions = [titles[0], *titles]
+        feed = "".join(f"<entry><title>{v}</title><updated>{day}</updated></entry>" for v in versions)
+        # One duplicate, and Markdown needs the next heading to end the last entry.
+        for source, page, count in (
+            ("mlx", f"<feed>{feed}</feed>", 65),
+            ("ollama", json.dumps([{"name": v, "published_at": day} for v in versions]), 65),
+            ("tauri", "".join(f"## {v}\n{day}\n" for v in versions), 66),
+        ):
+            with self.subTest(source), patch.object(news, "when", wraps=news.when) as dates:
+                rows = self.read(source, page)["entries"]
+                self.assertEqual([row["title"] for row in rows], titles[:64])
+                self.assertEqual(dates.call_count, count)
 
     def test_a_page_without_dates_gives_its_newest_64_and_none_of_them_twice(self):
         versions = [99, *range(99, 0, -1)]

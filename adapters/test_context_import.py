@@ -161,6 +161,17 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
         self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
 
+    def test_duplicate_conversation_id_suggests_a_file_with_one_match(self):
+        other = self.root / "conversations-002.json"
+        row = conversation()
+        other.write_bytes(converter.encode([row, dict(row, current_node="branch")]))
+        args = self.args("chatgpt", other, *SCOPE)
+        reason = "duplicate_conversation_id_use_file_with_one_match"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
@@ -888,6 +899,15 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
             self.convert(*args)
         self.assertEqual(self.write([*args, "--lines", "4-4"])["text"], ANS)
+
+    def test_bold_italic_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        answer = "***Assistant***: " + ANS
+        self.note.write_text("***User***: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
     def test_speaker_headings_with_closing_marks_require_one_answer(self):
         args = self.args("markdown", self.note)
