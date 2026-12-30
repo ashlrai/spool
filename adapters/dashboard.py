@@ -578,7 +578,8 @@ if __name__ == "__main__":
     except ObservationUnwritten:
         sys.exit(
             "No observation. The page was read, but the completed observation "
-            "could not be written to standard output."
+            "could not be written to standard output. "
+            "Check the output destination or pipe, then run again."
         )
     except TimeZoneMismatch as error:
         sys.exit(
