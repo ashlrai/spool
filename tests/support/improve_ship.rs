@@ -1908,9 +1908,13 @@ fn what_somebody_merged_before_its_checks_passed_is_no_verified_outcome() {
     for (status, conclusion) in [("COMPLETED", "FAILURE"), ("IN_PROGRESS", "")] {
         let f = on_github();
         f.program(json!({"ship":{"every_minutes":0}}));
-        f.checks(json!([{"name":"Mac","status":status,"conclusion":conclusion}]));
+        let mac = |status: &str, conclusion: &str| {
+            f.checks(json!([{"name":"Mac","status":status,"conclusion":conclusion}]));
+        };
+        mac("IN_PROGRESS", "");
         f.round();
         f.pass();
+        mac(status, conclusion);
         let head = f.git(&["ls-remote", "origin", "spool/improve"]);
         let head = head.split_whitespace().next().unwrap();
         let merge = ["pr", "merge", "7", "--match-head-commit", head];
