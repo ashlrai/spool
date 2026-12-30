@@ -923,6 +923,26 @@ class UpkeepTests(unittest.TestCase):
             folder.unlink()
             outside.rename(folder)
 
+    def test_mac_app_skips_directory_checks_for_hidden_cask_entries(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        receipt = cask / "1.261214,123"
+        receipt.mkdir(parents=True)
+        for i in range(30):
+            (cask / f".hidden-{i}").mkdir()
+        calls = []
+        is_dir = Path.is_dir
+
+        def counted(path):
+            if path.parent == cask:
+                calls.append(path)
+            return is_dir(path)
+
+        with patch.object(Path, "is_dir", counted):
+            found = u.mac_app("claude-duet")
+        self.assertEqual(found.receipt, receipt.name)
+        self.assertEqual(calls, [receipt])
+
     def test_a_cask_managed_app_never_uses_a_downloaded_self_update(self):
         app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         (self.brew / "Caskroom/claude-duet/1.261214,123").mkdir(parents=True)
