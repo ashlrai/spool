@@ -1281,6 +1281,18 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
     assert_eq!(lost().len(), 1);
 }
 
+#[test]
+fn a_repair_needs_no_reason_to_change_what_it_repairs() {
+    let f = faulty();
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    f.changes(LISTED, test, "Take the mean of a generator.");
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let done = f.pass();
+    assert_eq!(done["faults"], json!({"found":1,"repaired":1,"open":0}));
+    assert_eq!(done["landed"], 2, "{done}");
+}
+
 /// Two workers try to repair it, and neither passes its own test.
 fn not_repaired() -> Factory {
     let f = faulty();

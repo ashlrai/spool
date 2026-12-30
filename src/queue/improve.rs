@@ -1439,7 +1439,8 @@ impl Round<'_> {
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
         let (before, after, brief) = self.q.verified(entry)?;
         let writer = entry.writer.clone().context("missing writer")?;
-        let held = look::held(&self.tree, &before, &after, &brief);
+        let repairs = self.progress.log[index].repairs.clone();
+        let held = look::held(&self.tree, &before, &after, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &before, &after);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
