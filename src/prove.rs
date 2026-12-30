@@ -348,6 +348,10 @@ pub(crate) struct Proof {
     keep: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packages: Option<checks::ProofPackages>,
+    /// Commands that say which versions the project uses. Another computer is asked for
+    /// them before it gets the rest.
+    #[serde(skip)]
+    pub(crate) tools: Vec<Vec<String>>,
     pub(crate) seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) parallel: bool,
@@ -369,6 +373,9 @@ impl Proof {
             keep: plan
                 .as_ref()
                 .map_or_else(Vec::new, checks::Plan::proof_keep),
+            tools: plan
+                .as_ref()
+                .map_or_else(Vec::new, |plan| plan.tools.clone()),
             packages: plan.and_then(|plan| plan.proof_packages(&opts.command)),
             seconds: opts.seconds,
             parallel: opts.parallel,
