@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openStore } from './store.mjs'
 
 const site = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const env = { DATABASE_URL: 'postgres://nobody@ep-test.example.com/spool' }
+const env = { DATABASE_URL: 'postgres://nobody@ep-test.eu-central-1.aws.neon.tech/spool' }
 
 /** A database that knows which tables it has, and refuses to make one twice. */
 function database(down = []) {

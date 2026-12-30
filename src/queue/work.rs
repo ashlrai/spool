@@ -589,18 +589,6 @@ fn prepare(
             return Ok(None);
         }
     };
-    if e.binding.is_none()
-        && super::split::watch(
-            queue,
-            pool,
-            &opts.permissions,
-            opts.learn,
-            &task.entry,
-            &binding,
-        )?
-    {
-        return Ok(None);
-    }
     if e.binding.is_none() {
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
@@ -1727,6 +1715,20 @@ fn consume(
                             break;
                         }
                     }
+                    while producers.len() < MAX_PRODUCERS {
+                        let Some(id) = queue.unrouted().pop_first() else {
+                            break;
+                        };
+                        let last = id.clone();
+                        producers.push((
+                            id,
+                            scope.spawn(move || {
+                                let _notice = Completion(signal);
+                                let permissions = &opts.permissions;
+                                super::split::check_without_route(queue, pool, permissions, &last)
+                            }),
+                        ));
+                    }
                 }
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
@@ -1895,6 +1897,11 @@ fn consume(
                     while let Some(e) = jobs.next() {
                         if room(&active) == 0 || interrupted()? {
                             break;
+                        }
+                        // What becomes of a split job depends on its parts alone.
+                        let mode = (&opts.permissions, opts.learn);
+                        if e.binding.is_none() && super::split::watch(queue, pool, mode, &e)? {
+                            continue;
                         }
                         if refresh {
                             // Cache resource IDs only. prepare() revalidates the
@@ -2106,7 +2113,7 @@ fn consume(
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.
-            let splitting = queue.split_busy();
+            let splitting = queue.split_busy() && !queue.paused()?;
             let over = if timed {
                 Instant::now() >= end
             } else {

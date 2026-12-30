@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {accept} from './checkpoint.mjs'
 import {apply, empty} from './lease.mjs'
 
 test('a quiet laptop lets the standby claim the next epoch', () => {
@@ -22,6 +23,14 @@ test('a stale epoch cannot dispatch, and a job starts once', () => {
   assert.equal(first.ok, true)
   const again = apply(first.book, {op: 'dispatch', host: 'standby', epoch: 2, job: 'fix'}, 132)
   assert.equal(again.error, 'the same job is not started twice for one epoch')
+})
+
+test('a checkpoint keeps the queue and refuses the vault', () => {
+  const kept = accept({factory_id: 'one', queue: [{id: 'fix', status: 'queued'}]})
+  assert.equal(kept.ok, true)
+  const refused = accept({factory_id: 'one', vault: {key: 'no'}})
+  assert.equal(refused.ok, false)
+  assert.equal(refused.key, 'vault')
 })
 
 test('handback waits for a confirmed checkpoint', () => {
