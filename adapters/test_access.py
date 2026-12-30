@@ -879,6 +879,18 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
                              (1, "Not logged in"))
 
+    def test_probe_does_not_start_if_environment_setup_exhausts_the_deadline(self):
+        def slow_environment(folder, status):
+            clock.return_value = 2.0
+            return {}
+
+        with patch.object(access.time, "monotonic", return_value=0.0) as clock, \
+                patch.object(access, "environment", slow_environment), \
+                patch.object(access.subprocess, "Popen", side_effect=access.Unavailable) as start:
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "claude", ("auth", "status"), self.root, 2.0)
+            start.assert_not_called()
+
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
         with patch.object(access.subprocess, "Popen", return_value=fake) as start:
