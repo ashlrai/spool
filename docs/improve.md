@@ -240,7 +240,7 @@ and the static import evidence, including whether the module name is a guess.
 For a Bundler project, use `"rubygems_repairs": "dependencies"`
 with an area that allows both `Gemfile` and `Gemfile.lock`. Add
 `"rubygems_repair_prs": "main"` to open PRs. They record the passing
-`bundle exec rake test` run and the static import evidence.
+`bundle exec rake test` or `bundle exec rspec` run and the static import evidence.
 
 Enable each ecosystem independently. With more than one of them, or more than one
 project, the report gives totals and a separate report for each under `ecosystems`,

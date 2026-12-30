@@ -589,7 +589,10 @@ fn rubygems_repair_dispatches_both_modes_without_a_pool_or_network() {
     };
     let single = run(&["missing", "OSV-fixture", "1.1"]);
     assert!(!single.status.success());
-    assert!(String::from_utf8_lossy(&single.stderr).contains("exact direct public RubyGems pin"));
+    assert!(
+        String::from_utf8_lossy(&single.stderr)
+            .contains("no such package from the public registry")
+    );
     let batch = run(&["--all"]);
     assert!(
         batch.status.success(),
