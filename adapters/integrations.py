@@ -387,7 +387,7 @@ def server(child, found):
         index += 1
         send(method, id=index, params=params)
         for _ in range(128):
-            raw = child.stdout.readline(budget + 1)
+            raw = child.stdout.readline(budget)
             budget -= len(raw)
             require(budget >= 0 and raw.endswith(b"\n"))
             frame = decode(raw)
