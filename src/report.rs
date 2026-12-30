@@ -25,6 +25,40 @@ fn age(seconds: u64) -> String {
     }
 }
 
+fn reset_table(text: &mut String, resets: &[Value], now: u64) {
+    let word = |row: &Value, key: &str| row[key].as_str().unwrap_or("-").to_owned();
+    let width = |key: &str, least| {
+        let all = resets.iter().map(|row| word(row, key).chars().count());
+        all.fold(least, usize::max)
+    };
+    let (name, limit) = (width("name", 12), width("limit", 6));
+    write!(
+        text,
+        "\n\n{:name$}  {:limit$}  {:>8}  Next",
+        "Account", "Limit", "Left"
+    )
+    .unwrap();
+    for row in resets {
+        let left = match (row["dollars_left"].as_f64(), row["percent_left"].as_f64()) {
+            (Some(dollars), _) => show::usd((dollars * 1e6).round() as u64),
+            (_, Some(left)) => percent((left * 100.0).round() as u64),
+            _ => "-".into(),
+        };
+        let next = match (row["resets_at"].as_u64(), row["ends_at"].as_u64()) {
+            (Some(at), _) => format!("starts over in {}", countdown(at.saturating_sub(now))),
+            (_, Some(at)) => format!("ends in {}", countdown(at.saturating_sub(now))),
+            _ => "no reset known".into(),
+        };
+        write!(
+            text,
+            "\n{:name$}  {:limit$}  {left:>8}  {next}",
+            word(row, "name"),
+            word(row, "limit"),
+        )
+        .unwrap();
+    }
+}
+
 fn pace_table(text: &mut String, pace: &Value, now: u64) {
     let start = text.len();
     for (key, heading, unit) in [
@@ -366,6 +400,9 @@ pub fn table(report: &Value) -> String {
     {
         write!(text, "\n{}", show::wrap(lines).trim_end()).unwrap();
     }
+    if let Some(resets) = report["resets"].as_array() {
+        reset_table(&mut text, resets, now);
+    }
     if let Some(pace) = report.get("pace").filter(|p| p.is_object()) {
         pace_table(&mut text, pace, now);
     }
@@ -421,6 +458,29 @@ mod tests {
         );
         assert_eq!(text.matches(r"x\n\u{1b}[2J").count(), 6, "{text:?}");
         assert!(text.contains(r"bad\u{9b}2J"), "{text:?}");
+    }
+
+    #[test]
+    fn what_starts_over_next_is_listed_with_what_is_left_of_it() {
+        let mut report = json!({"as_of":100,"windows":{}});
+        let plain = table(&report);
+        report["resets"] = json!([
+            {"name":"One","limit":"5 hours","percent_left":12.5,"resets_at":7300},
+            {"name":"Two","limit":"Credit","percent_left":90.0,"dollars_left":180.0,"ends_at":172_900},
+            {"name":"Three"}
+        ]);
+        let text = table(&report);
+        let rows = text.strip_prefix(&plain).unwrap().trim_start().lines();
+        let words = |row: &str| row.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            rows.map(words).collect::<Vec<_>>(),
+            [
+                "Account Limit Left Next",
+                "One 5 hours 12.50% starts over in 2h 0m",
+                "Two Credit $180 ends in 2d 0h",
+                "Three - - no reset known"
+            ]
+        );
     }
 
     #[test]

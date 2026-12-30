@@ -140,6 +140,9 @@ because A's one call stays good until the week is over.
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
 
+`spool usage --resets` lists each account by what starts over or ends next on it, the
+soonest first, with how much is left of that. An account without a known reset comes last.
+
 ## What a job takes
 
 No agent works for nothing, and each is paid in its own way. Every account says what one
