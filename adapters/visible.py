@@ -382,15 +382,15 @@ def _valid_label(label):
             bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
 
 
-def _read(browser, script, url, limit, *extra):
+def _read(browser, script, url, limit, extra=None):
     if sys.platform != "darwin":
         raise _Problem("Reading the browser directly is only supported on macOS.")
     require(browser in ("chrome", "safari"))
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url]
     payload = b""
-    if extra:
+    if extra is not None:
         argv.append("stdin")
-        payload = json.dumps(list(extra), separators=(",", ":")).encode() + b"\n"
+        payload = json.dumps([extra]).encode() + b"\n"
     try:
         with subprocess.Popen(argv, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -465,16 +465,13 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
-    extra = []
-    if account is not None:
-        name = " ".join(account.split()) if isinstance(account, str) else ""
-        if not (0 < len(name) <= 128 and account.isprintable()):
-            raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
-        extra.append(name)
+    name = " ".join(account.split()) if isinstance(account, str) else None
+    if account is not None and (not name or len(name) > 128 or not account.isprintable()):
+        raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
     try:
         url, width = _PROFILES[source]
         program = _PROGRAMS[source, account is not None]
-        rows = json.loads(_read(browser, program, url, 8192, *extra))
+        rows = json.loads(_read(browser, program, url, 8192, name))
         require(isinstance(rows, list) and 1 <= len(rows) <= 32)
         for row in rows:
             require(isinstance(row, list) and len(row) == width)
