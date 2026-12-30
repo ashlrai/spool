@@ -544,6 +544,28 @@ class Dashboard(unittest.TestCase):
                 D["grants"](source, table, ZONE, NOW, "Promo")
             self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_grants_calculates_basis_points_only_for_the_selected_grant(self):
+        calculations = 0
+        real_dollars = D["dollars"]
+
+        class Cents(int):
+            def __mul__(self, factor):
+                nonlocal calculations
+                calculations += 1
+                return super().__mul__(factor)
+
+        def counted(value):
+            return Cents(real_dollars(value))
+
+        rows = [
+            ["Dec 1, 2029", "Active", f"${i} / $40", f"Jan {i + 2}, 2030"]
+            for i in range(20, -1, -1)
+        ]
+        with mock.patch.dict(D["grants"].__globals__, {"dollars": counted}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(result, (250, NOW + 86400 + 43200))
+        self.assertEqual(calculations, 1)
+
     def test_grant_table_rows_are_scanned_once_each(self):
         scans = 0
 
