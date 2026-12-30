@@ -22,12 +22,10 @@ function untilOf(object, fallback = 0) {
   return Number(end) || fallback || 0
 }
 
-function intervalOf(object, fallback = '') {
-  const named = object?.metadata?.interval
-  if (named === 'year' || named === 'month') return named
-  const recurring = object?.items?.data?.[0]?.price?.recurring?.interval
-  if (recurring === 'year' || recurring === 'month') return recurring
-  return fallback === 'year' || fallback === 'month' ? fallback : ''
+/** The price first. What the purchase named stays with a subscription also after its price changed. */
+function intervalOf(object, fallback) {
+  const given = [object?.items?.data?.[0]?.price?.recurring?.interval, object?.metadata?.interval, fallback]
+  return given.find(interval => interval === 'year' || interval === 'month') ?? ''
 }
 
 export function handler(options = {}) {
