@@ -2537,6 +2537,14 @@ class NewsTests(unittest.TestCase):
         many = news.excerpt("$1,234,567 " * 3000)
         self.assertEqual((len(many) <= news.PAGE, set(many.split())), (True, {"$1,234,567"}))
 
+    def test_offer_page_explains_missing_and_extra_arguments(self):
+        urls = ["https://maker.example/a", "https://maker.example/b"]
+        for args, problem in [([], "Too few"), (urls, "Too many")]:
+            with self.subTest(args), patch("sys.stderr", io.StringIO()) as err, patch.object(news, "fetch") as fetch:
+                self.assertEqual(news.main(["--offer-page", *args]), 2)
+                fetch.assert_not_called()
+                self.assertEqual(err.getvalue(), f"{problem} arguments. Use --offer-page https://maker.example/offer\n")
+
     def test_repair_commands_explain_missing_and_extra_arguments(self):
         for args, message in [
             (["--npm-repair", "app", "example", "OSV-fixture"],

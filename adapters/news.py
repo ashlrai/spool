@@ -2676,7 +2676,11 @@ def main(names):
             report = {"error": "cannot connect to OSV"}
         print(json.dumps(report))
         return 0
-    if len(names) == 2 and names[0] == "--offer-page":
+    if names and names[0] == "--offer-page":
+        if len(names) != 2:
+            problem = "Too few" if len(names) < 2 else "Too many"
+            print(f"{problem} arguments. Use --offer-page https://maker.example/offer", file=sys.stderr)
+            return 2
         try:
             page = {"text": excerpt(shown(names[1])), "day": time.strftime("%Y-%m-%d", time.gmtime())}
         except (ValueError, OSError, http.client.HTTPException):
