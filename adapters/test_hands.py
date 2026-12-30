@@ -664,8 +664,10 @@ pathlib.Path('new.py').write_text('x')
         self.assertNotIn("failed", lines[1])
 
     def test_a_setup_that_fails_or_hangs_never_starts_the_agent(self):
-        self.refused("setup failed", "--setup", "touch made.txt; exit 3")
-        self.refused("setup failed", "--setup", "no-such-program")
+        for code, setup in ((3, "touch made.txt; exit 3"), (127, "no-such-program"), (1, "echo private; echo private >&2; exit 1")):
+            with self.subTest(setup):
+                why = f"--setup exited with status {code}. Run the command directly in a project copy to see its output"
+                self.refused(why, "--setup", setup)
         hang = 'echo $$ > "$HOME/shell"; sleep 60 & echo $! > "$HOME/helper"; wait'
         # The whole call has a limit too.
         for limit in ("--setup-timeout", "--timeout"):

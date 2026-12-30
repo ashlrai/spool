@@ -2088,7 +2088,8 @@ def prepare(args, request, room, env):
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             ) as child:
                 try:
-                    require(child.wait(timeout=args.setup_timeout) == 0, "setup failed")
+                    code = child.wait(timeout=args.setup_timeout)
+                    require(code == 0, f"--setup exited with status {code}. Run the command directly in a project copy to see its output")
                 finally:
                     # Something it left running could still change the copy.
                     with suppress(OSError):
