@@ -817,31 +817,74 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_call_from_before_the_chosen_time_shows_for_as_long_as_somebody_works() {
-        let state = tempfile::tempdir().unwrap();
-        let dir = state.path().join("runs/long");
+    fn long_run(state: &Path) -> fs::File {
+        let dir = state.join("runs/long");
         fs::create_dir_all(&dir).unwrap();
         let at = now() - 40 * 60;
         let events = json!([
             {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}}
         ]);
+        let mut live = record(events);
+        live.id = "long".into();
         let path = dir.join("record.json");
-        fs::write(&path, json!(record(events)).to_string()).unwrap();
+        fs::write(&path, serde_json::to_vec(&live).unwrap()).unwrap();
         let since = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(since).unwrap();
+        let lock = fs::File::create(dir.join("lock")).unwrap();
+        lock.lock().unwrap();
+        lock
+    }
+
+    #[test]
+    fn a_call_from_before_the_chosen_time_shows_for_as_long_as_somebody_works() {
+        let state = tempfile::tempdir().unwrap();
+        let lock = long_run(state.path());
         let options = Options {
             minutes: 15,
             all: false,
             still: false,
         };
         let shown = || run(state.path(), &options).unwrap()["runs"].clone();
-        let lock = fs::File::create(dir.join("lock")).unwrap();
-        lock.lock().unwrap();
         assert_eq!(shown()[0]["calls"][0]["outcome"], "working");
         // A program that starts in another test can still have a copy of it.
         lock.unlock().unwrap();
         assert_eq!(shown(), json!([]));
+    }
+
+    #[test]
+    fn live_runs_stay_visible_after_five_hundred_newer_runs() {
+        let state = tempfile::tempdir().unwrap();
+        let lock = long_run(state.path());
+        let mut finished = record(json!([]));
+        finished.status = "verified".into();
+        for i in 0..500 {
+            finished.id = format!("done-{i}");
+            let dir = state.path().join("runs").join(&finished.id);
+            fs::create_dir(&dir).unwrap();
+            fs::write(
+                dir.join("record.json"),
+                serde_json::to_vec(&finished).unwrap(),
+            )
+            .unwrap();
+        }
+        let options = Options {
+            minutes: 60,
+            all: true,
+            still: false,
+        };
+        let report = run(state.path(), &options).unwrap();
+        let runs = report["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 500);
+        assert_eq!(report["truncated"], true);
+        // The oldest run keeps its place at the end of the report.
+        assert_eq!(runs.last().unwrap()["run"], "long");
+        assert_eq!(runs.last().unwrap()["calls"][0]["outcome"], "working");
+
+        lock.unlock().unwrap();
+        let report = run(state.path(), &options).unwrap();
+        let runs = report["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 500);
+        assert!(runs.iter().all(|r| r["run"] != "long"));
     }
 }
