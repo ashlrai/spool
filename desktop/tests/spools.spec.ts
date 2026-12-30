@@ -145,7 +145,12 @@ test('each allowance says when it starts over and whether it lasts until then',a
   await expect(said('30% left')).toContainText(/WeeklyResets in 4d 4h.*Window runs out in about 1d 5h$/)
   await expect(said('25% left')).toContainText(/Resets in 1d 12h.*Window runs out in about (19h 59m|20h 0m)$/)
   // Used up, only just begun, or over for good: nothing to foresee.
-  await expect(said('0% left').first()).toHaveText(/Claude FableResets in 2d 12h$/)
+  // The unbound Fable window has its own explicitly unconfirmed shelf;
+  // its name is shown in the heading, not repeated inside the gauge.
+  const fable=rack.locator('.shelf').filter({has:page.getByRole('heading',{name:'Claude Fable',exact:true})})
+  await expect(fable.getByRole('heading')).toHaveText('Claude Fable')
+  await expect(fable.locator('.rackOwnerNote')).toHaveText('account unconfirmed')
+  await expect(fable.locator('ul>li')).toHaveText(['0% leftResets in 2d 12h'])
   await expect(said('10% left')).toHaveText(/5 hoursResets in 4h 55m$/)
   await expect(said('83% left')).toHaveText(/CreditsEnds in 12d 0h$/)
 })
