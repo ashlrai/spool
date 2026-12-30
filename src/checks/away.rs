@@ -537,7 +537,8 @@ impl Work {
         let proof = self.proof.iter();
         let both = proof.flat_map(|p| [Some(&p.with), p.without.as_ref()]);
         let files = both.flatten().chain([&self.files]);
-        files.flat_map(|f| f.values().map(|f| &*f.0)).collect()
+        let files = files.flat_map(|f| f.values());
+        files.filter(|f| f.1 != MODULE).map(|f| &*f.0).collect()
     }
 }
 
@@ -1555,6 +1556,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             objects: bare.join("objects"),
             repo: bare,
             memory: &memory,
+            filtered: Files::new(),
         };
         say(&json!({"missing":source.missing(&work.contents())?}));
         let pack = loop {

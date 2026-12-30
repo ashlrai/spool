@@ -1131,6 +1131,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         tools: vec![],
     };
     let files = room.source.files(&room.source.tree(None)?)?;
+    let files = room.source.as_they_lie(files)?;
     let known = |p: &str, mode: &str| {
         let any = |ends: &str| ends.split(' ').any(|end| p.ends_with(end));
         let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));

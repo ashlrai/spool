@@ -107,6 +107,11 @@ where a sparse checkout left it out. What you ignore in every project, as with
 `core.excludesFile`, stays out. A file that you told Git to take as unchanged counts as Git
 has it. Spool never writes to the index of your project.
 
+What Git keeps in another form, as with Git LFS or git-crypt, a check gets as it lies in your
+folder, also [on another computer](#use-another-computer). With `--commit` it gets what Git
+has. The files of a submodule are not there, and Spool says so. Only its commit counts, so
+each check that could read them runs again with a new one.
+
 **`needs` decides what it is worth.** With too many files, everything runs every
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list

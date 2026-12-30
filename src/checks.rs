@@ -221,36 +221,51 @@ fn seconds() -> u64 {
 
 /// The mode of a symbolic link.
 const LINK: &str = "120000";
+/// That of a submodule. Git only knows its commit here, and no content.
+const MODULE: &str = "160000";
 
 /// Git's name for a file's content, and its mode.
 pub(crate) type Files = Map<(String, String)>;
 
 /// `*` stays inside one folder. `**` does not.
 pub(crate) fn matches(pattern: &[u8], path: &[u8]) -> bool {
+    fits(pattern, path, false)
+}
+
+/// The same. With `into`, something below a folder can also be what is meant.
+fn fits(pattern: &[u8], path: &[u8], into: bool) -> bool {
     match pattern {
+        _ if into && path.is_empty() => true,
         [] => path.is_empty(),
         [b'*', b'*', b'/', rest @ ..] => {
-            matches(rest, path)
-                || (0..path.len()).any(|i| path[i] == b'/' && matches(rest, &path[i + 1..]))
+            fits(rest, path, into)
+                || (0..path.len()).any(|i| path[i] == b'/' && fits(rest, &path[i + 1..], into))
         }
-        [b'*', b'*', rest @ ..] => (0..=path.len()).any(|i| matches(rest, &path[i..])),
+        [b'*', b'*', rest @ ..] => (0..=path.len()).any(|i| fits(rest, &path[i..], into)),
         [b'*', rest @ ..] => {
             let end = path.iter().position(|c| *c == b'/').unwrap_or(path.len());
-            (0..=end).any(|i| matches(rest, &path[i..]))
+            (0..=end).any(|i| fits(rest, &path[i..], into))
         }
-        [c, rest @ ..] => path.first() == Some(c) && matches(rest, &path[1..]),
+        [c, rest @ ..] => path.first() == Some(c) && fits(rest, &path[1..], into),
     }
 }
 
 fn select(files: &Files, patterns: &[String]) -> Files {
     files
         .iter()
-        .filter(|(path, _)| {
+        .filter(|(path, (_, mode))| {
+            // Nobody knows what is in a submodule, so it counts where a file of it could.
+            let inside = (mode == MODULE).then(|| format!("{path}/"));
+            let hits = |p: &str, into: bool| {
+                let folder = inside.as_ref();
+                matches(p.as_bytes(), path.as_bytes())
+                    || folder.is_some_and(|at| fits(p.as_bytes(), at.as_bytes(), into))
+            };
             patterns
                 .iter()
                 .fold(false, |in_, p| match p.strip_prefix('!') {
-                    Some(p) => in_ && !matches(p.as_bytes(), path.as_bytes()),
-                    None => in_ || matches(p.as_bytes(), path.as_bytes()),
+                    Some(p) => in_ && !hits(p, false),
+                    None => in_ || hits(p, true),
                 })
         })
         .map(|(path, id)| (path.clone(), id.clone()))
@@ -420,6 +435,9 @@ pub(crate) struct Source<'a> {
     /// Where Git keeps what this repository and its worktrees share.
     objects: PathBuf,
     memory: &'a Path,
+    /// Files that Git keeps in another form: its name for that, and the one for what lies
+    /// in the folder.
+    filtered: Files,
 }
 
 /// Where Git keeps something of this worktree.
@@ -572,7 +590,7 @@ impl Source<'_> {
             &[],
             256 << 20,
         )?;
-        let mut files = Files::new();
+        let (mut files, mut modules) = (Files::new(), Files::new());
         for row in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
             let row = std::str::from_utf8(row).with_context(|| {
                 let name = String::from_utf8_lossy(row);
@@ -582,13 +600,65 @@ impl Source<'_> {
             let (about, path) = row.split_once('\t').context("unexpected Git output")?;
             let mut about = about.split(' ');
             let (mode, kind, id) = (about.next(), about.next(), about.next());
-            // A submodule has no content here.
-            if kind == Some("blob") {
-                let entry = (id.unwrap_or_default(), mode.unwrap_or_default());
-                files.insert(path.to_owned(), (entry.0.into(), entry.1.into()));
-            }
+            let entry = (id.unwrap_or_default(), mode.unwrap_or_default());
+            let to = match kind {
+                Some("blob") => &mut files,
+                _ => &mut modules,
+            };
+            to.insert(path.to_owned(), (entry.0.into(), entry.1.into()));
+        }
+        // Git also calls it one when somebody only cloned another project into this one.
+        if let Some((list, _)) = files.get(".gitmodules").filter(|_| !modules.is_empty()) {
+            let list = self.contents(BTreeSet::from([list.as_str()]))?;
+            let list = list.values().map(|text| String::from_utf8_lossy(text));
+            let list = list.collect::<String>();
+            let paths = list
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("path"));
+            let paths = paths.filter_map(|rest| rest.trim_start().strip_prefix('='));
+            let paths: BTreeSet<_> = paths.map(|path| path.trim().trim_matches('"')).collect();
+            modules.retain(|path, _| paths.contains(&**path));
+            files.append(&mut modules);
         }
         Ok(files)
+    }
+
+    /// The same files as they lie in the folder. What a filter keeps in another form, such as
+    /// Git LFS, Git gives in that form for as long as nobody touches it.
+    fn as_they_lie(&mut self, files: Files) -> Result<Files> {
+        let info = self.objects.with_file_name("info").join("attributes");
+        let lists = files.keys().filter(|path| path.ends_with(".gitattributes"));
+        let mut lists = lists.map(|path| self.repo.join(path)).chain([info]);
+        if !lists.any(|at| fs::read_to_string(at).is_ok_and(|text| text.contains("filter="))) {
+            return Ok(files);
+        }
+        let asked = files
+            .keys()
+            .map(|path| format!("{path}\0"))
+            .collect::<String>();
+        let said = self.git(
+            &["check-attr", "-z", "--stdin", "filter"],
+            asked.as_bytes(),
+            256 << 20,
+        )?;
+        let said = String::from_utf8(said)?;
+        let said: Vec<_> = said.split('\0').collect();
+        let mut own = BTreeMap::new();
+        for [path, _, filter] in said.as_chunks::<3>().0 {
+            let at = self.repo.join(path);
+            if !["unspecified", "unset", "set"].contains(filter)
+                && source_path(path)
+                && at.symlink_metadata().is_ok_and(|about| about.is_file())
+            {
+                own.insert((*path).to_owned(), at);
+            }
+        }
+        let new = self.with(&files, &own)?;
+        for path in own.into_keys() {
+            let names = (files[&path].0.clone(), new[&path].0.clone());
+            self.filtered.insert(path, names);
+        }
+        Ok(new)
     }
 
     /// Which of these contents are not here.
@@ -671,7 +741,7 @@ impl Source<'_> {
         }
         let changed: Vec<_> = files
             .iter()
-            .filter(|(path, id)| was.get(*path) != Some(id))
+            .filter(|(path, id)| was.get(*path) != Some(id) && id.1 != MODULE)
             .collect();
         let bodies = self.contents(changed.iter().map(|(_, id)| id.0.as_str()).collect())?;
         for (path, (id, mode)) in changed {
@@ -1079,7 +1149,13 @@ impl Room<'_> {
         habits: &Map<Habit>,
         now: &[String],
     ) -> Result<usize> {
-        let files = self.source.files(&self.source.tree(Some(commit))?)?;
+        let mut files = self.source.files(&self.source.tree(Some(commit))?)?;
+        for (path, (git, own)) in &self.source.filtered {
+            // Git says that it is the same there.
+            if let Some(file) = files.get_mut(path).filter(|file| file.0 == *git) {
+                file.0.clone_from(own);
+            }
+        }
         // A commit whose `checks.json` cannot be used checks nothing.
         let Ok(Some(was)) = committed_plan(&self.source, &files) else {
             return Ok(0);
@@ -1808,7 +1884,7 @@ impl Kept {
         let _ = fs::remove_file(&self.list);
         let inside = |path| self.keep.iter().any(|k| Path::new(path).starts_with(k));
         let mut new = files.iter().filter(|(p, id)| self.was.get(*p) != Some(id));
-        if new.any(|(path, _)| inside(path)) {
+        if new.any(|(path, id)| inside(path) && id.1 != MODULE) {
             // `first` can have made that one too, so it has to do so again.
             let _ = fs::remove_file(self.dir.join(&self.keep[0]).join(NOTE));
         }
@@ -1981,8 +2057,9 @@ fn plan_checks<'a>(
         let shared = group.common(files);
         let Some(each) = &group.each else {
             // What looks at nothing would pass.
+            let any = |gets: &Files| gets.values().any(|id| id.1 != MODULE);
             ensure!(
-                !shared.is_empty() || base.as_ref().is_some_and(|base| !base.is_empty()),
+                any(&shared) || base.as_ref().is_some_and(any),
                 "no file matches `needs` in {}",
                 group.id
             );
@@ -1990,12 +2067,15 @@ fn plan_checks<'a>(
             continue;
         };
         let names: Vec<_> = files
-            .keys()
-            .filter_map(|p| Some((p, varying(each, p)?)))
+            .iter()
+            .filter(|(_, id)| id.1 != MODULE)
+            .filter_map(|(p, _)| Some((p, varying(each, p)?)))
             .collect();
         ensure!(!names.is_empty(), "no file matches `each` in {}", group.id);
         // With a build, each of them gets all that is shared anyway.
-        let ids = shared.values().filter(|_| !group.built());
+        let ids = shared
+            .values()
+            .filter(|id| !group.built() && id.1 != MODULE);
         let ids = ids.chain(names.iter().map(|(p, _)| &files[*p]));
         let ids: BTreeSet<&str> = ids.map(|id| id.0.as_str()).collect();
         let new = ids.iter().copied();
@@ -2226,9 +2306,11 @@ pub(crate) fn run_all(
         fs::create_dir_all(memory.join(dir))?;
     }
     let memory = &memory.canonicalize()?;
-    let source = source(repo, memory)?;
-    let tree = source.tree(commit)?;
-    let files = source.files(&tree)?;
+    let mut source = source(repo, memory)?;
+    let mut files = source.files(&source.tree(commit)?)?;
+    if commit.is_none() {
+        files = source.as_they_lie(files)?;
+    }
     let own;
     let plan = match plan {
         Some(plan) => plan,
@@ -2406,6 +2488,18 @@ fn run_on(
                 .collect::<Vec<_>>()
         );
         return Ok(out);
+    }
+
+    let gets = todo
+        .iter()
+        .flat_map(|c| [Some(&c.files), c.all.as_ref(), c.base.as_ref()]);
+    let gets = gets.flatten().flatten();
+    let modules = gets
+        .filter(|(_, id)| id.1 == MODULE)
+        .map(|(p, _)| p.as_str());
+    let modules = Vec::from_iter(modules.collect::<BTreeSet<_>>()).join(", ");
+    if !modules.is_empty() && hear.is_none() {
+        eprintln!("No check gets the files of a submodule, only its commit counts: {modules}");
     }
 
     // Longest first, so nothing long is left for the end. New ones count as long.
@@ -2884,6 +2978,7 @@ pub(crate) fn source<'a>(repo: &Path, memory: &'a Path) -> Result<Source<'a>> {
         objects: objects(&repo)?,
         repo,
         memory,
+        filtered: Files::new(),
     })
 }
 
@@ -3168,6 +3263,33 @@ mod tests {
         assert_eq!(some.keys().collect::<Vec<_>>(), ["a/x.py"]);
         assert_eq!(varying("a/test_{name}.py", "a/test_x.py"), Some("x"));
         assert_eq!(varying("a/test_{name}.py", "a/x.py"), None);
+    }
+
+    #[test]
+    fn a_submodule_counts_where_one_of_its_files_could() {
+        let files: Files = [("lib", MODULE), ("lib.sh", "100644")]
+            .map(|(path, mode)| (path.to_owned(), (String::new(), mode.to_owned())))
+            .into();
+        let there = |needs: &[&str]| {
+            let needs: Vec<_> = needs.iter().map(|p| (*p).to_owned()).collect();
+            select(&files, &needs).contains_key("lib")
+        };
+        for needs in [
+            "**",
+            "*",
+            "lib",
+            "lib/**",
+            "lib/a/b.sh",
+            "**/*.sh",
+            "l*/*.sh",
+        ] {
+            assert!(there(&[needs]), "{needs}");
+        }
+        for needs in ["*.sh", "src/**", "lib.sh", "library/**"] {
+            assert!(!there(&[needs]), "{needs}");
+        }
+        assert!(!there(&["**", "!lib/**"]) && !there(&["**", "!lib"]));
+        assert!(there(&["**", "!**/*.md", "!lib/docs/**"]));
     }
 
     #[test]

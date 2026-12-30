@@ -311,17 +311,20 @@ fn a_file_that_goes_away_while_git_looks_stops_no_check() {
     assert_eq!(list["run"].as_array().unwrap().len(), 2);
 }
 
+/// What is said when nothing could be checked.
+fn refusal(repo: &Repo, args: &[&str]) -> String {
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    spool.arg("check").args(args).current_dir(repo.root());
+    spool.env("XDG_CACHE_HOME", repo.0.path().join("cache"));
+    let out = spool.output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    String::from_utf8(out.stderr).unwrap()
+}
+
 #[test]
 fn what_git_cannot_take_is_named() {
     let repo = Repo::new(each(), FILES);
-    let refused = |args: &[&str]| {
-        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
-        spool.arg("check").args(args).current_dir(repo.root());
-        spool.env("XDG_CACHE_HOME", repo.0.path().join("cache"));
-        let out = spool.output().unwrap();
-        assert_eq!(out.status.code(), Some(2));
-        String::from_utf8(out.stderr).unwrap()
-    };
+    let refused = |args: &[&str]| refusal(&repo, args);
     assert!(refused(&["--since", "no-such-branch"]).contains("no-such-branch"));
     // Somebody began something there and committed nothing.
     fs::create_dir(repo.root().join("scratch")).unwrap();
@@ -340,6 +343,85 @@ fn what_git_cannot_take_is_named() {
         fs::write(repo.root().join(name), "").unwrap();
         assert!(refused(&[]).contains("the name of the file caf\u{fffd}.zip is not UTF-8"));
     }
+}
+
+#[test]
+fn a_new_commit_of_a_submodule_counts_and_its_files_are_said_to_be_missing() {
+    let run = json!(["sh", "-c", "ls *.txt"]);
+    let repo = Repo::new(
+        json!([{"id":"all","run":run,"needs":["**"]},{"id":"own","run":run,"needs":["*.txt"]}]),
+        &[("a.txt", "")],
+    );
+    let lib = Repo::plain(&[("b.txt", "")]);
+    let from = lib.root().display().to_string();
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+    ];
+    repo.git(&[&add[..], &[&from, "deep/lib"]].concat());
+    // A clone that nobody declared is none, and nothing that happens in it counts.
+    repo.git(&["clone", "-q", &from, "clone"]);
+    let runs = || {
+        let (ok, said) = repo.check(&[]);
+        assert!(ok, "{said}");
+        let told = said["told"].as_str().unwrap().to_owned();
+        (said["ran"].as_u64().unwrap(), told)
+    };
+    let (ran, told) = runs();
+    assert!(
+        ran == 2 && told.contains("its commit counts: deep/lib\n"),
+        "{told}"
+    );
+    assert_eq!(runs(), (0, String::new()));
+    let commit = |at: &str| {
+        fs::write(repo.root().join(at).join("b.txt"), "1\n").unwrap();
+        repo.git(&["-C", at, "commit", "-qam", "New"]);
+    };
+    commit("clone");
+    assert_eq!(runs().0, 0);
+    commit("deep/lib");
+    assert_eq!(runs().0, 1);
+    let only = json!({"version":1,"groups":[{"id":"lib","run":run,"needs":["deep/lib/**"]}]});
+    repo.write("checks.json", &only.to_string());
+    let said = refusal(&repo, &[]);
+    assert!(said.contains("no file matches `needs` in lib"), "{said}");
+}
+
+#[test]
+fn what_git_keeps_in_another_form_is_checked_as_it_lies_in_the_folder() {
+    let repo = Repo::new(
+        json!([{"id":"t","run":["grep","-q","real","a.png"],"needs":["a.png"]}]),
+        &[(".gitattributes", "*.png filter=big\n")],
+    );
+    // As Git LFS does it: Git has a note, and the folder what it stands for.
+    let clean = "filter.big.clean=cat > /dev/null; echo a note";
+    let git = |args: &[&str]| repo.git(&[&["-c", clean], args].concat());
+    repo.write("a.png", "a real picture\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "Picture"]);
+    assert_eq!(git(&["show", "HEAD:a.png"]), "a note\n");
+    // Once Git has looked, it says that nothing changed, and gives its note.
+    thread::sleep(Duration::from_millis(1100));
+    let touch = fs::File::options()
+        .write(true)
+        .open(repo.root().join("a.png"));
+    touch
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(git(&["status", "--short"]), "");
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    assert_eq!(repo.check(&["--since", "HEAD"]).1["same"], 1);
+    assert_eq!(git(&["status", "--short"]), "");
+
+    repo.write("a.png", "another one\n");
+    assert_eq!(repo.check(&["--since", "HEAD", "--list"]).1["same"], 0);
+    assert!(!repo.check(&[]).0);
 }
 
 #[test]
