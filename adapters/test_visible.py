@@ -858,9 +858,9 @@ const link = rel => (_,r,c) => {
     c.tagName = "A";
     c.getAttribute = name => name === "rel" ? rel : null;
 };
-for (const rel of ["nofollow NEXT", "PREV\talternate"])
+for (const rel of ["nofollow NEXT", "PREV\talternate", "previous", "nofollow PREVIOUS alternate"])
     if (project(link(rel)) !== "") process.exit(5);
-if (project(link("next-page preview")).length !== 2) process.exit(6);
+if (project(link("next-page preview previous-page")).length !== 2) process.exit(6);
 """
         self.node(harness, body.replace("ACCOUNT_CHECK", ""))
         body = body.replace("ACCOUNT_CHECK", visible._BUTTONS)

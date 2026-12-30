@@ -186,7 +186,7 @@ _TABLE = r"""
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
-        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length) return '';
+        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[rel~="previous" i]').length) return '';
     for (const body of bodies) {
         for (const tr of Array.from(body)) {
             // A partial table cannot prove which grant is first or depleted.
@@ -200,12 +200,12 @@ _TABLE = r"""
 """
 
 _BUTTONS = r"""
-    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]'));
+    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[rel~="previous" i]'));
     for (const b of accountControls) {
         const label = b.getAttribute('aria-label') || '';
         if (/pagination/i.test(label) ||
             ((b.tagName || '').toUpperCase() === 'A' &&
-             /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
+             /(?:^|\s)(?:next|prev|previous)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
         const paging = [name, label.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
