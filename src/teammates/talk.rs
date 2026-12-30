@@ -261,6 +261,12 @@ fn does(seen: &Seen, at: u64, told: u64) -> &'static str {
     }
 }
 
+/// Whether nobody knows if it answered, because Messages could not be read. That is no silence,
+/// unless a person said that GitHub is enough.
+fn unread(state: &Path, seen: &Seen) -> bool {
+    seen.closed && !crate::inbox::enough(state)
+}
+
 /// Whether a change of it passed every check, and somebody else has to merge that.
 fn passed(of: &Teammate, seen: &Seen) -> bool {
     !of.merges && seen.open.iter().any(|work| work["green"] == true)
@@ -732,7 +738,7 @@ fn leased(pool: &Pool, state: &Path, project: &str, except: &str) -> BTreeSet<St
 /// What came back in Messages.
 #[derive(Default)]
 pub(super) struct Heard {
-    /// macOS did not let Spool read there.
+    /// Spool could not read there, so nothing says that somebody is silent.
     pub closed: bool,
     pub last: Map<Last>,
 }
@@ -755,6 +761,16 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
         return Ok(heard);
     }
     let _lock = lock(&state.join("talks.lock"))?;
+    // Whatever went wrong there says nothing about those who answer elsewhere.
+    heard.closed = !hear_messages(pool, state, &mut heard).unwrap_or(false);
+    hear_apps(pool, state, &mut heard)?;
+    hear_devin(pool, state, &mut heard)?;
+    Ok(heard)
+}
+
+/// Whether Messages could be read, if somebody writes there.
+fn hear_messages(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<bool> {
+    let of = |name: &String| pool.teammates.get(name).filter(|of| of.answers);
     let mut all = talks(state)?;
     // A confirmed manual message sent through Spool starts the same scoped
     // reply history as a handoff. A failed or unconfirmed manual send does not.
@@ -773,8 +789,7 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
         })
         .collect();
     if asks.is_empty() {
-        hear_more(pool, state, &mut heard)?;
-        return Ok(heard);
+        return Ok(true);
     }
     let argv = [
         transport::PYTHON,
@@ -791,7 +806,6 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
     let input = json!({"talks":asked}).to_string();
     let out = transport::run(command, input.as_bytes(), 60_000, 4 << 20)?;
     let mut said: Value = transport::object(&out.stdout).context("Python 3.9 or later")?;
-    heard.closed = said["state"] == "closed";
     let mut new = false;
     for line in said["lines"].as_array_mut().into_iter().flatten() {
         let place = line["talk"].as_u64().and_then(|n| asks.get(n as usize));
@@ -844,13 +858,7 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
     if new {
         save(&state.join("talks.json"), &all)?;
     }
-    hear_more(pool, state, &mut heard)?;
-    Ok(heard)
-}
-
-fn hear_more(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
-    hear_apps(pool, state, heard)?;
-    hear_devin(pool, state, heard)
+    Ok(said["state"] == "open")
 }
 
 fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
@@ -1405,7 +1413,7 @@ fn keep(
             let others = doing == "waits" || passed(of, seen);
             // Who has a pull request open was there today. It can hear a question.
             let there = asked >= 1 && doing == "working";
-            if others || there || quiet < idle {
+            if others || there || quiet < idle || unread(state, seen) {
                 if let Some(text) = lines.iter().rev().find(|l| l.by == name) {
                     let mut job = jobs(state).get(name).cloned().unwrap_or(Job {
                         issue,
@@ -1554,7 +1562,7 @@ fn supply(
             let quiet = at.saturating_sub(last.at.max(sign).max(told));
             // It is at work, or somebody else has to answer or to merge.
             let busy = matches!(does(seen, at, told), "waits" | "working") || passed(of, seen);
-            if busy || quiet < PATIENCE[asked.min(2)] {
+            if busy || quiet < PATIENCE[asked.min(2)] || unread(state, seen) {
                 return Ok(());
             }
             let quiet = match quiet / HOUR {
