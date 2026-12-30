@@ -986,6 +986,14 @@ class InventoryTests(unittest.TestCase):
                 self.assertIsNone(cloud.executable("codex"))
         self.assertEqual(checked, [blocked / "codex"])
 
+    def test_macos_rejects_claude_profile_without_sandbox_exec(self):
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "sandbox_exec", return_value=False), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(cloud.Invalid):
+                cloud.run(self.root / "claude", list(ACTIVE), self.root, time.monotonic() + 5,
+                          profile=self.root / ".claude")
+
     def test_unreadable_sandbox_exec_does_not_fail_macos_run(self):
         seen = {}
 
