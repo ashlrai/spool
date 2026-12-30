@@ -191,12 +191,13 @@ _TABLE = r"""
 
 _BUTTONS = r"""
     var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]'));
-    if (accountControls.some(control => /pagination/i.test(control.getAttribute('aria-label') || '') ||
-        ((control.tagName || '').toUpperCase() === 'A' &&
-         /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(control.getAttribute('rel') || '')))) return '';
     for (const b of accountControls) {
+        const label = b.getAttribute('aria-label') || '';
+        if (/pagination/i.test(label) ||
+            ((b.tagName || '').toUpperCase() === 'A' &&
+             /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        const paging = [name, (b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ')].some(v =>
+        const paging = [name, label.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&

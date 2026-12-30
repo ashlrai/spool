@@ -926,7 +926,11 @@ if (project(button(astral)) !== JSON.stringify([astral])) process.exit(4);
         harness = r"""
 function project() {
     let checks = 0;
-    const button = (value, area) => ({value, getAttribute:() => null, querySelector:() => null,
+    const button = (value, area) => ({value, reads:0, querySelector:() => null,
+        getAttribute(name) {
+            if (name === "aria-label") this.reads++;
+            return null;
+        },
         closest:s => area && s.includes(area) ? {} : null});
     const visible = () => { checks++; return true; };
     const text = b => b.value, accounts = [];
@@ -939,6 +943,7 @@ function project() {
     }
     const document = {querySelectorAll:() => buttons};
     BODY
+    if (buttons.some(b => b.reads !== 1)) process.exit(3);
     return {checks, accounts};
 }
 const {checks, accounts} = project();
