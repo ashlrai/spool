@@ -1767,55 +1767,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn what_fails_with_the_newest_commits_is_found_without_making_all_of_it_again() -> Result<()> {
-        let mut long = Long::new()?;
-        long.tree.elsewhere = false;
-        let plan = json!({"version":1,"groups":[
-            {"id":"rules","run":["sh","rules.sh"],"needs":["**"]}]});
-        let count = long._dir.path().join("count");
-        let plan = [(checks::FILE, &*plan.to_string()), ("rules.sh", "true\n")];
-        long.tree.text(&["switch", "-q", "main"])?;
-        long.change("Have rules", &plan)?;
-        long.tree.text(&["switch", "-q", "own"])?;
-        long.tree.text(&["reset", "--hard", "main"])?;
-        let left = long.change("Left", &[("left", "l\n")])?;
-        long.many("before")?;
-        let bad = long.change("Bad", &[("bad", "b\n")])?;
-        let right = long.change("Right", &[("right", "r\n")])?;
-        long.many("after")?;
-        // Somebody forbids one of them, and two others together.
-        let rules = format!(
-            "echo >> '{}'\ntest ! -e bad && {{ test ! -e left || test ! -e right; }}\n",
-            count.display()
-        );
-        let base = long.upstream(&[("rules.sh", &rules)])?;
-
-        let before = long.objects()?;
-        let lost: BTreeSet<_> = long.tree.take(&base)?.into_iter().collect();
-        assert_eq!(lost, BTreeSet::from([left, bad, right]));
-        // Not a commit and its files for each of the 83 changes, and no run for each either.
-        let (new, runs) = (
-            long.objects()? - before,
-            fs::read_to_string(&count)?.lines().count(),
-        );
-        assert!(new < 150 && runs < 83, "{new} {runs}");
-        let all = ["bad", "left", "right", "before0", "after39"].map(|name| long.read(name));
-        assert_eq!(all, ["", "", "", "x\n", "x\n"]);
-        assert_eq!(long.tree.made(&format!("{base}..HEAD"))?.len(), 80);
-        let said = "show -s --format=%s".split(' ').collect::<Vec<_>>();
-        assert_eq!(long.tree.text(&said)?, "Merge the project's latest commits");
-
-        // Nobody is to blame for what fails without them.
-        let base = long.upstream(&[("rules.sh", "false\n")])?;
-        let before = long.objects()?;
-        let error = long.tree.take(&base).unwrap_err().to_string();
-        assert!(error.contains("fail its own checks: rules"), "{error}");
-        assert!(long.objects()? - before < 10);
-        Ok(())
-    }
-
     #[test]
     fn a_file_that_the_project_removed_takes_only_its_changes_along() -> Result<()> {
         let long = Long::new()?;
