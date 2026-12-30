@@ -577,14 +577,19 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     Ok((also == Some(true)).then_some("test-proves-nothing"))
 }
 
-/// Whether the command passes on these files, with one retry. A red base must
-/// not spend a writer call.
-pub(crate) fn on_base(command: &[String], dir: &Path, timeout_ms: u64) -> Result<bool> {
+/// Whether the command passes on these files, if wanted at the second try. A red base
+/// must not spend a writer call.
+pub(crate) fn on_base(
+    command: &[String],
+    dir: &Path,
+    timeout_ms: u64,
+    twice: bool,
+) -> Result<bool> {
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
     let seconds = Some((timeout_ms / 1000).clamp(1, 3600));
     let mut passed = passes(seconds, command, dir, None, None)?;
-    if passed == Some(false) {
+    if twice && passed == Some(false) {
         passed = passes(seconds, command, dir, None, None)?;
     }
     Ok(passed == Some(true))

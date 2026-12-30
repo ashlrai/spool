@@ -102,6 +102,10 @@ test('link, lease and checkpoint written by one request are visible to the next'
   assert.equal(report.body.lease.epoch, 1)
   const kept = await shared.checkpointOf('usr_owner', 'fac_1')
   assert.equal(JSON.parse(kept.body).factory_id, 'fac_1')
+  const read = await call(checkpoint, 'GET', '/api/cloud/checkpoint?factory_id=fac_1', {token: owner})
+  assert.equal(read.status, 200)
+  assert.equal(read.body.factory_id, 'fac_1')
+  assert.equal(read.text.includes('vault'), false)
 })
 
 test('another user cannot read or write the factory', async () => {
@@ -127,6 +131,8 @@ test('another user cannot read or write the factory', async () => {
     body: {factory_id: 'fac_1', jobs: []},
   })
   assert.equal(stored.status, 400)
+  const read = await call(checkpoint, 'GET', '/api/cloud/checkpoint?factory_id=fac_1', {token: other})
+  assert.equal(read.status, 400)
 })
 
 test('a stale epoch is refused', async () => {
