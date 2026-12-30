@@ -22,6 +22,7 @@ MAC = sys.platform == "darwin"
 SSH = "SSH_CONNECTION" in os.environ
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
+LISTING_LIMIT = 64
 NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 # Those that have a command which tells it and asks no model.
@@ -75,7 +76,9 @@ def path_listings(names=None):
         except (FileNotFoundError, NotADirectoryError):
             return listed
         with directory as files:
-            for entry in files:
+            for count, entry in enumerate(files, 1):
+                if wanted is not None and count > LISTING_LIMIT:
+                    return None
                 name = entry.name.casefold()
                 if wanted is None or name in wanted:
                     listed.add(name)
