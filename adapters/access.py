@@ -63,12 +63,22 @@ def path_listings(names=None):
         suffixes = (".exe", ".cmd", ".bat") if WINDOWS else ("",)
         wanted = {name + suffix for name in names if isinstance(name, str) for suffix in suffixes}
 
+    def scan(parent):
+        listed = set()
+        with os.scandir(parent) as files:
+            for entry in files:
+                name = entry.name.casefold()
+                if wanted is None or name in wanted:
+                    listed.add(name)
+                    if listed == wanted:
+                        break
+        return listed
+
     def entries(parent):
         with lock:
             if parent not in cache:
                 try:
-                    listed = map(str.casefold, os.listdir(parent))
-                    cache[parent] = set(listed) if wanted is None else wanted.intersection(listed)
+                    cache[parent] = scan(parent)
                 except OSError:
                     cache[parent] = None
             return cache[parent]
