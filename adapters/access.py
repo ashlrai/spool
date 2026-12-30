@@ -61,7 +61,10 @@ def path_listings(names=None):
     if names is not None:
         # A Windows shim can rule out an executable later on PATH.
         suffixes = (".exe", ".cmd", ".bat") if WINDOWS else ("",)
-        wanted = {name + suffix for name in names if isinstance(name, str) for suffix in suffixes}
+        names = {name for name in names if isinstance(name, str)}
+        if "agy" in names:
+            names.add("antigravity")
+        wanted = {name + suffix for name in names for suffix in suffixes}
 
     def scan(parent):
         listed = set()
@@ -128,6 +131,8 @@ def executable(name):
         if shims and any((listed is None or shim in listed)
                          and os.path.isfile(parent / shim) for shim in shims):
             raise Unavailable()
+    if name == "agy":
+        return executable("antigravity")
     return None
 
 

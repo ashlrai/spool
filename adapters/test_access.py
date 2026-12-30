@@ -478,6 +478,19 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(row, UNSUPPORTED if name in ("gemini", "cursor-agent") else MISSING)
             run.assert_not_called()
 
+    def test_observe_checks_agy_installed_as_antigravity(self):
+        steps = [(0, VERSIONS["agy"]),
+                 (0, "Usage of antigravity:\nAvailable subcommands:\n  login  Sign in"),
+                 (0, "Usage: antigravity login [flags]\nFlags:\n  --status  Check"),
+                 (0, "Signed in as PRIVATE")]
+        for windows in (False, True):
+            with patch.object(access, "WINDOWS", windows), \
+                    patch.object(access, "run", side_effect=steps) as run:
+                exe = self.stub("antigravity")
+                report = access.observe(["agy"])
+            self.assertEqual(report["providers"], {"agy": told("agy", IN)})
+            self.assertEqual(run.call_args.args[:3], (exe, "agy", STATUS["agy"]))
+
     def test_antigravity_only_uses_an_advertised_status_flag(self):
         exe = self.stub("agy")
         root = "Usage of agy:\nAvailable subcommands:\n  login   Sign in"
