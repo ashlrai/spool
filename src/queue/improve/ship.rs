@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::Command,
-    thread::JoinHandle,
+    process::{Command, Stdio},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -554,6 +555,153 @@ impl<'a> Seen<'a> {
 const NO_GH: &str =
     "`gh` is missing. Get it from https://cli.github.com, then run `gh auth login`.";
 
+/// How many times a refused read is tried again.
+const TRIES: u32 = 3;
+/// The longest one wait may be.
+const MOST_WAIT: u64 = 60;
+
+fn reading(argv: &[&str]) -> bool {
+    match argv {
+        [
+            "gh",
+            "pr",
+            "merge" | "review" | "create" | "close" | "edit" | "comment",
+            ..,
+        ] => false,
+        [
+            "gh",
+            "issue",
+            "comment" | "create" | "close" | "edit" | "reopen",
+            ..,
+        ] => false,
+        ["gh", "run", "rerun", ..] => false,
+        ["gh", "api", rest @ ..] => {
+            let write = rest.iter().any(|word| {
+                matches!(*word, "-X" | "--method")
+                    || word.eq_ignore_ascii_case("POST")
+                    || word.eq_ignore_ascii_case("PATCH")
+                    || word.eq_ignore_ascii_case("PUT")
+                    || word.eq_ignore_ascii_case("DELETE")
+                    || word.contains("mutation")
+            });
+            // `-X` is followed by the method, so a GET written that way is still a read.
+            let named = rest
+                .windows(2)
+                .find(|pair| pair[0] == "-X" || pair[0] == "--method")
+                .map(|pair| pair[1]);
+            !write || named.is_some_and(|method| method.eq_ignore_ascii_case("GET"))
+        }
+        ["gh", ..] => true,
+        _ => false,
+    }
+}
+
+fn limited(out: &transport::Output, stderr: &str) -> bool {
+    let text = format!("{} {stderr}", String::from_utf8_lossy(&out.stdout)).to_ascii_lowercase();
+    let refused = text.contains("403") || text.contains("429") || out.code == Some(1);
+    refused && (text.contains("api rate limit exceeded") || text.contains("secondary rate limit"))
+}
+
+fn header(text: &str, name: &str) -> Option<u64> {
+    let lower = text.to_ascii_lowercase();
+    let at = lower.find(&name.to_ascii_lowercase())?;
+    let rest = text[at + name.len()..].trim_start_matches([':', ' ', '\t']);
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+fn pause(seconds: u64) {
+    let seconds = seconds.clamp(1, MOST_WAIT);
+    eprintln!("Waited {seconds} seconds on GitHub.");
+    if let Ok(path) = std::env::var("SPOOL_GH_CLOCK") {
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "{seconds}"));
+        return;
+    }
+    thread::sleep(Duration::from_secs(seconds));
+}
+
+fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
+    if let Some(after) = header(said, "retry-after") {
+        return after;
+    }
+    if let Some(reset) = header(said, "x-ratelimit-reset") {
+        return reset.saturating_sub(store::now());
+    }
+    if let Ok((out, stderr)) = spoke(dir, &["gh", "api", "-i", "rate_limit"], &[]) {
+        let said = format!("{} {stderr}", String::from_utf8_lossy(&out.stdout));
+        if let Some(after) = header(&said, "retry-after") {
+            return after;
+        }
+        if let Some(reset) = header(&said, "x-ratelimit-reset") {
+            return reset.saturating_sub(store::now());
+        }
+    }
+    1u64 << attempt.min(5)
+}
+
+fn spoke(dir: &Path, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
+    let mut command = Hub::command(dir, argv)?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input)?;
+    }
+    let mut stdout = child.stdout.take().context("stdout")?;
+    let mut stderr = child.stderr.take().context("stderr")?;
+    let out = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let err = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(120) {
+            let _ = child.kill();
+            bail!("`gh` took too long");
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
+    Ok((
+        transport::Output {
+            success: status.success(),
+            code: status.code(),
+            signal: None,
+            stdout,
+        },
+        stderr,
+    ))
+}
+
+fn gh_call(dir: &Path, argv: &[&str], input: &[u8], retry: bool) -> Result<transport::Output> {
+    let mut attempt = 0;
+    loop {
+        let (out, stderr) = spoke(dir, argv, input)?;
+        if out.success || !retry || !reading(argv) || !limited(&out, &stderr) || attempt >= TRIES {
+            return Ok(out);
+        }
+        let said = format!("{} {stderr}", String::from_utf8_lossy(&out.stdout));
+        pause(wait_for(dir, &said, attempt));
+        attempt += 1;
+    }
+}
+
 pub struct Hub<'a> {
     ship: &'a Ship,
     tree: &'a Tree,
@@ -593,7 +741,10 @@ impl<'a> Hub<'a> {
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
-        transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20)
+        if argv.first() != Some(&"gh") {
+            return transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20);
+        }
+        gh_call(dir, argv, input, true)
     }
     /// What `gh` answered, also if GitHub refused. `failed` is what to say for any other reason
     /// than the two that a person can end at once.

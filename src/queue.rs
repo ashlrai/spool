@@ -36,7 +36,7 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -113,6 +113,14 @@ pub enum Command {
         /// ID of the new job.
         #[arg(long)]
         id: String,
+        /// The pull request with this change. Its agent hears which checks failed there and
+        /// what people of the project still ask for on the files of the job. This reads GitHub
+        /// through `gh`. Words of your own come first.
+        #[arg(long, value_name = "NUMBER")]
+        pull: Option<u64>,
+        /// Where that pull request is, if not in the repository of the job.
+        #[arg(long, value_name = "OWNER/NAME", requires = "pull")]
+        repo: Option<String>,
         text: Option<String>,
     },
     /// Print the verified change of a job as a Git diff.
@@ -344,6 +352,8 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
+    // The shift goes on as another version once its calls have ended.
+    changing: AtomicBool,
     // Runs whose agent works on another job just now. They get its next place.
     waiting: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
@@ -354,6 +364,7 @@ pub(crate) struct Queue<'a> {
     // Parents split in this process, so a drain can wait for their children
     // without opening every waiting job again.
     splits: std::sync::Mutex<BTreeSet<String>>,
+    unrouted: std::sync::Mutex<BTreeSet<String>>,
 }
 
 /// What tells a file from every one that was there before it. A save makes a new file.
@@ -391,10 +402,12 @@ impl<'a> Queue<'a> {
             dir: state.join("queue"),
             reviewing: Default::default(),
             checking: Default::default(),
+            changing: Default::default(),
             waiting: Default::default(),
             closed: Default::default(),
             open: Default::default(),
             splits: Default::default(),
+            unrouted: Default::default(),
         }
     }
 
@@ -608,7 +621,7 @@ impl Queue<'_> {
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
     pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
-        self.stop_says("checkpoint")
+        Ok(self.changing.load(Ordering::Acquire) || self.stop_says("checkpoint")?)
     }
     /// Whether the shift should let a new one start while it finishes its jobs.
     fn hand_over_requested(&self) -> Result<bool> {
@@ -618,7 +631,7 @@ impl Queue<'_> {
     pub(crate) fn drain(&self, checkpoint: bool, hand_over: bool) -> Result<(bool, bool)> {
         let active = self.consumer_active()?;
         // A second stop can upgrade a drain but cannot revoke a checkpoint.
-        let requested = active && (checkpoint || self.checkpoint_requested()?);
+        let requested = active && (checkpoint || self.stop_says("checkpoint")?);
         if active {
             let hand_over = hand_over || self.hand_over_requested()?;
             let stop = json!({"checkpoint":requested,"hand_over":hand_over});
@@ -1933,6 +1946,11 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);
             view["stopping"] = json!(active && queue.stopping()?);
+            if let Some(parts) = split::parts(&queue, &id)? {
+                let used = parts.values().filter_map(|part| part["units"].as_u64());
+                view["units"] = json!(used.sum::<u64>());
+                view["parts"] = json!(parts);
+            }
             if view["status"] == "failed" {
                 // Only its log says what went wrong.
                 view["more"] = json!(format!("spool trace q-{id}"));
@@ -2000,7 +2018,20 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     }
                     Ok(job)
                 }
-                Command::Revise { job, id, text } => {
+                Command::Revise {
+                    job,
+                    id,
+                    pull: Some(number),
+                    repo,
+                    text,
+                } => {
+                    let text = text.unwrap_or_default();
+                    let asked = queue.asked(&job, number, repo.as_deref(), &text)?;
+                    let mut row = queue.revise(&job, id, &asked.text, &pool)?;
+                    row["pull"] = asked.told;
+                    Ok(row)
+                }
+                Command::Revise { job, id, text, .. } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(

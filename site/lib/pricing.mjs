@@ -15,16 +15,23 @@ function parse(text) {
   const plans = []
   for (const plan of value.plans) {
     if (!plan || typeof plan.id !== 'string' || !plan.id || typeof plan.name !== 'string' || !plan.name) return null
-    const quotas = plan.quotas && typeof plan.quotas === 'object' && !Array.isArray(plan.quotas) ? plan.quotas : {}
+    const quotas = plan.quotas && typeof plan.quotas === 'object' && !Array.isArray(plan.quotas)
+      ? plan.quotas
+      : Number.isInteger(plan.included?.linked_repos) ? { factories: plan.included.linked_repos } : {}
     for (const amount of Object.values(quotas)) {
       if (!Number.isInteger(amount) || amount < 0) return null
     }
     plans.push({
       id: plan.id,
       name: plan.name,
-      price: plan.price ?? null,
+      price: plan.price ?? (plan.monthly_usd > 0 ? { amount: plan.monthly_usd, currency: value.currency ?? 'usd', interval: 'month' } : null),
       stripePriceId: typeof plan.stripePriceId === 'string' ? plan.stripePriceId
         : typeof plan.stripe_price_id === 'string' ? plan.stripe_price_id : null,
+      // Which settings hold the price of a month and of a year. No price ID stands in the file.
+      priceEnv: { month: plan.stripe_price_monthly_env || '', year: plan.stripe_price_annual_env || '' },
+      checkout: plan.checkout !== false,
+      perSeat: plan.per_seat === true,
+      minSeats: plan.per_seat === true && Number.isInteger(plan.min_seats) && plan.min_seats > 0 ? plan.min_seats : 1,
       quotas,
     })
   }
@@ -58,17 +65,22 @@ export function loadPricing({ env = process.env, read = readFileSync, pricing } 
   if (!loaded) return null
   const fromEnv = priceIds(env)
   const paid = loaded.plans.filter(plan => plan.price && plan.price.amount)
+  const set = name => (name && typeof env[name] === 'string' && env[name]) || null
   return {
     defaultPlan: loaded.defaultPlan,
-    plans: loaded.plans.map(plan => ({
-      ...plan,
-      stripePriceId: (typeof fromEnv[plan.id] === 'string' && fromEnv[plan.id])
-        || plan.stripePriceId
-        || (paid.length === 1 && plan.id === paid[0].id && typeof env.STRIPE_PRICE_ID === 'string' ? env.STRIPE_PRICE_ID : null),
-    })),
+    plans: loaded.plans.map(plan => {
+      const month = (typeof fromEnv[plan.id] === 'string' && fromEnv[plan.id])
+        || plan.stripePriceId || set(plan.priceEnv?.month)
+        || (paid.length === 1 && plan.id === paid[0].id && typeof env.STRIPE_PRICE_ID === 'string' ? env.STRIPE_PRICE_ID : null)
+      return { checkout: true, perSeat: false, minSeats: 1, ...plan, stripePriceId: month, prices: { month, year: set(plan.priceEnv?.year) } }
+    }),
   }
 }
 
 export function planById(pricing, id) {
   return pricing?.plans.find(plan => plan.id === id) ?? null
+}
+
+export function planByPrice(pricing, priceId) {
+  return (priceId && pricing?.plans.find(plan => Object.values(plan.prices).includes(priceId))) || null
 }

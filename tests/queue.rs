@@ -3124,6 +3124,11 @@ fn oversized_queue(limit: usize) -> Queue {
 }
 
 fn add_split_job(q: &Queue, id: &str, left: usize, right: usize) {
+    let check = "from pathlib import Path; raise SystemExit(0 if Path('a').read_text()=='ok\\n' and Path('b').read_text()=='ok\\n' else 1)";
+    add_checked_job(q, id, [left, right], check);
+}
+
+fn add_checked_job(q: &Queue, id: &str, [left, right]: [usize; 2], check: &str) {
     let dir = q.root().join(id);
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("a"), format!("{}\n", "x".repeat(left))).unwrap();
@@ -3131,8 +3136,7 @@ fn add_split_job(q: &Queue, id: &str, left: usize, right: usize) {
     let mission = json!({
         "version":1,"family":"repair","goal":"Make both files ok.",
         "root":".","files":["a","b"],"writable":["a","b"],
-        "budget":2,"timeout_ms":20000,
-        "verify":["python3","-c","from pathlib import Path; raise SystemExit(0 if Path('a').read_text()=='ok\\n' and Path('b').read_text()=='ok\\n' else 1)"]
+        "budget":2,"timeout_ms":20000,"verify":["python3","-c",check]
     });
     fs::write(dir.join("m.json"), mission.to_string()).unwrap();
     q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
@@ -3167,6 +3171,21 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     );
     let patch = q.invoke(&["patch", "wide"], 0);
     assert!(patch.contains("ok"), "{patch}");
+    assert_eq!(
+        q.json(&["status", "wide"])["parts"],
+        json!({"wide-join":{"status":"already_passing","units":0},
+            "wide-s1":{"status":"verified","units":1},"wide-s2":{"status":"verified","units":1}})
+    );
+    // Two calls were made, wherever they are counted.
+    assert_eq!(q.json(&["status"])["units"], 2);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(q.root())
+        .args(["--pool", "fleet.json", "analytics"])
+        .output()
+        .unwrap();
+    let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(seen["coverage"]["unreadable"], 0, "{seen}");
+    assert_eq!(seen["coverage"]["records"], 4, "{seen}");
     let calls = q.calls();
     assert_eq!(calls.lines().count(), 2, "{calls}");
     let again = q.json(&["work"]);
@@ -3291,6 +3310,88 @@ fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
     q.edit_pool(|pool| pool["resources"]["a"]["context_bytes"] = json!(700_000));
     shift_ends(&q);
     q.status("wide", "verified", 3);
+}
+
+#[test]
+fn a_split_job_whose_files_stay_large_is_verified_by_its_checks_alone() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("text"), "z".repeat(220_000)).unwrap();
+    let check = "from pathlib import Path; raise SystemExit(any(Path(name).read_text()[0] != 'z' for name in 'ab'))";
+    add_checked_job(&q, "wide", [220_000; 2], check);
+    shift_ends(&q);
+    q.status("wide", "verified", 2);
+    q.status("wide-join", "already_passing", 0);
+    assert_eq!(q.calls().lines().count(), 2, "{}", q.calls());
+    assert!(q.invoke(&["patch", "wide"], 0).contains("+zzz"));
+}
+
+#[test]
+fn a_check_that_fails_the_next_time_ends_no_shift() {
+    let q = oversized_queue(393_216);
+    let seen = q.root().join("seen");
+    // It passes for the last job, and never again.
+    let check = format!(
+        "from pathlib import Path; seen = Path({seen:?}); ok = all(Path(name).read_text() == 'ok\\n' for name in 'ab'); first = ok and not seen.exists(); ok and seen.touch(); raise SystemExit(not first)"
+    );
+    add_checked_job(&q, "wide", [220_000; 2], &check);
+    add_split_job(&q, "next", 10, 10);
+    shift_ends(&q);
+    q.status("wide", "verified", 2);
+    q.status("next", "verified", 1);
+}
+
+#[test]
+fn a_split_job_is_finished_again_after_a_crash() {
+    let q = oversized_queue(393_216);
+    let limit = |limit: u64| {
+        q.edit_pool(|pool| {
+            let group = pool["resources"]["a"]["group"].as_str().unwrap().to_owned();
+            pool["groups"][&group]["limit"] = json!(limit);
+        });
+    };
+    limit(1);
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    let receipt = q.root().join(".spool/queue/jobs/wide/receipt.json");
+    let before = fs::read(&receipt).unwrap();
+    limit(20);
+    shift_ends(&q);
+    q.status("wide", "verified", 2);
+
+    // As a version left it that saved the record with its first event.
+    let run = q.root().join(".spool/runs/q-wide");
+    let mut record: Value =
+        serde_json::from_slice(&fs::read(run.join("record.json")).unwrap()).unwrap();
+    record["events"].as_array_mut().unwrap().truncate(1);
+    record["replies"] = json!({});
+    fs::write(run.join("record.json"), record.to_string()).unwrap();
+    fs::remove_dir_all(run.join("candidate")).unwrap();
+    fs::write(&receipt, before).unwrap();
+    q.restore_active_marker("wide");
+    shift_ends(&q);
+    q.status("wide", "verified", 2);
+    assert!(q.invoke(&["patch", "wide"], 0).contains("+ok"));
+}
+
+#[test]
+fn a_paused_queue_lets_a_shift_end_whose_job_was_split() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("hold"), "").unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("started");
+    q.invoke(&["pause"], 0);
+    fs::write(q.root().join("release"), "").unwrap();
+    let start = Instant::now();
+    while shift.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(20) {
+            shift.kill().unwrap();
+            shift.wait().unwrap();
+            panic!("the shift goes on: {}", q.all());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    q.status("wide-s2", "queued", 0);
 }
 
 #[test]

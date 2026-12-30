@@ -33,6 +33,8 @@ const PROOF: u64 = HOUR + HOUR / 2;
 const SOON: u64 = 600;
 const BUILD_MS: u64 = 3_600_000;
 const COMMAND_MS: u64 = 120_000;
+/// So many times that it went back stay in the record.
+const RETURNS: usize = 20;
 /// More than this is no record that a program has to read.
 const LARGEST: u64 = 64 << 20;
 
@@ -92,6 +94,22 @@ enum Stage {
     Back,
 }
 
+/// The rules that count against a new version.
+const LANDINGS: &str = "fewer_landings";
+const CALLS: &str = "more_failed_calls";
+const ENDS: &str = "ended";
+
+/// One time that it went back.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Return {
+    at: u64,
+    commit: String,
+    /// In words, so that a former program can read a rule that it does not have.
+    rule: String,
+    why: String,
+}
+
 /// What an hour gave.
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -125,17 +143,17 @@ impl Hour {
     }
 
     /// Why this one was so much worse that chance is no reason.
-    fn worse(&self, before: &Self) -> Option<String> {
+    fn worse(&self, before: &Self) -> Option<(&'static str, String)> {
         let share = |hour: &Self| hour.failed * 100 / hour.calls.max(1);
         if before.landed >= 4 && self.landed * 2 < before.landed {
             let (now, then) = (self.landed, before.landed);
-            return Some(format!(
-                "{now} changes landed in an hour, and {then} before"
-            ));
+            let why = format!("{now} changes landed in an hour, and {then} before");
+            return Some((LANDINGS, why));
         }
         (self.calls >= 8 && share(self) >= 50 && share(before) < 25).then(|| {
             let (now, then) = (share(self), share(before));
-            format!("{now} % of the calls of an hour broke off, and {then} % before")
+            let why = format!("{now} % of the calls of an hour broke off, and {then} % before");
+            (CALLS, why)
         })
     }
 }
@@ -169,6 +187,8 @@ struct Record {
     id: String,
     /// Commits that were not good enough.
     bad: BTreeSet<String>,
+    /// Each time that it went back, the last one at the end.
+    returns: Vec<Return>,
 }
 
 fn folder(state: &Path) -> PathBuf {
@@ -208,10 +228,18 @@ impl Record {
         }
     }
 
-    fn back(&mut self, why: String) {
+    fn back(&mut self, rule: &str, why: String) {
         self.turn(Stage::Back);
         self.bad.insert(self.commit.clone());
-        self.why = Some(why);
+        self.why = Some(why.clone());
+        self.returns.push(Return {
+            at: self.since,
+            commit: self.commit.clone(),
+            rule: rule.into(),
+            why,
+        });
+        let old = self.returns.len().saturating_sub(RETURNS);
+        self.returns.drain(..old);
     }
 
     /// What this process should go on as.
@@ -272,7 +300,8 @@ pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf>
     }
     let who = if shift { "shift" } else { "loop" };
     let back = |record: &mut Record| {
-        record.back(format!("its {who} ended without being told to"));
+        let why = format!("its {who} ended without being told to");
+        record.back(ENDS, why);
         record.former.last().map(|(path, _)| path.clone())
     };
     change(state, back).ok().flatten()
@@ -316,7 +345,7 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
         match worse {
             // The next hour says more.
             Some(_) if excused => record.not_before = now() + HOUR,
-            Some(why) => record.back(why),
+            Some((rule, why)) => record.back(rule, why),
             None => record.turn(next),
         }
     })
@@ -351,7 +380,8 @@ pub(super) fn view(state: &Path) -> Option<Value> {
         json!({"stage":record.stage, "since":record.since, "looked":record.looked,
             "commit":record.commit, "before":record.before, "after":record.after,
             "why":record.why, "measured":record.measured, "former_commit":record.former_commit,
-            "shift_since":record.shift_since, "loop_since":record.loop_since})
+            "shift_since":record.shift_since, "loop_since":record.loop_since,
+            "returns":record.returns})
     })
 }
 
@@ -365,14 +395,13 @@ pub(crate) fn text(report: &Value) -> String {
         Some(commit) if !commit.is_empty() => format!("commit {commit}"),
         _ => "the former program".into(),
     };
+    let ago = |at: u64| match now().saturating_sub(at) {
+        0..60 => "less than a minute ago".into(),
+        seconds => format!("{} ago", crate::report::countdown(seconds)),
+    };
     let since = |key: &str| {
         let at = record[key].as_u64().filter(|&at| at > 0);
-        let at = at.or_else(|| record["since"].as_u64()).unwrap_or_default();
-        let seconds = now().saturating_sub(at);
-        match seconds {
-            0..60 => "less than a minute ago".into(),
-            _ => format!("{} ago", crate::report::countdown(seconds)),
-        }
+        ago(at.or_else(|| record["since"].as_u64()).unwrap_or_default())
     };
     let stage = record["stage"].as_str();
     let mut out = match stage {
@@ -418,6 +447,30 @@ pub(crate) fn text(report: &Value) -> String {
         } else {
             out += "\nHour after: Not measured yet.";
         }
+    }
+    // The first lines are about the last time, as long as the former one still runs.
+    let mut earlier = record["returns"].as_array().map_or(&[][..], Vec::as_slice);
+    if let [rest @ .., last] = earlier
+        && stage == Some("back")
+        && last["at"] == record["since"]
+    {
+        earlier = rest;
+    }
+    if !earlier.is_empty() {
+        out += "\n\nEarlier versions that Spool went back from:";
+    }
+    for row in earlier.iter().rev() {
+        let rule = match row["rule"].as_str() {
+            Some(LANDINGS) => "Fewer landings",
+            Some(CALLS) => "More failed calls",
+            _ => "Unexpected end",
+        };
+        out += &format!(
+            "\nCommit {}, {}. {rule}: {}.",
+            row["commit"].as_str().unwrap_or_default(),
+            ago(row["at"].as_u64().unwrap_or_default()),
+            row["why"].as_str().unwrap_or_default()
+        );
     }
     format!(
         "{}\n\n{}",
@@ -723,7 +776,7 @@ mod tests {
             failed,
             accounts: 3,
         };
-        let worse = |now: Hour, before: Hour| now.worse(&before).unwrap_or_default();
+        let worse = |now: Hour, before: Hour| now.worse(&before).map_or("".into(), |(_, why)| why);
         let all = "2 changes landed in an hour, and 9 before";
         assert_eq!(worse(hour(2, 30, 0), hour(9, 30, 0)), all);
         assert_eq!(worse(hour(5, 30, 0), hour(9, 30, 0)), "");
@@ -733,6 +786,18 @@ mod tests {
         assert_eq!(worse(hour(5, 10, 6), hour(5, 10, 1)), broke);
         assert_eq!(worse(hour(5, 10, 6), hour(5, 10, 4)), "");
         assert_eq!(worse(hour(5, 4, 4), hour(5, 10, 0)), "");
+    }
+
+    #[test]
+    fn the_record_keeps_the_latest_times_that_it_went_back() {
+        let mut record = Record::default();
+        for commit in 0..RETURNS + 5 {
+            record.commit = commit.to_string();
+            record.back(ENDS, "it ended".into());
+        }
+        let kept: Vec<_> = record.returns.iter().map(|row| &*row.commit).collect();
+        assert_eq!((kept.len(), kept[0]), (RETURNS, "5"));
+        assert_eq!(kept.last(), Some(&"24"));
     }
 
     // Windows never changes the program of what runs.

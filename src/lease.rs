@@ -22,7 +22,9 @@ pub struct Options {
     at: Option<u64>,
 }
 
-#[derive(clap::Subcommand)]
+/// Each one is also what the lease in the cloud is asked.
+#[derive(clap::Subcommand, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
 enum Action {
     /// Record that this host is still here.
     Beat {
@@ -105,6 +107,15 @@ fn host_ok(host: &str) -> Result<()> {
 }
 
 pub fn run(state: &Path, options: Options) -> Result<Value> {
+    // Two computers share the lease in the cloud, so it alone decides. What this computer
+    // remembers is not asked, and not changed. It goes by its own clock.
+    let mut asked = json!(options.action);
+    if let Some(at) = options.at {
+        asked["at"] = json!(at);
+    }
+    if let Some(book) = crate::cloud::post_lease(asked)? {
+        return Ok(book);
+    }
     let at = options.at.unwrap_or_else(now);
     if matches!(options.action, Action::Status) {
         return Ok(Book::load(state)?.view());

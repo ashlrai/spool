@@ -370,3 +370,110 @@ fn login_against_the_stand_in_stores_the_token_once() {
     let report: Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(report["user"]["login"], "octocat");
 }
+
+#[test]
+fn a_laptop_beat_reaches_the_cloud_lease_and_hides_the_token() {
+    let factory = Factory::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let url = serve(seen.clone());
+    let login = login_after_confirm(&factory, &url, Some(COOKIE));
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let beat = Command::new(SPOOL)
+        .arg("--pool")
+        .arg(factory.dir.path().join("pool.json"))
+        .args(["--json", "lease", "beat", "--host", "laptop"])
+        .env("SPOOL_CLOUD_URL", &url)
+        .env("SPOOL_LEASE_URL", &url)
+        .env("SPOOL_LEASE_TOKEN", "lease-token-secret")
+        .env("XDG_CONFIG_HOME", factory.home.path())
+        .env("HOME", factory.home.path())
+        .current_dir(factory.dir.path())
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&beat.stdout),
+        String::from_utf8_lossy(&beat.stderr)
+    );
+    assert!(beat.status.success(), "{out}");
+    assert!(!out.contains("lease-token-secret"), "{out}");
+    let bodies = seen.lock().unwrap();
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body["op"] == "beat" && body["host"] == "laptop"),
+        "{bodies:?}"
+    );
+}
+
+#[test]
+fn a_running_service_beats_the_cloud_lease_while_the_mac_is_up() {
+    let factory = Factory::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let url = serve(seen.clone());
+    let login = login_after_confirm(&factory, &url, Some(COOKIE));
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let pool = factory.dir.path().join("pool.json");
+    let state = factory.dir.path().join(".spool");
+    fs::create_dir_all(&state).unwrap();
+    let book = json!({
+        "version": 1,
+        "program": SPOOL,
+        "commands": {
+            "usage": {
+                "args": ["usage", "--watch", "60"],
+                "seconds": 0,
+                "folder": factory.dir.path(),
+                "pool": pool,
+                "turn": 1
+            }
+        }
+    });
+    fs::write(state.join("service.json"), book.to_string()).unwrap();
+    let mut service = Command::new(SPOOL)
+        .arg("--pool")
+        .arg(&pool)
+        .args(["service", "run"])
+        .env("SPOOL_CLOUD_URL", &url)
+        .env("SPOOL_LEASE_URL", &url)
+        .env("SPOOL_LEASE_TOKEN", "lease-token-secret")
+        .env("XDG_CONFIG_HOME", factory.home.path())
+        .env("HOME", factory.home.path())
+        .current_dir(factory.dir.path())
+        .spawn()
+        .unwrap();
+    let mut beat = false;
+    for _ in 0..40 {
+        if seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body["op"] == "beat" && body["host"] == "laptop")
+            && seen.lock().unwrap().iter().any(|body| {
+                body["op"] == "save_checkpoint" && body["checkpoint"].get("vault").is_none()
+            })
+        {
+            beat = true;
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let _ = service.kill();
+    let _ = service.wait();
+    assert!(beat, "the service never beat the cloud lease");
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|body| body["op"] == "save_checkpoint"),
+        "the service never stored the checkpoint"
+    );
+}
