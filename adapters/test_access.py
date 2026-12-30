@@ -133,6 +133,16 @@ class Readiness(unittest.TestCase):
         for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
             self.assertEqual(access.classify("claude", 0, said % unknown), IN)
 
+    def test_claude_checks_the_login_method_when_present(self):
+        def classify(method):
+            text = json.dumps({"loggedIn": True, "authMethod": method})
+            return access.classify("claude", 0, text)
+
+        self.assertEqual(classify("PRIVATE"), IN)
+        for method in (None, False, 1, [], {}, "", " \t", ".", " NONE ", "PRIVATE\nPRIVATE"):
+            with self.assertRaises(access.Unavailable):
+                classify(method)
+
     def test_sign_in_details_cannot_be_blank(self):
         for tool, text in [
             ("codex", "Logged in using  "),
