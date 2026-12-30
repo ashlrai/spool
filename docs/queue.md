@@ -147,7 +147,8 @@ finish first, and if they pass, the job is done after all.
 A job that was too large for every worker can have been split into smaller ones, such as
 `ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
 as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
-that nothing counts twice.
+that nothing counts twice. The check of a smaller one only says that it changed something, so
+`spool queue land` takes the whole job, never one of these.
 
 ### Take over a local queue
 
@@ -395,8 +396,8 @@ at once.
 If the third call ends within five seconds, nobody
 else has to show that the job can be done, because the agent has not even read it. Such a
 rest stays at about ten minutes until somebody else answers, as this computer may be offline.
-`spool status` says until when an agent rests. For a worker without probe support, use
-`spool pool --on ID` to end the rest after checking the worker yourself.
+`spool status` says until when an agent rests. For a worker without probe support, the next
+job after that time tries it, and `spool pool --on ID` ends the rest at once.
 
 ## When everything stands still
 
