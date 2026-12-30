@@ -171,12 +171,13 @@ if __name__ == "__main__":
         try:
             print(output)
             sys.stdout.flush()
-        except BrokenPipeError:
-            raise
-        except OSError:
+        except OSError as exc:
             devnull = os.open(os.devnull, os.O_WRONLY)
             os.dup2(devnull, sys.stdout.fileno())
             os.close(devnull)
+            if isinstance(exc, BrokenPipeError):
+                sys.exit("Claude offer output could not be written because the output reader closed. "
+                         "Run the command again.")
             sys.exit("Claude offer output could not be written. "
                      "Check the output destination and run the command again.")
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -184,12 +185,6 @@ if __name__ == "__main__":
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")
-    except BrokenPipeError:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
-        sys.exit("Claude offer output could not be written because the output reader closed. "
-                 "Run the command again.")
     except Exception as exc:
         if exc.args == ("date not within 100 days",):
             sys.exit("A Claude offer date is not within the next 100 days in this time zone. "
