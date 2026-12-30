@@ -92,7 +92,7 @@ allows it in modest numbers, and you answer for what goes out in your name.
 Whoever can edit an issue decides what your agent reads. So it has no tools: it answers with
 text and cannot open a file, run a command or reach the network. A worker with
 [tools of its own](providers.md#let-an-agent-use-its-own-tools) is not asked. A change may touch
-only files that are there already, no hidden ones and no rules for agents such as `AGENTS.md`.
+only files that are there already or a new file on a path that would be writable, no hidden ones and no rules for agents such as `AGENTS.md`.
 The project's code runs only in your sandbox, on a copy. The usual sandboxes stop the network
 and writing, but do not hide your files.
 
