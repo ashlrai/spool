@@ -1715,9 +1715,12 @@ mod tests {
         assert_eq!(first("the middle")?, Some(middle));
         assert_eq!(first_with("the one beside", "the needed")?, Some(beside));
         assert_eq!(first("the newest")?, Some(newest));
-        // Not one for each of the 87 changes, and not all of them made again.
-        let new = long.objects()? - before;
-        assert!(looks.take() < 50 && new < 100, "{new}");
+        // Not one for each of the 87 changes, and not all of them made again, which takes more
+        // than 170 objects. The same commit made in another second is one more, so a slow
+        // computer has more of them.
+        let (looked, new) = (looks.take(), long.objects()? - before);
+        assert!(looked < 50, "{looked}");
+        assert!(new < 150, "{new}");
         // What fails without the branch, or not at all, is no reason to search.
         assert_eq!((first("line 1")?, first("nowhere")?), (None, None));
         assert_eq!(looks.get(), 3);
