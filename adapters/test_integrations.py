@@ -1635,14 +1635,15 @@ class Integrations(unittest.TestCase):
             find.assert_called_once_with("codex.exe", path=scan.search_path())
 
     def test_node_sdk_directory_check_rejects_windows_junctions(self):
-        tag = 0xA0000003
-        junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
-        with (
-            patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", tag, create=True),
-            patch("integrations.os.stat", return_value=junction) as check,
-        ):
-            self.assertFalse(scan.real_directory("node_modules"))
-        check.assert_called_once_with("node_modules", follow_symlinks=False)
+        mount, other = 0xA0000003, 0x9000001A
+        for tag in (mount, other):
+            junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
+            with (
+                patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", mount, create=True),
+                patch("integrations.os.stat", return_value=junction) as check,
+            ):
+                self.assertFalse(scan.real_directory("node_modules"))
+            check.assert_called_once_with("node_modules", follow_symlinks=False)
 
     def test_windows_node_sdks_resolve_the_executable_once(self):
         with tempfile.TemporaryDirectory() as temp:

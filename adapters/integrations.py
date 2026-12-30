@@ -282,9 +282,9 @@ def sdks(labels):
 def real_directory(path):
     try:
         info = os.stat(path, follow_symlinks=False)
-        # Windows junctions still have directory mode.
+        # Windows reparse points can still have directory mode.
         tag = getattr(info, "st_reparse_tag", 0)
-        if tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+        if tag:
             return False
         return stat.S_ISDIR(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
