@@ -267,6 +267,10 @@ class ObservationUnwritten(ValueError):
     """The completed observation could not be written to standard output."""
 
 
+# What `browser/read.js` lets through in place of a date.
+NO_END = ("-", "\u2013", "\u2014", "Never", "None", "N/A")
+
+
 def grants(source, rows, zone, now, grant, *, evidence=None):
     """Choose one independently attributable grant from a complete table."""
     require(source in ("anthropic", "openai"))
@@ -320,7 +324,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 # Some providers omit the expiration of an inactive or expired award.
                 start = when(received)
                 require(start <= now)
-                if expires != "-":
+                if expires not in NO_END:
                     end = when(expires)
                     require(start < end and (state != "Expired" or end <= now))
                 matched = True

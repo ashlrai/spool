@@ -531,6 +531,7 @@ class Dashboard(unittest.TestCase):
             [inactive],
             [active, active],
             [active[:3] + ["-"]],
+            [active[:3] + ["Never"]],
             [active[:3] + ["Dec 1, 2029"]],
         ]:
             with self.assertRaises(ValueError):
@@ -860,7 +861,7 @@ class Dashboard(unittest.TestCase):
 
     def test_expired_grants_must_expire_by_observation_time(self):
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
-        for expires in ("-", "Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
+        for expires in ("-", "\u2013", "\u2014", "Never", "None", "N/A", "Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
             expired = ["Nov 1, 2029", "Expired", "$0.00 / $120.00", expires]
             self.assertEqual(
                 D["grants"]("openai", [expired, active], ZONE, NOW, None)[0], 4500
