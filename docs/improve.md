@@ -478,7 +478,8 @@ A day after the change landed its number stands beside the old one, and only the
 same part can get another. If several areas own a part, they take turns. Once three
 changes in a row did not make it a tenth shorter, the loop goes on with the next part
 and your [inbox](inbox.md) has an entry: it may need another computer, a bigger plan or
-a bigger goal. After a month the part gets another chance.
+a bigger goal. After a month the part gets another chance. A change that others overtook, or
+that somebody stopped, does not count.
 
 Sometimes no code can help: jobs wait for an agent because all of them are at work, the plans
 are used up, or a disk is full. Then the loop orders none for that part and takes the next one.
