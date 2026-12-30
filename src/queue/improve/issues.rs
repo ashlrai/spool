@@ -33,6 +33,8 @@ pub const AREAS: &str = "areas.json";
 const AREA: &str = "area.json";
 const NONE: &str = "none";
 const TAKES: &str = "taking this";
+/// The title of the issue GitHub opens while `main` is red.
+const REPAIR: &str = "Repair main";
 const FAILED: &str =
     "`gh` could not list the issues of this project. See what `gh auth status` says.";
 const ODD: &str = "`gh` answered with something else than issues.";
@@ -58,6 +60,10 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
     }
   }
 }";
+
+/// How the status of an issue begins that a worker could have now.
+const SORTS: &str = "A worker has to find its area first.";
+const LINES_UP: &str = "In line for ";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Tracker {
@@ -100,6 +106,13 @@ impl Tracker {
         if let Some(issue) = issue.and_then(|n| self.issues.get_mut(&n)) {
             issue.change = Some(job.into());
         }
+    }
+
+    /// How many open issues have the label and wait for a worker.
+    pub fn waiting(&self) -> usize {
+        let waits = |s: &&String| *s == SORTS || s.starts_with(LINES_UP);
+        let all = self.issues.values().filter_map(|i| i.status.as_ref());
+        all.filter(waits).count()
     }
 
     pub fn view(&self) -> Option<Value> {
@@ -375,7 +388,15 @@ fn ask(dir: &Path, label: &str) -> Result<BTreeMap<u64, Found>> {
     listed(&raw, label).context(ODD)
 }
 
-/// The issues of any project that somebody can begin with now, the oldest first.
+/// Repair main first, then the rest by number.
+fn lined(found: &BTreeMap<u64, Found>) -> Vec<u64> {
+    let mut numbers: Vec<_> = found.keys().copied().collect();
+    numbers.sort_by_key(|&n| (found[&n].title != REPAIR, n));
+    numbers
+}
+
+/// The issues of any project that somebody can begin with now. Repair main
+/// comes first, then the oldest.
 pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
     let (owner, name) = project.split_once('/').context("project")?;
     let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
@@ -399,7 +420,7 @@ pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
             found.remove(&number);
         }
     }
-    Ok(found.into_keys().collect())
+    Ok(lined(&found))
 }
 
 fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
@@ -475,11 +496,12 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
     for (number, offer) in &mut tracker.offers.jobs {
         offer.teammate = watch.teammates.get(number).cloned();
     }
-    for (number, found) in &watch.found {
-        if tracker.offers.has(*number, &found.text) {
+    for number in lined(&watch.found) {
+        let found = &watch.found[&number];
+        if tracker.offers.has(number, &found.text) {
             continue;
         }
-        let issue = tracker.issues.entry(*number).or_default();
+        let issue = tracker.issues.entry(number).or_default();
         let text = digest(found.text.as_bytes());
         if issue.text != text {
             // A change for the old text must not close the issue with the new one.
@@ -495,7 +517,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             };
         }
         issue.title.clone_from(&found.title);
-        issue.teammate = watch.teammates.get(number).cloned();
+        issue.teammate = watch.teammates.get(&number).cloned();
         if issue.taken.is_none() {
             let taking = found.taking.as_ref();
             issue.taken = taking.map(|t| (now(), t.by.clone()));
@@ -527,23 +549,30 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                 format!("It is longer than {longest} bytes. Split it up.")
             }
             (.., None) => {
-                unsorted.get_or_insert(*number);
-                "A worker has to find its area first.".into()
+                unsorted.get_or_insert(number);
+                SORTS.into()
             }
             (.., Some(area)) if p.program.area(area).is_none() => {
                 "It fits no area. Add a label that names one.".into()
             }
             (.., Some(area)) => {
                 let ideas = &mut areas.entry(area.clone()).or_default().ideas;
-                let suggested = ideas.iter().position(|i| i.judge && !i.urgent);
+                let repair = found.title == REPAIR;
                 let idea = Idea {
                     text: found.text.clone(),
-                    issue: Some(*number),
+                    issue: Some(number),
                     at: Some(crate::store::now()),
+                    urgent: repair,
                     ..Idea::default()
                 };
-                ideas.insert(suggested.unwrap_or(ideas.len()), idea);
-                format!("In line for {area}.")
+                if repair {
+                    // Before every other issue and every idea of the loop.
+                    ideas.insert(0, idea);
+                } else {
+                    let suggested = ideas.iter().position(|i| i.judge && !i.urgent);
+                    ideas.insert(suggested.unwrap_or(ideas.len()), idea);
+                }
+                format!("{LINES_UP}{area}.")
             }
         };
         issue.status = Some(status);
@@ -821,6 +850,38 @@ mod tests {
         let odd = "Skip\u{e0041}\u{e007f} \u{200b}rows\u{2063}\u{202e}\u{feff}\r\n\tof 0\u{fe0f}\u{1b}[8m.";
         assert_eq!(seen(odd), "Skip rows\n\tof 0[8m.");
         assert_eq!(seen("Größe, 日本語, 👩🏽"), "Größe, 日本語, 👩🏽");
+    }
+
+    fn listed_issue(number: u64, title: &str) -> Value {
+        json!({"number":number,"title":title,"bodyText":"More about it.","lastEditedAt":null,
+            "authorAssociation":"NONE","author":{"login":"stranger"},
+            "labels":{"nodes":[{"name":"agent ready"}]},
+            "comments":{"nodes":[]},
+            "timelineItems":{"nodes":[{"createdAt":"2026-01-01T12:00:00Z",
+                "label":{"name":"agent ready"},"actor":{"login":"keeper"}}]}})
+    }
+
+    #[test]
+    fn a_repair_main_issue_comes_before_three_older_ones() {
+        let page = |issues: Vec<Value>| {
+            json!({"data":{"repository":{"issues":{"nodes":issues}}}}).to_string()
+        };
+        let older = [
+            listed_issue(12, "An empty list fails"),
+            listed_issue(13, "Round the sums"),
+            listed_issue(14, "Name the empty list"),
+        ];
+        let mut with = older.to_vec();
+        with.push(listed_issue(15, "Repair main"));
+        let found = listed(page(with).as_bytes(), "agent ready").unwrap();
+        assert_eq!(lined(&found), [15, 12, 13, 14]);
+        // A longer title is another issue, and the order stays as it is.
+        let mut other = older.to_vec();
+        other.push(listed_issue(15, "Repair main later"));
+        let found = listed(page(other).as_bytes(), "agent ready").unwrap();
+        assert_eq!(lined(&found), [12, 13, 14, 15]);
+        let found = listed(page(older.to_vec()).as_bytes(), "agent ready").unwrap();
+        assert_eq!(lined(&found), [12, 13, 14]);
     }
 
     #[test]

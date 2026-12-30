@@ -109,6 +109,43 @@ fn says(row: &Value) -> &str {
 }
 
 #[test]
+fn a_place_that_is_idle_while_an_issue_is_open_does_not_count_as_out_of_work() {
+    let factory = Factory::new();
+    let issue = |status: &str| json!({"title":"","text":"","status":status});
+    let places = |statuses: &[&str]| {
+        let _ = fs::remove_file(factory.state().join("queue/places.json"));
+        let issues = statuses.iter().enumerate();
+        let issues = issues.map(|(n, status)| (n.to_string(), issue(status)));
+        let issues: serde_json::Map<_, _> = issues.collect();
+        factory.loop_is(&[], json!({"tracker":{"why":null,"issues":issues}}));
+        factory.finds();
+        let report = factory.status(&["analytics"])["places"]["places"].clone();
+        let rows = report.as_array().unwrap().iter();
+        rows.map(|row| (row["does"].clone(), row["share_bps"].clone()))
+            .collect::<Vec<_>>()
+    };
+    // Sixteen places are free. Nobody can begin with the last two.
+    assert_eq!(
+        places(&[
+            "In line for a.",
+            "A worker has to find its area first.",
+            "In line for b.",
+            "It is taken.",
+            "It is being worked on.",
+        ]),
+        [
+            (json!("no_job"), json!(8125)),
+            (json!("open_issue"), json!(1875))
+        ]
+    );
+    let none = [(json!("no_job"), json!(10_000))];
+    assert_eq!(places(&["It is taken."]), none);
+    // Nor while a person has paused the loop.
+    fs::write(factory.state().join("improve/main/paused"), "").unwrap();
+    assert_eq!(places(&["In line for a."]), none);
+}
+
+#[test]
 fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
     let factory = Factory::new();
     // Something landed every other minute. Then one change failed a check, and 43
@@ -277,6 +314,63 @@ fn agents_that_fail_since_the_pool_changed_are_one_event_at_once() {
     // What helps one worker is no command for the pool.
     let helps = found[0]["helps"].as_array().unwrap();
     assert!(helps.iter().all(|help| help["run"].is_null()));
+}
+
+#[test]
+fn places_that_stay_free_while_labeled_issues_wait_are_a_standstill() {
+    let factory = Factory::new();
+    let issues = |rows: Value| {
+        factory.loop_is(&[], json!({"tracker":{"issues": rows}}));
+    };
+    let waiting = json!({
+        "12":{"title":"one","text":"a","sorted":{},"status":"In line for a."},
+        "13":{"title":"two","text":"b","sorted":{},"status":"In line for a."},
+        "14":{"title":"three","text":"c","sorted":{},"status":"A worker has to find its area first."}
+    });
+    let since = |minutes: u64| {
+        let row = json!({"kind":"issues","key":"loop","since":now() - minutes * MINUTE,
+            "places":0,"why":"","does":""});
+        let look = json!({"as_of":now(),"began":now() - 600 * MINUTE,"events":[],"young":[row]});
+        fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+    };
+    issues(waiting.clone());
+    // It has not lasted its usual time yet.
+    since(5);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    since(12);
+    let found = factory.finds();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["kind"], "issues");
+    assert_eq!(found[0]["places"], 16);
+    assert_eq!(found[0]["evidence"]["issues"], 3);
+    assert_eq!(found[0]["evidence"]["places"], 16);
+    assert!(
+        says(&found[0]).starts_with("Places were free for 12 minutes: "),
+        "{}",
+        found[0]
+    );
+    assert!(
+        says(&found[0]).contains("16 places and 3 labeled issues waited, and nothing was begun"),
+        "{}",
+        found[0]
+    );
+    // Every free place has a job.
+    let mut pending = serde_json::Map::new();
+    for n in 0..8 {
+        let job = json!({"groups":["a"],"step":1,"role":"writer","total_units":1});
+        pending.insert(format!("a{n}"), job);
+        let job = json!({"groups":["b"],"step":1,"role":"writer","total_units":1});
+        pending.insert(format!("b{n}"), job);
+    }
+    let ledger = json!({"spent":{},"pending":pending});
+    fs::write(factory.state().join("capacity.json"), ledger.to_string()).unwrap();
+    since(12);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    fs::remove_file(factory.state().join("capacity.json")).unwrap();
+    // No labeled issue is open.
+    issues(json!({}));
+    since(12);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
 }
 
 #[test]

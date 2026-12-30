@@ -1308,7 +1308,8 @@ impl Drop for Completion<'_> {
 }
 
 /// What each place of an account does at this moment, and why it does nothing. The
-/// jobs under way come with whether no other may begin beside them.
+/// jobs under way come with whether no other may begin beside them. So many open
+/// `issues` could be work too.
 fn look(
     queue: &Queue,
     pool: &Pool,
@@ -1316,6 +1317,7 @@ fn look(
     (active, full): (&[Slot], bool),
     cache: &Checks,
     disks: &Keeper,
+    issues: usize,
 ) -> Result<Vec<(String, &'static str, u64)>> {
     let mut ledger = Ledger::load(queue.state)?;
     for slot in active {
@@ -1364,6 +1366,7 @@ fn look(
         accounts,
         running: ledger.pending.keys().filter(here).collect(),
         waiting: waiting.collect(),
+        issues,
         paused: queue.paused()?,
         full,
     }))
@@ -2074,7 +2077,8 @@ fn consume(
             if record.due() || started {
                 // A look that fails now must not end the shift.
                 let jobs = (&active[..], room(&active) == 0);
-                let seen = look(queue, pool, opts, jobs, &cache, &beside.disks);
+                let (disks, issues) = (&beside.disks, looker.issues());
+                let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.

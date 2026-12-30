@@ -748,6 +748,98 @@ fn a_plan_tells_four_weeks_of_resets_and_which_of_them_nobody_saw() {
 }
 
 #[test]
+fn a_period_that_an_early_reset_cut_short_did_not_end_with_something_left() {
+    let pool = pool();
+    let (first, second, third) = (NOW - 20 * DAY, NOW - 13 * DAY, NOW - 2 * DAY);
+    let readings = |odd: Option<Level>| {
+        let mut levels = vec![];
+        for level in [
+            // The first week runs to its end. The second starts over four days before that.
+            Some(Level::new(first - 60, 1200, first)),
+            Some(Level::new(second - 4 * DAY - 60, 4500, second)),
+            Some(Level::new(second - 4 * DAY, FULL, third)),
+            Some(Level::new(third - 180, 100, third)),
+            Some(Level::new(third - 120, 100, third)),
+            odd,
+            Some(Level::new(third - 60, 100, third)),
+            Some(Level::new(NOW, 9000, NOW + 5 * DAY)),
+        ] {
+            level.into_iter().for_each(|level| note(&mut levels, level));
+        }
+        told(&pool, history(vec![("google-week", levels)]))
+    };
+    let data = readings(None);
+    let past = data["windows"]["google-week"]["past"].as_array().unwrap();
+    let past: Vec<_> = past.iter().map(|p| (&p["left_bps"], &p["early"])).collect();
+    assert_eq!(
+        json!(past),
+        json!([[100, false], [4500, true], [1200, false]])
+    );
+    assert!(
+        summary(&data, "google-week")
+            .ends_with("Its last periods ended with 1%, 12% left, the latest first."),
+        "{data:#}"
+    );
+    // One odd reading is no reset.
+    let odd = Level::new(third - 90, FULL, third + 7 * DAY);
+    assert_eq!(readings(Some(odd)), data);
+}
+
+#[test]
+fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
+    let pool = pool();
+    let end = NOW + DAY;
+    // What was left so many weeks ago, an hour before the end.
+    let left = |weeks: &[(u64, u64)]| {
+        let mut levels = vec![];
+        for (ago, bps) in weeks {
+            let end = end - ago * 7 * DAY;
+            note(&mut levels, Level::new(end - HOUR, *bps, end));
+        }
+        note(&mut levels, Level::new(NOW, 9000, end));
+        told(&pool, history(vec![("claude-week", levels)]))
+    };
+    let resets = |data: &Value| data["windows"]["claude-week"]["at_resets"].clone();
+    // The fifth week is too long ago, and of the second nobody knows.
+    let data = left(&[(5, 9000), (4, 1200), (3, 800), (1, 300)]);
+    let says = "Claude's week had 3% left at its last reset. Over four weeks it was 8% on average, which is not under 5%. Of 4 resets, 1 had no reading.";
+    assert_eq!(
+        resets(&data),
+        json!({"last_bps":300,"average_bps":766,"under_goal":false,"read":3,"unread":1,"says":says})
+    );
+    // A shorter limit of the same plan loses nothing by itself, and a key costs what it does.
+    for id in ["google-short", "key"] {
+        assert_eq!(data["windows"][id]["at_resets"], Value::Null);
+    }
+    let none = json!({"last_bps":null,"average_bps":null,"under_goal":null,"read":0,"unread":0,
+        "says":"No reset of Antigravity's week was read yet."});
+    assert_eq!(data["windows"]["google-week"]["at_resets"], none);
+    let good = resets(&left(&[(2, 600), (1, 200)]));
+    let says = "Claude's week had 2% left at its last reset. Over four weeks it was 4% on average, which is under 5%.";
+    assert_eq!(
+        (&good["says"], &good["under_goal"]),
+        (&json!(says), &json!(true))
+    );
+    let gone = resets(&left(&[(2, 600)]));
+    let says = "Nobody read what Claude's week had left at its last reset. Over four weeks it was 6% on average, which is not under 5%. Of 2 resets, 1 had no reading.";
+    assert_eq!(
+        (&gone["says"], &gone["last_bps"]),
+        (&json!(says), &Value::Null)
+    );
+    // One that came early ended nothing that somebody could have used in time.
+    let mut levels = vec![];
+    note(&mut levels, Level::new(NOW - 7 * DAY, 200, NOW - 6 * DAY));
+    note(&mut levels, Level::new(NOW - 3 * DAY, 8000, end));
+    note(&mut levels, Level::new(NOW - 2 * DAY, FULL, NOW + 5 * DAY));
+    let all = history(vec![("claude-week", levels)]);
+    let early = resets(&told(&pool, all));
+    assert_eq!(
+        (&early["last_bps"], &early["read"]),
+        (&json!(200), &json!(1))
+    );
+}
+
+#[test]
 fn only_what_counts_now_has_a_forecast() {
     let mut pool = pool();
     let end = NOW + 40 * HOUR;
