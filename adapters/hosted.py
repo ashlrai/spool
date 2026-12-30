@@ -128,7 +128,7 @@ def codex_start(args, job):
     except BrokenPipeError:
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
-    over, pending, signed_out, last, delay = False, b"", False, "nothing", 0.2
+    pending, signed_out, last, delay = b"", False, b"nothing", 0.2
     with path.open("rb") as log:
         while True:
             over, got = run.poll() is not None, False
@@ -142,13 +142,8 @@ def codex_start(args, job):
                 pending += chunk
                 lines = pending.splitlines(True)
                 pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
-                if not signed_out and any(b"Not logged in" in line for line in lines):
-                    signed_out = True
-                for line in reversed(lines):
-                    if line.strip():
-                        last = line.decode("utf-8", "replace").strip()
-                        last = "".join(ch for ch in last if ch.isprintable())
-                        break
+                signed_out = signed_out or any(b"Not logged in" in line for line in lines)
+                last = next((line for line in reversed(lines) if line.strip()), last)
                 for event in codex_events(lines, "thread.started"):
                     return started("codex", codex_note_thread(path, event))
                 if not chunk:
@@ -164,8 +159,9 @@ def codex_start(args, job):
             delay = min(5.0, delay * 2)
     if over:
         path.unlink()
+        said = "".join(ch for ch in last.decode("utf-8", "replace").strip() if ch.isprintable())
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
-                      f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
+                      f"Codex started no session. It said: {said.rstrip('.')[:200]}. Its environment has to be "
                       "published, with this project in it: https://chatgpt.com/codex/settings/environments")
     raise TimeoutError
 
@@ -416,10 +412,8 @@ def answer(args):
         if not isinstance(job, dict):
             raise ValueError("expected a JSON object")
     except ValueError as failed:
-        why = f"The job is not valid JSON: {failed}."
-        if args.action == "start":
-            return dict(state="refused", why=why)
-        return dict(state="unknown", why=why)
+        state = "refused" if args.action == "start" else "unknown"
+        return dict(state=state, why=f"The job is not valid JSON: {failed}.")
     act = ACTIONS[args.maker].get(args.action)
     if args.action == "start":
         try:
