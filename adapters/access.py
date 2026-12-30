@@ -363,7 +363,6 @@ def inspect(tool, deadline):
     if tool not in COMMANDS:
         return result(evidence="unsupported")
     args, version = COMMANDS[tool]
-    group = args[0]
     with tempfile.TemporaryDirectory() as temporary:
         # Each command gets its own folder, so no probe sees another's files.
         def identity():
@@ -384,11 +383,11 @@ def inspect(tool, deadline):
         matched = re.fullmatch(version, said)
         require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
-        if not advertised(command("--help")[1], tool, group):
-            return result(evidence="unsupported")
-        if args[1:] and not advertised(
-                command(group, "--help")[1], f"{tool} {group}", *args[1:]):
-            return result(evidence="unsupported")
+        for i, name in enumerate(args):
+            group = args[:i]
+            usage = " ".join((tool, *group))
+            if not advertised(command(*group, "--help")[1], usage, name):
+                return result(evidence="unsupported")
         return {**classify(tool, *command(*args)), "version": matched.group(1)}
 
 
