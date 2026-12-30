@@ -22,7 +22,7 @@ open **Resources → Compute** and choose **Measure storage**.
 | **Work folders of programs** | A folder that Spool made for one program and could not remove, because Spool was stopped | When nothing changed in it for 10 minutes |
 | **Builds kept by spool check** | What `spool check` keeps | The whole cache when its repository is deleted and nobody used it for 10 minutes. Else single builds: one that was only needed while several checks ran at once, after 2 hours, and any other when space is short and no check uses it |
 | **Builds kept by spool check** | Builds left by checks run on this computer for another, in `~/spool-home/checks` | When older than 14 days and not in use. The neighboring `bin` and `home` stay |
-| **Folders tagged as a cache** | A folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) below a root you listed, such as Cargo's `target`, or in Spool's own `build-cache` on a Mac | When space is short and nobody used it for 3 hours |
+| **Folders tagged as a cache** | A folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) below a root you listed, such as Cargo's `target`, or in Spool's own `build-cache` on a Mac | When space is short, 3 hours after the last use that was noted. Most disks note only once a day that a file was read, so what is read and never built again can go sooner |
 | **What others left in the temp folder** | A file or folder of 100 MB or more in your temp folder that is not Spool's | Only if you allow it, when space is short and nothing changed in it for 12 hours |
 
 What was used longest ago goes first, until there is enough room. Space is short
@@ -32,8 +32,10 @@ These always stay:
 
 - Everything else that is neither Spool's own nor tagged as a cache. That includes
   your code, your logs and your results.
-- What a program has open, what is locked, and what changed since it was read.
-- A Python environment, and a tagged folder with a Git checkout in it.
+- What a program has open or has loaded, what is locked, and what changed since it was read.
+- A tagged folder with a Git checkout or a model of Hugging Face in it, wherever it is.
+- A Python environment, and a tagged folder right around one, such as `.tox`. Those
+  that a tool keeps deeper in its own cache, as uv does, go with that cache.
 - What a link points to, what belongs to another user, and the roots themselves.
 
 Spool first moves a folder aside, then looks at it again and puts it back if
@@ -54,7 +56,8 @@ every other name is one of its SSH peers.
 Every tagged folder below a root may go, so list no folder with a cache that you
 want to keep. A root starts with `~/` or `/`, or with a drive such as `C:\`. It
 has to be a real folder and cannot hold a whole home folder. The report names
-every root that was not searched, and why.
+every root that was not searched, and why. It does so too for a folder of yours that
+could not be measured, because something of another user lies in it.
 
 No job depends on this setting. It is not part of the pool's fingerprint, so jobs
 that wait stay valid. `spool storage` reads it at once, and a shift when it starts.

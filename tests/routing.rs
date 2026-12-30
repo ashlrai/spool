@@ -605,6 +605,42 @@ fn a_busy_computer_gets_less_but_no_plan_and_no_money_is_lost_for_it() {
     }
 }
 
+/// A cap says how much a paid key may cost at most. Nobody loses what is left of it.
+#[test]
+fn a_cap_does_not_send_work_to_a_paid_key_before_a_plan() {
+    let f = Fleet::new(&["plan", "key"]);
+    f.mission("job");
+    let day = json!({"kind":"periodic","limit":20,"seconds":86_400});
+    let week = json!({"kind":"periodic","limit":500,"seconds":604_800});
+    let grant = json!({"kind":"expires","limit":20,"expires_at":now() + 3600});
+    f.change("pool.json", |pool| {
+        pool["groups"]["key"]["billing"] = json!("api");
+    });
+    for (own, first) in [(None, "plan"), (Some(&day), "plan"), (Some(&grant), "key")] {
+        // The plan has a week, or it is a model of one's own without any limit.
+        for billing in ["subscription", "local"] {
+            f.change("pool.json", |pool| {
+                pool["windows"] = json!({"week":week});
+                pool["groups"]["plan"]["billing"] = json!(billing);
+                pool["groups"]["plan"]["windows"] = match billing {
+                    "local" => json!([]),
+                    _ => json!(["week"]),
+                };
+                pool["groups"]["key"]["windows"] = json!([]);
+                if let Some(own) = own {
+                    pool["windows"]["own"] = own.clone();
+                    pool["groups"]["key"]["windows"] = json!(["own"]);
+                }
+            });
+            for all in [&[][..], &["--all-in"]] {
+                let allowed = ["plan", "m.json", "--allow", "subscription,api"];
+                let plan = f.json(&[&allowed[..], all].concat());
+                assert_eq!(plan["action"], first, "{own:?} {billing} {all:?} {plan}");
+            }
+        }
+    }
+}
+
 #[test]
 fn between_equals_goes_first_who_needed_less_time_for_such_work() {
     let f = Fleet::new(&["usual", "a", "b"]);
@@ -1020,7 +1056,7 @@ fn only_what_an_agent_works_on_counts_as_a_job() {
 
 #[test]
 fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
-    for how in ["--all-in", "--live"] {
+    let goes_back = |how| {
         let f = Fleet::new(&["mine", "other"]);
         f.change("pool.json", |pool| {
             for name in ["mine", "other"] {
@@ -1036,9 +1072,9 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
         }
         let args = [&WORK[..], &[how]].concat();
         let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
-        // Its first answer takes a while, so its next one is worth waiting for.
+        // Its first answer takes a while, so its next one is worth waiting for that long.
         f.wait("calls");
-        thread::sleep(Duration::from_millis(2500));
+        thread::sleep(Duration::from_secs(6));
         fs::remove_file(f.root().join("hold")).unwrap();
         f.wait("saw-wrong");
         // Somebody else takes the free place before the check ends.
@@ -1086,7 +1122,12 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
             calls.ends_with("\nthree mine\nthree mine\n"),
             "{how} {calls}"
         );
-    }
+    };
+    thread::scope(|scope| {
+        for how in ["--all-in", "--live"] {
+            scope.spawn(move || goes_back(how));
+        }
+    });
 }
 
 #[test]

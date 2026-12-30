@@ -137,6 +137,87 @@ fn ambient(name: &str) -> bool {
     vault::secretive(name) || signs_in(name)
 }
 
+/// An address in Git's settings without the name and password in front of its
+/// host, or nothing if it has none. Git over SSH takes no password from there.
+fn bare(base: &str) -> Option<String> {
+    let (scheme, rest) = base.split_once("://")?;
+    if !scheme.to_ascii_lowercase().starts_with("http") {
+        return None;
+    }
+    let host = rest.split(['/', '?', '#']).next()?;
+    let (user, _) = host.rsplit_once('@')?;
+    Some(format!("{scheme}://{}", &rest[user.len() + 1..]))
+}
+
+/// Settings that make Git forget the sign-ins that it would take from the person's
+/// own settings and files, ahead of a credential helper. A setting for one address
+/// counts more than one for all, so each that is there gets an answer of its own.
+fn forget(dir: &Path) -> Result<Vec<(String, String)>> {
+    let homes = std::env::var_os("HOME").map(PathBuf::from);
+    let homes: Vec<_> = homes.into_iter().chain(std::env::home_dir()).collect();
+    let mut names = [".netrc", "_netrc"].iter();
+    let netrc = names.any(|name| homes.iter().any(|home| home.join(name).exists()));
+    let mut told = vec![];
+    if netrc {
+        // Git has no setting against ~/.netrc. But it is only read while there is no
+        // name, and with this there is an empty one until a helper gives another.
+        told.push(("http.emptyAuth".to_owned(), "true".to_owned()));
+    }
+    let ask = [
+        "git",
+        "config",
+        "-z",
+        "--get-regexp",
+        r"^(url\..*\.(push)?insteadof|http\.(.*\.)?(extraheader|cookiefile|emptyauth))$",
+    ];
+    // The program's Git finds its settings with these.
+    let env = [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_DIR",
+    ];
+    let out = transport::invoke(
+        &ask.map(String::from),
+        dir,
+        &[],
+        10_000,
+        1 << 20,
+        &env.map(String::from),
+    );
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let out = match out {
+        Ok(out) => out.stdout,
+        // Without Git, nobody uses its settings.
+        Err(error) if error.downcast_ref().is_some_and(gone) => vec![],
+        Err(error) => return Err(error.context("cannot read Git's settings")),
+    };
+    let out = String::from_utf8(out).context("Git's settings are not UTF-8")?;
+    for setting in out.split_terminator('\0') {
+        let (key, start) = setting.split_once('\n').unwrap_or((setting, ""));
+        let (place, name) = key.rsplit_once('.').context("unexpected Git setting")?;
+        match name {
+            "emptyauth" if !netrc => {}
+            "emptyauth" => told.push((key.to_owned(), "true".to_owned())),
+            "extraheader" | "cookiefile" => told.push((key.to_owned(), String::new())),
+            // An address that Git writes in place of another can hold a password.
+            // The longest start wins, so one more character, whichever it is,
+            // leads to the same address without it.
+            _ => {
+                if let Some(base) = place.strip_prefix("url.").and_then(bare) {
+                    told.extend(
+                        ('!'..='~')
+                            .map(|c| (format!("url.{base}{c}.{name}"), format!("{start}{c}"))),
+                    );
+                }
+            }
+        }
+    }
+    Ok(told)
+}
+
 /// The host and owner in a Git address, such as github.com and ashlrai.
 fn owner(url: &str) -> Option<(String, String)> {
     let url = url.trim();
@@ -334,19 +415,18 @@ pub fn act(options: As) -> Result<Value> {
     // Git asks this account's gh for a password, not the computer's keychain.
     // Before it is signed in, gh answers for whoever signed in last elsewhere,
     // so ask who that is first. `gh auth login` knows its own by the first word.
-    let mut git = vec![
-        ("credential.helper", String::new()),
-        (
-            "credential.https://github.com.helper",
-            "!gh config get -h github.com user >/dev/null 2>&1 || \
-             test -n \"$GH_TOKEN$GITHUB_TOKEN\" && gh auth git-credential"
-                .to_owned(),
-        ),
-    ];
+    let mut git = forget(&std::env::current_dir()?)?;
+    git.push(("credential.helper".to_owned(), String::new()));
+    git.push((
+        "credential.https://github.com.helper".to_owned(),
+        "!gh config get -h github.com user >/dev/null 2>&1 || \
+         test -n \"$GH_TOKEN$GITHUB_TOKEN\" && gh auth git-credential"
+            .to_owned(),
+    ));
     if let Some(email) = &account.email {
         // Git prefers the last two to user.email, wherever they are set.
         for setting in ["user.email", "author.email", "committer.email"] {
-            git.push((setting, email.clone()));
+            git.push((setting.to_owned(), email.clone()));
         }
         // These come before the setting.
         command.env_remove("GIT_AUTHOR_EMAIL");
@@ -539,6 +619,7 @@ mod tests {
             "OPENAI_API_KEY",
             "KUBECONFIG",
             "DB_PASSWORD",
+            "PGPASSWORD",
             "npm_config_userconfig",
             "npm_config_//registry.npmjs.org/:_authToken",
         ] {

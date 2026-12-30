@@ -87,24 +87,39 @@ export function clientIp(request) {
   }
   return ip
 }
-export async function readJson(request, max = 4096) {
-  if (!jsonType(request.headers.get('content-type'))) return { error: 415 }
+async function readBody(request, max, decoder) {
   const length = request.headers.get('content-length')
   if (length !== null && (!/^\d+$/.test(length) || Number(length) > max)) return { error: 413 }
-  const text = await request.text()
-  if (text.length > max) return { error: 413 }
+  if (!request.body) return { value: '' }
+  const reader = request.body.getReader()
+  let bytes = 0, text = ''
   try {
-    const value = JSON.parse(text)
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) return { value: text + decoder.decode() }
+      bytes += value.byteLength
+      if (bytes > max) {
+        // A slow or failed cancellation must not delay the 413.
+        void reader.cancel().catch(() => {})
+        return { error: 413 }
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+  } finally { reader.releaseLock() }
+}
+export async function readJson(request, max = 4096) {
+  if (!jsonType(request.headers.get('content-type'))) return { error: 415 }
+  const body = await readBody(request, max, new TextDecoder())
+  if (body.error) return body
+  try {
+    const value = JSON.parse(body.value)
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return { error: 400 }
     return { value }
   } catch { return { error: 400 } }
 }
-export async function readRaw(request, max = 65536) {
-  const length = request.headers.get('content-length')
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > max)) return { error: 413 }
-  const buf = Buffer.from(await request.arrayBuffer())
-  if (buf.length > max) return { error: 413 }
-  return { value: buf.toString('utf8') }
+export function readRaw(request, max = 65536) {
+  // Raw text must retain a leading byte order mark.
+  return readBody(request, max, new TextDecoder('utf-8', { ignoreBOM: true }))
 }
 export function csrfFrom(request, body) {
   return request.headers.get('x-csrf-token') || (body && typeof body.csrf === 'string' ? body.csrf : '')

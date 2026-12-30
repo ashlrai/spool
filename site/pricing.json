@@ -79,7 +79,7 @@
       "per_seat": false,
       "min_seats": 1,
       "hosted_factory": true,
-      "checkout": true,
+      "checkout": false,
       "contact": false,
       "stripe_price_monthly_env": "",
       "stripe_price_annual_env": "",

@@ -435,6 +435,26 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   await expect(who(page)).toHaveAccessibleName('Who answers: Auto')
 })
 
+test('what the leader says at night or to a phone appears without a press',async({page})=>{
+  const turns:Turn[]=[]
+  const turn=(message:string,status:string,answer:string|null):Turn=>({
+    id:'turn-'+message,message,answer,at:1_790_000_000,action:null,writer:'opus',units:1,handoffs:0,status,resume:null})
+  await demo(page,{...calm,get history(){return {turns:[...turns],unreadable:0}}})
+  await expect(panel(page)).toContainText('Ask about your fleet')
+  const looks=()=>page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))
+  turns.unshift(turn('What waits?','running',null))
+  await page.clock.setFixedTime(await page.evaluate(()=>Date.now()+61_000))
+  await looks()
+  const shown=panel(page).locator('.turn')
+  await expect(shown).toContainText('What waits?')
+  await expect(shown.getByRole('status')).toHaveText('It answers now')
+  // It has not ended, so nobody waits another minute for its answer.
+  turns[0]=turn('What waits?','verified','Two jobs wait for you.')
+  await looks()
+  await expect(shown).toContainText('Two jobs wait for you.')
+  await expect(shown).not.toContainText('It answers now')
+})
+
 test('the next preference and recorded answers are separate facts',async({page,native})=>{
   withModels(native.root)
   await native.trust(true)

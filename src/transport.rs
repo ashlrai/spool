@@ -619,8 +619,14 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         } else {
             value
         };
-        // The operator's pool named it, so a key kept in the vault will do.
-        let value = value.or_else(|| crate::vault::variable(key).map(Into::into));
+        // The operator's pool named it, so a key kept in the vault will do. Without
+        // one, an empty value stays, because to some programs it says something.
+        let value = match value {
+            Some(value) if crate::vault::real(&value) => Some(value),
+            other => crate::vault::variable(key)
+                .map(Into::into)
+                .or(other.filter(|value| value.is_empty())),
+        };
         if let Some(value) = value {
             command.env(key, value);
         }
@@ -727,7 +733,11 @@ fn watch(
     let started = |id: u32| {
         // Without this note, whoever goes on after a crash only waits longer.
         if let Some(note) = note {
-            let _ = std::fs::write(note, id.to_string());
+            #[cfg(unix)]
+            let id = unix::mark(id);
+            #[cfg(windows)]
+            let id = id.to_string();
+            let _ = std::fs::write(note, id);
         }
     };
     #[cfg(unix)]
@@ -791,6 +801,34 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         first.wait().unwrap();
+        assert!(ended(&note));
+    }
+
+    /// The numbers of programs begin again when a computer or a container starts.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_group_with_the_number_of_an_older_one_is_another_one() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("call.group");
+        let mut sleep = Command::new("sleep");
+        let mut sleep = sleep.arg("60").process_group(0).spawn().unwrap();
+        // One that began at another time had this number, or nobody noted when it began.
+        for (mark, gone) in [
+            (format!("{} 1", sleep.id()), true),
+            (sleep.id().to_string(), false),
+        ] {
+            std::fs::write(&note, mark).unwrap();
+            assert_eq!(ended(&note), gone);
+            end(&note);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(sleep.try_wait().unwrap().is_none(), "it ended another one");
+        }
+
+        std::fs::write(&note, unix::mark(sleep.id())).unwrap();
+        assert!(!ended(&note), "it still works");
+        end(&note);
+        assert!(!sleep.wait().unwrap().success());
         assert!(ended(&note));
     }
 

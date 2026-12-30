@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {POST as connect} from './api/cloud/connect.mjs'
 import {GET as resources} from './api/cloud/resources.mjs'
-import {accountStore, grantStore, resetAccounts, useStore} from './api/cloud/state.mjs'
-import {resetStore} from './api/cloud/connect.mjs'
+import {useStore} from './api/cloud/state.mjs'
 import {sha256} from './lib/cloud.mjs'
+import {memoryStore} from './lib/store.mjs'
 import {open} from './api/cloud/grants.mjs'
 
 process.env.SESSION_SECRET ??= 'session-test-secret-aaaaaaaaaaaaaaaa'
@@ -27,9 +27,7 @@ function signed(path, {method = 'GET', body, session = cookie} = {}) {
   })
 }
 
-async function signIn(row, session) {
-  const store = accountStore()
-  await store.ready()
+async function signIn(store, row, session) {
   await store.upsertUser(row)
   await store.createSession({
     session_hash: sha256(session),
@@ -39,14 +37,14 @@ async function signIn(row, session) {
 }
 
 async function ready() {
-  resetStore()
-  resetAccounts()
-  await signIn(user, cookie)
-  await signIn(other, otherCookie)
+  const store = useStore(memoryStore())
+  await signIn(store, user, cookie)
+  await signIn(store, other, otherCookie)
+  return store
 }
 
 test('connect stores a token and never echoes it', async () => {
-  await ready()
+  const store = await ready()
   const token = 'tok_secret_value_never_echo'
   const out = await connect(signed('/api/cloud/connect', {
     method: 'POST',
@@ -59,7 +57,7 @@ test('connect stores a token and never echoes it', async () => {
   assert.equal(body.stored, true)
   assert.equal(body.provider, 'claude')
   assert.equal('token' in body, false)
-  const stored = await (await grantStore()).grants(user.user_id)
+  const stored = await store.grants(user.user_id)
   assert.equal(stored.length, 1)
   assert.equal(stored[0].ciphertext.includes(token), false)
   assert.equal('token' in stored[0], false)
@@ -106,6 +104,19 @@ test('connect and resources refuse a signed-out caller', async () => {
   assert.equal(resourcesOut.status, 401)
 })
 
+test('hosts that are none are refused, and a store that is down is no sign-out', async () => {
+  const store = await ready()
+  const body = {provider: 'claude', token: 'tok_secret_value_never_echo', hosts: ['not a host']}
+  assert.equal((await connect(signed('/api/cloud/connect', {method: 'POST', body}))).status, 400)
+  assert.deepEqual(await store.grants(user.user_id), [])
+  const {error} = console
+  console.error = () => {}
+  try {
+    store.sessionByHash = async () => { throw new Error('store') }
+    assert.equal((await resources(signed('/api/cloud/resources'))).status, 503)
+  } finally { console.error = error }
+})
+
 test('resources lists only the signed-in user', async () => {
   await ready()
   await connect(signed('/api/cloud/connect', {
@@ -126,9 +137,7 @@ test('resources lists only the signed-in user', async () => {
 })
 
 test('a sealed grant survives a module reload on a shared stand-in', async () => {
-  await ready()
-  const shared = await grantStore()
-  useStore(shared)
+  const shared = await ready()
   const token = 'tok_secret_value_never_echo'
   const out = await connect(signed('/api/cloud/connect', {
     method: 'POST',

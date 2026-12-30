@@ -77,6 +77,8 @@ pub(super) struct Peer {
     warm: BTreeSet<String>,
     room: u64,
     state: State,
+    /// This run has begun a call, or still holds the line.
+    calling: bool,
     passed: usize,
     seconds: f64,
     why: Option<String>,
@@ -97,6 +99,7 @@ pub(super) fn peers(memory: &Path, hosts: &[String]) -> Vec<Peer> {
             warm: BTreeSet::new(),
             room: u64::MAX,
             state: State::Calling(Instant::now()),
+            calling: false,
             passed: 0,
             seconds: 0.0,
             why: None,
@@ -454,6 +457,40 @@ impl<'a, 'b> Board<'a, 'b> {
     fn has(&self, n: usize) -> bool {
         let waiting = self.away.waiting.iter().map(|(_, t)| t);
         (waiting.chain(&self.open)).any(|t| self.away.suits(t, n))
+    }
+
+    /// Call no more computers than there is work. Extra ones would send the
+    /// program and ask for files again, and that would grow with the pool.
+    fn may_call(&self, n: usize) -> bool {
+        if !self.has(n) {
+            return false;
+        }
+        let peer = &self.away.peers[n];
+        if peer.calling || matches!(peer.state, State::Ready | State::Working(_)) {
+            return true;
+        }
+        // A computer that has not answered yet may still say it has more cores.
+        if self
+            .away
+            .peers
+            .iter()
+            .any(|p| p.calling && matches!(p.state, State::Calling(_)))
+        {
+            return false;
+        }
+        let load: usize = self
+            .away
+            .peers
+            .iter()
+            .filter(|p| p.calling || matches!(p.state, State::Ready | State::Working(_)))
+            .map(|p| p.cores.max(1))
+            .sum();
+        let waiting = self.away.waiting.iter().map(|(_, t)| t);
+        let work = waiting
+            .chain(&self.open)
+            .filter(|t| (0..self.away.peers.len()).any(|i| self.away.suits(t, i)))
+            .count();
+        load < work
     }
 
     /// Move what a computer has not done back into the open, or only what failed
@@ -875,6 +912,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         board.take_back(n, false);
         let peer = &mut board.away.peers[n];
         peer.state = State::Gone;
+        peer.calling = false;
         peer.why = why.map(|why| format!("{why:#}")).or(peer.why.take());
         drop(board);
         self.changed.notify_all();
@@ -894,7 +932,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             if board.finished() || since.elapsed() > most {
                 return false;
             }
-            if board.has(n) && begin(&mut board) {
+            if board.may_call(n) && begin(&mut board) {
                 return true;
             }
             board = wait(self.changed, board);
@@ -907,7 +945,9 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             let mut held = None;
             let free = |board: &mut Board| {
                 held = place.hold();
-                board.away.peers[n].state = match held {
+                let peer = &mut board.away.peers[n];
+                peer.calling = held.is_some();
+                peer.state = match held {
                     Some(_) => State::Calling(Instant::now()),
                     None => State::Gone,
                 };
