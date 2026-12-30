@@ -17,6 +17,8 @@ when none has at least five attempts and positive total time.
 """
 
 from collections import defaultdict
+from decimal import Decimal
+from fractions import Fraction
 import json
 import math
 import sys
@@ -29,8 +31,12 @@ def unique_fields(pairs):
     return fields
 
 
-def nonfinite(_):
-    raise ValueError("JSON numbers must be finite")
+def finite_fraction(text):
+    # Keep decimal ties exact, but bound exponents before expanding a fraction.
+    number = Decimal(text)
+    if not math.isfinite(number) or (number and not float(number)):
+        raise ValueError("expected a finite number in range")
+    return Fraction(number)
 
 
 def unique_attempts(data):
@@ -50,13 +56,13 @@ def unique_attempts(data):
             if not isinstance(row.get(field), bool):
                 raise ValueError(f"attempts[{index}].{field} must be a boolean")
         seconds = row.get("seconds")
-        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+        if type(seconds) not in (int, Fraction) or seconds < 0:
             raise ValueError(f"attempts[{index}].seconds must be finite and nonnegative")
 
         key = row["id"]
         if key in seen:
             if seen[key] != row:
-                raise ValueError(f"attempts[{index}] conflicts with an earlier attempt with the same id")
+                raise ValueError(f"attempts[{index}] conflicts with another attempt with the same id")
             continue
         seen[key] = row
         yield row
@@ -64,10 +70,9 @@ def unique_attempts(data):
 
 def wilson_lower_bound(successes, count):
     z = 1.96
-    p = successes / count
-    middle = p + z * z / (2 * count)
-    spread = z * math.sqrt((p * (1 - p) + z * z / (4 * count)) / count)
-    return max(0.0, (middle - spread) / (1 + z * z / count))
+    middle = successes + z * z / 2
+    spread = z * math.sqrt(successes * (count - successes) / count + z * z / 4)
+    return (middle - spread) / (count + z * z)
 
 
 def review(data):
@@ -82,8 +87,8 @@ def review(data):
         for route, attempts in sorted(groups.items()):
             count = len(attempts)
             successes = sum(a["merged"] and a["verified"] and not a["reverted"] for a in attempts)
-            seconds = math.fsum(a["seconds"] for a in attempts)
-            rate = successes * 3600 / seconds if seconds else None
+            seconds = sum(a["seconds"] for a in attempts)
+            rate = Fraction(successes * 3600, seconds) if seconds else None
             lower = wilson_lower_bound(successes, count)
             routes.append({
                 "family": family,
@@ -91,7 +96,7 @@ def review(data):
                 "attempts": count,
                 "successes": successes,
                 "reversions": sum(a["reverted"] for a in attempts),
-                "verified_results_per_hour": rate,
+                "verified_results_per_hour": float(rate) if rate is not None else None,
                 "wilson_lower_bound": lower,
             })
             if count >= 5 and rate is not None:
@@ -102,9 +107,10 @@ def review(data):
 
 def main():
     try:
-        data = json.load(sys.stdin.buffer, object_pairs_hook=unique_fields, parse_constant=nonfinite)
+        data = json.load(sys.stdin.buffer, object_pairs_hook=unique_fields,
+                         parse_float=finite_fraction, parse_constant=finite_fraction)
         output = json.dumps(review(data), sort_keys=True, allow_nan=False)
-    except (ValueError, OverflowError, RecursionError) as error:
+    except (ValueError, ArithmeticError, RecursionError) as error:
         print(f"Invalid routing input: {error}", file=sys.stderr)
         return 1
     print(output)

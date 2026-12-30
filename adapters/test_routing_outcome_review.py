@@ -80,6 +80,26 @@ class RoutingOutcomeReviewTests(unittest.TestCase):
         self.assertAlmostEqual(routes[0]["wilson_lower_bound"], 0.23071993)
         self.assertAlmostEqual(routes[1]["wilson_lower_bound"], 0.31266955)
 
+    def test_equal_decimal_totals_leave_the_tie_to_the_route_name(self):
+        first = group("test", "first", 5, 5, 0)
+        second = group("test", "second", 5, 5, 0)
+        first[0]["seconds"], first[1]["seconds"] = 0.1, 0.2
+        second[0]["seconds"] = 0.3
+        report = self.report(first + second)
+        self.assertEqual(report["recommendations"], {"test": "first"})
+        self.assertEqual([r["verified_results_per_hour"] for r in report["routes"]],
+                         [60000, 60000])
+
+    def test_all_failure_routes_tie_at_zero_regardless_of_sample_size(self):
+        rows = group("test", "first", 5, 0, 1) + group("test", "second", 11, 0, 1)
+        report = self.report(rows)
+        self.assertEqual(report["recommendations"], {"test": "first"})
+        self.assertEqual([r["wilson_lower_bound"] for r in report["routes"]], [0, 0])
+
+    def test_large_finite_times_still_give_a_rate(self):
+        report = self.report(group("build", "local", 5, 5, 1e308))
+        self.assertEqual(report["routes"][0]["verified_results_per_hour"], 3.6e-305)
+
     def test_zero_time_and_repeats_cannot_qualify_but_zero_successes_can(self):
         few = group("build", "short", 4, 4, 1)
         rows = (few + [few[0]] + group("build", "zero", 5, 5, 0)
