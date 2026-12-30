@@ -643,7 +643,9 @@ fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
     assert!(account["places"].as_u64() >= Some(3), "{account}");
     let why = account["places_why"].as_str().unwrap();
     assert!(
-        why.contains(" at once instead of 1, because some of its plan would expire "),
+        why.contains(
+            " at once instead of 1, because a shift saw that some of its plan would expire "
+        ),
         "{why}"
     );
 }
