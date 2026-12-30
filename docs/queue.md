@@ -427,13 +427,20 @@ aside and goes on with the others.
 | An agent whose calls only break off | 20 minutes | 4 hours |
 | The shift | 3 minutes | 15 minutes |
 | A shift or a loop that ended without being told to | at once | 10 minutes |
+| One that goes on without a key of its former terminal | at once | never |
 
-A shift is told to end by its time, by `spool queue stop` and by whoever works in its
-terminal. When one without a terminal ends in another way, for example with an error, a
-loop that still runs starts it again within ten seconds. A shift does the same for a loop.
-It gets the options and the time it had. If it fails again, the next tries come after one
-minute, then later, up to ten minutes apart. When neither runs, nobody can do that. Then
-`spool queue again` starts what ended. A linked chat hears of it after one minute.
+A shift is told to end by its time, by `spool queue stop`, by `spool service stop` if that
+kept it, and by whoever works in its terminal. Ctrl-C there ends it for good, also when
+`tee` or a file gets what it says. When one without a terminal ends in another way, for
+example with an error, a loop that still runs starts it again within ten seconds. A shift
+does the same for a loop. It gets the options and the time it had. If it fails again, the
+next tries come after one minute, then later, up to ten minutes apart. When neither runs,
+nobody can do that. Then `spool queue again` starts what ended. A linked chat hears of it
+after one minute.
+
+What starts it again may not know the keys that were set in your terminal. Spool remembers
+only their names and says which of them are missing. Keep them in
+[the vault](vault.md#one-vault-for-everything), and the next call has them again.
 
 A crash of Spool, or of a program that Spool started, counts at once, for an hour. macOS
 writes down where it happened, and Linux too if it has `coredumpctl`. Spool reads only

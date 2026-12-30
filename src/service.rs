@@ -287,6 +287,7 @@ impl Kept {
         };
         let mut lines = vec![match self.status(alive) {
             "off" => "does not run".into(),
+            "stopping" if self.since.is_none() && !self.after => "stays off".into(),
             "stopping" => "finishes what it began, then stays off".into(),
             "running" => format!("running for {}", ago(self.since)),
             "failed" => format!("{}, {next}", failed(self.ended_at)),
@@ -639,10 +640,16 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
 
 fn status(entry: &Entry, state: &Path) -> Value {
     let (alive, known) = (alive(state), entry.known());
-    let (book, error) = match load(state) {
+    let (mut book, error) = match load(state) {
         Ok(book) => (book, None),
         Err(err) => (Book::default(), Some(format!("{err:#}"))),
     };
+    // Whoever stopped the queue meant these, too. The supervisor looks at one that waits for
+    // its next try only when that is due.
+    let stops = Queue::new(state).stop_generation().unwrap_or(0);
+    for kept in book.commands.values_mut() {
+        kept.stopped |= kept.halted(stops);
+    }
     let wide = book.commands.keys().map(String::len).max().unwrap_or(0);
     let (mut commands, mut lines) = (Map::new(), String::new());
     for (name, kept) in &book.commands {
@@ -707,10 +714,12 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
         bail!("{name} is not kept going. {names}");
     }
     let (mut stopped, mut finishing, mut already) = (vec![], vec![], vec![]);
+    let mut commands = vec![];
     for (id, kept) in &mut book.commands {
         if name.is_some_and(|name| name != id) {
             continue;
         }
+        commands.push(kept.order.args.clone());
         if !kept.stopped {
             kept.stopped = true;
             stopped.push(id.clone());
@@ -725,6 +734,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
         book.commands
             .retain(|id, kept| !kept.stopped || name.is_some_and(|name| name != id));
     }
+    crate::again::stopped(state, name.map(|_| &commands[..]));
     let left = book.wanted().next().is_some();
     if left || alive {
         // The supervisor drops what has finished, and the record at the end.

@@ -758,6 +758,56 @@ fn whoever_stops_the_queue_means_it() {
 }
 
 #[test]
+fn what_was_stopped_is_not_started_again_by_anything_else() {
+    let place = Place::new();
+    place.start("queue work --live");
+    // It just fell, and its supervisor waits before the next try.
+    assert!(kill(place.pid("queue"), libc::SIGKILL));
+    place.until_status("queue", "failed");
+    place.json(&["service", "stop", "queue"]);
+    let started = || place.json(&["queue", "again"])["started"].take();
+    assert_eq!(started(), json!([]));
+    place.until("end of the queue", || place.kept().is_empty());
+
+    // It still finishes its job, and falls then.
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    place.json(&["service", "stop"]);
+    assert!(kill(place.pid("queue"), libc::SIGKILL));
+    place.until("end of the shift", || {
+        place.json(&["status", "--jobs"])["queue"]["consumer_active"] == false
+    });
+    assert_eq!(started(), json!([]));
+    fs::remove_file(place.at("hold")).unwrap();
+    place.end();
+}
+
+#[test]
+fn a_command_that_waits_for_its_next_try_is_off_once_the_queue_is_stopped() {
+    let place = Place::new();
+    place.start("remote serve --port 0");
+    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let waits = place.until_status("improve", "failed");
+    assert!(
+        says(&place.status(), "summary", "starts again in"),
+        "{waits}"
+    );
+    // Its supervisor looks at it again only when the next try is due.
+    let supervisor = place.supervisor();
+    assert!(kill(supervisor, libc::SIGSTOP));
+    let _wake = Wake(supervisor);
+    place.json(&["queue", "stop"]);
+    let now = place.status();
+    assert_eq!(now["commands"]["improve"]["status"], "stopping", "{now}");
+    assert!(says(&now, "summary", "improve  stays off"), "{now}");
+    assert_eq!(now["commands"]["remote"]["status"], "running");
+    assert!(kill(supervisor, libc::SIGCONT));
+    place.end();
+}
+
+#[test]
 fn a_schedule_is_kept_going_beside_the_shift() {
     let place = Place::new();
     let mission = place.at("m.json");

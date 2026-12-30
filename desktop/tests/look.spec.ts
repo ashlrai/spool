@@ -414,6 +414,14 @@ test('an agent that gives no answer leads to it',async({page})=>{
   await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
 })
 
+test('a shift without a key of its former terminal leads to the agents',async({page})=>{
+  const what='The shift goes on without the key MY_API_KEY for 4 minutes'
+  await boot(page,s=>{s.still=[{id:'keys-MY_API_KEY-1',kind:'keys',key:'MY_API_KEY',since:now-240,places:0,what,says:what+': it was set only where it first began.'}]})
+  await page.getByRole('main').getByRole('button',{name:'See the agents'}).click()
+  // Its name is no agent, so nothing is looked for.
+  await expect(page.getByRole('searchbox').first()).toHaveValue('')
+})
+
 test('a shift that ended without being told to starts again with one press',async({page})=>{
   const what='The shift ended 4 minutes ago',says=what+': nobody told it to, and it left no word. Nothing runs that could start it again. spool queue again does.'
   const {snapshot,asked}=await boot(page,s=>{s.still=[{id:'ended-queue-1',kind:'ended',key:'queue',since:now-240,places:0,what,says}]})

@@ -2737,7 +2737,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     crate::store::patient(opts.for_seconds);
     let stops = queue.stop_generation()?;
     let generation = opts.stops_before.unwrap_or(stops);
-    crate::again::begin(state, &name, opts.for_seconds, None, generation);
+    crate::again::begin((state, pool), &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);
     let mut context_receipts = BTreeMap::new();
     let mut context_noted = BTreeSet::new();

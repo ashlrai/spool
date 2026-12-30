@@ -80,7 +80,7 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 11] = [
+const KINDS: [Kind; 12] = [
     Kind {
         name: NEWEST,
         says: "Spool went back to its former version",
@@ -112,6 +112,18 @@ const KINDS: [Kind; 11] = [
         helps: &[
             Help::Run(&["queue", "again"]),
             Help::Say("If it ends at once each time, repair what it says"),
+        ],
+    },
+    Kind {
+        name: KEYS,
+        says: "goes on without",
+        after: 0,
+        // Nobody but a person has the key.
+        fails: u64::MAX,
+        source: None,
+        helps: &[
+            Help::Run(&["vault", "set", KEY]),
+            Help::Say("Or stop it, and start it again where the key is set"),
         ],
     },
     Kind {
@@ -209,6 +221,7 @@ const KINDS: [Kind; 11] = [
     },
 ];
 pub(crate) const ENDED: &str = "ended";
+pub(crate) const KEYS: &str = "keys";
 pub(crate) const CLOSED: &str = "closed";
 pub(crate) const NEWEST: &str = "newest";
 pub(crate) const CRASH: &str = "crash";
@@ -333,7 +346,7 @@ impl Event {
 
     /// Whether it holds up nobody else.
     fn alone(&self) -> bool {
-        [WORKER, CRASH, NEWEST].contains(&self.kind.as_str())
+        [WORKER, CRASH, NEWEST, KEYS].contains(&self.kind.as_str())
     }
 
     /// For whoever leads, only in Spool's own words. That others said something about it
@@ -355,6 +368,14 @@ impl Event {
         match (self.kind.as_str(), self.key.as_str()) {
             (ENDED, again::SHIFT) => format!("The shift {says} {time} ago"),
             (ENDED, _) => format!("The improvement loop {says} {time} ago"),
+            (KEYS, key) => {
+                let shift = self
+                    .evidence
+                    .get("which")
+                    .is_some_and(|which| which == "shift");
+                let which = if shift { "shift" } else { "improvement loop" };
+                format!("The {which} {says} the key {key} for {time}")
+            }
             (NEWEST, _) => format!("{says} {time} ago"),
             (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
             (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
@@ -615,6 +636,7 @@ pub(crate) fn ended(state: &Path, since: u64) -> Vec<Value> {
         let lasted = || all.iter().map(|one| one.ended.saturating_sub(one.since));
         let what = match kind.as_str() {
             ENDED => "A shift or a loop ended",
+            KEYS => "A shift or a loop went on without a key",
             WORKER => "An agent gave no answer",
             CRASH => "A process crashed",
             kind => KINDS
@@ -753,7 +775,7 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
         return all;
     };
     last.events
-        .retain(|event| ![ENDED, CLOSED, NEWEST].contains(&event.kind.as_str()));
+        .retain(|event| ![ENDED, KEYS, CLOSED, NEWEST].contains(&event.kind.as_str()));
     let shift = Queue::new(state).consumer_active().unwrap_or(false);
     let late = last.as_of + LATE <= now();
     // Nobody works, so nobody waits. A loop alone can rest longer between two looks.
