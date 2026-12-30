@@ -440,8 +440,13 @@ fn proposal(
                 askers.join(", ")
             )
         };
+        let newer = repair["go_version_upgrade"]["to"]
+            .as_str()
+            .map_or(String::new(), |go| {
+                format!("\n\nThe fixed version needs Go {go}, so `go.mod` asks for that now.")
+            });
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
@@ -766,7 +771,7 @@ esac
             assert!(matches!(ecosystem, Ecosystem::Go));
             Ok(json!({"base":go_base,"repairs":[
                 {"status":"tested","package":"example.org/a","version":"1.0.0","fixed":"1.0.1","patch":first_go,
-                 "advisories":["GO-2026-0001"],"test_exit":0,"reached":"imported",
+                 "advisories":["GO-2026-0001"],"test_exit":0,"reached":"imported","go_version_upgrade":{"from":"1.23","to":"1.25.0"},
                  "reachability_location":{"file":"main.go","line":3},"reachability_method":"Static scan of committed Go source"},
                 {"status":"tested","package":"example.org/b","version":"1.0.0","fixed":"1.0.1","patch":second_go,
                  "advisories":["GO-2026-0002"],"test_exit":0,"reached":"unknown",
@@ -842,6 +847,8 @@ esac
             ] {
                 assert!(body.contains(evidence), "{body}");
             }
+            let newer = body.contains("needs Go 1.25.0, so `go.mod` asks for that now.");
+            assert_eq!(newer, module == "a", "{body}");
         }
         assert_eq!(super::prepare(&program, go_scan)?["opened"], 0);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&go_base));
