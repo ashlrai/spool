@@ -359,7 +359,8 @@ fn a_cache_that_stays_says_what_it_waits_for() {
         place.write("disk-local.json", disk.to_string());
         let told = place.json("pool", &["storage"]);
         let text = told["summary"].as_str().unwrap();
-        let waits = text.contains("A tagged cache can go once nobody used it for 3 hours");
+        let waits =
+            text.contains("A tagged cache can go 3 hours after the last use that was noted");
         assert_eq!(waits, idle == 0, "{text}");
     }
 }

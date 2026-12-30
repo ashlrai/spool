@@ -646,8 +646,7 @@ fn bad_diagnostics_are_isolated_and_stop_during_a_check_closes_all_feeds() {
     });
 }
 
-#[test]
-fn a_missing_source_defers_only_its_own_feed_until_it_returns() {
+fn with_missing_source(restore: impl FnOnce(&Fixture) -> Value) {
     let d = Fixture::new();
     d.profile("one", &["a"], 2);
     d.profile("two", &["b"], 2);
@@ -680,16 +679,33 @@ fn a_missing_source_defers_only_its_own_feed_until_it_returns() {
         d.queue(&["resume"]);
         d.wait(|v| v["counts"]["verified"] == 1 && v["feeds"]["gone"]["status"] == "check_error");
 
+        let live = restore(&d);
+        d.queue(&["stop"]);
+        let result = handle.join().unwrap();
+        assert_eq!(live["counts"]["verified"], 2, "{live}");
+        assert_eq!(result["finished"], 2);
+        assert_eq!(result["feeds"]["gone"]["jobs"], 1);
+        assert_eq!(result["feeds"]["good"]["jobs"], 1);
+    });
+}
+
+#[test]
+fn a_missing_source_defers_only_its_own_feed_until_it_returns() {
+    with_missing_source(|d| {
         d.write("a", "PRIVATE_INPUT");
         d.queue(&["pause"]);
         d.wait(|v| v["feeds"]["gone"]["status"] == "paused");
         d.queue(&["resume"]);
-        d.wait(|v| v["counts"]["verified"] == 2);
-        d.queue(&["stop"]);
-        let result = handle.join().unwrap();
-        assert_eq!(result["finished"], 2);
-        assert_eq!(result["feeds"]["gone"]["jobs"], 1);
-        assert_eq!(result["feeds"]["good"]["jobs"], 1);
+        d.wait(|v| v["counts"]["verified"] == 2)
+    });
+}
+
+#[test]
+fn a_restored_source_resumes_its_discovery_feed_at_once() {
+    with_missing_source(|d| {
+        d.write("a", "PRIVATE_INPUT");
+        let until = Instant::now() + Duration::from_secs(10);
+        d.wait(|v| v["counts"]["verified"] == 2 || Instant::now() >= until)
     });
 }
 
