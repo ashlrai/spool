@@ -805,6 +805,42 @@ fn a_plan_goes_on_at_the_standby_too() {
     assert_eq!(report["plans"]["both"]["status"], "verified", "{report}");
 }
 
+#[test]
+fn what_a_check_found_is_repaired_at_the_standby() {
+    let tmp = tempfile::tempdir().unwrap();
+    let laptop = tmp.path().join("laptop");
+    let made = Command::new(PYTHON)
+        .args(["-I", "-S", "examples/discover/prepare.py"])
+        .arg(&laptop)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let args = ["discover", "profile.json", "--id", "scan"];
+    assert!(queue(&laptop, &args).output().unwrap().status.success());
+    let checkpoint = export(&laptop);
+
+    // Like a plan, it was allowed for one pool, whose worker lies beside it.
+    let standby = tmp.path().join("standby");
+    fs::create_dir(&standby).unwrap();
+    for item in fs::read_dir(&laptop).unwrap().map(Result::unwrap) {
+        if item.file_type().unwrap().is_file() {
+            fs::copy(item.path(), standby.join(item.file_name())).unwrap();
+        }
+    }
+    let out = restore(&standby, &checkpoint);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let report = work(&standby);
+    assert_eq!(report["counts"], json!({"verified":2}), "{report}");
+
+    // Only a fingerprint can stand there, and a campaign here is never replaced by another one.
+    let mut other = export(&standby);
+    other["campaigns"][0]["body"] = json!(EXTRA);
+    refused(&restore(&laptop, &other), "invalid campaign");
+    other["campaigns"][0]["body"] = json!(DIGEST);
+    refused(&restore(&laptop, &other), "scan is another campaign here");
+}
+
 /// A laptop with one finished job and one that waits, and a standby that took over from it.
 fn both() -> (tempfile::TempDir, tempfile::TempDir) {
     let (laptop, standby) = (working(), working());

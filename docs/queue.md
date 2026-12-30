@@ -125,7 +125,9 @@ ended, so the account stays taken as long as the call may last. Tests that run j
 finish first, and if they pass, the job is done after all.
 
 A job that was too large for every worker can have been split into smaller ones, such as
-`ID-s1`. They are cancelled and put back together with it.
+`ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
+as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
+that nothing counts twice.
 
 ### Take over a local queue
 
@@ -157,8 +159,9 @@ works for every command that can run for long, `remote serve` too. A command goe
 first word. To keep two of a kind, name one: `spool service start --name nights` and then
 the command. The same name again replaces what it stood for.
 
-They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
-two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
+They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
+of a round each agent finishes the call it is at, and the next round goes on with its job.
+Between two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
 the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
 goes on with the new versions. If the program is replaced during a round, each kept command
 finishes the step it began and starts again on the new version. A job that already runs stays

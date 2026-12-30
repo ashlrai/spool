@@ -1,11 +1,11 @@
 //! What two factories have in common. After one took a checkpoint of the other, both go on.
 //! When they come together again, this tells what changed on which side since.
-use super::checkpoint::Checkpoint;
+use super::checkpoint::{CAMPAIGNS, Checkpoint};
 use crate::{
     queue::{Entry, Status},
     spec::hash,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,6 +64,8 @@ pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Resu
         let better = match here.marks.get(key) {
             None => true,
             Some(own) if own == new => false,
+            // Its jobs were approved for what it says, on either side.
+            Some(_) if key.starts_with(CAMPAIGNS) => bail!("{key} is another campaign here"),
             Some(own) if old(key, own) => true,
             Some(_) if old(key, new) => false,
             Some(_) => match key.strip_prefix("jobs/") {

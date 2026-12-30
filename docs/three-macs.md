@@ -168,8 +168,8 @@ spool queue work --all-in --live
 - What was done stays done, and a job that waited is next.
 - A call that was under way keeps its place until its time is over. Then its job is asked
   for again.
-- A [plan](advance.md) goes on only with the same `pool.json`, and with its files in the
-  same place.
+- A [plan](advance.md) and what a [check of yours](discovery.md) found go on only with the
+  same `pool.json`. A plan also needs its files in the same place.
 - What the laptop did after the file was written is not in it.
 
 Back at the laptop, do the same the other way round: end the shift on the other computer,

@@ -44,6 +44,8 @@ const RUN_FILES: &[&str] = &["record.json"];
 const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
 /// Lists of the plans that are still open. Each computer makes its own from the plans.
 const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
+/// Where `spool queue discover` keeps what each of its campaigns may do.
+pub(super) const CAMPAIGNS: &str = "discovery";
 /// Where a factory keeps what it took from another one last.
 const COMMON: &str = "common.json";
 /// How the names of files begin that are not finished yet. A crash can leave one behind.
@@ -66,6 +68,9 @@ pub struct Checkpoint {
     pub active: Vec<String>,
     pub plans: Vec<Named>,
     pub registered: Vec<Named>,
+    /// What the jobs of each `spool queue discover` were approved for, as a fingerprint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub campaigns: Vec<Named>,
     pub runs: Vec<Run>,
 }
 
@@ -92,8 +97,12 @@ pub struct Named {
 
 impl Checkpoint {
     /// Each folder of the queue whose files are taken as they are.
-    pub fn named(&self) -> [(&'static str, &Vec<Named>); 2] {
-        [("plans", &self.plans), ("registered", &self.registered)]
+    pub fn named(&self) -> [(&'static str, &Vec<Named>); 3] {
+        [
+            ("plans", &self.plans),
+            ("registered", &self.registered),
+            (CAMPAIGNS, &self.campaigns),
+        ]
     }
 }
 
@@ -367,6 +376,7 @@ fn collect(state: &Path) -> Result<Checkpoint> {
         active,
         plans: named_json(&root, &root.join("queue").join("plans"))?,
         registered: named_json(&root, &root.join("queue").join("registered"))?,
+        campaigns: named_json(&root, &root.join("queue").join(CAMPAIGNS))?,
         runs,
     })
 }
@@ -389,6 +399,12 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
     }
     for plan in checkpoint.plans.iter().chain(&checkpoint.registered) {
         job_id(&plan.id)?;
+    }
+    for campaign in &checkpoint.campaigns {
+        job_id(&campaign.id)?;
+        let print = campaign.body.as_str().unwrap_or_default();
+        let hex = print.bytes().all(|b| b.is_ascii_hexdigit());
+        ensure!(print.len() == 64 && hex, "invalid campaign");
     }
     for run in &checkpoint.runs {
         run_id(&run.id)?;

@@ -1,4 +1,5 @@
-import {grantsOf, sessionOf} from './connect.mjs'
+import {signedIn} from './connect.mjs'
+import {answered} from './device.mjs'
 
 const json = (body, status) => new Response(JSON.stringify(body), {
   status,
@@ -25,13 +26,12 @@ function row(grant) {
 }
 
 export function handler() {
-  return async function GET(request) {
+  return request => answered(async () => {
     if (request.method !== 'GET') return json({error: 'Method not allowed'}, 405)
-    const user = await sessionOf(request)
+    const {store, user} = await signedIn(request)
     if (!user) return json({error: 'signed_out'}, 401)
-    const grants = await grantsOf(user.id)
-    return json({resources: grants.map(row)}, 200)
-  }
+    return json({resources: (await store.grants(user.user_id)).map(row)}, 200)
+  })
 }
 
 export const GET = handler()
