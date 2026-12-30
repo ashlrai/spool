@@ -9,8 +9,10 @@ each. This reads every one with the fixed read-only command
 
 over noninteractive SSH, all at once, and prints one list: computer, factory,
 the number of jobs in each state, and when it was read. A computer that does
-not answer is `unknown` and keeps its last good reading, never a zero. It
-starts, stops and moves nothing. Standard library only.
+not answer is `unknown` and keeps its last good reading, never a zero. The
+reason says whether nobody reached it (`unreachable`, `timeout`), it has no Spool
+(`no_spool`), or Spool there said no, as for a folder without a pool (`refused`).
+It starts, stops and moves nothing. Standard library only.
 """
 
 import argparse
@@ -138,7 +140,8 @@ def ask(one):
     except OSError:
         raise Missed("unreachable")
     if out.returncode != 0:
-        raise Missed("unreachable")
+        # Only 255 is of ssh itself. With any other, the computer has answered.
+        raise Missed({255: "unreachable", 127: "no_spool"}.get(out.returncode, "refused"))
     if len(out.stdout) > MAX_ANSWER:
         raise Missed("unreadable")
     return read_counts(out.stdout)
