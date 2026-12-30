@@ -240,6 +240,20 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
+        with self.subTest("a line grows past 64 KiB"):
+            hosted.codex_mark(path).unlink()
+            path.write_bytes(b"x" * (1 << 16))
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+            with path.open("ab") as log:
+                log.write(b"x")
+            read.clear()
+            with patch.object(Path, "open", opened):
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+            self.assertEqual(sum(read), 1)
+            with path.open("ab") as log:
+                log.write(b'\n{"type":"turn.completed"}\n')
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_codex_look_opens_the_log_once_when_an_unfinished_line_ends(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
