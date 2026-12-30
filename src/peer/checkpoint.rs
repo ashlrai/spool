@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
@@ -280,10 +280,8 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
         "unknown checkpoint version {}",
         checkpoint.version
     );
-    let mut seen = BTreeSet::new();
     for job in &checkpoint.jobs {
         job_id(&job.id)?;
-        ensure!(seen.insert(&job.id), "job {} is there twice", job.id);
         for path in job.files.keys() {
             allowed_job_path(path)?;
         }

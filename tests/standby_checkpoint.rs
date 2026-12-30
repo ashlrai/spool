@@ -712,6 +712,8 @@ fn a_damaged_checkpoint_leaves_the_standby_empty() {
     let laptop = tmp.path();
     add(laptop, "theirs", 10);
     work(laptop);
+    // A pause travels too.
+    assert!(queue(laptop, &["pause"]).status().unwrap().success());
     let good = export(laptop);
     let other = working();
     let standby = other.path();
