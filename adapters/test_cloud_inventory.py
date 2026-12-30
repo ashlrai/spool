@@ -611,6 +611,17 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         close.assert_not_called()
 
+    def test_full_disk_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "disk is full.*Free space.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
             with self.subTest(windows=windows, code=code):
