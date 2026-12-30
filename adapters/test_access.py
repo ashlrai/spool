@@ -999,6 +999,18 @@ class Readiness(unittest.TestCase):
         self.assertIn("could not write its usage: standard output is closed",
                       stderr.getvalue())
 
+    def test_no_standard_output_does_not_pass_for_a_written_report_or_usage(self):
+        source = Path(access.__file__).read_text()
+        for flags, kind in (([], "report"), (["--help"], "usage")):
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", [access.__file__, *flags]), patch.object(sys, "stdout", None), \
+                    patch.object(sys, "stderr", stderr), patch.dict(os.environ, PATH=str(self.root)), \
+                    self.assertRaises(SystemExit) as ended:
+                exec(compile(source, access.__file__, "exec"),
+                     {"__name__": "__main__"})
+            self.assertEqual(ended.exception.code, 1)
+            self.assertIn(f"could not write its {kind}: standard output is closed", stderr.getvalue())
+
     def test_a_closed_pipe_on_both_streams_still_exits_with_status_one(self):
         class Closed(io.StringIO):
             def write(self, s):
