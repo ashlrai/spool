@@ -497,10 +497,11 @@ fn propose(
             let mut args = vec!["diff", "--quiet", base, tip, "--"];
             args.extend(locks.iter().filter_map(|lock| lock.to_str()));
             if tree.git(&args, &[])?.success {
-                let locks = locks.iter().map(|lock| fs::read(tree.dir.join(lock)));
-                let locks: Vec<_> = locks.filter_map(Result::ok).collect();
-                let locks = locks.iter().map(|lock| String::from_utf8_lossy(lock));
-                let locks: Vec<_> = locks.collect();
+                let read = |lock: &PathBuf| {
+                    let text = fs::read(tree.dir.join(lock)).ok()?;
+                    Some((lock.clone(), String::from_utf8_lossy(&text).into_owned()))
+                };
+                let locks: Vec<_> = locks.iter().filter_map(read).collect();
                 let gone = |of: &ship::Repair| {
                     let found =
                         |row: &Value| row["package"] == of.package && row["version"] == of.version;
@@ -509,7 +510,7 @@ fn propose(
                         && !repairs.iter().any(found)
                         && !locks
                             .iter()
-                            .any(|lock| holds(lock, &of.package, &of.version))
+                            .any(|(file, text)| holds(file, text, &of.package, &of.version))
                 };
                 proposals.extend(hub.close_repairs(forge, name, gone)?);
             }
@@ -520,7 +521,16 @@ fn propose(
 
 /// Whether a lockfile still has this version of a package. In all of them it stands right after
 /// the name, and a range such as `^1.0.0` is no version.
-fn holds(lock: &str, package: &str, version: &str) -> bool {
+fn holds(file: &Path, lock: &str, package: &str, version: &str) -> bool {
+    if file.ends_with(PNPM_FILES[1]) {
+        // Here other packages follow closely, and the version always stands beside its name.
+        let entry = format!("{package}@{version}");
+        return lock.match_indices(&entry).any(|(at, _)| {
+            let before = lock[..at].chars().next_back();
+            let after = lock[at + entry.len()..].chars().next();
+            before.is_none_or(|c| " '(\n".contains(c)) && after.is_none_or(|c| ":'()".contains(c))
+        });
+    }
     let part = |c: char| c.is_alphanumeric() || "_-".contains(c);
     let digit = |c: char| c.is_ascii_digit() || c == '.';
     lock.match_indices(package).any(|(at, _)| {
@@ -766,7 +776,11 @@ mod tests {
             ("b==11.0.0\n", "b", "1.0.0", false),
             ("b==1.0.0.post1\n", "b", "1.0.0", false),
         ] {
-            assert_eq!(holds(lock, package, version), there, "{lock}");
+            assert_eq!(
+                holds(Path::new("x.lock"), lock, package, version),
+                there,
+                "{lock}"
+            );
         }
     }
 
@@ -1746,8 +1760,12 @@ esac
         ] {
             assert!(!accepts(files), "{files:?}");
         }
-        assert!(holds("  '@a/b@1.0.0':\n    resolution", "@a/b", "1.0.0"));
-        assert!(!holds("  b@1.0.0(c@2.0.0):\n", "c", "1.0.0"));
+        let lock = "  '@a/b@1.0.0':\n    resolution\n\n  b@1.0.0(c@2.0.0):\n\n  d@1.0.1: {}\n";
+        let held =
+            |package, version| holds(Path::new("app/pnpm-lock.yaml"), lock, package, version);
+        assert!(held("@a/b", "1.0.0") && held("b", "1.0.0") && held("c", "2.0.0"));
+        // The version of the next package is not this one's.
+        assert!(!held("c", "1.0.1") && !held("a/b", "1.0.0") && !held("d", "1.0"));
         Ok(())
     }
 

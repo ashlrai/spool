@@ -2448,7 +2448,7 @@ class NpmRangeRepairTests(unittest.TestCase):
 class PnpmRepairTests(unittest.TestCase):
     """Projects as `pnpm add` writes them, with a pnpm that knows these packages and nothing else."""
     PACKAGES = {**NpmRangeRepairTests.PACKAGES, "@scope/beside": {"1.0.0": {"deep": "^1.0.0"}},
-                "pair": {"1.0.0": {}}, "partner": {"1.0.0": {}}}
+                "pair": {"1.0.0": {}, "1.0.1": {}}, "partner": {"1.0.0": {}}, "local": {"file:local": {"deep": "^1.0.0"}}}
     PEERS = {"pair": {"direct": "1.0.0"}, "partner": {"direct": "^1.0.0 || ^2.0.0"}}
 
     def setUp(self):
@@ -2456,9 +2456,11 @@ class PnpmRepairTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve() / "project"
         self.home = self.root.parent
-        self.command, self.version = news.repair_command, "12.0.0"
+        self.command, self.version, self.notice = news.repair_command, "12.0.0", ""
         self.fixes = {"direct": ["1.0.1"], "deep": ["1.0.1"]}
         self.affected = {("direct", "1.0.0"), ("deep", "1.0.0")}
+        self.settings = {"HOME": str(self.home), "USERPROFILE": str(self.home), "XDG_CONFIG_HOME": "", "LOCALAPPDATA": "",
+                         "NPM_CONFIG_USERCONFIG": "", "NPM_CONFIG_GLOBALCONFIG": str(self.home / "none")}
 
     def project(self, dependencies, workspaces={}, workspace=None, **locked):
         for folder, needs in {"": dependencies, **workspaces}.items():
@@ -2490,15 +2492,20 @@ class PnpmRepairTests(unittest.TestCase):
 
         def take(name, spec):
             versions = [locked[name]] if name in locked else []
-            version = next((version for version in versions + [*self.PACKAGES[name]][::-1] if NpmRangeRepairTests.fits(version, spec)), None)
+            if spec.startswith("file:"):
+                versions = [spec]
+            version = next((version for version in versions + [*self.PACKAGES[name]][::-1] if version == spec or NpmRangeRepairTests.fits(version, spec)), None)
             self.assertIsNotNone(version, (name, spec))
             beside = {peer: chosen[peer] for peer in self.PEERS.get(name, ())}
             key = f"{name}@{version}" + "".join(f"({peer}@{at})" for peer, at in beside.items())
             if key not in snapshots:
                 text = f"resolution: {{integrity: sha512-{name.strip('@')}{version.replace('.', '+')}==}}"
-                packages[f"{name}@{version}"] = text + "".join(["\n    peerDependencies:"] * bool(beside) + [
+                if version == spec and spec.startswith("file:"):
+                    text = "resolution: {directory: local, type: directory}"
+                packages[f"{name}@{version}"] = text + self.notice + "".join(["\n    peerDependencies:"] * bool(beside) + [
                     f"\n      {peer}: {asked}" for peer, asked in self.PEERS.get(name, {}).items()])
-                needs = {need: overrides.get(f"{name}@{version}>{need}", asked) for need, asked in self.PACKAGES[name][version].items()}
+                asker = name if ":" in version else f"{name}@{version}"
+                needs = {need: overrides.get(f"{asker}>{need}", asked) for need, asked in self.PACKAGES[name][version].items()}
                 snapshots[key] = {**beside, **{need: take(need, asked) for need, asked in needs.items()}}
             return key.removeprefix(f"{name}@")
 
@@ -2509,7 +2516,8 @@ class PnpmRepairTests(unittest.TestCase):
         for path in sorted(root.glob("**/package.json")):
             folder = path.parent.relative_to(root).as_posix()
             text += f"  {folder}:\n    dependencies:\n"
-            for name, spec in json.loads(path.read_text(encoding="utf-8"))["dependencies"].items():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for name, spec in {**data.get("peerDependencies", {}), **data["dependencies"]}.items():
                 version = "link:../wide" if spec == "workspace:*" else take(name, catalog[name] if spec == "catalog:" else spec)
                 chosen[name] = version
                 text += f"      {quoted(name)}:\n        specifier: {quoted(spec)}\n        version: {version}\n"
@@ -2529,23 +2537,28 @@ class PnpmRepairTests(unittest.TestCase):
             return self.command(root, args, **options)
         if args[1] == "--version":
             return subprocess.CompletedProcess(args, 0, f"{self.version}\n".encode())
+        self.settings_seen = (root / ".npmrc").is_file()
+        if args[1] in ("install", "update"):
+            self.assertEqual(options["env"]["pnpm_config_minimum_release_age_strict"], "true")
+            self.assertIn("--ignore-scripts", args)
         if "--lockfile-only" in args:
             packages = news.pnpm_lock((root / "pnpm-lock.yaml").read_bytes())["packages"]
             locked = dict(key.rsplit("@", 1) for key in packages)
             if args[1] == "update":
-                self.assertIn("--no-save", args)
+                # Only that reaches the other packages of a workspace.
+                self.assertTrue({"--no-save", "--recursive"} <= set(args))
                 locked = {name: version for name, version in locked.items() if name not in args}
             self.lock(root, locked)
         return subprocess.CompletedProcess(args, 0, b"")
 
     def repairs(self):
         def matches(pins, ecosystem):
-            self.asked = {name for name, _ in pins}
+            self.asked |= {name for name, _ in pins}
             return [{"OSV-fixture"} if pin in self.affected else set() for pin in pins]
 
+        self.asked = set()
         with patch.object(news, "repair_command", side_effect=self.pnpm), \
-                patch.object(news.Path, "home", return_value=self.home), \
-                patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "NPM_CONFIG_USERCONFIG": "", "LOCALAPPDATA": ""}), \
+                patch.dict(os.environ, self.settings), \
                 patch.object(news, "osv_matches", side_effect=matches), \
                 patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}):
             return news.npm_repair_all(self.root)
@@ -2644,24 +2657,164 @@ class PnpmRepairTests(unittest.TestCase):
                 repair, = self.repairs()["repairs"]
                 self.assertEqual(repair["attempts"][0]["reason"], reason)
 
+    def test_a_notice_that_a_package_is_deprecated_by_now_is_no_change(self):
+        self.project({"direct": "^1.0.0", "middle": "^1.0.0"}, direct="1.0.0", middle="1.0.0", deep="1.0.1")
+        self.notice = "\n    deprecated: |-\n      Use another one.\n\n      Thanks."
+        repair, = self.repairs()["repairs"]
+        self.assertEqual(repair["status"], "tested")
+        # Only the new version has it.
+        self.assertEqual(repair["patch"].count("Use another one."), 1)
+
+    def test_a_file_that_pnpm_makes_beside_the_lockfile_is_no_part_of_a_repair(self):
+        self.project({"direct": "^1.0.0"}, direct="1.0.0")
+        lock = self.lock
+
+        def more(root, locked):
+            (root / "pnpm-exceptions.yaml").write_text("- direct@1.0.1\n", encoding="utf-8")
+            lock(root, locked)
+
+        with patch.object(self, "lock", side_effect=more):
+            repair, = self.repairs()["repairs"]
+        self.assertEqual(repair["attempts"][0]["reason"], "pnpm made files outside the dependency")
+
+    def test_a_package_in_a_folder_gets_the_fixed_version_too(self):
+        self.project({"local": "file:local"}, deep="1.0.0")
+        result = self.repairs()
+        self.assertEqual((result["checked"], result["skipped"]), (1, 1))
+        repair, = result["repairs"]
+        self.assertEqual((repair["status"], repair["fixed"], repair["brought_by"]), ("tested", "1.0.1", ["local@file:local"]))
+
+    def test_an_override_of_the_project_that_holds_the_old_version_is_named(self):
+        self.project({"middle": "^1.0.0"}, {}, "packages:\n  - 'packages/*'\n\noverrides:\n  middle@1.0.0>deep: 1.0.0\n",
+                     middle="1.0.0", deep="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual(repair["attempts"][0]["reason"],
+                         "an override of the project holds it: middle@1.0.0>deep: 1.0.0")
+
+    def test_what_a_package_wants_from_its_users_stays_as_it_is(self):
+        for own, fixed, reason in (({}, "1.4.0", None), ({"direct": "~1.0.0"}, "1.4.0", None),
+                                   ({}, "2.0.0", "package.json asks its users for direct ^1.0.0")):
+            with self.subTest(own=own, fixed=fixed):
+                self.fixes["direct"] = [fixed]
+                self.affected |= {("direct", "1.0.1")}
+                self.project({"middle": "^1.0.0", **own}, direct="1.0.0", middle="1.0.0", deep="1.0.1")
+                path = self.root / "package.json"
+                path.write_text(path.read_text(encoding="utf-8").rstrip()[:-1] + ',\n  "peerDependencies": {"direct": "^1.0.0"}}\n',
+                                encoding="utf-8")
+                self.lock(self.root, {"direct": "1.0.0", "middle": "1.0.0", "deep": "1.0.1"})
+                self.commit()
+                repair, = self.repairs()["repairs"]
+                self.assertEqual(repair["status"], "no_tested_repair" if reason else "tested", repair)
+                if reason:
+                    self.assertEqual(repair["attempts"][0]["reason"], f"the fixed version is outside of a range: {reason}")
+                else:
+                    self.assertNotIn("+  \"peerDependencies", repair["patch"])
+                    self.assertEqual("~1.4.0" in repair["patch"], bool(own))
+
+    def test_a_range_moves_only_in_the_catalog_that_asks_for_it(self):
+        text = ("packages:\n  - apps/*\ncatalogs:\n  # Not yet.\n  old:\n    direct: ^1.0.0\n  'new':\n    direct: ^1.0.0 # soon\n"
+                "    \"deep\": '1.0.0'\n\noverrides:\n  direct: ^1.0.0\n")
+        moved = lambda group, key, spec, asked, text=text: news.pnpm_moved(
+            text.encode(), ("pnpm-workspace.yaml", group, key, spec), asked).decode()
+        self.assertEqual(moved("catalog:new", "direct", "^1.0.0", "^2.0.0"), text.replace("^1.0.0 # soon", "^2.0.0 # soon"))
+        self.assertEqual(moved("catalog:new", "deep", "1.0.0", "1.0.1"), text.replace("'1.0.0'", "'1.0.1'"))
+        self.assertEqual(moved("catalog:default", "direct", "^1.0.0", "^2.0.0", "catalog:\n  direct: ^1.0.0\n" + text),
+                         "catalog:\n  direct: ^2.0.0\n" + text)
+        for group in "catalog:old", "catalog:none", "catalog:default":
+            with self.assertRaisesRegex(ValueError, "cannot change"):
+                moved(group, "deep", "1.0.0", "1.0.1")
+
+    def told(self, asks, entries, more=""):
+        """A lockfile with these entries, such as {"a@1.0.0": {"b": "1.0.0"}}."""
+        text = "lockfileVersion: '9.0'\n\n" + more + "importers:\n\n  .:\n    dependencies:\n" + "".join(
+            f"      {name}:\n        specifier: {spec}\n        version: {version}\n" for name, (spec, version) in asks.items())
+        text += "\npackages:\n\n" + "".join(f"  {key}:\n    resolution: {{integrity: sha512-{key[0]}==}}\n\n" for key in entries)
+        text += "snapshots:\n\n" + "".join(f"  {key}:\n    dependencies:\n" + "".join(
+            f"      {name}: {version}\n" for name, version in needs.items()) + "\n" for key, needs in entries.items())
+        return news.pnpm_lock(text.encode())
+
+    def check(self, *locks):
+        with patch.object(news, "osv_matches", side_effect=lambda pins, _: [set() for _ in pins]):
+            return news.pnpm_check_fix(*locks, "a", "1.0.0", "1.0.1")
+
+    def test_other_old_copies_may_move_to_the_fixed_version_and_nothing_else_may(self):
+        old = self.told({"a": ("^1.0.0", "1.0.0"), "b": ("^1.0.0", "1.0.0")}, {"a@1.0.0": {}, "a@0.9.0": {}, "b@1.0.0": {"a": "0.9.0"},
+                                                                              "c@1.0.0": {}, "c@1.1.0": {}, "d@1.0.0": {"c": "1.0.0"}},
+                        "time:\n  a@1.0.0: '2026-01-01T00:00:00.000Z'\n  b@1.0.0: '2026-01-01T00:00:00.000Z'\n\n")
+        entries = {"a@1.0.1": {"c": "1.1.0"}, "b@1.0.0": {"a": "1.0.1"}, "c@1.0.0": {}, "c@1.1.0": {}, "d@1.0.0": {"c": "1.0.0"}}
+        asks = {"a": ("^1.0.0", "1.0.1"), "b": ("^1.0.0", "1.0.0")}
+        time = "time:\n  a@1.0.1: '2026-02-01T00:00:00.000Z'\n  b@1.0.0: '2026-01-01T00:00:00.000Z'\n\n"
+        self.assertEqual(self.check(old, self.told(asks, entries, time)), "1.0.1")
+        for change in {"d@1.0.0": {"c": "1.1.0"}}, {"b@1.0.0": {"a": "1.0.1", "c": "1.1.0"}}:
+            with self.subTest(change), self.assertRaisesRegex(ValueError, "changed more"):
+                self.check(old, self.told(asks, {**entries, **change}, time))
+        with self.assertRaisesRegex(ValueError, "changed more"):
+            self.check(old, self.told({**asks, "b": ("^1.1.0", "1.0.0")}, entries, time))
+
+    def test_the_same_version_with_another_file_is_refused(self):
+        old = self.told({"a": ("^1.0.0", "1.0.0")}, {"a@1.0.0": {"b": "1.0.0"}, "b@1.0.0": {}})
+        new = self.told({"a": ("^1.0.0", "1.0.1")}, {"a@1.0.1": {"b": "1.0.0"}, "b@1.0.0": {}})
+        self.assertEqual(self.check(old, new), "1.0.1")
+        new["packages"]["b@1.0.0"]["text"] = ["    resolution: {integrity: sha512-other==}"]
+        with self.assertRaisesRegex(ValueError, "another file"):
+            self.check(old, new)
+
+    def test_a_package_that_did_not_fit_before_stops_nothing(self):
+        self.fixes, self.affected = {"pair": ["1.0.1"]}, {("pair", "1.0.0")}
+        self.project({"direct": "1.4.0", "pair": "^1.0.0"}, direct="1.4.0", pair="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual((repair["package"], repair["status"]), ("pair", "tested"))
+
     def test_nobody_learns_the_names_of_packages_from_another_registry(self):
         self.project({"direct": "^1.0.0", "@scope/beside": "1.0.0"}, direct="1.0.0", deep="1.0.0", scope_beside="1.0.0")
-        for place, text in ((self.root / ".npmrc", "@scope:registry=https://packages.example.invalid/\n"),
-                            (self.home / ".npmrc", "@scope:registry = https://packages.example.invalid/\n"),
-                            (self.root / "pnpm-workspace.yaml", "registries:\n  default: https://registry.npmjs.org/\n"
-                                                                "  '@scope': https://packages.example.invalid/\n")):
-            with self.subTest(place.name):
-                place.write_text(text, encoding="utf-8")
-                self.commit()
-                result = self.repairs()
-                self.assertEqual((result["checked"], result["skipped"]), (2, 1))
-                self.assertNotIn("@scope/beside", self.asked)
-                place.unlink()
-        for text in "registry=https://packages.example.invalid/\n", "registry = \"https://mirror.example.invalid\"\n":
-            (self.root / ".npmrc").write_text(text, encoding="utf-8")
-            self.commit()
-            with self.assertRaisesRegex(ValueError, "another registry than that of npm"):
-                self.repairs()
+        (self.root / ".gitignore").write_text(".npmrc\n", encoding="utf-8")
+        self.commit()
+        self.repairs()
+        self.assertIn("@scope/beside", self.asked)
+        # It is not committed, because it can hold a key.
+        (self.root / ".npmrc").write_text("@scope:registry=https://packages.example.invalid/\n", encoding="utf-8")
+        result = self.repairs()
+        self.assertEqual((result["checked"], result["skipped"], result["tested_repairs"]), (2, 1, 2))
+        self.assertNotIn("@scope/beside", self.asked)
+        self.assertTrue(self.settings_seen)
+        (self.root / ".npmrc").write_text("registry=https://packages.example.invalid/\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "another registry than that of npm"):
+            self.repairs()
+
+    def test_a_registry_can_stand_in_many_places(self):
+        there, public = "https://packages.example.invalid", "https://registry.npmjs.org"
+        project = self.root / "packages/one"
+        project.mkdir(parents=True)
+        workspace = "pnpm-workspace.yaml"
+        for files, env, found in (
+                ({}, {}, set()),
+                ({project / ".npmrc": f"@scope:registry = {there}/\n"}, {}, {"@scope"}),
+                ({project / ".npmrc": f'registry="{there}"\n'}, {}, None),
+                ({project / ".npmrc": f"registry={public}/\n", self.home / ".npmrc": f"registry={there}\n"}, {}, set()),
+                ({self.home / ".npmrc": f"@scope:registry={there}\n"}, {}, {"@scope"}),
+                ({self.home / ".config/pnpm/rc": f"@scope:registry={there}\n"}, {}, {"@scope"}),
+                ({self.home / "other": f"@scope:registry={there}\n"}, {"npm_config_userconfig": str(self.home / "other")}, {"@scope"}),
+                ({}, {"npm_config_@scope:registry": there}, {"@scope"}),
+                ({}, {"PNPM_CONFIG_REGISTRY": there}, None),
+                # The settings of a workspace hold for each of its packages.
+                ({self.root / ".npmrc": f"@scope:registry={there}\n"}, {}, set()),
+                ({self.root / ".npmrc": f"@scope:registry={there}\n", self.root / workspace: "packages: ['packages/*']\n"}, {}, {"@scope"}),
+                ({project / workspace: f"registries:\n  default: {public}/\n# Ours.\n  '@scope': {there}/ # here\n"}, {}, {"@scope"}),
+                ({project / workspace: f"registries:\n  '{there}/':\n    scopes: ['@scope', \"@other\"]\n"}, {}, {"@scope", "@other"}),
+                ({project / workspace: f"registries:\n  '{there}/':\n    scopes:\n      - '@'\n"}, {}, None),
+                ({project / workspace: f"registries: {{default: {there}}}\n"}, {}, None),
+                ({project / workspace: f"registries:\n  '{there}/':\n    key: 1\n"}, {}, None)):
+            with self.subTest(files=files, env=env):
+                for path, text in files.items():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text, encoding="utf-8")
+                with patch.dict(os.environ, {**self.settings, **env}):
+                    if found is None:
+                        self.assertRaisesRegex(ValueError, "registr", news.pnpm_registries, project)
+                    else:
+                        self.assertEqual(news.pnpm_registries(project), found)
+                for path in files:
+                    path.unlink()
 
     def test_a_lockfile_can_be_checked_by_itself(self):
         self.project({"direct": "^1.0.0"}, direct="1.0.0")
@@ -2671,7 +2824,7 @@ class PnpmRepairTests(unittest.TestCase):
         first = "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n---\n"
         elsewhere = "packages:\n\n  other@https://example.invalid/other.tgz:\n    resolution: {tarball: https://example.invalid/other.tgz}\n"
         path.write_text(first + text.replace("packages:\n", elsewhere), encoding="utf-8")
-        with patch.object(news.Path, "home", return_value=self.home), patch.object(news, "osv_matches", return_value=[{"OSV-fixture"}]):
+        with patch.dict(os.environ, self.settings), patch.object(news, "osv_matches", return_value=[{"OSV-fixture"}]):
             report = news.advisories(path)
         self.assertEqual((report["checked"], report["skipped"]), (1, 1))
         self.assertEqual(report["findings"][0]["package"], "direct")
