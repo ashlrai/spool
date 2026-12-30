@@ -256,6 +256,22 @@ class ChatTests(unittest.TestCase):
         self.assertIn("cursor=PAGE2", wire.sent[1][2])
         self.assertNotIn("has_more", wire.sent[0][2])
 
+    def test_slack_follows_the_next_cursor_without_has_more(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        first = dict(ts="1001.000001", user=SLACK["person"], text="first")
+        second = dict(ts="1002.000001", user=SLACK["person"], text="second")
+        page = dict(ok=True, messages=[second], response_metadata=dict(next_cursor="PAGE2"))
+        # The first poll stalls. The retry reaches the older page.
+        wire, on = through((200, page), (200, page), (200, page),
+                           (200, dict(ok=True, messages=[first])))
+        with on:
+            self.trouble("offline", lambda: list(bot.read()))
+            self.assertEqual(bot.after, "1000.000000")
+            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
+        self.assertIn("cursor=PAGE2", wire.sent[-1][2])
+        self.assertEqual(bot.after, second["ts"])
+
     def test_slack_does_not_advance_when_pagination_stalls(self):
         for cursor in ("", "PAGE2"):
             page = dict(ok=True, messages=[dict(ts="1001.000001", user=SLACK["person"], text="new")],
