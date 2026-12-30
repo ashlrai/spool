@@ -486,6 +486,7 @@ def named_feed(install):
 
 def feed_version(tool, raw):
     require(raw, "invalid_metadata")
+    raw = raw.removeprefix(b"\xef\xbb\xbf")
     start = raw.lstrip()[:32].lower()
     require(not start.startswith((b"<!doctype html", b"<html")), "invalid_metadata")
     found = []
