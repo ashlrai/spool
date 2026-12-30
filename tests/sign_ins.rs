@@ -421,6 +421,41 @@ fn a_waiting_job_says_that_somebody_has_to_sign_in() {
 }
 
 #[test]
+fn the_job_that_finds_nobody_signed_in_goes_on_after_the_sign_in() {
+    let mut place = Place::new();
+    // Its mission has one unit. The refused call takes none of it.
+    place.run("grok");
+    place.says("grok", REFUSED);
+    let work = ["queue", "work", "--live", "--all-in"];
+    place.cli(&["queue", "add", "mission.json", "--id", "first"]);
+    place.cli(&work);
+    let job = |place: &Place| {
+        let job = place.cli(&["queue", "status", "first"]);
+        (job["status"].clone(), job["reason"].clone())
+    };
+    assert_eq!(job(&place), (json!("paused"), json!("signed_out")));
+
+    // The tool says so too. One more call may find out whether it is right, but the doctor
+    // counts on nobody who is not signed in.
+    place.later();
+    place.cli(&["access", "--refresh"]);
+    let doctor = |place: &Place| {
+        let seen = place.cli(&["doctor", "--live", "--all-in"]);
+        seen["resources"]["grok"]["blocked"].clone()
+    };
+    let said = doctor(&place);
+    let said = said.as_str().unwrap();
+    assert!(said.contains("`spool access --sign-in grok`"), "{said}");
+
+    fs::write(place.root().join("signed-in"), "").unwrap();
+    place.says("grok", ANSWER);
+    place.cli(&["access", "--refresh"]);
+    assert_eq!(doctor(&place), Value::Null);
+    place.cli(&work);
+    assert_eq!(job(&place).0, "verified");
+}
+
+#[test]
 fn one_press_opens_the_sign_in_and_the_entry_goes_when_it_works() {
     let mut place = Place::new();
     place.says("grok", STOPPED);

@@ -400,7 +400,7 @@ pub struct Ledger {
     /// Tools and keys that nobody can work with until somebody signs in again.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub signed_out: crate::sign_ins::AllEnded,
-    /// When a slow source was read last, and why that failed.
+    /// When a slow source was read last, and why that failed. Of the others only that.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub asked: Map<(u64, Option<String>)>,
     /// Which version of a tool did a made-up job last, and who did not understand it.
@@ -1341,7 +1341,10 @@ impl Record {
             let detail = &e["detail"];
             match e["event"].as_str() {
                 Some("dispatch") => call = Some(&detail["worker_units"]),
-                Some("quota_paused") => {
+                Some(event)
+                    if event == "quota_paused"
+                        || event == "worker_stopped" && detail["stage"] == "signed_out" =>
+                {
                     let each = call.zip(detail["worker"].as_str());
                     units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);
                 }

@@ -574,13 +574,14 @@ pub(crate) fn compact_input_size(why: &str) -> Option<String> {
 
 fn nobody(
     pool: &Pool,
+    ledger: &Ledger,
     m: &Mission,
     files: &Map<String>,
     excluded: Map<String>,
     sizes: &Map<InputTooLarge>,
 ) -> String {
-    let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
-                  \"disabled\" from it in pool.json.";
+    let switch = "To switch one on, name it with spool pool --connect, or take \"disabled\" from \
+                  it in pool.json.";
     if pool.resources.values().all(|r| r.disabled) {
         return format!("Every worker in the pool is switched off. {switch}");
     }
@@ -599,13 +600,7 @@ fn nobody(
     }
     for (id, why) in &on {
         // The app knows them by these names.
-        let why = if let Some(window) = why.strip_prefix("collector unavailable for ") {
-            format!("how much is left of {window} could not be read")
-        } else if let Some(window) = why.strip_prefix("missing observation for ") {
-            format!("nobody has read yet how much is left of {window}")
-        } else {
-            why.clone()
-        };
+        let why = crate::meter::plain(pool, ledger, why);
         text += &format!("\n  {id}: {why}");
     }
     if text.contains("resource disabled") {
@@ -1428,6 +1423,7 @@ impl Engine<'_> {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
             bail!(NoEligibleAction(nobody(
                 pool,
+                ledger,
                 self.mission,
                 &self.files,
                 excluded,

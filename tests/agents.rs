@@ -453,6 +453,42 @@ fn it_says_what_is_missing_and_makes_nothing() {
 }
 
 #[test]
+fn whoever_has_no_factory_yet_hears_what_makes_one_with_the_agents_that_are_here() {
+    let desk = Desk::new(&["gemini", "cursor-agent"], &[]);
+    let make = "spool init factory --connect cursor,gemini --project PATH";
+    assert!(desk.spool("up").1.contains(make));
+    desk.refuses("status", make);
+    let desk = Desk::new(&["claude", "codex", "gemini"], &[]);
+    let agents = "--track claude-cli,codex --connect claude,codex";
+    desk.refuses("status", &format!("`spool init factory --all-in {agents}`"));
+    let (done, said) = desk.spool("init new");
+    let next = format!("spool pool {agents}");
+    assert!(done && said.contains(&next), "{said}");
+    let (_, said) = desk.spool("--pool new/pool.json doctor");
+    assert!(said.contains(r#""resources":{}"#), "{said}");
+    // What it says is enough.
+    assert!(
+        desk.spool(&format!("--pool new/pool.json {}", &next[6..]))
+            .0
+    );
+    let (_, said) = desk.spool("--pool new/pool.json doctor --all-in");
+    let why = "nobody has read yet how much is left of codex-short";
+    assert!(said.contains(why), "{said}");
+
+    // The first words of many people.
+    for (typed, closest) in [
+        ("connect codex", "spool pool --connect"),
+        ("login", "spool access --sign-in"),
+        ("sign-in", "spool access --sign-in"),
+        ("version", "spool --version"),
+        ("update", "spool upkeep self update"),
+        ("work", "spool queue work"),
+    ] {
+        desk.refuses(typed, &format!(r#""closest":"{closest}""#));
+    }
+}
+
+#[test]
 fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
     let made = |words: &str| {
         let desk = Desk::new(&[], &[]);

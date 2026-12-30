@@ -1492,6 +1492,12 @@ pub fn init(options: Options) -> Result<Value> {
         write!(summary, "\n{told}")?;
     }
     write!(summary, "\n\n  {}\n", cd(&root))?;
+    if let Some(agents) = crate::help::planned().filter(|_| enabled.is_empty()) {
+        write!(
+            summary,
+            "\nLet the agents work that you have here:\n  spool pool {agents}\n"
+        )?;
+    }
     if console {
         write!(
             summary,

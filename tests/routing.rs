@@ -413,7 +413,7 @@ fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
     );
     // A job that asks for somebody by name learns that this one is off.
     f.change("m.json", |m| m["allow_resources"] = json!(["b"]));
-    let on = "To switch one on, name it with spool init --connect in a new folder, or take \
+    let on = "To switch one on, name it with spool pool --connect, or take \
               \"disabled\" from it in pool.json.";
     assert_eq!(
         refused(&allowed),

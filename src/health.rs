@@ -447,6 +447,7 @@ pub(crate) fn diagnose(
     at: u64,
 ) -> Result<Value> {
     let mut resources = Map::new();
+    let out = sign_ins::needed(pool, ledger);
     // A starter kit holds a template of everything. Nobody asks about those.
     for (id, r) in pool.resources.iter().filter(|(_, r)| !r.disabled) {
         let g = &pool.groups[&r.group];
@@ -464,13 +465,18 @@ pub(crate) fn diagnose(
                 .err()
                 .map(|e| e.to_string())
         };
-        let blocked = why(false);
-        let leads = blocked.as_ref().and_then(|_| why(true));
+        // The next call may try whether the tool is right. Until then nobody counts on it.
+        let out = || out.contains(id).then(|| sign_ins::missing(pool, id));
+        let blocked = why(false).or_else(out);
+        let leads = blocked.as_ref().and_then(|_| why(true).or_else(out));
+        let said = blocked
+            .as_ref()
+            .map(|why| crate::meter::plain(pool, ledger, why));
         resources.insert(
             id.clone(),
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
-                "probe":r.probe, "blocked":blocked, "leader_blocked":leads,
+                "probe":r.probe, "blocked":blocked, "why":said, "leader_blocked":leads,
                 "observation":reports.get(id), "free_slots":(crate::extra::places(ledger,pool,&r.group,at) as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),
