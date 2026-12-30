@@ -54,7 +54,7 @@ fn order_with(
     with: &Path,
     read: impl Fn(&str) -> Result<Page>,
 ) -> Result<Option<String>> {
-    let approved: Mission = serde_json::from_slice(&fs::read(with)?)?;
+    let approved: Mission = crate::spec::read(with)?;
     let project = with.parent().context("missing parent")?;
     let home = project.join(&approved.root);
     let Ok(list) = fs::read_to_string(home.join(LIST)) else {
@@ -323,13 +323,11 @@ mod tests {
             "resources":{"one":{"group":"work","units":1,"context_bytes":50_000,"command":["agent"]}},
             "actions":{"one":{"writer":"one"}}}))?;
         let mission = project.join("mission.json");
-        fs::write(
-            &mission,
-            json!({"version":1,"family":"news","goal":"Improve.","root":".",
+        let approved = json!({"version":1,"family":"news","goal":"Improve.","root":".",
             "files":["a.py"],"writable":["a.py"],"verify":["true"],"budget":7,"timeout_ms":9000,
-            "allow_resources":["one"]})
-            .to_string(),
-        )?;
+            "allow_resources":["one"]});
+        // As Windows PowerShell writes a file, with a mark in front.
+        fs::write(&mission, format!("\u{feff}{approved}"))?;
         let look = |gone: Value| {
             let looks = json!({"https://a.example/plan":{"looked_at":9,"gone":gone}});
             fs::write(state.join("offer-pages.json"), looks.to_string())

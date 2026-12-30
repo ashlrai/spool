@@ -36,9 +36,10 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     parse(path, &bytes)
 }
 
-/// `path` is only for the error.
+/// `path` is only for the error. Windows PowerShell begins a file with a mark that says how
+/// its letters are written. It is no part of what the file says.
 pub(crate) fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
-    serde_json::from_slice(bytes)
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
         .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
 }
@@ -76,6 +77,11 @@ pub fn identifier(id: &str) -> Result<()> {
         "expected an identifier of 1–96 letters, digits, underscores or hyphens"
     );
     Ok(())
+}
+
+/// The same for one of many names. An error says which one, and what it is a name of.
+pub(crate) fn named(what: impl std::fmt::Display, id: &str) -> Result<()> {
+    identifier(id).with_context(|| format!("{what} {id:?}"))
 }
 
 pub(crate) fn ssh_alias(host: &str) -> Result<()> {
@@ -621,7 +627,7 @@ impl Pool {
             }
         }
         for (name, g) in &self.groups {
-            identifier(name)?;
+            named("group", name)?;
             ensure!(
                 g.slots > 0
                     && matches!(
@@ -640,13 +646,15 @@ impl Pool {
             );
         }
         for (name, r) in &self.resources {
-            identifier(name)?;
+            named("worker", name)?;
             ensure!(
-                self.groups.contains_key(&r.group)
-                    && r.units > 0
-                    && r.context_bytes > 0
-                    && command_ok(&r.command),
-                "invalid resource {name}"
+                self.groups.contains_key(&r.group),
+                "worker {name} names group {}, which is not in the pool",
+                r.group
+            );
+            ensure!(
+                r.units > 0 && r.context_bytes > 0 && command_ok(&r.command),
+                "worker {name} needs a command, and units and context_bytes above 0"
             );
             if let Some(target) = &r.target {
                 target.validate(r, &self.groups[&r.group])?;
@@ -659,7 +667,7 @@ impl Pool {
                 );
             }
             for key in &r.env {
-                identifier(key)?;
+                named(format_args!("env of worker {name}:"), key)?;
             }
             ensure!(
                 crate::hands::valid(&r.apps) && (r.apps.is_empty() || r.host.is_none()),
@@ -691,7 +699,7 @@ impl Pool {
                 a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),
                 "invalid attempt ceiling for {id}"
             );
-            identifier(id)?;
+            named("action", id)?;
             ensure!(
                 a.readers.len() <= 16
                     && a.readers.iter().collect::<BTreeSet<_>>().len() == a.readers.len(),
@@ -706,18 +714,29 @@ impl Pool {
 }
 
 impl Mission {
+    /// Where its project really is.
+    pub(crate) fn home(&self, base: &Path) -> Result<PathBuf> {
+        find(&base.join(&self.root)).context("root")
+    }
+
     pub fn verifier(&self, base: &Path) -> Result<Map<String>> {
         let mut inputs = Map::new();
         for name in &self.verify_files {
-            ensure!(no_parent(name), "path leaves the folder of the mission");
-            let path = base.join(name).canonicalize()?;
+            no_parent("verify_files", name)?;
+            let path = find(&base.join(name)).context("verify_files")?;
             let key = path
                 .to_str()
                 .context("verifier needs UTF-8 paths")?
                 .to_owned();
             ensure!(
-                path.is_file() && fs::metadata(&path)?.len() <= MAX as u64,
-                "invalid verifier input"
+                path.is_file(),
+                "verify_files names {}, which is no file",
+                name.display()
+            );
+            ensure!(
+                fs::metadata(&path)?.len() <= MAX as u64,
+                "verify_files names {}, which is over 2 MiB",
+                name.display()
             );
             inputs.insert(key, digest(&fs::read(&path)?));
         }
@@ -732,7 +751,7 @@ impl Mission {
                 && command_ok(&self.verify),
             "expected mission v1 with a goal and verifier command"
         );
-        identifier(&self.family)?;
+        named("family", &self.family)?;
         ensure!(
             self.guards.len() <= 32
                 && self
@@ -749,7 +768,7 @@ impl Mission {
             );
         }
         for (id, hint) in &self.verify_hints {
-            identifier(id)?;
+            named("verify_hints", id)?;
             ensure!(one_line(hint, 448), "invalid verifier hint");
         }
         ensure!(
@@ -759,7 +778,12 @@ impl Mission {
             "invalid attempts, timeout or budget"
         );
         ensure!(
-            !self.writable.is_empty() && self.files.len() <= 512,
+            self.files.len() <= 512,
+            "files names {} files. A mission takes up to 512",
+            self.files.len()
+        );
+        ensure!(
+            !self.writable.is_empty(),
             "writable must select at least one input file"
         );
         // A name reaches requests and messages, where it must stay on one line.
@@ -775,12 +799,9 @@ impl Mission {
                 "writable names {name}, which is not an input file. Add it to files or remove it"
             );
         }
-        ensure!(
-            no_parent(&self.root),
-            "path leaves the folder of the mission"
-        );
-        let root = base.join(&self.root).canonicalize()?;
-        ensure!(root.is_dir(), "invalid mission root");
+        no_parent("root", &self.root)?;
+        let root = self.home(base)?;
+        ensure!(root.is_dir(), "root {} is no folder", root.display());
         let mut programs = BTreeSet::new();
         let mut checked = Vec::with_capacity(self.files.len());
         let mut bytes = 0;
