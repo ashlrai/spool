@@ -12,7 +12,7 @@ mod state;
 mod work;
 use crate::{
     spec::{Map, Pool, digest, hash},
-    store::now,
+    store::{now, run_dir},
     topology::Graph,
 };
 use anyhow::{Context, Result, ensure};
@@ -210,6 +210,13 @@ fn no_grok_bot_imports(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+/// Whether a request of this name ever began. What says so outlives its message, because
+/// nothing that was paid may begin twice. A second one of that name would never be answered.
+fn began_before(pool: &Pool, state: &Path, id: &str) -> Result<bool> {
+    let (run, _) = respond::names(&hash(pool)?, id)?;
+    let claim = respond::claimed(&state::directory(state, pool, false)?, &run);
+    Ok(respond::exists(&claim)? || respond::turn_exists(&run_dir(state, &run)?)?)
+}
 fn get(pool: &Pool, state: &Path) -> Result<Team> {
     load(pool, state)?.context("initialize the team first with `spool team init`")
 }
@@ -393,7 +400,14 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         } => {
             let text = message()?;
             edit(pool, state, None, |team| {
-                team.send(id, from, to, reply_to, text, now())
+                let asks = from == OPERATOR;
+                let new = team.send(id.clone(), from, to, reply_to, text, now())?;
+                ensure!(
+                    !new || !asks || !began_before(pool, state, &id)?,
+                    "a request with this ID began before its message was removed, and none \
+                     begins twice; choose another ID"
+                );
+                Ok(new)
             })
         }
         Action::Inbox {
