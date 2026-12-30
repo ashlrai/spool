@@ -47,10 +47,17 @@ const QUERY: &str = "query($owner: String!, $name: String!) {
 #[derive(Default, Serialize, Deserialize)]
 struct Seen {
     waits: String,
+    /// Consecutive looks while GitHub is still finding out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    unknown: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     merged: Option<u64>,
     /// Seconds for each thing it waited for.
     took: Map<u64>,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -105,9 +112,15 @@ impl Record {
         for (number, row) in open {
             let seen = self.requests.entry(number).or_default();
             match waits(row) {
-                Some(waits) => seen.waits = waits.into(),
+                Some(waits) => {
+                    seen.unknown = 0;
+                    seen.waits = waits.into();
+                }
                 None => {
-                    next = SOON;
+                    // Four doublings reach the normal interval, so counting further buys nothing.
+                    let doublings = seen.unknown.min(4);
+                    seen.unknown = doublings + 1;
+                    next = next.min(SOON << doublings);
                     if seen.waits.is_empty() {
                         seen.waits = "checks".into();
                     }
@@ -344,6 +357,37 @@ mod tests {
             "1 of 2 merged pull requests stood green but in conflict, 4 min each."
         );
         assert_eq!(day(&record, at + 2 * DAY), Value::Null);
+    }
+
+    #[test]
+    fn persistently_unknown_requests_are_polled_less_often() {
+        let (mut record, mut at) = (Record::default(), 10 * DAY);
+        let unknown = (7, "SUCCESS", "UNKNOWN");
+        let first = found(&[unknown], &[]);
+        for seconds in [10, 20, 40, 80, 120, 120] {
+            assert_eq!(record.take(&first, at), seconds);
+            at += seconds;
+        }
+
+        let saved = json!(record);
+        assert_eq!(saved["requests"]["7"]["unknown"], 5);
+        record = serde_json::from_value(saved).unwrap();
+        assert_eq!(record.take(&first, at), 120);
+
+        // The new request comes first in the map. Its shorter wait must win.
+        let both = found(&[(6, "SUCCESS", "UNKNOWN"), unknown], &[]);
+        assert_eq!(record.take(&both, at + 120), 10);
+        let ready = (6, "SUCCESS", "MERGEABLE");
+        let known = found(&[ready, (7, "SUCCESS", "MERGEABLE")], &[]);
+        assert_eq!(record.take(&known, at + 130), 120);
+
+        // A known request has the same shape as one saved before we counted.
+        let saved = json!(record);
+        assert!(saved["requests"]["7"].get("unknown").is_none());
+        record = serde_json::from_value(saved).unwrap();
+        let again = found(&[ready, unknown], &[]);
+        assert_eq!(record.take(&again, at + 250), 10);
+        assert_eq!(record.requests[&7].waits, "ready");
     }
 
     #[test]
