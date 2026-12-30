@@ -1121,6 +1121,32 @@ class VaultTests(unittest.TestCase):
                 error = json.loads(self.ask(Authorization=TICKET).read())["error"]
         self.assertIn("check whether it acted before trying again", error)
 
+    def test_only_the_key_in_use_has_its_hosts_read_again(self):
+        reads = 0
+
+        class Key(dict):
+            def __getitem__(self, field):
+                nonlocal reads
+                if field == "hosts":
+                    reads += 1
+                return super().__getitem__(field)
+
+        keys = [
+            Key(name=f"K{i}", secret=f"secret-{i}", ticket=f"stand-in-{i}",
+                hosts=[f"api{i}.dev"], mark=str(self.mark.with_name(f"K{i}-used")))
+            for i in range(40)
+        ]
+        keys[-1]["hosts"] = [self.host]
+        self.door = vault.serve(keys)
+        threading.Thread(target=self.door.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.door.server_close)
+        self.addCleanup(self.door.shutdown)
+        for _ in range(20):
+            reply = self.ask(Authorization=keys[-1]["ticket"])
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(json.loads(reply.read())["authorization"], "[K39]")
+        self.assertEqual(reads, len(keys) + 20)
+
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)
         error = json.loads(reply.read())["error"]
