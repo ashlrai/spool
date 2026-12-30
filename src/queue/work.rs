@@ -589,18 +589,6 @@ fn prepare(
             return Ok(None);
         }
     };
-    if e.binding.is_none()
-        && super::split::watch(
-            queue,
-            pool,
-            &opts.permissions,
-            opts.learn,
-            &task.entry,
-            &binding,
-        )?
-    {
-        return Ok(None);
-    }
     if e.binding.is_none() {
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
@@ -692,9 +680,13 @@ fn prepare(
                 next.why = Some(BUSY.into());
                 queue.replace(e, &next, None, None)?;
             }
-            cache
-                .blocked
-                .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
+            let mut blocked = Blocked::new(&engine, ledger, at, at + 30);
+            let away = |(id, seen): &(&String, &health::Observation)| {
+                !seen.ready() && engine.allowed(id).is_ok()
+            };
+            let away = cache.live.iter().filter(away);
+            blocked.away = away.map(|(id, _)| id.clone()).collect();
+            cache.blocked.insert(e.id.clone(), blocked);
             return Ok(None);
         };
         let (history, desk) = (&cache.history, &mut cache.desk);
@@ -790,12 +782,31 @@ struct Checks {
     desk: Desk,
 }
 
+impl Checks {
+    /// Whoever nobody could take without a worker that this round sees ready again is
+    /// looked at anew. Returns those that the round has already passed by.
+    fn wake(&mut self, checked: &Map<Wait>, passed: &mut Vec<Entry>) -> Vec<Entry> {
+        let back = |away: &BTreeSet<String>| health::back(away, &self.live);
+        self.blocked.retain(|_, wait| !back(&wait.away));
+        let paused = |e: &Entry| {
+            let wait = checked.get(&e.id);
+            e.status == Status::Paused && wait.is_some_and(|wait| !back(&wait.away))
+        };
+        let still = |e: &Entry| self.blocked.contains_key(&e.id) || paused(e);
+        let (rest, woken) = std::mem::take(passed).into_iter().partition(still);
+        *passed = rest;
+        woken
+    }
+}
+
 // For unclaimed work, only changes to a possible recipient can lift a block.
 // Include projected debits and slots. An already-passing peer releases its
 // slot without changing the durable ledger at all.
 struct Blocked {
     /// Set when the job could start, but waits for a better agent.
     waits: Option<Waits>,
+    /// Who may take it, but was signed out or out of reach when nobody could.
+    away: BTreeSet<String>,
     until: u64,
     off: BTreeSet<String>,
     uses: crate::share::Choices,
@@ -857,6 +868,7 @@ impl Blocked {
             .fold(latest, u64::min);
         Self {
             waits: None,
+            away: BTreeSet::new(),
             until,
             off: ledger.off.clone(),
             uses: ledger.uses.clone(),
@@ -889,6 +901,8 @@ impl Blocked {
 struct Wait {
     ledger: String,
     until: u64,
+    /// Who was signed out or out of reach when nobody could go on with it.
+    away: BTreeSet<String>,
 }
 
 impl Wait {
@@ -905,6 +919,7 @@ impl Wait {
         Self {
             ledger: fingerprint.into(),
             until,
+            away: BTreeSet::new(),
         }
     }
 }
@@ -1288,14 +1303,16 @@ impl Drop for Completion<'_> {
 }
 
 /// What each place of an account does at this moment, and why it does nothing. The
-/// jobs under way come with whether no other may begin beside them.
+/// jobs under way come with whether no other may begin beside them. So many open
+/// `issues` could be work too.
 fn look(
     queue: &Queue,
     pool: &Pool,
     opts: &Options,
-    (active, full): (&[Slot], bool),
+    (active, full, over): (&[Slot], bool, Option<&'static str>),
     cache: &Checks,
     disks: &Keeper,
+    issues: usize,
 ) -> Result<Vec<(String, &'static str, u64)>> {
     let mut ledger = Ledger::load(queue.state)?;
     for slot in active {
@@ -1344,7 +1361,9 @@ fn look(
         accounts,
         running: ledger.pending.keys().filter(here).collect(),
         waiting: waiting.collect(),
+        issues,
         paused: queue.paused()?,
+        over,
         full,
     }))
 }
@@ -1445,16 +1464,14 @@ fn consume(
     let places = |pool: &Pool| pool.groups.values().map(|group| group.slots as usize).sum();
     let most = |pool: &Pool| opts.jobs.map_or_else(|| places(pool), usize::from);
     let most_now = Cell::new(most(pool));
-    // A job that is only checked needs no agent. If as many of them wait here as agents
-    // work, this computer is what holds up the rest, and more answers would not help.
+    // A job that is only checked needs no agent, and one that waits for a busy agent has
+    // none. If as many of them are here as agents work, more answers would not help.
     // Who asks for one at a time wants each to know how the last one went.
     let room = |active: &[Slot]| {
         let most = most_now.get();
         let all = if opts.jobs == Some(1) { 1 } else { 2 * most };
-        let checking = queue.checking.lock().expect("runs between calls");
-        let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
-        let checked = active.iter().filter(checked).count();
-        most.saturating_sub(active.len() - checked)
+        let works = |slot: &&Slot| queue.has_agent(&slot.entry.run);
+        most.saturating_sub(active.iter().filter(works).count())
             .min(all.saturating_sub(active.len()))
     };
     // One that finds it full is noticed a moment later.
@@ -1508,6 +1525,12 @@ fn consume(
                             paused.remove(&id);
                         }
                     }
+                    if receipt.status == Status::Paused
+                        && let Some(wait) = checked.get_mut(&receipt.id)
+                        && let Some(rec) = queue.record(&receipt)
+                    {
+                        wait.away = rec.away();
+                    }
                     match receipt.status {
                         // A revoked handback can resume a checkpoint in this shift.
                         Status::Paused
@@ -1560,6 +1583,10 @@ fn consume(
             let new =
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
+            // Every place waits for the last job, so each stops after the call that runs.
+            // The next version goes on with it, or the next round of a shift that is kept.
+            let round = !ends && timed && Instant::now() >= end && crate::service::goes_on();
+            queue.changing.store(pause || round, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
                 stopping = true;
@@ -1687,6 +1714,20 @@ fn consume(
                         if producers.len() == MAX_PRODUCERS {
                             break;
                         }
+                    }
+                    while producers.len() < MAX_PRODUCERS {
+                        let Some(id) = queue.unrouted().pop_first() else {
+                            break;
+                        };
+                        let last = id.clone();
+                        producers.push((
+                            id,
+                            scope.spawn(move || {
+                                let _notice = Completion(signal);
+                                let permissions = &opts.permissions;
+                                super::split::check_without_route(queue, pool, permissions, &last)
+                            }),
+                        ));
                     }
                 }
                 // Skip incompatible work before any provider account is polled.
@@ -1852,9 +1893,15 @@ fn consume(
                             || queue.stopping()?)
                     };
                     let mut jobs = jobs.into_iter();
+                    let mut passed = Vec::new();
                     while let Some(e) = jobs.next() {
                         if room(&active) == 0 || interrupted()? {
                             break;
+                        }
+                        // What becomes of a split job depends on its parts alone.
+                        let mode = (&opts.permissions, opts.learn);
+                        if e.binding.is_none() && super::split::watch(queue, pool, mode, &e)? {
+                            continue;
                         }
                         if refresh {
                             // Cache resource IDs only. prepare() revalidates the
@@ -1903,13 +1950,17 @@ fn consume(
                             if let Some(Waits { group, work, .. }) = &wait.waits {
                                 *cache.desk.waiting.entry(group.clone()).or_default() += work;
                             }
+                            passed.push(e);
                             continue;
                         }
                         if e.status == Status::Paused
-                            && checked
-                                .get(&e.id)
-                                .is_some_and(|wait| wait.ledger == actual && at < wait.until)
+                            && checked.get(&e.id).is_some_and(|wait| {
+                                wait.ledger == actual
+                                    && at < wait.until
+                                    && !health::back(&wait.away, &cache.live)
+                            })
                         {
+                            passed.push(e);
                             continue;
                         }
                         cache.blocked.remove(&e.id);
@@ -1930,9 +1981,23 @@ fn consume(
                             && e.units == 0
                             && e.binding.is_none()
                             && e.identity.revises.is_none();
-                        let Some(task) =
-                            prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?
-                        else {
+                        let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
+                        // This job made the round ask a worker. Those before it that
+                        // waited for the answer go first.
+                        let woken = cache.wake(&checked, &mut passed);
+                        let task = if woken.is_empty() {
+                            task
+                        } else {
+                            let again = task.is_some().then(|| e.clone());
+                            jobs = woken
+                                .into_iter()
+                                .chain(again)
+                                .chain(jobs)
+                                .collect::<Vec<_>>()
+                                .into_iter();
+                            None
+                        };
+                        let Some(task) = task else {
                             // A stale blocked or paused input can release its
                             // discovery path without freeing a backlog slot.
                             // Rechecking an unchanged block must not wake a scan.
@@ -2037,12 +2102,18 @@ fn consume(
             }
             if record.due() || started {
                 // A look that fails now must not end the shift.
-                let jobs = (&active[..], room(&active) == 0);
-                let seen = look(queue, pool, opts, jobs, &cache, &beside.disks);
+                let over = match pause {
+                    true => Some(places::NEW_VERSION),
+                    false if stopping || timed && Instant::now() >= end => Some(places::SHIFT_ENDS),
+                    false => None,
+                };
+                let jobs = (&active[..], room(&active) == 0, over);
+                let (disks, issues) = (&beside.disks, looker.issues());
+                let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.
-            let splitting = queue.split_busy();
+            let splitting = queue.split_busy() && !queue.paused()?;
             let over = if timed {
                 Instant::now() >= end
             } else {
@@ -2089,7 +2160,9 @@ mod tests {
         assert!(rejected.is_none());
         assert_eq!(queue.stop_generation()?, after);
         assert_eq!(queue.stop_request()?, Some(stop));
-        assert!(!queue.consumer_active()?);
+        assert!(crate::store::soon(|| {
+            queue.consumer_active().is_ok_and(|active| !active)
+        }));
         drop(preference);
 
         // A person may still explicitly start a new shift after that stop.

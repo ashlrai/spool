@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, count, duration, jobName, runJob, runName, time, usd, workerName } from './model'
+import { absolute, blockedBy, count, duration, failing, jobName, jobsOf, runJob, runName, running, time, usd, waits, workerName } from './model'
 import { useLasting } from './lasting'
 import { Slide } from './motion'
 import type { AtWork } from './inventory'
@@ -13,7 +13,7 @@ import { Brand } from './brands'
 import { mateWork } from './accounts'
 import { cloudReportLabel, reportedCloudWorking } from './reportedCloud'
 import { useSeconds, type App } from './useSpool'
-import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud } from './types'
+import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud, Snapshot, Worker } from './types'
 
 const spans=[15,60,360,1440] as const
 const spanName=(m:number)=>m<60?m+' min':m<1440?m/60+(m===60?' hour':' hours'):'1 day'
@@ -269,6 +269,63 @@ function AwakeChip({awake}:{awake?:Awake}){
     <ul>{all.map(([name,state])=><li key={name}><span>{name}</span><span className={state==='held'?'good':['starting','allowed'].includes(state)?'secondary':'warnText'}>{awakeText[state]??state}</span></li>)}</ul></details>
 }
 
+/** Same phrases as `src/flow/places.rs`, in sentence case. */
+const idleSays={
+  no_job:'No job was waiting',
+  no_fitting_job:'No waiting job may go there',
+  limit:'Its allowance is used up',
+  off:'Turned off',
+  unreadable:'Nobody could read what is left of its allowance',
+  unreachable:'Signed out or out of reach',
+  full_disk:'The disk where it works is full',
+  waits_for_quicker:'The job waited for a quicker agent',
+  paused:'The queue was paused',
+  other:'For no reason that Spool knows',
+  // A shift writes the phrases above. These are true while there is none, or it ends.
+  nobody:'Nobody runs the queue',
+  no_more:'The queue starts no more jobs for now',
+} as const
+type IdleWhy=keyof typeof idleSays
+
+function heldWhy(s:Snapshot,w:Worker):IdleWhy|null{
+  if(w.off)return 'off'
+  const why=blockedBy(s,w)
+  if(/disk is full/.test(why))return 'full_disk'
+  if(w.funding.paused||/^(?:quota exhausted|expired|group .* paused until)/.test(why))return 'limit'
+  if(/^(?:missing|stale) observation|^collector/.test(why))return 'unreadable'
+  if(w.signed_out||w.observation?.evidence==='signed_out'||w.observation?.state==='unavailable'||/signed_out|unreachable/.test(why))return 'unreachable'
+  return null
+}
+function canTake(s:Snapshot,id:string){
+  return Object.entries(s.actions).some(([name,a])=>(a.writer===id||a.readers.includes(id))&&Object.hasOwn(s.eligible_actions,name))
+}
+/** Why this place is idle, or nothing while it works, also for another agent of the same account. */
+function idleWhy(s:Snapshot,id:string,w:Worker):string|null{
+  if(jobsOf(s,id).length||(!w.off&&w.funding.free_slots<1&&!w.funding.paused))return null
+  if(s.queue.paused)return idleSays.paused
+  const waiting=s.queue.jobs.some(j=>waits.includes(j.status))
+  if(!waiting)return idleSays.no_job
+  const held=heldWhy(s,w)
+  if(held)return idleSays[held]
+  if(!running(s)||failing(s))return idleSays.nobody
+  if(s.queue.stopping||s.queue.hold&&s.queue.hold.until>s.as_of)return idleSays.no_more
+  return canTake(s,id)?idleSays.other:idleSays.no_fitting_job
+}
+function IdlePlaces({app}:{app:App}){
+  const s=app.snapshot
+  if(!s)return null
+  const rows=[
+    ...Object.entries(s.workers).flatMap(([id,w])=>{
+      const why=idleWhy(s,id,w)
+      return why?[{id,why}]:[]
+    }),
+    ...Object.keys(s.disabled_workers).map(id=>({id,why:idleSays.off})),
+  ].sort((a,b)=>workerName(a.id).localeCompare(workerName(b.id)))
+  if(!rows.length)return null
+  return <section aria-label="Idle places"><div className="sectionHead"><h2>Idle places</h2></div>
+    <ul className="idleList">{rows.map(({id,why})=><li key={id}><WorkerLabel id={id}/><span>Idle</span><span className="idleWhy">{why}</span></li>)}</ul></section>
+}
+
 export function Live({app}:{app:App}){
   const [minutes,setMinutes]=useLasting<number>('live.minutes',60)
   const [more,setMore]=useLasting('live.more',false)
@@ -287,6 +344,7 @@ export function Live({app}:{app:App}){
       <AwakeChip awake={awake}/></div>
     {failure&&<div className="errorBox" role="alert">{failure} Spool keeps trying.{data&&' Below is the last reading.'}</div>}
     {reports&&<section aria-label="Outside Spool activity"><div className="sectionHead"><h2>Outside Spool activity</h2></div><ActivityReports app={app} outside={outside} cloudReports={cloudReports}/></section>}
+    <IdlePlaces app={app}/>
     {data&&<>
       <Hands app={app} data={data}/>
       <section aria-label="Calls"><div className="filterRow">

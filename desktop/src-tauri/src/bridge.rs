@@ -805,13 +805,18 @@ impl Bridge {
             Request::Tell { about, quiet, app } => {
                 self.tell_me(&ws, about.as_deref(), quiet.as_deref(), app)
             }
-            Request::Revise { id, new_id, text } => {
+            Request::Revise {
+                id,
+                new_id,
+                text,
+                notes,
+            } => {
                 ws.trusted()?;
                 let (id, new_id) = (identifier(&id)?, identifier(&new_id)?);
                 self.engine.json(
                     pool,
                     &["queue", "revise", id, "--id", new_id],
-                    Some(json!({"text":text})),
+                    Some(json!({"text":text,"notes":notes})),
                 )
             }
             Request::TeamSend {
