@@ -27,13 +27,13 @@ use super::{
     *,
 };
 use crate::{checks, cores, engine::billing, flow, pace, transport};
+pub(crate) use issues::{RIGHTS, seen, unlinked};
 pub(crate) use issues::{ready, ready_issues};
-pub(crate) use issues::{seen, unlinked};
 #[cfg(test)]
 pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
-pub(crate) use ship::Hub;
 pub(crate) use ship::verify as check_delivery;
+pub(crate) use ship::{Hub, check_lines};
 use std::{
     collections::{BTreeMap, BTreeSet},
     slice::from_ref,

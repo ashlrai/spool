@@ -53,8 +53,10 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
 /** How much Spool may use. `own` is a choice for this account alone, and `lost_until` when what is given now would be lost. */
 export type MayUse = {how:'all'|'share'|'leftover'; percent?:number; until?:number; own?:boolean; lost_until?:number; says?:string}
 /** One job that an agent did for another project. */
-export type Contribution = {at:number; repo:string; issue:number; title:string; account:string; agent:string; model:string; url?:string; state:string}
-export type Yes = {projects:string[]; most:number; open:number; accounts:string[]}
+export type Contribution = {at:number; repo:string; issue:number; title:string; account:string; agent:string; model:string; url?:string; state:string
+  /** Who waits there for whom, while it is open. */
+  waits?:{on:'you'|'spool'; why:string}}
+export type Yes = {projects:string[]; most:number; open:number; accounts:string[]; answers?:boolean}
 export type Leftovers = {yes:Yes|null; runs:boolean; welcome:string|null;
   landed:number; open:number; tried:number; took:Record<string,number>; latest:Contribution[]}
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
