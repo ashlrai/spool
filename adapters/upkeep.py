@@ -1453,7 +1453,9 @@ def extract_cursor(archive, staged):
                 path.mkdir(parents=True, exist_ok=True)
                 folders.update((path, *path.parents))
 
-        for count, item in enumerate(bundle):
+        # tarfile keeps headers even in stream mode. We read by item and reject links.
+        for count, item in enumerate(iter(bundle.next, None)):
+            bundle.members.clear()
             parts = item.name.split("/")
             require(
                 count < 20_000

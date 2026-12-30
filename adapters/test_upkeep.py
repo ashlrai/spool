@@ -2647,6 +2647,29 @@ time.sleep(60)"""
         return u.discover("cursor-cli", self.root), target, fetch
 
     @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_extract_cursor_keeps_at_most_one_tar_header(self):
+        install, _, fetch = self.cursor_fixture()
+        folder = install.path.resolve().parent
+        for i in range(50):
+            (folder / f"helper-{i}.js").write_bytes(b"fixture")
+        archive = self.root / "payload.tar.gz"
+        staged = self.root / "stage"
+        fetch(None, archive, None)
+        kept = []
+        original = u.tarfile.TarFile.next
+
+        def counted(bundle):
+            item = original(bundle)
+            kept.append(len(bundle.members))
+            return item
+
+        with patch.object(u.tarfile.TarFile, "next", counted):
+            u.extract_cursor(archive, staged)
+        self.assertEqual(max(kept), 1)
+        for path in folder.iterdir():
+            self.assertEqual((staged / path.name).read_bytes(), path.read_bytes())
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
     def test_cursor_replaces_only_owned_matching_launchers_and_keeps_old_package(self):
         install, target, fetch = self.cursor_fixture()
         old = install.path.resolve()
