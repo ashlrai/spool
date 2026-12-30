@@ -2669,7 +2669,7 @@ def options():
         "--project", type=Path, metavar="REPOSITORY",
         help="let Claude Code, Codex or Grok use its own tools in a private, sandboxed copy of this Git repository",
     )
-    parser.add_argument("--at", default="HEAD", metavar="COMMIT", help="with --project, the commit or branch to copy")
+    parser.add_argument("--at", metavar="COMMIT", help="with --project, the commit or branch to copy")
     parser.add_argument(
         "--no-subagents", action="store_true", help="with --project, disable built-in sub-agents in Claude Code, Codex or Grok"
     )
@@ -2763,6 +2763,10 @@ def options():
     require(args.provider not in ANY or args.project, "acp and command need --project")
     require(args.provider not in ANY or not args.model or "{model}" in program, "this agent takes its model from its own words after --")
     require(args.provider in ANY or not args.keep, "--keep needs acp or command")
+    if args.at is None:
+        args.at = "HEAD"
+    else:
+        require(args.project, "--at needs --project")
     if args.project:
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")

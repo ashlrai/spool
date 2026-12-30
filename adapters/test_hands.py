@@ -811,10 +811,14 @@ pathlib.Path('new.py').write_text('x')
                 self.assertIsNone(self.seen)
 
     def test_the_options_need_a_project(self):
-        for options in (["--setup", "true"], ["--carry", ".env"]):
+        setup, at = "--setup and --carry need --project", "--at needs --project"
+        for options, why in (
+            (["--setup", "true"], setup), (["--carry", ".env"], setup),
+            (["--at", "main"], at), (["--at", "HEAD"], at),
+        ):
             done = subprocess.run([sys.executable, "-I", WORKER, "grok", "--allow-remote", *options],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
-            self.assertEqual((done.returncode, done.stderr), (1, "--setup and --carry need --project\n"))
+            self.assertEqual((done.returncode, done.stderr), (1, why + "\n"))
         for agent, *project in ("claude",), ("codex",), ("grok", "--project", str(self.repo)):
             done = subprocess.run([sys.executable, "-I", WORKER, agent, "--allow-remote", "--shell", *project],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
