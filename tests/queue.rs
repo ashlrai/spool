@@ -52,7 +52,10 @@ if (root / (name + ".breaks")).exists():
 lost_backup = job == "study-loss" and name == "b"
 if lost_backup:
     (root / "backup.started").touch()
-if job in ("hold", "interrupted") or lost_backup or (root / "gate-worker").exists():
+if job.startswith("twice") and not req["feedback"]:
+    print(json.dumps(dict(brief="edit",edits={"code":"wrong\n"})))
+    sys.exit(0)
+if job.startswith("hold") or job == "interrupted" or lost_backup or (root / "gate-worker").exists():
     wait_for_release("release-" + job)
 if lost_backup:
     print('{"version":1,"status":"uncertain","stage":"terminal"}')
@@ -3138,6 +3141,92 @@ fn a_new_shift_begins_while_the_old_one_finishes_its_jobs() {
     assert_eq!(q.calls(), "hold a\nlate b\nsame-account a\n");
     let left = fs::read_dir(q.root().join(".spool/queue/finishing"));
     assert_eq!(left.unwrap().count(), 0);
+}
+
+/// How many calls began, also a while after something that must not begin another one.
+fn begun(q: &Queue, calls: usize) {
+    q.until("the next call", || q.calls().lines().count() >= calls);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(q.calls().lines().count(), calls, "{}", q.calls());
+}
+
+#[test]
+fn a_job_that_goes_on_after_its_check_waits_for_one_of_the_jobs_that_may_work_at_once() {
+    let q = Queue::new();
+    q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(8));
+    for id in ["twice-1", "twice-2"] {
+        q.define(id, &["a"]);
+        let path = q.root().join(id).join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["attempts"] = json!(2);
+        // The check of the first answer ends when the test says so.
+        mission["verify"] = json!([
+            "sh",
+            "-c",
+            r#"grep -qx fixed code && exit 0
+               grep -qx wrong code || exit 1
+               touch "$1/$2.checks"
+               while ! test -e "$1/checked"; do sleep 0.02; done
+               exit 1"#,
+            "check",
+            q.root(),
+            id
+        ]);
+        fs::write(&path, mission.to_string()).unwrap();
+        q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
+    }
+    q.shift(&["--all-in", "--jobs", "2"], || {
+        q.wait("twice-1.checks");
+        q.wait("twice-2.checks");
+        // Their agents have nothing to do meanwhile, so two others may work.
+        q.add("hold-1", &["a"], 0);
+        q.add("hold-2", &["a"], 0);
+        q.add("later", &["a"], 0);
+        q.wait("hold-1.started");
+        q.wait("hold-2.started");
+        fs::write(q.root().join("checked"), "").unwrap();
+        begun(&q, 4);
+        fs::write(q.root().join("release-hold-1"), "").unwrap();
+        // It comes before the job that has not begun.
+        q.wait("hold-1.finished");
+        q.until("the second answer", || q.calls().lines().count() > 4);
+        let calls = q.calls();
+        assert!(
+            calls.lines().nth(4).unwrap().starts_with("twice-"),
+            "{calls}"
+        );
+        fs::write(q.root().join("release-hold-2"), "").unwrap();
+        q.wait("later.finished");
+        q.wait("twice-1.finished");
+        q.wait("twice-2.finished");
+    });
+    for id in ["twice-1", "twice-2"] {
+        q.status(id, "verified", 2);
+    }
+}
+
+#[test]
+fn a_new_shift_counts_the_jobs_that_the_old_one_still_finishes() {
+    let q = Queue::new();
+    q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(8));
+    q.add("hold-1", &["a"], 1);
+    q.add("hold-2", &["a"], 1);
+    thread::scope(|scope| {
+        let old = scope.spawn(|| q.json(&["work", "--jobs", "2", "--for-seconds", "30"]));
+        q.wait("hold-1.started");
+        q.wait("hold-2.started");
+        q.add("hold-3", &["a"], 0);
+        q.add("hold-4", &["a"], 0);
+        assert_eq!(q.json(&["stop", "--hand-over"])["handed_over"], true);
+        // One without an end waits for them too, as there is nothing else in its way.
+        let new = scope.spawn(|| q.json(&["work", "--jobs", "2"]));
+        begun(&q, 2);
+        fs::write(q.root().join("release-hold-1"), "").unwrap();
+        begun(&q, 3);
+        fs::write(q.root().join("release"), "").unwrap();
+        assert_eq!(old.join().unwrap()["finished"], 2);
+        assert_eq!(new.join().unwrap()["finished"], 2);
+    });
 }
 
 #[test]

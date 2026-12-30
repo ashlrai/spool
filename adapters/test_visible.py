@@ -183,6 +183,8 @@ if (capture({color:"rgba(255, 255, 255, 0)"}) !== "[]") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "[]") process.exit(3);
 if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(4);
 if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
+if (capture({color:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
+if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
 """
         self.node(harness, body)
 
@@ -629,6 +631,7 @@ const row = '{"rows":[["Grant"]],"accounts":[]}';
 if (capture({}) !== row) process.exit(1);
 if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
+if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "") process.exit(4);
 """
         self.node(harness, body)
 
@@ -1337,6 +1340,13 @@ class VisibleTests(unittest.TestCase):
         self.child.wait.return_value = 0
         self.clock.side_effect = [NOW, RESET]
         self.observe(error=EXPIRED_RESET)
+
+    def test_clock_order_within_one_second(self):
+        self.clock.side_effect = [NOW + 0.25, NOW + 0.75]
+        self.observe(expected=246)
+        self.clock.side_effect = [NOW + 0.75, NOW + 0.25]
+        self.observe(error=("The system clock moved backward during the browser read. "
+                            "Check the system clock and retry.\n"))
 
     def test_backward_clock_during_a_read_says_to_check_the_clock(self):
         self.clock.side_effect = [NOW, NOW - 1]

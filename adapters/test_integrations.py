@@ -281,6 +281,21 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scandir.call_count, 1)
             self.assertEqual(stat.call_count, 0)
 
+    def test_python_sdks_scan_paths_with_internal_dots_and_repeated_separators_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site-packages"
+            (root / "openai-1.dist-info").mkdir(parents=True)
+            dotted = os.path.join(temp, ".", root.name)
+            repeated = temp + os.sep * 2 + root.name
+            with (
+                patch("integrations.sysconfig.get_path", return_value=str(root)),
+                patch("integrations.site.getusersitepackages", return_value=dotted),
+                patch("integrations.site.getsitepackages", return_value=[repeated]),
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(scandir.call_count, 1)
+
     def test_python_sdks_deduplicate_site_paths_with_trailing_separators(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -577,6 +592,21 @@ class Integrations(unittest.TestCase):
             self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
             self.safe(found)
 
+    def test_mcp_listing_stops_at_the_reply_byte_limit(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, SERVER, cursor=PRIVATE),
+        )
+        found = {}
+        with patch("integrations.LIMIT", len(child.stdout.getvalue())):
+            with self.assertRaises(ValueError):
+                scan.server(child, found)
+        self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+        self.assertNotIn(PRIVATE.encode(), child.stdin.getvalue())
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
+
     def test_mcp_listing_stops_at_the_first_unusable_page(self):
         child = wire(
             response(2, apps=[APP]),
@@ -843,6 +873,15 @@ class Integrations(unittest.TestCase):
         with patch("integrations.run_cli", side_effect=fake_run) as cli:
             result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
         self.assertEqual(result["claude_plugins"], scan.source("missing"))
+        self.assertEqual(cli.call_count, 2)
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_claude_plugin_permission_error_skips_the_extra_help_check(self):
+        replies = [b"  plugin\n", PermissionError(PRIVATE), b"  --all\n"]
+        with patch("integrations.run_cli", side_effect=replies) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("failed"))
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 

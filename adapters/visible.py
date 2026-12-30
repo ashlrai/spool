@@ -62,7 +62,8 @@ _PREAMBLE = r"""
             if (p === el && invisible.get(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
             const fill = style.webkitTextFillColor || style.color;
-            blank.set(p, !!fill && fill.startsWith('rgba(') && fill.endsWith(', 0)')); 
+            blank.set(p, !!fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
+                fill.endsWith(' / 0)')));
         }
         for (const p of path) concealed.set(p, result);
         return invisible.get(el) || result;
@@ -484,18 +485,18 @@ def observe(argv):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "
                            "and retry.")
-    now = int(time.time())
+    now = time.time()
     if args.reset_at > 253402300799:
         raise _Problem("The reset time is out of range. Set --reset-at to a future Unix "
                        "timestamp in seconds and retry.")
     check_reset(now)
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
-    finished = int(time.time())
+    finished = time.time()
     if finished < now:
         raise _Problem("The system clock moved backward during the browser read. "
                        "Check the system clock and retry.")
     check_reset(finished)
-    return {"version": 1, "observed_at": now, "windows": {
+    return {"version": 1, "observed_at": int(now), "windows": {
         args.window: {"remaining_bps": bps, "reset_at": args.reset_at},
     }}
 
