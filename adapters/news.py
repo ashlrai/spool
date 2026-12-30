@@ -2270,7 +2270,7 @@ def pypi_repair_all(project):
         findings = advisory_findings(sorted((name, pin[0]) for name, pin in pins.items()), "PyPI")
         add_import_evidence(root, findings, "PyPI", top_levels=pypi_top_levels(lock, pins))
         add_fix_evidence(findings, "PyPI")
-        repairs = [repair_cause(root, finding, "PyPI", pipenv_test_pin) for finding in findings]
+        repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "PyPI", pipenv_test_pin))
         return {"version": 1, "source": "osv", "base": base, "checked": len(pins),
                 "skipped": total - len(pins),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}

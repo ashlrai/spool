@@ -277,6 +277,15 @@ class PypiRepairTests(unittest.TestCase):
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
+    def test_pypi_keeps_completed_results_when_time_runs_out(self):
+        with patch.object(news, "time") as clock:
+            clock.monotonic.side_effect = [0, 1, news.REPAIR_TIME, news.REPAIR_TIME + 1]
+            batch = news.pypi_repair_all(self.root)
+        self.assertEqual(self.tested, ["broken"])
+        self.assertEqual(batch["tested_repairs"], 0)
+        self.assertEqual([(row["package"], row["status"]) for row in batch["repairs"]],
+                         [("broken", "no_tested_repair"), ("good-pkg", "not_tried"), ("unfixed", "not_tried")])
+
     def test_pypi_uses_top_level_names_only_from_the_lock(self):
         self.lock["default"]["good-pkg"]["top_level.txt"] = "different_module\n"
         self.lock["default"]["broken"]["top_level.txt"] = "other_module\n"
