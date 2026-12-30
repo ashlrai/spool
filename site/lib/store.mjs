@@ -105,9 +105,9 @@ function memory() {
       return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'inactive', ...pay } : null)
     },
     async saveEntitlement(row) {
-      const last = turns.get(row.stripe_subscription_id)
-      if (row.at !== undefined && row.at < last) return
-      if (row.at !== undefined) turns.set(row.stripe_subscription_id, row.at)
+      const last = turns.get(row.stripe_subscription_id) ?? { at: 0, ended: false }
+      if (!row.ended && (last.ended || row.at < last.at)) return
+      turns.set(row.stripe_subscription_id, { at: Math.max(row.at ?? 0, last.at), ended: Boolean(row.ended) })
       entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '', seats: row.seats ?? 0 })
       billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
     },
@@ -306,13 +306,13 @@ function tables(query) {
       const pay = await one('SELECT * FROM billing_customers WHERE user_id = $1', [userId])
       return row || pay ? { user_id: userId, plan: '', status: 'inactive', ...row, ...pay } : null
     },
-    /** Nothing changes if something later about the same subscription is saved already. `at` says
-     * when it happened. One statement, so of two that come at once the later one counts. */
+    /** Nothing changes if something later about the same subscription is saved already, or its end. `at` says
+     * when it happened, `ended` that this is the end. One statement, so of two that come at once the later one counts. */
     saveEntitlement: row => query(
       `WITH turn AS (
-         INSERT INTO subscription_events (subscription_id, created_at) VALUES ($1, $2)
-         ON CONFLICT (subscription_id) DO UPDATE SET created_at = GREATEST(subscription_events.created_at, EXCLUDED.created_at)
-           WHERE $3 OR subscription_events.created_at <= EXCLUDED.created_at
+         INSERT INTO subscription_events (subscription_id, created_at, ended) VALUES ($1, $2, $12)
+         ON CONFLICT (subscription_id) DO UPDATE SET created_at = GREATEST(subscription_events.created_at, EXCLUDED.created_at), ended = EXCLUDED.ended
+           WHERE EXCLUDED.ended OR NOT subscription_events.ended AND ($3 OR subscription_events.created_at <= EXCLUDED.created_at)
          RETURNING subscription_id
        ), bought AS (
          INSERT INTO entitlements (user_id, plan, status, until_at, interval, seats)
@@ -327,7 +327,7 @@ function tables(query) {
       [
         row.stripe_subscription_id ?? '', row.at ?? 0, row.at === undefined,
         row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? '',
-        row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null, row.seats ?? 0,
+        row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null, row.seats ?? 0, row.ended ?? false,
       ],
     ),
     async entitlementByCustomer(customerId) {

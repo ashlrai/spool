@@ -49,6 +49,27 @@ test('a plan that has ended does not come back with an event from before', async
   assert.deepEqual(await send(290, completed, { ...bought, subscription: 'sub_2' }), ['pro', 'active', 'sub_2'])
 })
 
+test('a subscription that has ended stays ended, whatever comes for it and whenever', async () => {
+  const over = ['local', 'canceled', 'sub_1'], end = [300, deleted, plan('sub_1', 'canceled')]
+  for (const other of [
+    [300, updated, plan('sub_1', 'active')], [300, completed, bought], [301, updated, plan('sub_1', 'active', 'price_team')],
+    [400, completed, bought], [undefined, updated, plan('sub_1', 'past_due')],
+  ]) {
+    for (const order of [[end, other], [other, end]]) {
+      const { send } = await fixture()
+      await send(100, completed, bought)
+      let last
+      for (const event of order) last = await send(...event)
+      assert.deepEqual(last, over, JSON.stringify(order.map(([at, type]) => [at, type])))
+    }
+  }
+  // One that nobody ever paid for ends without an event of its own.
+  const { send } = await fixture()
+  await send(100, updated, plan('sub_1', 'incomplete'))
+  assert.deepEqual(await send(200, updated, plan('sub_1', 'incomplete_expired')), over)
+  assert.deepEqual(await send(200, updated, plan('sub_1', 'incomplete')), over)
+})
+
 test('of two changes the later one counts, whichever comes first', async () => {
   for (const order of [[0, 1, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1]]) {
     const { send } = await fixture()

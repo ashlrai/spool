@@ -217,6 +217,15 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
       await other.saveEntitlement(event(at, status))
       assert.equal((await store.entitlement('u1')).status, now)
     }
+    // The end of a subscription counts before all else, also in a database from before it was kept.
+    await ask('ALTER TABLE subscription_events DROP COLUMN ended')
+    const newer = open()
+    await newer.ready()
+    await newer.saveEntitlement({ ...event(150, 'canceled'), ended: true })
+    for (const at of [191, 300, undefined]) {
+      await store.saveEntitlement(event(at, 'active'))
+      assert.equal((await other.entitlement('u1')).status, 'canceled')
+    }
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)

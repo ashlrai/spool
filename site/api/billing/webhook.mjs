@@ -84,16 +84,18 @@ export function handler(options = {}) {
         const other = subscribed(row?.stripe_subscription_id, row?.status) && row.stripe_subscription_id !== object.id
         if (!other && typeof userId === 'string' && await ctx.store.userById(userId)) {
           const priceId = object.items?.data?.[0]?.price?.id
-          const planId = event.type === 'customer.subscription.deleted'
+          // One that nobody ever paid for ends with a status, and with no event of its own.
+          const ended = event.type === 'customer.subscription.deleted' || ['canceled', 'incomplete_expired'].includes(object.status)
+          const planId = ended
             ? pricing?.defaultPlan
             : planFrom(pricing, priceId, object.metadata?.plan_id || row?.plan)
           if (planId) {
             await ctx.store.saveEntitlement({
-              user_id: userId, plan: planId, at,
-              status: event.type === 'customer.subscription.deleted' ? 'canceled' : (object.status || 'active'),
-              interval: event.type === 'customer.subscription.deleted' ? '' : intervalOf(object, row?.interval),
-              until_at: event.type === 'customer.subscription.deleted' ? 0 : untilNow(object, row, at ?? Math.floor(ctx.now() / 1000)),
-              seats: event.type === 'customer.subscription.deleted' ? 0 : object.items?.data?.[0]?.quantity ?? row?.seats,
+              user_id: userId, plan: planId, at, ended,
+              status: ended ? 'canceled' : (object.status || 'active'),
+              interval: ended ? '' : intervalOf(object, row?.interval),
+              until_at: ended ? 0 : untilNow(object, row, at ?? Math.floor(ctx.now() / 1000)),
+              seats: ended ? 0 : object.items?.data?.[0]?.quantity ?? row?.seats,
               stripe_customer_id: customer, stripe_subscription_id: typeof object.id === 'string' ? object.id : row?.stripe_subscription_id ?? null,
             })
           }
