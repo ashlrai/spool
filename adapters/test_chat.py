@@ -1676,6 +1676,22 @@ class ChatTests(unittest.TestCase):
             chat.Email.leave(mail)
             self.assertEqual(mail.closed, 1)
 
+    def test_slack_keeps_its_cursor_when_a_page_is_malformed(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        first = dict(ts="1001.000001", user=SLACK["person"], text="first")
+        bad = dict(ts="1002.000001", user=SLACK["person"], text=123)
+        second = dict(ts="1002.000001", user=SLACK["person"], text="second")
+        with patch.object(bot, "api", side_effect=[
+            dict(messages=[bad, first]),
+            dict(messages=[second, first]),
+        ]):
+            with self.assertRaises(TypeError):
+                list(bot.read())
+            self.assertEqual(bot.after, "1000.000000")
+            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
+        self.assertEqual(bot.after, "1002.000001")
+
 
 if __name__ == "__main__":
     unittest.main()
