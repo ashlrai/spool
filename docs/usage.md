@@ -81,6 +81,8 @@ about all plans together, and each limit has its own sentence below the table.
 
 - A forecast goes on as fast as the last day went, or as much time as is still ahead if
   that is less. If the last hours lead somewhere else, it says so.
+- Hours before a reset that nobody read belong to that day too, and say nothing. So after a
+  pause of some days it does not go on as last week did.
 - It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
   then it says that it is too early.
 - The first reading tells how fast it went since the limit started over. The forecast is
@@ -94,7 +96,9 @@ about all plans together, and each limit has its own sentence below the table.
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
 `past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
-a period that nobody read has `null` for what was left, which is not nothing.
+a period that nobody read has `null` for what was left, which is not nothing. A reading
+counts if it came in the last twentieth, which is eight hours of a week, or if less than 5
+percent was left.
 `at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
 weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
 ones and those that came early.
