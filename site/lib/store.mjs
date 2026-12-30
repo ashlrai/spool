@@ -90,7 +90,7 @@ function memory() {
     async consumeDevice(hash) {
       const row = codes.get(hash)
       if (!row || row.status !== 'approved') return null
-      row.status = 'consumed'
+      row.status = 'consumed'; row.expires_at = Math.floor(Date.now() / 1000) + 60
       return row
     },
     async hitLimit(bucket, windowStart) {
@@ -292,9 +292,10 @@ function tables(query) {
       )
       return rows.length === 1
     },
+    /** Whoever takes the code first gets it. It is over a minute later. */
     consumeDevice: hash => one(
-      `UPDATE login_codes SET status = 'consumed' WHERE device_hash = $1 AND status = 'approved' RETURNING *`,
-      [hash],
+      `UPDATE login_codes SET status = 'consumed', expires_at = $2 WHERE device_hash = $1 AND status = 'approved' RETURNING *`,
+      [hash, seconds(Date.now()) + 60],
     ),
     async hitLimit(bucket, windowStart) {
       const row = await one(

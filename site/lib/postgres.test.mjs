@@ -183,6 +183,9 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     await store.createDevice({ device_hash: 'd', user_code: 'ABCD', status: 'pending', expires_at: later })
     assert.deepEqual([await store.approveDevice('d', 'u1'), await other.approveDevice('d', 'u1')], [true, false])
     assert.deepEqual([(await other.consumeDevice('d')).user_id, await store.consumeDevice('d')], ['u1', null])
+    // A code that was used is there for a minute more.
+    assert.equal((await store.deviceByHash('d', now)).user_id, 'u1')
+    assert.equal(await store.deviceByHash('d', now + 120_000), null)
     assert.deepEqual([await store.hitLimit('b', 1), await other.hitLimit('b', 1)], [1, 2])
     // What is over goes as soon as something of its kind comes.
     const count = async table => (await ask(`SELECT count(*)::int AS n FROM ${table}`))[0].n

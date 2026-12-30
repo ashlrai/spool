@@ -352,6 +352,8 @@ never printed again.
    `device_code`, a `user_code`, a `verification_uri`, and an `interval`.
 2. The person signs in on the website if needed and confirms `user_code`.
 3. The CLI polls until the API returns a `device_token` or the code expires.
+   If that answer gets lost, the same `device_code` gets the same token again
+   for a minute.
 4. Linking a factory sends the token, a factory id the CLI creates, and the
    pool hash. The API records the link. It does not receive the vault. The
    factory stays with the account that linked it first, and the API answers
