@@ -857,6 +857,23 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaises(u.Refusal):
             u.validate_pair(receipt, "1.261220")
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_mac_app_refuses_linked_cask_directories_before_listing_receipts(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        (cask / "1.261214,123").mkdir(parents=True)
+        for folder in (cask, cask.parent, self.brew):
+            outside = folder.rename(self.root / "outside")
+            folder.symlink_to(outside)
+            with (
+                self.subTest(folder=folder),
+                patch.object(Path, "iterdir", side_effect=AssertionError("outside directory was listed")),
+                self.assertRaisesRegex(u.Refusal, "manager_version_mismatch"),
+            ):
+                u.mac_app("claude-duet")
+            folder.unlink()
+            outside.rename(folder)
+
     def test_a_cask_managed_app_never_uses_a_downloaded_self_update(self):
         app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         (self.brew / "Caskroom/claude-duet/1.261214,123").mkdir(parents=True)
