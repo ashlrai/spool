@@ -685,6 +685,16 @@ pathlib.Path('new.py').write_text('x')
         self.refused("the copy already has a carried name", "--carry", ".env", "--carry", ".env")
         self.assertEqual([(p.name, p.read_text()) for p in outside.iterdir()], [("file", "private")])
 
+    def test_a_project_names_the_option_it_cannot_use(self):
+        for option, why in (
+            ("--replace", "--project returns whole files. Omit --replace"),
+            ("--quota-events", "choose either --project or --quota-events"),
+        ):
+            with self.subTest(option):
+                done = self.start("pass", "claude", options=(option,))
+                self.assertEqual((done.returncode, done.stderr), (1, why + "\n"))
+                self.assertIsNone(self.seen)
+
     def test_the_options_need_a_project(self):
         for options in (["--setup", "true"], ["--carry", ".env"]):
             done = subprocess.run([sys.executable, "-I", WORKER, "grok", "--allow-remote", *options],
