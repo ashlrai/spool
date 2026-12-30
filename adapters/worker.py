@@ -584,6 +584,8 @@ class Steps:
                 if self.on:  # Windows has no pread, so only the end tells what was used.
                     output.seek(0)
                     for line in output:
+                        if b"{" not in line:
+                            continue
                         with suppress(Exception):
                             self.spend(json.loads(line))
             return
@@ -602,6 +604,8 @@ class Steps:
                             if line.startswith(b"Model: "):  # Aider prints no events.
                                 named = re.match(r"Model: (\S+) with ", line.decode())
                                 self.tell(model=named and named[1])
+                                continue
+                            if b"{" not in line:  # Even with a byte order mark, an event needs an opening brace.
                                 continue
                             for event in common(json.loads(line)):
                                 self.feed(event)

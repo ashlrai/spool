@@ -437,6 +437,23 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
                 code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
                 self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
 
+    def test_the_trace_skips_json_decoding_on_plain_progress_lines(self):
+        event = dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))
+        for windows in (False, True):
+            with self.subTest(windows=windows), patch("worker.WINDOWS", windows):
+                with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+                    steps = Steps()
+                lines = []
+                steps.on, steps.write = True, lines.append
+                with tempfile.TemporaryFile() as output, patch("worker.json.loads", wraps=json.loads) as loads:
+                    with steps.follow(output, self.repo):
+                        output.write(b"Working...\n" * 100)
+                        output.write((json.dumps(event) + "\n").encode("utf-8-sig"))
+                        output.flush()
+                steps.close()
+                self.assertEqual(loads.call_count, 1)
+                self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5, output=2)]])
+
     def test_the_trace_skips_aider_model_checks_on_json_events(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
