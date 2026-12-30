@@ -11,6 +11,9 @@ mod land;
 mod receipt;
 mod split;
 mod tree;
+#[path = "queue/improve/widen.rs"]
+#[allow(dead_code)]
+pub(crate) mod widen;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
