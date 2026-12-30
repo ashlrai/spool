@@ -15,7 +15,7 @@ import './improve.css'
 type Change={job:string;area:string;angle:string;at:number;state:string;queue_status?:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string;fault?:string;repairs?:string}
 type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null}
 type Worker={id:string;landed:number;closed:number}
-type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number}}
+type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number;released?:boolean}}
 type Issues={why?:string|null;open:Issue[]}
 type ContextBlock={job:string;area:string;why:string;guidance:string;observed_at:number}
 type Loop=Report&{
@@ -173,8 +173,9 @@ function Delivery({delivery:d,link,now}:{delivery:Delivery;link:ReactNode;now:nu
         <div className={link?'done':''}><dt>Pull request</dt><dd>{link||'None yet'}</dd></div>
         <div className={d.stage==='failing'?'bad':d.stage==='checking'?'now':d.merged?'done':''}><dt>Checks</dt><dd>{checks}</dd></div>
         <div className={d.merged?'done':''}><dt>Merged</dt><dd>{d.merged?<>{count(d.merged,'pull request')} {d.commit&&<Commit value={d.commit}/>}</>:'Not merged'}</dd></div>
-        <div className={d.then||d.due?'now':d.released?'done':''}><dt>Released</dt><dd>{d.released?<Commit value={d.released}/>:!d.then&&!d.due&&'Not released'} {d.then?'Running the release':d.due&&'The next one waits for a review'}</dd></div>
-      </dl></>:<p className="caption">What landed waits on a branch of its own until you merge it. Add <code>ship</code> to improve.json, and Spool opens a pull request, merges it when its checks pass and runs your release.</p>}
+        <div className={d.then||d.due?'now':d.released?'done':''}><dt>Released</dt><dd>{d.released?<Commit value={d.released}/>:!d.then&&!d.due&&'Not released'} {d.then?'Running the release':d.due&&'The next one waits for a review'}
+          {d.released&&last?.released&&waits&&<small>{elapsed(last.at,now)}, {waits.length?count(waits.length,'change'):'nothing'} landed after it</small>}</dd></div>
+      </dl></>:<p className="caption">No release yet. What landed waits on a branch of its own until you merge it. Add <code>ship</code> to improve.json, and Spool opens a pull request, merges it when its checks pass and runs your release.</p>}
   </section>
 }
 

@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
 };
 
@@ -35,6 +35,9 @@ pub struct Rest {
     /// If nobody has, it is not this worker that is broken.
     pub(crate) family: String,
     others: bool,
+    /// Who has. One whose own calls break off now shows it no more.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    by: BTreeSet<String>,
     /// No call goes there before this.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub until: u64,
@@ -180,15 +183,24 @@ pub(crate) fn heard(
         for (other, rest) in &mut ledger.rests {
             if other != id && rest.family == family {
                 rest.others = true;
+                rest.by.insert(id.into());
             }
         }
         return;
+    }
+    for (other, rest) in &mut ledger.rests {
+        if other != id && rest.family == family && rest.by.remove(id) && rest.by.is_empty() {
+            // They all fail now, so it is not that worker, and it can try again.
+            rest.others = false;
+            (rest.seconds, rest.until) = (0, 0);
+        }
     }
     let rest = ledger.rests.entry(id.into()).or_insert_with(|| Rest {
         calls: 0,
         since: at,
         family: String::new(),
         others: false,
+        by: BTreeSet::new(),
         until: 0,
         seconds: 0,
         lately: (0, 0),
@@ -294,6 +306,56 @@ mod tests {
         assert!(!needs_probe(&ledger, "slow"));
         calls(&mut ledger, 2);
         assert_eq!(rest(&ledger, "slow"), 0);
+    }
+
+    #[test]
+    fn whoever_rests_tries_again_once_all_others_of_its_kind_fail_too() {
+        let call = |ledger: &mut Ledger, id: &str, family: &str, answered: bool| {
+            heard(ledger, "", id, family, Some(answered), 60_000);
+        };
+        let mut ledger = Ledger::default();
+        call(&mut ledger, "a", "improve", false);
+        call(&mut ledger, "b", "improve", true);
+        call(&mut ledger, "c", "improve", true);
+        // Only this one fails, so it rests.
+        for _ in 1..CALLS {
+            call(&mut ledger, "a", "improve", false);
+        }
+        assert!(needs_probe(&ledger, "a"));
+        assert!(rest(&ledger, "a") >= FIRST);
+        // One of the others still shows that such a job can be done.
+        call(&mut ledger, "b", "improve", false);
+        assert!(needs_probe(&ledger, "a"));
+        // Another kind of job says nothing about this one.
+        call(&mut ledger, "c", "review", false);
+        assert!(needs_probe(&ledger, "a"));
+        call(&mut ledger, "c", "improve", false);
+        assert!(!needs_probe(&ledger, "a"));
+        assert_eq!(rest(&ledger, "a"), 0);
+        // While all of them fail, nobody rests.
+        for id in ["a", "b", "c", "a", "b", "c"] {
+            call(&mut ledger, id, "improve", false);
+            assert!(!needs_probe(&ledger, id), "{id}");
+        }
+        // Once another one answers, it is this worker again.
+        call(&mut ledger, "c", "improve", true);
+        call(&mut ledger, "a", "improve", false);
+        assert!(needs_probe(&ledger, "a"));
+        assert!(rest(&ledger, "a") >= FIRST);
+    }
+
+    #[test]
+    fn a_rest_that_an_older_version_wrote_down_still_counts() {
+        let old = r#"{"calls":3,"since":1,"family":"improve","others":true,"until":9,"seconds":600,"lately":[0,0]}"#;
+        let mut ledger = Ledger::default();
+        ledger
+            .rests
+            .insert("a".into(), serde_json::from_str(old).unwrap());
+        // It does not say who the others were, so none of them takes it back.
+        heard(&mut ledger, "", "b", "improve", Some(false), 60_000);
+        assert!(needs_probe(&ledger, "a"));
+        let new = serde_json::to_value(&ledger.rests["a"]).unwrap();
+        assert_eq!(new, serde_json::from_str::<serde_json::Value>(old).unwrap());
     }
 
     #[test]

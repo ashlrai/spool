@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound, Monitor, Network, RefreshCw, Search, X } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
-import { absolute, elapsed, formatNum, pretty, workerName } from './model'
+import { absolute, elapsed, formatNum, ownName, pretty, workerName } from './model'
 import { hostName } from './names'
 import type { Reading, Snapshot } from './types'
 import { Dot, Empty, IconButton, WorkerLabel } from './ui'
@@ -33,6 +33,8 @@ export type ProviderReport = {
   machines:Record<string,Catalog|{scan_failed:true}|null>
   accounts:Record<string,Account>
   settings:{grok_build:{configured:boolean}}
+  /** What the pool has of each maker: a worker whose sessions run there, only one that runs here, or none. */
+  sessions?:Record<string,keyof typeof routes>
 }
 type Props = {
   data:ProviderReport|null; snapshot:Snapshot; busy:boolean; allIn:boolean
@@ -43,6 +45,8 @@ type Props = {
 type Model = {uid:string; family:string; tier:Tier}
 type Scope = Pick<Props,'snapshot'|'onWorker'> & {report:ProviderReport; host:string}
 const PAGE_SIZE = 30
+const HOSTED = 'https://github.com/ashlrai/spool/blob/main/docs/hosted.md#sessions-in-the-cloud'
+const routes = {hosted_session:['good','Set up'],local:['dim','Only local'],none:['dim','Not set up']} as const
 const local = 'local'
 
 function Seen({at,now}:{at:number;now:number}) {
@@ -282,6 +286,23 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onCloud,onSettings,onGrok}:
   </section>
 }
 
+/** Whose sessions on their own computers this pool can start. Reading it starts none. */
+function Sessions({sessions,onCopy}:{sessions:NonNullable<ProviderReport['sessions']>;onCopy:Props['onCopy']}) {
+  const [copied,setCopied]=useState<boolean|null>(null),order=Object.keys(routes)
+  return <section aria-label="Cloud sessions">
+    <div className="pvHead"><h2>Cloud sessions</h2>
+      <button type="button" className="link" title={'Copy '+HOSTED} onClick={async()=>setCopied(await copyText(HOSTED,onCopy))}>
+        {copied?<Check size={16}/>:<Copy size={16}/>}Copy link to the setup
+      </button></div>
+    <p className="caption" role="status">{copied===false?'Select and copy it yourself: '+HOSTED:'They run on computers of the maker, also while yours are off.'}</p>
+    <ul className="pvSessions">{Object.entries(sessions).sort(([,a],[,b])=>order.indexOf(a)-order.indexOf(b)).map(([id,state])=>{
+      const [tone,says]=routes[state]
+      return <li key={id}><span className="inlineName"><Brand id={id} size={20}/><b>{pretty(ownName(id))}</b></span>
+        <span className={'status '+tone}><Dot tone={tone}/>{says}</span></li>
+    })}</ul>
+  </section>
+}
+
 export function Providers({data,snapshot,busy,onCloud,onWorker,onCopy,allIn,onSettings,onGrok}:Props) {
   const [selected,setSelected]=useLasting('providers.host',local)
   const hosts=Object.keys(data?.machines??{}).sort((a,b)=>a===local?-1:b===local?1:a.localeCompare(b))
@@ -316,5 +337,6 @@ export function Providers({data,snapshot,busy,onCloud,onWorker,onCopy,allIn,onSe
       {(used('grok')||machine?.grok)&&<GrokAccess scope={scope} grok={machine?.grok} cloud={machine?.cloud} now={now}
         busy={busy} onCloud={onCloud} allIn={allIn} onSettings={onSettings} onGrok={onGrok}/>}
     </>}
+    {data?.sessions&&<Sessions sessions={data.sessions} onCopy={onCopy}/>}
   </div>
 }
