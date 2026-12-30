@@ -729,7 +729,9 @@ fn watch(
         if let Some(note) = note {
             #[cfg(unix)]
             let id = unix::mark(id);
-            let _ = std::fs::write(note, id.to_string());
+            #[cfg(windows)]
+            let id = id.to_string();
+            let _ = std::fs::write(note, id);
         }
     };
     #[cfg(unix)]
