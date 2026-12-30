@@ -80,6 +80,8 @@ class KeepTests(unittest.TestCase):
         self.github.publish("v1.0.0")
         self.running = []
         self.lent = False
+        self.refused = False
+        self.roots = 0, b'{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1"}\n'
         self.approved = True
         self.lasting = True
         self.swaps = []
@@ -116,6 +118,10 @@ class KeepTests(unittest.TestCase):
         if str(args[0]) == self.gh:
             if args[1] == "--version":
                 return 0, b"gh version 2.88.1 (2026-03-12)"
+            if args[1:] == ["attestation", "trusted-root"]:
+                return self.roots
+            if self.refused or self.roots[0]:
+                raise updater.Stop(reason)
             proof = json.loads(args[args.index("--bundle") + 1].read_bytes())
             self.assertEqual(args[args.index("--source-digest") + 1], proof["commit"])
             subject = [{"name": n, "digest": {"sha256": d}} for n, d in proof["subjects"].items()]
@@ -322,6 +328,40 @@ class KeepTests(unittest.TestCase):
         self.assertFalse([c for c in self.github.calls if "download" in c])
         self.gh = str(self.home / "gh.exe")
         self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    # What gh 2.89 says without a network. It ends with 1, as it does for a proof that is wrong.
+    AWAY = 1, b"Failed to verify the TUF repository: failed to create TUF client: failed to load metadata"
+
+    def test_a_line_that_drops_before_the_proof_is_no_forged_release(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        fetched = lambda: [call for call in self.github.calls if "download" in call]
+        there, self.roots = self.roots, self.AWAY
+        for _ in range(3):
+            report = self.keep("due")
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"], row["version"]), ("waiting", "proof_unreachable", "1.0.0"))
+            self.assertEqual(report["next_at"], self.now + 900)
+            self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
+            # Some networks never let it through, so the files are not fetched each time.
+            self.assertEqual(len(fetched()), 2)
+            self.now += 901
+        self.roots = there
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.1.0")
+
+    def test_a_proof_that_is_wrong_is_never_a_dropped_line(self):
+        tool = self.tool()
+        self.keep()
+        self.github.publish("v1.1.0")
+        self.refused = True
+        # The second one is for private repositories, and an older or newer gh may lack the command.
+        for self.roots in (self.roots, (1, self.roots[1] + self.AWAY[1]), (1, b""), (1, b'unknown command "trusted-root"')):
+            self.now += 7 * 3600
+            report = self.keep("due")
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"]), ("waiting", "attestation_failed"), self.roots)
+            self.assertEqual(report["next_at"], self.now + 6 * 3600)
+            self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
 
     def test_an_exchange_waits_until_nobody_works_in_any_factory(self):
         tool = self.tool()
@@ -876,6 +916,74 @@ class KeepTests(unittest.TestCase):
         self.assertEqual(back["status"], "rolled_back")
         row = self.row(self.keep("due"), app)
         self.assertEqual((row["state"], row["reason"], row["version"]), ("held", "did_not_open", "1.0.0"))
+
+    def test_the_way_back_is_open_where_nobody_can_be_asked(self):
+        tool, app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0")
+        there, gh = self.roots, self.gh
+        for nobody in ((self.AWAY, gh), (there, None)):
+            self.roots, self.gh = there, gh
+            self.keep()
+            self.roots, self.gh = nobody
+            # An app that did not open is taken back like this, too.
+            for kind, path, running in (("cli", tool, tool), ("desktop", app, app / "Contents/MacOS/spool")):
+                self.assertEqual(updater.here(kind, path, self.target), "1.1.0")
+                back = self.main("rollback", "--kind", kind, "--running-cli", running, "--failed")
+                self.assertEqual((back["status"], back["reason"]), ("rolled_back", None), (kind, nobody))
+                self.assertEqual(updater.here(kind, path, self.target), "1.0.0")
+
+    def test_a_way_back_that_is_refused_or_was_changed_stays_closed(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        self.keep()
+        said = self.home / ".local/share/spool/updates/auto.json"
+        old, = self.home.rglob("spool-v1.0.0-" + self.target)
+        whole = old.read_bytes()
+
+        def back(reason):
+            done = self.main("rollback", "--kind", "cli", "--running-cli", tool)
+            self.assertEqual((done["status"], done["reason"]), ("error", reason))
+            self.assertEqual(updater.here("cli", tool, self.target), "1.1.0")
+            after = json.loads(said.read_bytes())
+            self.assertEqual((self.row(after, tool)["state"], after["held"]), ("current", None))
+
+        self.refused = True
+        back("attestation_failed")
+        self.refused, self.roots = False, self.AWAY
+        other = whole[:40] + b"mine" + whole[44:]
+        old.write_bytes(other)
+        back("digest_mismatch")
+        # Also if somebody changes it after it was compared, or changes its checksum in the record as well.
+        real = updater.verify
+
+        def swapped(*args):
+            try:
+                real(*args)
+            finally:
+                old.write_bytes(other)
+
+        old.write_bytes(whole)
+        with patch.object(updater, "verify", side_effect=swapped):
+            back("digest_mismatch")
+        record, = self.home.rglob("state.json")
+        state = json.loads(record.read_bytes())
+        state["previous"]["asset"] = sha(other)
+        record.write_text(json.dumps(state))
+        back("digest_mismatch")
+
+    def test_what_is_new_is_never_taken_without_an_answer(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        with updater.exclusive(self.factory("here") / "software.lock"):
+            self.assertEqual(self.row(self.keep("due"), tool)["state"], "ready")
+        there, gh = self.roots, self.gh
+        for self.roots, self.gh, reason in ((self.AWAY, gh, "proof_unreachable"), (there, None, "gh_required")):
+            self.now += 901
+            row = self.row(self.keep("due"), tool)
+            self.assertEqual((row["state"], row["reason"]), ("waiting", reason))
+            with self.assertRaisesRegex(updater.Stop, reason):
+                updater.Installer(self.home, "cli", self.target, "1.0.0", tool).run("install", "v1.1.0")
+            self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
 
     def test_no_downgrade_and_no_release_that_was_withdrawn(self):
         tool = self.tool()

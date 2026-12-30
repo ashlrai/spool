@@ -98,9 +98,12 @@ print(json.dumps(report))
 sys.exit(2 if report["status"] == "error" else 0)
 "#;
 
-/// GitHub's command line, which says yes to every file of a release.
+/// GitHub's command line, which says yes to every file of a release. Without a
+/// network it cannot say anything, and ends as it does for a wrong proof.
 const GH: &str = r#"#!/bin/sh
 [ "$1" = --version ] && { echo "gh version 2.88.1 (2026-03-12)"; exit; }
+[ -e ROOT/cut ] && { echo "Failed to verify the TUF repository: no such host" >&2; exit 1; }
+[ "$2" = trusted-root ] && { echo '{"mediaType":"a root"}'; exit; }
 [ -e ROOT/forged ] && exit 1
 sum=$(shasum -a 256 "$3" 2>/dev/null || sha256sum "$3")
 cat <<END
@@ -759,7 +762,13 @@ fn a_build_of_ones_own_and_a_forged_release_change_nothing() {
     let said = computer.update(&tool);
     assert_eq!(version(&tool), OLD, "{said}");
     let answer = said["answer"].as_str().unwrap();
-    assert!(answer.contains("proof"), "{answer}");
+    assert!(answer.contains("does not carry the proof"), "{answer}");
+    // Nobody could say. That is no reason to take it, and none to call it forged.
+    fs::rename(computer.path("forged"), computer.path("cut")).unwrap();
+    let said = computer.update(&tool);
+    assert_eq!(version(&tool), OLD, "{said}");
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("proof cannot be checked"), "{answer}");
 }
 
 #[test]
@@ -907,7 +916,17 @@ fn whoever_has_only_the_command_line_can_go_back() {
     let named = ["--pool", "other.json", "upkeep", "self", "rollback"];
     assert!(!computer.run(&tool, &named).status.success());
     assert_eq!(version(&tool), newer());
-    let back = computer.json(&tool, &["upkeep", "self", "rollback"]);
+    let back = ["upkeep", "self", "rollback"];
+    fs::write(computer.path("forged"), "").unwrap();
+    let refused = computer.run(&tool, &back);
+    assert_eq!(refused.status.code(), Some(2));
+    let refused: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused["reason"], "attestation_failed", "{refused}");
+    assert_eq!(version(&tool), newer());
+    // The copy was checked when it came, so without a network it is still the way back.
+    fs::rename(computer.path("forged"), computer.path("cut")).unwrap();
+    fs::write(computer.path("offline"), "").unwrap();
+    let back = computer.json(&tool, &back);
     assert_eq!(back["status"], "rolled_back", "{back}");
     assert_eq!(version(&tool), OLD);
 }

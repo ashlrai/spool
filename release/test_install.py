@@ -1408,10 +1408,27 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updater, "execute", return_value=(0,b"gh version 2.87.0")):
             with self.assertRaisesRegex(updater.Stop, "gh_upgrade_required"):
                 self.app().run("stage", None)
-        with patch.object(updater, "execute", side_effect=[(0,b"gh version 2.90.1"),updater.Stop("attestation_failed")]):
-            with self.assertRaisesRegex(updater.Stop, "attestation_failed"):
-                self.app().run("stage", None)
-        self.assertIsNone(self.app().run("status", None)["staged"])
+        # Only gh itself can say whether it refused the file or could not look, and it ends with 1 for both.
+        for roots, reason in (((0,b'{"mediaType":"a root"}\n'), "attestation_failed"),
+                              ((1,b"Failed to verify the TUF repository: no such host"), "proof_unreachable")):
+            with patch.object(updater, "execute", side_effect=[
+                    (0,b"gh version 2.90.1"), updater.Stop("attestation_failed"), roots]):
+                with self.assertRaisesRegex(updater.Stop, reason):
+                    self.app().run("stage", None)
+            self.assertIsNone(self.app().run("status", None)["staged"])
+
+    def test_a_program_that_hangs_can_have_a_reason_of_its_own_and_what_it_complains_about_is_read(self):
+        slow, wrong = ([sys.executable, "-I", "-S", "-c", code] for code in (
+            "import time; time.sleep(60)", "import sys; print('said', file=sys.stderr); sys.exit(1)"))
+        with self.assertRaisesRegex(updater.Stop, "^nobody_answered$"):
+            self.run_command(slow, "failed", timeout=0.2, late="nobody_answered")
+        with self.assertRaisesRegex(updater.Stop, "^failed$"):
+            self.run_command(slow, "failed", timeout=0.2)
+        with self.assertRaisesRegex(updater.Stop, "^failed$"):
+            self.run_command(wrong, "failed", late="nobody_answered")
+        self.assertEqual(self.run_command(wrong, "failed", codes=(0, 1)), (1, b""))
+        code, said = self.run_command(wrong, "failed", codes=(0, 1), stderr=subprocess.STDOUT)
+        self.assertEqual((code, said.strip()), (1, b"said"))
 
     def test_a_trickling_download_stops_at_its_deadline(self):
         clock = 0
