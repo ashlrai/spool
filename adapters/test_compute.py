@@ -1583,6 +1583,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
 
+    def test_label_drops_login_and_logon_names(self):
+        for text in ("login-of-alex", "Model X (Login: alex)", "Model X (Logon: alex)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Model X"), "Model X")
+
     def test_label_drops_host_names_with_or_without_a_separator(self):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
