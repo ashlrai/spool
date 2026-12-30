@@ -686,17 +686,39 @@ pub(crate) fn ended(state: &Path, since: u64) -> Vec<Value> {
     days.into_iter().map(row).collect()
 }
 
-/// Without the paths of this computer. What is said of it can reach a model or a commit.
+/// Without the paths of this computer, which can have the name of a person in them. What is
+/// said can reach a model, a commit or everybody. The place of a file in a project stays.
 pub(crate) fn plain(text: &str) -> String {
-    let word = |word: &str| {
-        let path = word.contains(['/', '\\']) && !word.starts_with("http");
-        if path {
-            "…".to_owned()
+    // A name can have a space in it.
+    let home = std::env::home_dir().filter(|home| home.components().count() > 1);
+    let home = home.as_ref().and_then(|home| home.to_str());
+    let text = home.map_or_else(|| text.to_owned(), |home| text.replace(home, "…"));
+    let words = text.split_inclusive(char::is_whitespace).map(|word| {
+        let end = word.trim_end().len();
+        let own = if local(&word[..end]) {
+            "…"
         } else {
-            word.to_owned()
-        }
+            &word[..end]
+        };
+        [own, &word[end..]].concat()
+    });
+    words.collect()
+}
+
+/// Whether a word has a path in it that begins at the top of a computer or at a home folder.
+fn local(word: &str) -> bool {
+    let inside = |c: char| c.is_alphanumeric() || "/._-~)]}*".contains(c);
+    let top = |(at, _): (usize, &str)| {
+        let (before, after) = (&word[..at], &word[at + 1..]);
+        let web = before.ends_with("http:") || before.ends_with("https:");
+        // One name alone, as in `GET /debug`, says nothing about a computer.
+        let (first, rest) = after.split_once('/').unwrap_or_default();
+        !web && !before.ends_with(inside) && !first.is_empty() && !rest.is_empty()
     };
-    text.split(' ').map(word).collect::<Vec<_>>().join(" ")
+    ["~/", "../", "file:/", ":\\", "..\\", "\\\\"]
+        .iter()
+        .any(|start| word.contains(start))
+        || word.match_indices('/').any(top)
 }
 
 /// Places stayed free while labeled issues waited and none of them was begun. A person who
@@ -866,6 +888,32 @@ pub(crate) fn told(state: &Path) -> Option<Value> {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    #[test]
+    fn what_goes_out_names_no_place_on_this_computer() {
+        let home = std::env::home_dir().unwrap();
+        let own = format!("cat {}: gone", home.join("a b.txt").display());
+        assert!(!plain(&own).contains(home.to_str().unwrap()), "{own}");
+        for (said, left) in [
+            ("See /home/ann/app.", "See …"),
+            (
+                "  File \"/tmp/x/check_b.py\", line 3\nAssertionError",
+                "  File … line 3\nAssertionError",
+            ),
+            ("path=/srv/ann/x\tand (/Users/ann)", "…\tand …"),
+            ("in C:\\Users\\ann\\x and \\\\nas\\ann", "in … and …"),
+            ("file:///home/ann/x, ~/x and ../ann/x", "… … and …"),
+        ] {
+            assert_eq!(plain(said), left);
+        }
+        for said in [
+            "src/a.rs:3 and/or tests/b.rs, 1/2, </div>, s/a/b/",
+            "Fix https://github.com/a/b/issues/ 12 and (http://x.dev/a/b)",
+            "GET /debug splits at \\r\\n // and says so",
+        ] {
+            assert_eq!(plain(said), said);
+        }
+    }
 
     #[test]
     fn only_what_both_clocks_tell_is_sleep() {

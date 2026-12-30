@@ -367,7 +367,8 @@ pub fn seen(text: &str) -> String {
 
 /// GitHub closes every issue that a merged text says it fixes. A worker does
 /// not decide that, so the numbers in its words lose their link. Nor does it
-/// call a person or a bot in the operator's name, so an `@` loses its own.
+/// call a person or a bot in the operator's name, so an `@` loses its own. And
+/// all of this can be read by everybody, so the paths of this computer go too.
 pub fn unlinked(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -389,7 +390,7 @@ pub fn unlinked(text: &str) -> String {
         }
         out.push(c);
     }
-    out
+    crate::still::plain(&out)
 }
 
 /// Ask GitHub, as the operator. `-f` takes a value as it is, whatever it starts

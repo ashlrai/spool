@@ -1028,7 +1028,9 @@ fn what_the_logs_on_github_point_at_is_left_out_at_once() {
         let why = &recent.iter().find(|c| c["area"] == name).unwrap()["why"];
         let why = why.as_str().unwrap();
         assert!(why.starts_with(&format!("{check} failed on GitHub with it. Its log says: ")));
-        assert!(why.contains(&end) && said.contains(why), "{why}\n{said}");
+        assert!(why.contains(&end) && said.contains(&end), "{why}\n{said}");
+        // Everybody can read that one, so it names no place on any computer.
+        assert!(why.contains("D:\\a") && !said.contains("D:\\a"), "{why}\n{said}");
     }
     // What lands next goes into a new request.
     f.json(&["improve", "continue"]);

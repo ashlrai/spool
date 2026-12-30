@@ -281,8 +281,9 @@ that each pass this check alone and fail it together contradict each other, and 
 stay out. Other failures and timeouts are left to GitHub.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
-   what each says about itself. More can land meanwhile. The next request begins
-   after the merge, and at the earliest `every_minutes` after this one.
+   what each says about itself. Paths of this computer are taken out of all that goes
+   there. More can land meanwhile. The next request begins after the merge, and at the
+   earliest `every_minutes` after this one.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. The branch has

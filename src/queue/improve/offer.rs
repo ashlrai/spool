@@ -432,7 +432,6 @@ fn again(p: &mut Round, busy: &BTreeSet<String>) -> Result<Option<Offer>> {
     let Ok(source) = p.source(area)? else {
         return Ok(None);
     };
-    let why = crate::still::plain(why);
     let idea = format!("Changes here came to nothing more than once for this reason: {why}");
     let area = area.id.clone();
     let failed: Vec<_> = jobs.into_iter().cloned().collect();

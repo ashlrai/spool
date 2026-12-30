@@ -4723,6 +4723,27 @@ fn a_worker_calls_nobody_on_github_with_its_words() {
 
 #[cfg(unix)]
 #[test]
+fn what_a_worker_says_on_github_names_no_place_on_this_computer() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.change(
+        FIXED,
+        "Return zero in tests/app/code_.py. The one in /home/ann/app/code_.py divided by zero.",
+    );
+    assert_eq!(f.round()["landed"], 1);
+    let request = f.request()["body"].as_str().unwrap().to_owned();
+    for text in [
+        request,
+        f.git(&["log", "-1", "--format=%B", "spool/improve"]),
+    ] {
+        assert!(
+            text.contains("tests/app/code_.py. The one in … divided"),
+            "{text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_text_that_is_too_long_waits_and_the_longest_fits_in_a_request() {
     let f = with_issues(&[]);
     let ends_at = |longest: usize| {
