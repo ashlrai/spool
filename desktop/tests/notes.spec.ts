@@ -58,6 +58,25 @@ test('a note typed into a running job reaches its next agent call',async({page,n
   await expect(page.locator('.noteCount')).toHaveText('1')
 })
 
+test('what is typed while a note is sent stays',async({page,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','later-job')
+  await native.trust()
+  let release=()=>{}
+  const held=new Promise<void>(resolve=>{release=resolve})
+  await native.load(page,async(request,said)=>{if(request.op==='note')await held;return said})
+  await visit(page,'Queue')
+  await page.locator('table.jobs button',{hasText:'later-job'}).click()
+  const dialog=page.getByRole('dialog')
+  const box=dialog.getByLabel('Note to this job’s agents')
+  await box.fill('First note')
+  await box.press('Enter')
+  await box.fill('Second note')
+  release()
+  await expect(dialog.locator('.notes li')).toContainText('First note')
+  await expect(box).toHaveValue('Second note')
+})
+
 test('a queued job takes a note, and a refused one keeps the draft',async({page,native})=>{
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','later-job')

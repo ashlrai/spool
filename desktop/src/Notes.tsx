@@ -63,8 +63,8 @@ function Composer({app,label,placeholder,action,caption,full=false,send}:{app:Ap
   const ready=!!text.trim()&&bytes<=MAX&&!full&&!app.pendingOp
   const submit=()=>{if(ready)void app.perform(async()=>{
     const told=await send(text)
-    // Keep the draft when the engine refuses it.
-    setText('');app.tell(told)
+    // Keep the draft when the engine refuses it, and what was typed meanwhile.
+    setText(now=>now===text?'':now);app.tell(told)
     await app.pull();box.current?.focus()
   })}
   return <div className="noteBar">
