@@ -1,13 +1,15 @@
-//! Read-only summaries of dispatches. The private reply map, source trees,
-//! mission text, command arguments and conversation history are never decoded.
+//! Summaries of dispatches. The private reply map, source trees, mission text,
+//! command arguments and conversation history are never decoded. Receipt heads
+//! that have not changed are kept beside the runs, so a later report need not
+//! read every record again. The records stay the source of the totals.
 mod enrollment;
 mod spend;
 
 use crate::{
     flow, models,
     prices::Used,
-    spec::{Map, Pool, hash, identifier, unique_map},
-    store::{now, record_head, spread},
+    spec::{Map, Pool, hash, identifier, read, unique_map},
+    store::{now, record_head, save, spread},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -16,12 +18,15 @@ use std::{
     collections::BTreeMap,
     fs,
     path::Path,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const DAY: u64 = 86_400;
-const DIRECTORY_LIMIT: usize = 65_536;
+// A factory of 100,000 jobs still has to see every run directory.
+const DIRECTORY_LIMIT: usize = 131_072;
 const RECORD_LIMIT: usize = 10_000;
+const HEADS: &str = "analytics-heads.json";
+const HEADS_VERSION: u8 = 1;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 // Smallest valid JSON receipt has id, pool_sha256, status, units, and a plan event.
 const MIN_BODY: u64 = 262;
@@ -43,17 +48,18 @@ pub struct Options {
 
 // Projection of record.json. Unknown fields, including replies, are skipped by
 // serde. No part of the projection is serialized directly into the report.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Receipt {
     id: String,
     pool_sha256: String,
     status: String,
     units: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     candidate_sha256: Option<String>,
     events: Vec<Event>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Event {
     seq: usize,
     run: String,
@@ -62,34 +68,61 @@ struct Event {
     detail: Detail,
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Detail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pool_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     family: Option<String>,
     step: u8,
     role: String,
     worker: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     workers: Vec<String>,
     writer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     original_writer: Option<String>,
     units: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     elapsed_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     passed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     changed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     added: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     removed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     used: Vec<Used>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fast: bool,
-    #[serde(deserialize_with = "unique_map")]
+    #[serde(
+        default,
+        deserialize_with = "unique_map",
+        skip_serializing_if = "Map::is_empty"
+    )]
     groups: Map<String>,
-    #[serde(deserialize_with = "unique_map")]
+    #[serde(
+        default,
+        deserialize_with = "unique_map",
+        skip_serializing_if = "Map::is_empty"
+    )]
     billing: Map<String>,
-    #[serde(deserialize_with = "unique_map")]
+    #[serde(
+        default,
+        deserialize_with = "unique_map",
+        skip_serializing_if = "Map::is_empty"
+    )]
     worker_units: Map<u32>,
 }
 
@@ -580,6 +613,53 @@ impl Report {
     }
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+struct Head {
+    saved: u64,
+    nanos: u32,
+    len: u64,
+    receipt: Receipt,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Heads {
+    version: u8,
+    runs: Map<Head>,
+}
+
+fn stamp(saved: SystemTime) -> (u64, u32) {
+    let part = saved.duration_since(UNIX_EPOCH).unwrap_or_default();
+    (part.as_secs(), part.subsec_nanos())
+}
+
+fn load_heads(state: &Path) -> Heads {
+    let heads: Heads = read(&state.join(HEADS)).unwrap_or_default();
+    if heads.version == HEADS_VERSION {
+        heads
+    } else {
+        Heads::default()
+    }
+}
+
+fn same_heads(before: &Heads, after: &Heads) -> bool {
+    before.version == after.version
+        && before.runs.len() == after.runs.len()
+        && before.runs.iter().all(|(id, head)| {
+            after.runs.get(id).is_some_and(|now| {
+                now.saved == head.saved && now.nanos == head.nanos && now.len == head.len
+            })
+        })
+}
+
+fn keep_heads(state: &Path, before: &Heads, heads: &Heads) {
+    if same_heads(before, heads) {
+        return;
+    }
+    // A stopped write leaves the previous file, or none. Totals never come
+    // from a half-written summary: a bad file is ignored and the records read.
+    let _ = save(&state.join(HEADS), heads);
+}
+
 // Prioritize the most recently updated records only when scan limits matter.
 // The actual reporting window always uses dispatch times from the events.
 fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
@@ -637,7 +717,13 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         let intact = meta.len() >= min;
         #[cfg(unix)]
         let intact = intact && std::os::unix::fs::MetadataExt::nlink(&meta) == 1;
-        Ok(Some((std::cmp::Reverse(saved), id, intact)))
+        Ok(Some((
+            std::cmp::Reverse(saved),
+            id,
+            intact,
+            meta.len(),
+            stamp(saved),
+        )))
     });
     let mut records = Vec::new();
     for row in found {
@@ -651,10 +737,12 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     records.truncate(RECORD_LIMIT);
     let (since, as_of) = (report.since, report.as_of);
     let revision = report.pool_sha256.clone();
+    let heads = load_heads(state);
+    let mut kept = Map::new();
     // Don't leak parse diagnostics, raw identifiers or filesystem paths.
     // Open in priority order. The receipt that crosses the call cap is opened,
     // and every later receipt stays closed.
-    for (_, id, intact) in &records {
+    for (_, id, intact, len, saved) in &records {
         if report.workload.calls + report.lead.calls >= MAX_CALLS {
             report.coverage.truncated = true;
             break;
@@ -663,11 +751,18 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             report.coverage.unreadable += 1;
             continue;
         }
-        report.coverage.reads += 1;
         let row = (|| -> Result<_> {
             let dir = runs.join(id);
             ensure!(dir.symlink_metadata()?.is_dir());
-            let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
+            let cached = heads.runs.get(id).filter(|head| {
+                head.len == *len && (head.saved, head.nanos) == *saved && head.receipt.id == *id
+            });
+            let receipt = if let Some(head) = cached {
+                head.receipt.clone()
+            } else {
+                report.coverage.reads += 1;
+                record_head(&dir.join("record.json"), MAX_BODY)?
+            };
             let mut calls = receipt.calls(id, pool, &revision)?;
             calls.retain(|c| (since..=as_of).contains(&c.at));
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
@@ -682,10 +777,21 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         true
                     }
                 };
-            Ok(Some((calls, lead)))
+            Ok(Some((calls, lead, receipt)))
         })();
         match row {
-            Ok(Some((calls, lead))) => report.include(calls, lead),
+            Ok(Some((calls, lead, receipt))) => {
+                kept.insert(
+                    id.clone(),
+                    Head {
+                        saved: saved.0,
+                        nanos: saved.1,
+                        len: *len,
+                        receipt,
+                    },
+                );
+                report.include(calls, lead);
+            }
             Ok(None) => {
                 report.coverage.truncated = true;
                 break;
@@ -693,6 +799,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             Err(_) => report.coverage.unreadable += 1,
         }
     }
+    let next = Heads {
+        version: HEADS_VERSION,
+        runs: kept,
+    };
+    keep_heads(state, &heads, &next);
     Ok(())
 }
 
