@@ -263,9 +263,13 @@ def chatgpt(raw, args):
     # Support the exported conversation mapping, never HTML, archived
     # assistant state, tool payloads, hidden branches or session stores.
     rows = decode(raw)
-    require(isinstance(rows, list) and 0 < len(rows) <= 8192 and all(isinstance(r, dict) for r in rows))
-    row = only([r for r in rows if args.conversation in (r.get("id"), r.get("conversation_id"))],
-               "select_one_conversation")
+    require(isinstance(rows, list) and 0 < len(rows) <= 8192)
+    matches = []
+    for r in rows:
+        require(isinstance(r, dict))
+        if args.conversation in (r.get("id"), r.get("conversation_id")):
+            matches.append(r)
+    row = only(matches, "select_one_conversation")
     require(all(row.get(key) in (None, args.conversation) for key in ("id", "conversation_id")),
             "ambiguous_conversation")
     project = row.get("project_id")
