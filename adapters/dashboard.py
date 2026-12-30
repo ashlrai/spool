@@ -420,6 +420,11 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 )
                 require(match)
                 end = date_time(match[1], ZoneInfo("UTC"))
+                if end <= now < end + 86400:
+                    # The page names only the day. The week ends at some hour of it that nobody
+                    # says here, and it still runs while the page names today. So this end only
+                    # stands in until the next reading.
+                    end = min(now + 900, end + 86400)
                 require(now < end <= now + 7 * 86400)
                 bps = claude_meter(value)
         else:

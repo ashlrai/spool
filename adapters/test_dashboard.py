@@ -200,9 +200,26 @@ class Dashboard(unittest.TestCase):
         for other in ("1% remaining", "$0.00 / $10 USD used", "101% used"):
             with self.assertRaises(ValueError):
                 read(other)
-        for invalid in ("Jan 1, 2030 (UTC)", "Jan 9, 2030 (UTC)", "Jan 7, 2030 (EST)"):
+        for invalid in ("Dec 31, 2029 (UTC)", "Jan 9, 2030 (UTC)", "Jan 7, 2030 (EST)"):
             with self.assertRaises(ValueError):
                 read("1% used", "Resets " + invalid)
+
+    def test_the_last_day_of_a_grok_week_is_read_until_another_day_stands_there(self):
+        """The page names only the day, and the week ends at some hour of it."""
+        midnight = int(datetime.datetime(2030, 1, 7, tzinfo=ZoneInfo("UTC")).timestamp())
+
+        def end(now):
+            rows = [["weekly", "60% used", "Resets Jan 7, 2030 (UTC)"]]
+            week = D["normalize"]("grok", rows, ZONE, now, ["weekly=plan"])["windows"]["plan"]
+            self.assertEqual(week["remaining_bps"], 4000)
+            return week["reset_at"]
+
+        self.assertEqual(end(midnight - 1), midnight)
+        for now in (midnight, midnight + 12 * 3600):
+            self.assertEqual(end(now), now + 900)
+        self.assertEqual(end(midnight + 86400 - 60), midnight + 86400)
+        with self.assertRaises(ValueError):
+            end(midnight + 86400)
 
     def test_grok_reads_the_mapped_meter_beside_unmapped_meters(self):
         rows = [
