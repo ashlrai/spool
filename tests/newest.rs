@@ -179,7 +179,10 @@ impl Factory {
     fn save(&self, name: &str, value: Value) {
         let path = self.root().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, value.to_string()).unwrap();
+        // The loop may read it just now, and takes half a record for none.
+        let whole = path.with_extension("new");
+        fs::write(&whole, value.to_string()).unwrap();
+        fs::rename(whole, path).unwrap();
     }
 
     fn read(&self, name: &str) -> Value {
