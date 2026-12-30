@@ -24,6 +24,8 @@ const ANSWER: u64 = 4_096;
 const CODE_ANSWER: u64 = 32_768;
 const CODE_CALLS: u64 = 4;
 const DAY: u64 = 86_400;
+/// How many credits that ended are kept. Of monthly ones, that is a year.
+const KEPT: usize = 12;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Credit {
@@ -49,6 +51,23 @@ pub(crate) struct Credit {
     /// Whether a call took something off, so that `left` is no longer what the page says.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     counted: bool,
+    /// What Spool's own calls used of it, however often somebody looked at the page. An
+    /// older Spool did not write it down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used: Option<u64>,
+    /// Those that ended before it, the last one at the end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ended: Vec<Ended>,
+}
+
+/// What became of a credit when its last day came.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Ended {
+    at: u64,
+    of: u64,
+    left: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used: Option<u64>,
 }
 
 /// The most that a call can cost: all the text that it may have, of which each token is
@@ -126,11 +145,51 @@ impl Credit {
     pub(crate) fn settle(&mut self, r: &Resource, sent: u64, cost: Option<u64>) {
         // Whoever said the number since then did not know of this call.
         let known = sent >= self.said_at;
-        let taken = most(r, sent).unwrap_or(0).min(self.held);
-        let taken = if known { taken } else { 0 };
+        let most = most(r, sent).unwrap_or(0);
+        let taken = if known { most.min(self.held) } else { 0 };
         self.held -= taken;
         self.left = (self.left + taken).saturating_sub(cost.unwrap_or(taken));
+        self.used = self.used.map(|used| used + cost.unwrap_or(most));
         self.counted = true;
+    }
+
+    fn over(&self, at: u64) -> bool {
+        self.ends_at.is_some_and(|end| end <= at)
+    }
+
+    /// What is written down of it when it ends. The page knows better than Spool what is
+    /// gone, so the calls cannot have used more than that.
+    fn close(&self, at: u64) -> Option<Ended> {
+        let gone = self.of.saturating_sub(self.left);
+        Some(Ended {
+            at: self.ends_at?.min(at),
+            of: self.of,
+            left: self.left,
+            used: self.used.map(|used| (used + self.held).min(gone)),
+        })
+    }
+
+    /// Those that have ended, the last one first.
+    fn past(&self, at: u64) -> Vec<Ended> {
+        let this = self.close(at).filter(|_| self.over(at));
+        this.into_iter()
+            .chain(self.ended.iter().rev().cloned())
+            .collect()
+    }
+
+    /// Somebody entered it after `last`. It is the next one if the day of that one has come,
+    /// or if nothing was left and this one ends later. Else it is another look at the same.
+    fn after(mut self, last: &Credit, at: u64) -> Self {
+        let used_up = last.left == 0 && self.left > 0;
+        self.ended.clone_from(&last.ended);
+        if last.over(at) || used_up && self.ends_at > last.ends_at {
+            self.ended.extend(last.close(at));
+            let old = self.ended.len().saturating_sub(KEPT);
+            self.ended.drain(..old);
+        } else {
+            self.used = last.used;
+        }
+        self
     }
 
     pub(crate) fn report(&self, at: u64) -> Value {
@@ -181,7 +240,7 @@ pub struct Options {
     account: String,
     /// What is left, in dollars.
     #[arg(long, value_name = "DOLLARS", value_parser = dollars, allow_hyphen_values = true,
-        required_unless_present = "came")]
+        required_unless_present_any = ["came", "ended"])]
     left: Option<u64>,
     /// How much it was at first.
     #[arg(long, value_name = "DOLLARS", value_parser = dollars)]
@@ -205,6 +264,30 @@ pub struct Options {
     /// The next monthly credit is there, as much as was expected and for another 30 days.
     #[arg(long, conflicts_with_all = ["left", "of", "ends", "monthly", "blocked_until"])]
     came: bool,
+    /// Say what was left of those that have ended, and what Spool's own calls used.
+    #[arg(long, conflicts_with_all = ["left", "of", "ends", "monthly", "blocked_until", "came"])]
+    ended: bool,
+}
+
+/// What `--ended` says.
+fn told(pool: &Pool, id: &str, past: &[Ended], at: u64) -> Value {
+    let name = holdings::called(pool, id);
+    let text = match past.first() {
+        None => format!("{name}: what was left of a credit that ended is unknown."),
+        Some(last) => format!(
+            "{name}: {} of {} was left when it ended {} ago. What Spool's own calls used of it is {}.",
+            usd(last.left),
+            usd(last.of),
+            countdown(at - last.at),
+            last.used.map_or("unknown".into(), usd),
+        ),
+    };
+    let row = |one: &Ended| {
+        json!({"ended_at":one.at,"of_micro_usd":one.of,"left_micro_usd":one.left,
+            "used_micro_usd":one.used})
+    };
+    let rows: Vec<_> = past.iter().map(row).collect();
+    json!({"version":1,"window":id,"ended":rows,"summary":text})
 }
 
 pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
@@ -218,6 +301,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         blocked_until,
         because,
         came,
+        ended,
     } = options;
     let credits = pool.windows.keys().filter(|id| {
         meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
@@ -236,6 +320,11 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
             ),
         })?;
     let at = now();
+    if ended {
+        let ledger = Ledger::load(state)?;
+        let past = ledger.usage.credit(id).map(|credit| credit.past(at));
+        return Ok(told(pool, id, &past.unwrap_or_default(), at));
+    }
     let (left, of, ends, monthly) = if came {
         let ledger = Ledger::load(state)?;
         let last = ledger.usage.credit(id);
@@ -272,6 +361,8 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         blocked: blocked_until.map(|until| (until, because)),
         held: 0,
         counted: false,
+        used: Some(0),
+        ended: vec![],
     };
     let mut text = format!(
         "{}: {} of {} left",
@@ -293,7 +384,12 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
     }
     std::fs::create_dir_all(state)?;
     change(state, |ledger| {
-        ledger.usage.enter(pool, id, credit.clone(), at)?;
+        let entered = credit.clone();
+        let entered = match ledger.usage.credit(id) {
+            Some(last) => entered.after(last, at),
+            None => entered,
+        };
+        ledger.usage.enter(pool, id, entered, at)?;
         ledger.clear_window(id);
         Ok(())
     })?;
@@ -320,6 +416,8 @@ mod tests {
             blocked: None,
             held: 0,
             counted: false,
+            used: Some(0),
+            ended: vec![],
         };
         let at = 1_790_000_000;
         let most = (8192 + INSTRUCTIONS) * 5 + 1000 * 30;

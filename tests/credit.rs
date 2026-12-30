@@ -122,6 +122,29 @@ impl Fixture {
         credit["left_micro_usd"].as_u64().unwrap()
     }
 
+    /// Changes what the ledger says of the credit.
+    fn edit(&self, change: impl FnOnce(&mut Value)) {
+        let path = self.0.path().join(".spool/capacity.json");
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut ledger["usage"]["anthropic-grant"]["credit"]);
+        fs::write(&path, ledger.to_string()).unwrap();
+    }
+
+    /// Its last day has come.
+    fn end(&self) {
+        self.edit(|credit| credit["ends_at"] = json!(now() - 60));
+    }
+
+    /// What was left of each that ended and what calls used of it, the last one first.
+    fn ended(&self) -> (Value, String) {
+        let (fine, said) = self.cli(&["credit", "anthropic", "--ended"]);
+        assert!(fine, "{said}");
+        let rows = said["ended"].as_array().unwrap().iter();
+        let rows = rows.map(|row| json!([row["left_micro_usd"], row["used_micro_usd"]]));
+        let text = said["summary"].as_str().unwrap().to_owned();
+        (rows.collect(), text)
+    }
+
     fn calls(&self) -> usize {
         let log = fs::read_to_string(self.0.path().join("calls"));
         log.unwrap_or_default().lines().count()
@@ -395,11 +418,75 @@ fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
         (&json!(4_000_000), &json!(4_000_000))
     );
     assert_eq!(credit["ends_at"], ended + 30 * DAY);
+    assert_eq!(f.ended().0, json!([[0, 0]]), "others used up the last one");
     // There is something left, so nothing came in its place.
     let (fine, said) = f.cli(&came);
     assert!(!fine);
     assert!(
         said["error"].as_str().unwrap().contains("not used up"),
         "{said}"
+    );
+}
+
+#[test]
+fn a_credit_that_ended_keeps_what_was_left_and_what_calls_used() {
+    let f = Fixture::new();
+    let later = now() + 20 * DAY;
+    let call = |id: &str| f.cli(&["run", "mission.json", "--id", id, "--allow", "credit"]);
+    // Nobody has said what is left.
+    let (rows, text) = f.ended();
+    assert_eq!(rows, json!([]));
+    assert!(text.ends_with("is unknown."), "{text}");
+
+    f.enter("200", later, &[]);
+    assert_eq!(f.ended().0, json!([]), "it has not ended");
+    f.end();
+    let unused = json!([200_000_000, 0]);
+    let (rows, text) = f.ended();
+    assert_eq!(rows, json!([unused]));
+    assert!(
+        text.contains("$200 of $200 was left when it ended"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Spool's own calls used of it is $0."),
+        "{text}"
+    );
+
+    // Others use this one too, which only the page shows.
+    f.enter("1", later, &[]);
+    assert!(call("some").0);
+    f.enter("0.9", later, &[]);
+    assert_eq!(f.ended().0, json!([unused]));
+    f.end();
+    let partly = json!([900_000, 14_000]);
+    assert_eq!(f.ended().0, json!([partly, unused]));
+
+    // 2500 tokens at 4 dollars a million and 9000 at 20.
+    f.enter("0.19", later, &[]);
+    f.uses(json!([{"model":"claude-opus-5-6","input":2500,"output":9000}]));
+    assert!(call("all").0);
+    assert_eq!(f.left(), 0);
+    // The next one is there before the last day of this one.
+    f.enter("150", later + 30 * DAY, &[]);
+    let fully = json!([0, 190_000]);
+    assert_eq!(f.ended().0, json!([fully, partly, unused]));
+}
+
+#[test]
+fn what_calls_used_of_a_credit_from_an_older_spool_is_unknown() {
+    let f = Fixture::new();
+    f.enter("1", now() + 20 * DAY, &[]);
+    f.edit(|credit| {
+        let old = credit.as_object_mut().unwrap();
+        assert!(old.remove("used").is_some());
+    });
+    assert!(f.run("one").0);
+    f.end();
+    let (rows, text) = f.ended();
+    assert_eq!(rows, json!([[986_000, null]]));
+    assert!(
+        text.ends_with("Spool's own calls used of it is unknown."),
+        "{text}"
     );
 }
