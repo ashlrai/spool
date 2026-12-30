@@ -18,6 +18,8 @@ const WAIT: u64 = 600;
 const TRIES: usize = 2;
 /// The angle of a change that takes another one back. No worker writes it.
 pub const UNDO: &str = "undo";
+/// The angle of a repair of the whole request. It can be about any file.
+pub const REPAIR: &str = "repair";
 const HOMELESS: &str = "Nobody repairs it, because no area of the program has its files.";
 /// A job that rewrites lines a landed job wrote this recently has to say why.
 pub const DAYS: u64 = 3;
@@ -433,12 +435,15 @@ fn mend(p: &mut Round) {
             continue;
         }
         let fault = change.fault.clone().unwrap_or_default();
+        let home = home(p, &change);
+        // Files outside every area have none that could come back.
+        let tries_left = tries.len() < TRIES && (home.is_some() || change.angle != REPAIR);
         if tries.iter().any(|c| c.angle == UNDO) {
             let why = "Nobody could repair it, and it can no longer be taken back.";
             p.progress.log[index].why = Some(why.into());
-        } else if tries.len() < TRIES {
+        } else if tries_left {
             // An area can get another name or be split. Then whoever has its files repairs it.
-            let Some(area) = home(p, &change) else {
+            let Some(area) = home else {
                 p.progress.log[index].why = Some(HOMELESS.into());
                 continue;
             };

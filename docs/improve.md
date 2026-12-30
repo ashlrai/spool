@@ -321,7 +321,10 @@ stay out. Other failures and timeouts are left to GitHub.
    left out for good, the next request for its area says why, and the rest ships.
 7. If no change is to blame, because the check fails without them too or the branch
    may not be overwritten, what the log says goes into the next request. The fix
-   goes on top of the same pull request.
+   goes on top of the same pull request. If the same checks still fail after an hour, one
+   worker gets the whole request and may change any file in it. A repair that changes
+   `checks.json` or `.github`, or takes a line out of a test, is refused. One that passes
+   what failed lands like any other change, and a judge reads it before `then` runs.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
 

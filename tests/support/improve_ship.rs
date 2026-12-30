@@ -430,6 +430,84 @@ fn pending_delivery_repair() -> Factory {
     f
 }
 
+/// A worker proposes this patch for the whole request, and nothing else is asked for.
+#[cfg(unix)]
+fn repairs_with(f: &Factory, file: &str, lines: &str) {
+    let patch = format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{lines}");
+    let answer = json!({"brief":"Make the full check pass.","edits":{"repair.diff":patch}});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    f.json(&["improve", "continue"]);
+    f.pass();
+    f.json(&["improve", "pause"]);
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.requests("delivery-repair").len(), 1);
+}
+#[cfg(unix)]
+const READY: &str = "@@ -1 +1 @@\n-READY = False\n+READY = True\n";
+
+/// The same, with something to do after each merge.
+#[cfg(unix)]
+fn pending_delivery_repair_and_release() -> Factory {
+    let f = pending_delivery_repair();
+    edit(&f.root().join("improve.json"), |plan| {
+        let then = "echo $SPOOL_COMMIT >> ../../../../released";
+        plan["ship"]["then"] = json!(["sh", "-c", then]);
+    });
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_the_whole_request_is_read_before_it_is_released() {
+    let f = pending_delivery_repair_and_release();
+    repairs_with(&f, "outside.py", READY);
+    let done = f.until("merged", json!(1));
+    // It landed like any other change, and nobody has read it.
+    assert_eq!(done["unread"]["changes"], 1, "{done}");
+    assert_eq!(done["delivery"]["due"].as_array().unwrap().len(), 1);
+    f.pass();
+    assert!(!f.root().join("released").exists());
+
+    f.json(&["queue", "work", "--live"]);
+    let read = f.requests("faults");
+    let last = read.last().unwrap()["files"].to_string();
+    assert!(last.contains("+READY = True"), "{last}");
+    let merged = f.git(&["--git-dir=../hub.git", "rev-parse", "main"]);
+    f.until("released", json!(merged));
+    assert_eq!(f.called("\"create\""), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_with_a_fault_that_belongs_to_no_area_is_taken_back() {
+    let f = pending_delivery_repair_and_release();
+    repairs_with(&f, "outside.py", READY);
+    f.until("merged", json!(1));
+    let wrong = "It says ready before anything is, and it should wait.";
+    f.reads("", json!([["+READY = True", "A first start.", wrong]]));
+    f.json(&["queue", "work", "--live"]);
+    // No area can repair that file, so nobody is asked to.
+    let done = f.until("merged", json!(2));
+    assert_eq!(done["faults"]["open"], 0, "{done}");
+    let there = f.git(&["--git-dir=../hub.git", "show", "main:outside.py"]);
+    assert_eq!(there, "READY = False");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_cannot_make_a_check_pass_by_taking_it_apart() {
+    let f = pending_delivery_repair();
+    let lines = "@@ -2,2 +2 @@\n import outside\n-assert outside.READY\n";
+    repairs_with(&f, "slow.py", lines);
+    let why = f.pass()["delivery"]["why"].clone();
+    let refused = "Delivery repair did not land: the repair patch takes lines out of the test slow.py";
+    assert_eq!(why, refused);
+    f.remember(|old| {
+        let log = old["log"].as_array().unwrap();
+        assert!(log.iter().all(|c| c["angle"] != "repair"), "{log:?}");
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failed_repair_publication_releases_only_its_unpublished_grant() {
