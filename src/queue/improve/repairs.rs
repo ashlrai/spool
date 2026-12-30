@@ -661,10 +661,30 @@ fn others(rows: &Value) -> String {
     }
 }
 
+/// How long the loop does its own work before the next pass. A pass tests each repair again, so
+/// it gets a sixth of the time, and more only where a finding would wait for over an hour.
+pub(super) fn rest(interval: Duration, took: Duration) -> Duration {
+    let hour = Duration::from_secs(3600);
+    (took * 5).min(hour.saturating_sub(took * 2)).max(interval)
+}
+
 #[cfg(test)]
 mod tests {
     use super::NPM_FILES as FILES;
     use super::*;
+
+    #[test]
+    fn repairs_leave_the_loop_most_of_its_time() {
+        let minutes = |n: u64| Duration::from_secs(60 * n);
+        let interval = Duration::from_secs(15);
+        for (took, left) in [(0, interval), (2, minutes(10)), (8, minutes(40))] {
+            assert_eq!(rest(interval, minutes(took)), left, "{took}");
+        }
+        // Who learns of a hole just after a pass began still has its repair within the hour.
+        assert_eq!(rest(interval, minutes(20)), minutes(20));
+        assert_eq!(rest(interval, minutes(40)), interval);
+        assert_eq!(rest(minutes(30), minutes(1)), minutes(30));
+    }
 
     fn prepare(path: &Path, scan: impl Fn(&Path) -> Result<Value>) -> Result<Value> {
         super::prepare(path, |repo, ecosystem| {

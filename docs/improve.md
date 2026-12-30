@@ -203,15 +203,17 @@ repair. A repeat does not overwrite an existing proposal. Versions without a
 tested repair still appear in the report, including mitigation when available.
 
 When `repair_prs` or any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
-also runs a repair pass. It checks immediately and then at
-`--interval-seconds` (15 seconds by default) while the loop is running. Use
+also runs a repair pass. It checks immediately and then again and again while the
+loop is running. Between two passes the loop does its own work: for five times as
+long as the pass took, and never less than `--interval-seconds` (15 seconds by default). Use
 `--for-seconds` to keep checking for new advisories; without it, the command
 makes one pass. A paused loop or a plan does not start repairs.
 
-Budget at least the poll interval plus the time a full repair pass takes.
-The loop warns if their sum reaches an hour. The interval is not a deadline:
-repairs run in sequence, and a slow pass or other loop work can delay the
-next check. A stopped loop picks up nothing until it runs again.
+A pass that takes over eight minutes gets a shorter pause, so that a new advisory
+still has its repair within the hour. From 30 minutes on that is no longer possible,
+and the loop says so. The pause is not a deadline: repairs run in sequence, and
+other loop work can delay the next check. A stopped loop picks up nothing until
+it runs again.
 
 The standalone repair command does not need workers or run the improvement
 loop. Both commands only create local branches by default, even when the
