@@ -1478,11 +1478,20 @@ def claude_env(args):
     return env
 
 
+def cli_env(provider):
+    """What every CLI gets. Dedicated local sign-ins only: no ambient API credentials or
+    provider URL overrides for a subscription command. A second account of a tool has a
+    settings folder of its own. The variable for it is here only if the pool names it."""
+    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    folder = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}.get(provider)
+    if os.environ.get(folder or ""):
+        env[folder] = key(folder)
+    return env
+
+
 def cli_request(args, task, role, tmp):
     provider = args.provider
-    # Dedicated local sign-ins only. Do not pass ambient API credentials or
-    # provider URL overrides to a subscription command.
-    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    env = cli_env(provider)
     if WINDOWS:
         env.update(SYSTEMROOT=key("SYSTEMROOT"), USERPROFILE=env["HOME"])
     cwd = tmp
@@ -1758,10 +1767,10 @@ def stream_reply(provider, output, reading=None):
     if not speaks_in_events(output):
         return None
     for line in output:
+        if not looks_like_json(line):  # A notice of the tool, or of what it runs in.
+            continue
         if reading is not None:
             reading.stage = "stream_decode"
-        elif not looks_like_json(line):  # A notice of the tool, or of what it runs in.
-            continue
         value = decode(line.decode())
         if reading is not None:
             reading.stage = "event_shape"
@@ -2742,7 +2751,7 @@ def grok_signed_out(args):
     none and says so. Only that exact sentence counts."""
     result = subprocess.run(
         cli_argv(["grok", "models"]),
-        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"},
+        env=cli_env("grok"),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

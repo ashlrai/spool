@@ -327,6 +327,25 @@ class AdapterTests(unittest.TestCase):
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
 
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_a_second_account_in_a_folder_that_the_pool_names_is_used(self):
+        folders = dict(codex="CODEX_HOME", claude="CLAUDE_CONFIG_DIR", grok="GROK_HOME")
+        self.env.update({name: f"/accounts/{tool}" for tool, name in folders.items()}, ZAI_CODING_PLAN_KEY="KEY_STUB")
+        for name in (*folders, "glm"):
+            with self.subTest(name):
+                self.fake_cli("claude" if name == "glm" else name, f"""
+import json, os, pathlib
+seen = {{name: os.environ.get(name) for name in {[*folders.values()]!r}}}
+pathlib.Path(os.environ["HOME"], "folders").write_text(json.dumps(seen))
+""" + FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test"))
+                seen = json.loads((self.home / "folders").read_text())
+                if name == "glm":  # It has a plan of its own, and settings that nobody else uses.
+                    self.assertNotEqual(seen.pop("CLAUDE_CONFIG_DIR"), "/accounts/claude")
+                self.assertEqual({k: v for k, v in seen.items() if v}, {folders[name]: f"/accounts/{name}"} if name in folders else {})
+        self.fake_cli("grok", 'import os\nprint("You are logged in." if os.environ.get("GROK_HOME") == "/accounts/grok" else "You are not authenticated.")')
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+
     def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
         for name, extra, passed in [
             ("claude", ["--effort", "max"], ["--effort", "max"]),
@@ -1459,6 +1478,7 @@ for event in {events!r}:
             with self.subTest(stage=stage, code=code, events=events):
                 self.expect_stopped(stream(*events, code=code), stage)
         self.expect_ok(stream(began, answer, done))
+        self.expect_ok(stream("Update available", began, "", answer, "A notice", done))
         self.expect_stopped(stream(began, dict(type="turn.failed", error=dict(kind="authRequired")), code=1),
                             "signed_out")
         self.expect_pause(stream(began, dict(type="turn.failed", error=dict(quota=dict(resetsAtMs=1234000))), code=1),
