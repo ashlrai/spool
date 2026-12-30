@@ -324,7 +324,7 @@ def advertised(text, usage, name):
     if agy_root:
         heading += "|available subcommands:"
     return bool(re.search(
-        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}{re.escape(name)}(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
     ))
 

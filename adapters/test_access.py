@@ -309,6 +309,7 @@ class Readiness(unittest.TestCase):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         self.assertFalse(access.advertised(text, "codex", "log.n"))
         self.assertFalse(access.advertised(text, "codex", ".*"))
+        self.assertFalse(access.advertised(text.replace("login", "Login"), "codex", "login"))
 
     def test_grok_status_scans_a_model_list_in_one_pass(self):
         lines = ["You are not authenticated.",
@@ -466,7 +467,8 @@ class Readiness(unittest.TestCase):
         exe = self.stub("agy")
         root = "Usage of agy:\nAvailable subcommands:\n  login   Sign in"
         for wrong in ("Examples:\n  --status   Check", "Flags:\n  --status-remote   Check",
-                      "Commands:\n  status    Login", "Flags:\n  --no-browser   Sign in"):
+                      "Commands:\n  status    Login", "Flags:\n  --no-browser   Sign in",
+                      "Flags:\n  --Status   Check"):
             steps = [(0, VERSIONS["agy"]), (0, root), (0, "Usage: agy login [flags]\n" + wrong)]
             with patch.object(access, "run", side_effect=steps) as run:
                 self.assertEqual(access.inspect("agy", 100), UNSUPPORTED)
