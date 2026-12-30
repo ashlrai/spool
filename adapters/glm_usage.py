@@ -70,10 +70,12 @@ def windows_fetch(timeout):
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
     key = plan_key()  # A delayed worker must not read another job's key.
-    pending = background(lambda: fetch(connections, key))
+    timed_out = False
+    pending = background(lambda: None if timed_out else fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
+        timed_out = True
         for connection in connections:
             connection.close()
         raise

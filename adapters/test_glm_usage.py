@@ -589,6 +589,15 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(WEEK), "--fetch", reason="ZAI_CODING_PLAN_KEY")
         self.https.assert_called_once()
 
+    def test_background_fetch_skips_a_request_that_already_timed_out(self):
+        self.mock("glm_usage.WINDOWS", True)
+        start = self.mock("glm_usage.background")
+        start.return_value.result.side_effect = glm_usage.FutureTimeout(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        work = start.call_args.args[0]
+        work()
+        self.https.assert_not_called()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
