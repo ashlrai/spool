@@ -381,8 +381,11 @@ def observe(argv):
 
 def show(line):
     try:
-        require(sys.stdout is not None)
-        print(line, flush=True)
+        out = sys.stdout
+        require(out is not None)
+        line += "\n"
+        require(out.write(line) == len(line))
+        out.flush()
     except (OSError, ValueError):
         try:
             print("Could not write the quota result to standard output.", file=sys.stderr)
