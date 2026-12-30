@@ -115,7 +115,7 @@ test('Live names the app that agents use, and one press stops them all',async({p
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await expect(page.getByLabel('Working now').getByRole('listitem')).toContainText('held-job',{timeout:20_000})
   const line=page.locator('.markLine'), state=join(native.root,'.spool')
-  const stop=join(native.root,'..','config','spool','hands.stop')
+  const stop=join(native.root,'..',process.platform==='win32'?'config':'.config','spool','hands.stop')
   await expect(line).toHaveCount(0)
   const [run]=readdirSync(join(state,'runs'))
   const used={at:Math.ceil(Date.now()/1000),event:'hands',detail:{worker:'local',did:'open',app:'Demo'}}

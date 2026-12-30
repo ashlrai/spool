@@ -26,22 +26,43 @@ fn report(args: &[String], timeout_ms: u64) -> Result<Value> {
         bail!("the workspace was refused: {reason}");
     }
     if said["status"] == "failed" {
-        let last = said["setup_output"].as_str().unwrap_or_default();
-        let last = last.lines().rev().find(|line| !line.trim().is_empty());
-        let why = match (said["setup_code"].as_i64(), last) {
-            (None, _) => "could not run, or took longer than 15 minutes".into(),
-            (Some(code), None) => format!("ended with {code}"),
-            (Some(code), Some(last)) => format!("ended with {code}: {}", show::line(last)),
+        let word = |key: &str| said[key].as_str().unwrap_or_default();
+        let last = |key: &str, most: usize| {
+            let lines = word(key).lines().filter(|line| !line.trim().is_empty());
+            let mut lines: Vec<_> = lines.rev().take(most).collect();
+            lines.reverse();
+            show::line(&lines.join(" "))
+        };
+        // Without the folder only its branch is there.
+        let there = Path::new(word("dir")).exists();
+        let why = if word("reason") == "setup_failed" {
+            let last = last("setup_output", 1);
+            let how = match said["setup_code"].as_i64() {
+                None => "could not run, or took longer than 15 minutes".into(),
+                Some(code) if last.is_empty() => format!("ended with {code}"),
+                Some(code) => format!("ended with {code}: {last}"),
+            };
+            format!("the setup of the working copy {how}")
+        } else {
+            // Git first says what was wrong, and in its last line only that it gave up.
+            let last = last("output", 3);
+            let how = if there { "finished" } else { "made" };
+            format!(
+                "the working copy was not {how}: {}",
+                last.trim_end_matches('.')
+            )
         };
         // Another try is refused as long as this one is there.
-        let word = |key: &str| said[key].as_str().unwrap_or_default();
         let git = |words: &[&str]| show::command([&["git", "-C", &args[0]], words].concat());
+        let mut away = vec![git(&["branch", "-D", word("branch")])];
+        let (mut place, mut what) = (String::new(), "its branch");
+        if there {
+            away.insert(0, git(&["worktree", "remove", "--force", word("dir")]));
+            (place, what) = (made(&said), "it");
+        }
         bail!(
-            "the setup of the working copy {why}. The job was not added.{}\n\
-             To try again, take it away first:\n  {}\n  {}",
-            made(&said),
-            git(&["worktree", "remove", "--force", word("dir")]),
-            git(&["branch", "-D", word("branch")])
+            "{why}. The job was not added.{place}\nTo try again, take {what} away first:\n  {}",
+            away.join("\n  ")
         );
     }
     ensure!(out.success, "the workspace could not be read");

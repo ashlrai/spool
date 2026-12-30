@@ -577,6 +577,37 @@ fn what_nobody_knows_names_the_nearest_question() {
 }
 
 #[test]
+fn a_state_that_nothing_is_in_names_those_that_there_are() {
+    let f = Factory::new().worked();
+    let there = json!(["failed", "queued", "verified"]);
+    let empty = f.map(&["jobs", "--state", "faild"]);
+    assert_eq!((&empty["things"], &empty["states"]), (&json!([]), &there));
+    // Also who looks for a part of them only. A model has nobody to ask.
+    let told = &f.told(&["jobs --state running --by good"])["answers"][0];
+    assert_eq!((&told["things"], &told["states"]), (&json!([]), &there));
+    // One that fails is there, only not by this agent.
+    let other = f.map(&["jobs", "--failed", "--by", "good"]);
+    assert_eq!(
+        (&other["things"], &other["states"]),
+        (&json!([]), &json!(null))
+    );
+    // What became of a change is asked for like its state.
+    let nothing = Factory::new().map(&["changes", "--state", "repaired"]);
+    assert!(nothing["states"].is_null(), "{nothing}");
+}
+
+#[test]
+fn a_cause_ends_with_one_full_stop() {
+    let f = Factory::new();
+    fs::write(f.root().join("worker.py"), "print('No idea.')").unwrap();
+    f.add("lost", "poor");
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    let job = &f.map(&["job:lost"])["things"][0];
+    let cause = "poor: The answer is not in the format of a reply.";
+    assert_eq!(job["cause"], cause, "{job}");
+}
+
+#[test]
 fn a_receipt_says_what_its_calls_took_and_older_ones_are_read() {
     let f = Factory::new().worked();
     let file = f.root().join(".spool/queue/jobs/done/receipt.json");

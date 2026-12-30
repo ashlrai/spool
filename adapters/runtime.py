@@ -10,6 +10,7 @@ import os
 import ssl
 import sys
 from threading import Thread
+import unicodedata
 
 
 READY = True
@@ -138,6 +139,22 @@ def rpc_client(child, budget, decode, require, encode):
             return frame["result"]
 
     return send, ask
+
+
+def legible(text):
+    """What a person wrote, without signs that hide or move other text. A space of another
+    kind and a sign that only joins two others are ordinary in many languages and emoji."""
+    signs = []
+    for sign in text:
+        kind = unicodedata.category(sign)
+        if sign.isprintable() or sign in "\n\t":
+            signs.append(sign)
+        elif kind == "Zs":
+            signs.append(" ")
+        elif kind in ("Zl", "Zp"):
+            signs.append("\n")
+        # The others have no width, turn the direction of what follows, or control a terminal.
+    return "".join(signs)
 
 
 def write_once(path, raw):

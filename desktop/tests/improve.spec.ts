@@ -204,7 +204,9 @@ test('the page says what landed today, and what the record no longer holds',asyn
   const noon=new Date(2026,2,10,12).getTime()/1000
   const row=(n:number,at:number,state='landed')=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',at,state,title:'Change '+n,by:'ann',judged_by:'bob',why:'Reason '+n})
   const today=[row(1,noon-9000),row(2,noon-7200),row(3,noon-3600)]
-  record(native.root,[row(4,noon-86400),...today,row(5,noon-60,'refused'),row(6,noon-50,'nothing')])
+  // Taking a change back is a commit of its own, and nothing that landed.
+  const undo={...row(7,noon-9500),job:'undo-main-mean-7',angle:'undo'}
+  record(native.root,[row(4,noon-86400),undo,...today,row(5,noon-60,'refused'),row(6,noon-50,'nothing')])
   await native.load(page)
   await visit(page,'Improve')
   const answer=page.locator('.intro')

@@ -258,14 +258,15 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
   After every change of the file you approve it again. A schedule is off until `enabled` is
   `true`.
 - **When.** `kind` is `hourly` with a `minute`, `daily` or `weekdays` with `at`, or `weekly`
-  with a `weekday` and `at`. `offset` is how far your clock is from UTC. It does not
-  follow summer time.
+  with a `weekday` and `at`. `offset` is how far your clock is from UTC, also for the
+  `minute` of an hour. It does not follow summer time.
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
   your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
-  day. If the computer slept at that time, the job is added late, but no later than an
-  hour, or as long as `grace_seconds` says.
+  day. If the computer slept at that time or the queue did not answer, the job is added
+  late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
+  still counts for the day before.
 
 `spool queue stop` ends this for good too, like every kept `queue`.
 
@@ -313,7 +314,8 @@ spool queue revise empty-mean --id empty-mean-3 --pull 12
 The agent hears which checks failed on its newest commit, what a reviewer who still asks for
 changes says about the whole change, and each review comment that is still open, with the file
 and line. Only comments on files of the job count, and only owners, members and collaborators
-of the project are heard. `pull` in the answer says how many went along and how many did not.
+of the project are heard. A comment on a line that a later commit changed is left out, since it
+may be answered already. `pull` in the answer says how many went along and how many did not.
 Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a

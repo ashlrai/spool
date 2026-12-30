@@ -289,6 +289,10 @@ fn why(out: &Output) -> String {
     error["error"].as_str().unwrap().into()
 }
 
+fn said<'a>(entry: &'a Value, key: &str) -> &'a str {
+    entry[key].as_str().unwrap()
+}
+
 /// What can be answered, by the names of the answers.
 fn answers(entry: &Value) -> Vec<&str> {
     let all = entry["answers"].as_array().unwrap().iter();
@@ -2441,6 +2445,48 @@ fn with_all_in_the_leader_answers_a_question_about_code() {
     let calls = f.calls();
     let goal = calls.last().unwrap()["goal"].as_str().unwrap();
     assert!(goal.contains("The operator answers: quiet"), "{goal}");
+}
+
+#[test]
+fn a_step_of_the_leader_is_shown_whole() {
+    let f = Factory::new(&["a", "b"]);
+    f.json(&["pool", "--off", "b"]);
+    f.add("other", json!({"allow_resources":["b"]}));
+    f.add("name", json!({}));
+    let short = "Keep the old names and add --fast.";
+    let start = "Keep the names as they are.\n".repeat(20);
+    let long = ["Then write them down.", "Then add --fast."].map(|end| format!("{start}{end}"));
+    let note = |text: &str| json!({"do":"note","to":"other","text":text,"why":"Both jobs touch the options."});
+    let idea =
+        json!({"do":"idea","to":"core","text":"Export\u{202e} twice as fast.","why":"It is slow."});
+    let steps = json!([note(short), note(&long[0]), note(&long[1]), idea]);
+    f.write("steps-asks", &steps);
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    let entries = f.inbox();
+    let steps: Vec<_> = entries.iter().filter(|e| e["kind"] == "step").collect();
+    assert_eq!(steps.len(), 4, "{entries:?}");
+    let of = |part: &str| *steps.iter().find(|e| e.to_string().contains(part)).unwrap();
+    let first = of("old names");
+    assert_eq!(first["ask"], format!("Tell other: “{short}”?"));
+    assert_eq!(first["why"], "Both jobs touch the options.");
+    assert_eq!(first["job"], "other");
+    // One that is long begins the question, and all of it stands below.
+    for (text, end) in [(&long[0], "write them down"), (&long[1], "add --fast")] {
+        let entry = steps[1..].iter().find(|e| said(e, "why").contains(end));
+        let entry = entry.unwrap();
+        let (ask, line) = (said(entry, "ask"), text.replace('\n', " "));
+        assert!(ask.starts_with("Tell other: “Keep the names") && ask.ends_with("…”?"));
+        assert!(ask.chars().count() < 130, "{ask}");
+        let why = format!("Both jobs touch the options. All of it: “{line}”");
+        assert_eq!(entry["why"], why);
+    }
+    // What would show it in another order is marked.
+    let ask = "Give core an idea: “Export\u{fffd} twice as fast.”?";
+    assert_eq!(of("twice as fast")["ask"], ask);
+    f.answer(first, "Do it");
+    let notes = f.json(&["queue", "notes", "other"])["notes"].clone();
+    assert_eq!(notes[0]["text"], short);
 }
 
 #[test]

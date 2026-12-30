@@ -936,6 +936,30 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
 }
 
 #[test]
+fn a_model_named_as_people_read_it_has_its_price_too() {
+    let p = Fleet::new();
+    for (id, model) in [
+        ("words", "Grok 4.7 Fast"),
+        ("id", "grok-4.7-fast"),
+        // Somebody's own words are no model, even if they begin like one.
+        ("text", "PRIVATE words 4.7"),
+        ("vague", "Grok PRIVATE"),
+    ] {
+        let told =
+            json!({"model":model,"effort":"high","fast":true,"used":[{"input":M,"output":M}]});
+        p.save(id, &paid(id, p.now, json!({}), ("reply", told), Some(true)));
+    }
+    let spend = p.analytics(&[])["spend"].take();
+    let models = spend["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1, "{models:?}");
+    let row = ["model", "name", "calls", "included_micro_usd"].map(|key| &models[0][key]);
+    let expected = json!(["grok-4.7-fast", "Grok 4.7 high, fast", 2, 32_000_000]);
+    assert_eq!(json!(row), expected);
+    let why = &spend["unpriced"]["The tool did not say which model."];
+    assert_eq!(why["unpriced_calls"], 2);
+}
+
+#[test]
 fn what_a_waiting_job_took_is_in_the_cost_of_those_that_passed() {
     let p = Fleet::new();
     let told = json!({"used":[{"model":"claude-haiku-4-5","input":M}]});

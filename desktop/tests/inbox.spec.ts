@@ -162,6 +162,17 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   await soon(page,expect=>expect(rows(page)).toHaveText([/^No agent could finish “Fourth”\. Try again\?/]))
 })
 
+test('two steps of the leader that say something else are two questions, and their words stay as they are',async({page,native})=>{
+  const begins='Keep the names that claude gave them and…'
+  const step=(id:string,end:string):Entry=>({id:'step-'+id,kind:'step',from:'leader',job:'shorter-names',ask:'Tell shorter-names: “'+begins+'”?',why:'It helps. All of it: “'+begins.slice(0,-1)+end+'”',waiting:0,since:now-minute,
+    nothing:'If you do nothing, the offer ends after a day.',answers:[{id:'yes',label:'Do it',then:'Spool does it at once.',away:true},{id:'go',label:'No',then:'Nothing changes.',away:true}]})
+  await show(page,native,[step('1',' write them down.'),step('2',' drop the rest.')])
+  await expect(title(page)).toHaveText('Tell shorter-names: “'+begins+'”?')
+  await expect(main(page)).toContainText('write them down.')
+  await expect(rows(page)).toHaveCount(1)
+  await expect(button(page,'“Do it” for all 2')).toHaveCount(0)
+})
+
 test('an answer that takes a while says so, and then whether it helped',async({page,native})=>{
   await page.clock.install()
   const list=await show(page,native,several.slice(0,1)),signIn=several[0]

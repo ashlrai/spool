@@ -68,7 +68,7 @@ spool upkeep status
 ```
 
 This has a line for each computer, and so does the page **Updates**. Only a release does
-this, not a build of your own. In the app it takes a factory that you trust, with all-in
+this, also one that Homebrew brought, and not a build of your own. In the app it takes a factory that you trust, with all-in
 access.
 
 - A file that you changed stays, and no computer gets a worker that had none.

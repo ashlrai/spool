@@ -343,7 +343,9 @@ printf '%s\n' '{"Require":null}'
     };
     let single = run(&["example.org/missing", "GO-2026-1234", "v1.0.1"]);
     assert!(!single.status.success());
-    assert!(String::from_utf8_lossy(&single.stderr).contains("selected direct module in go.mod"));
+    assert!(
+        String::from_utf8_lossy(&single.stderr).contains("no such module from a public source")
+    );
     let batch = run(&["--all"]);
     assert!(
         batch.status.success(),
@@ -441,7 +443,10 @@ printf '{"workspace_root":"%s","packages":[{"manifest_path":"%s/Cargo.toml","dep
     };
     let single = run(&["missing", "RUSTSEC-2026-0001", "1.0.1"]);
     assert!(!single.status.success());
-    assert!(String::from_utf8_lossy(&single.stderr).contains("exact direct crates.io pin"));
+    assert!(
+        String::from_utf8_lossy(&single.stderr)
+            .contains("no such package from the public registry")
+    );
     let batch = run(&["--all"]);
     assert!(
         batch.status.success(),
@@ -1472,6 +1477,92 @@ fn an_entry_published_during_a_long_gap_between_checks_is_still_new() {
     assert_eq!(check(&[("b", "v2"), ("c", "v1")], &[20, 60]), 1);
     let news = saved_news(&f);
     assert!(news["entries"]["b"]["text"].is_string(), "{news}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_that_names_only_its_day_is_new_until_that_day_is_over_everywhere() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let today = now / 86_400 * 86_400;
+    let page = |rows: &[(&str, &str)], at: u64| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        page["sources"]["ollama"]["entries"][0]["at"] = json!(at);
+        serve_changelog(f.root(), &page.to_string());
+    };
+    page(&[("a", "v1")], today - 5 * 86_400);
+    check_news(&f);
+    // Half an hour after midnight in London it is still yesterday in California.
+    let mut news = saved_news(&f);
+    news["sources"]["ollama"]["read_at"] = json!(today - 86_400 + 1_800);
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    page(&[("b", "Of that evening")], today - 2 * 86_400);
+    assert_eq!(check_news(&f)["unread"], 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_look_after_a_long_time_asks_for_all_since_the_last_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
+    check_news(&f);
+    let mut news = saved_news(&f);
+    let last = now - 40 * 86_400;
+    news["sources"]["ollama"]["read_at"] = json!(last);
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    let page = changelog(&[("b", "v2")]);
+    let shim = f.root().join("python3");
+    let body = format!("#!/bin/sh\necho \"$@\" >> args\necho '{page}'\n");
+    fs::write(&shim, body).unwrap();
+    fs::set_permissions(shim, fs::Permissions::from_mode(0o700)).unwrap();
+    check_news(&f);
+    let asked = fs::read_to_string(f.root().join("args")).unwrap();
+    let since = format!(" ollama@{}\n", last - 2 * 86_400);
+    assert!(asked.contains(&since), "{asked}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reading_that_was_paid_for_is_kept_while_the_offers_are_looked_at() {
+    use std::{os::unix::fs::PermissionsExt, thread, time::Duration};
+    let f = Factory::new();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    // Somebody whose offers have pages.
+    pool["groups"]["claude"] = json!({"billing":"subscription","slots":1,"limit":30});
+    pool["resources"]["other"] = json!({"group":"claude","units":1,"context_bytes":32768,
+        "command":[PYTHON,"/x/worker.py","claude"]});
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    f.arrive(&[("ollama", "v1", "It has --fast.")]);
+    f.answer(
+        json!([{"change":0,"kind":"fix","summary":"A flag.","advice":"Use it.","spool":false}]),
+    );
+    let page = changelog(&[("e0", "v1")]);
+    let shim = f.root().join("python3");
+    let body = format!(
+        "#!/bin/sh\nfor last in \"$@\"; do :; done\nif [ \"$last\" = --offers ]; then\n  \
+         : > looking\n  while [ ! -f read ]; do /bin/sleep 0.05; done\n  echo '{{}}'\nelse\n  \
+         echo '{page}'\nfi\n"
+    );
+    fs::write(&shim, body).unwrap();
+    fs::set_permissions(shim, fs::Permissions::from_mode(0o700)).unwrap();
+    thread::scope(|scope| {
+        let look = scope.spawn(|| check_news(&f));
+        for _ in 0..200 {
+            if f.root().join("looking").exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+        fs::write(f.root().join("read"), "").unwrap();
+        look.join().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    });
+    assert!(f.root().join("looking").exists());
+    assert_eq!(saved_news(&f)["findings"].as_array().unwrap().len(), 1);
 }
 
 #[cfg(unix)]

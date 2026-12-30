@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Archive, Bot, CheckCheck, Copy, Download, FileDiff, FileUp, FolderOpen, Plus, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty } from './model'
@@ -10,7 +10,7 @@ import type { TeamReport } from './Team'
 import type { Operation } from './types'
 import {
   ProposalFiles, ProposalReview, Transfer, agentId, digest, reviewable, validId, validPacket, validReview, validRow,
-  type Packet, type Review, type Row,
+  type Checked, type Packet, type Review, type Row,
 } from './ProposalReview'
 
 type List={pool_sha256:string;proposals:Row[]}
@@ -32,7 +32,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
   const [confirmed,setConfirmed]=useState(false)
   const [working,setWorking]=useState(false)
   const [notice,setNotice]=useState('')
-  const [issue,setIssue]=useState('')
+  const [issue,setIssue]=useState<ReactNode>('')
   const [refused,setRefused]=useState<{of:Row;why:string}|null>(null)
   const [manual,setManual]=useState('')
   const [saveStatus,setSaveStatus]=useState<'cancelled'|'unconfirmed'|number|null>(null)
@@ -128,13 +128,14 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
     if(!confirmed||r.status!=='submitted'||attempted.current.has(r.review_sha256))return
     // A lost response cannot authorize another execution of the same review.
     attempted.current.set(r.review_sha256,'held')
-    const result=await told<Row>(row,{op:'verifyProposal',poolSha256,id:r.id,reviewSha256:r.review_sha256})
+    const result=await told<Checked>(row,{op:'verifyProposal',poolSha256,id:r.id,reviewSha256:r.review_sha256})
     if(!sameRequest(result,row)||result.submission_sha256!==r.submission_sha256||result.source!==r.source||
       !['verified','failed'].includes(result.status))throw Error()
     if(result.status==='verified')show(null,'Checks passed. Reopen the review to save or copy the verified patch.')
     else{
       show(null)
-      setIssue('Verification failed. Review the failure, then close the proposal before starting another.')
+      // No later reading says this again.
+      setIssue(<>Verification failed. {result.why} Close the proposal before you start another.{result.output&&<pre>{result.output}</pre>}</>)
     }
     await load(listing)
   }
@@ -177,7 +178,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
 
   // While the proposal is as it was, no check of it has run. So the words are Spool's own and say why.
   const why=refused&&!busy&&rows?.some(r=>r.id===refused.of.id&&r.close_sha256===refused.of.close_sha256)?refused.why:''
-  const says=issue&&why?(refused!.of.status==='offered'?'The response was not imported: ':issue+' Spool says: ')+why:issue
+  const says=issue&&why?<>{refused!.of.status==='offered'?'The response was not imported:':<>{issue} Spool says:</>} {why}</>:issue
   const alert=issue||error||data&&!ready
   const feedback=alert?<div role="alert" className="errorBox">{says||'Proposal metadata unavailable. Refresh to try again.'}</div>:
     notice?<p role="status" className="tmNotice"><CheckCheck size={15}/>{notice}</p>:null

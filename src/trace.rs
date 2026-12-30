@@ -235,12 +235,42 @@ pub(crate) fn note_used(detail: &mut Value, dir: &Path, event: usize, worker: &s
     detail["used"] = json!(used);
 }
 
-/// The values of variables named like credentials that this worker was given.
-/// They must not come back in a file name or a command.
+/// Variables that every program gets and that say nothing secret. Their values, such as
+/// `en` or the name of a person, can also stand in a command by chance.
+const PLAIN: &[&str] = &[
+    "COLORTERM",
+    "EDITOR",
+    "HOSTNAME",
+    "LANG",
+    "LANGUAGE",
+    "LOGNAME",
+    "PAGER",
+    "SHELL",
+    "TERM",
+    "TZ",
+    "USER",
+    "USERNAME",
+];
+
+/// Whether this can be a key, whatever its variable is called: not everybody names one
+/// `X_KEY`. A folder, an address without a password and a number are none.
+fn may_be_key(name: &str, value: &str) -> bool {
+    let address = value.starts_with("http://") || value.starts_with("https://");
+    let folder = value.starts_with(['/', '~', '.']) || value.get(1..3) == Some(":\\");
+    let setting = ["_HOST", "_MODE", "_MODEL", "_REGION"];
+    vault::secretive(name)
+        || !PLAIN.contains(&name)
+            && !name.starts_with("LC_")
+            && !setting.iter().any(|end| name.ends_with(end))
+            && !folder
+            && !(address && !value.contains('@'))
+            && !value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The keys that this worker was given. They must not come back in a file name or a command.
 pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
     r.env
         .iter()
-        .filter(|name| vault::secretive(name))
         .filter_map(|name| {
             Some((
                 name.clone(),
@@ -250,7 +280,7 @@ pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
                     .or_else(|| vault::variable(name))?,
             ))
         })
-        .filter(|(_, value)| value.len() >= 6)
+        .filter(|(name, value)| value.len() >= 6 && may_be_key(name, value))
         .collect()
 }
 
@@ -980,6 +1010,30 @@ mod tests {
         let own = json!([{"model":"other-1","input":1}]);
         assert_eq!(used(call, own.clone()), own);
         assert_eq!(used(json!({}), json!([{"input":1}])), json!([{"input":1}]));
+    }
+
+    #[test]
+    fn a_key_is_one_whatever_its_variable_is_called() {
+        for (name, value) in [
+            ("ACME_API_KEY", "/looks/like/a/folder"),
+            ("OPENAI_APIKEY", "sk-1234567"),
+            ("DB_PASS", "correct horse"),
+            ("DATABASE", "https://me:hunter2@db.example"),
+        ] {
+            assert!(may_be_key(name, value), "{name}");
+        }
+        for (name, value) in [
+            ("HOME", "/home/somebody"),
+            ("PATH", "/usr/bin:/bin"),
+            ("USER", "somebody"),
+            ("LC_ALL", "en_US.UTF-8"),
+            ("OLLAMA_HOST", "127.0.0.1:11434"),
+            ("ACME_BASE_URL", "https://api.example"),
+            ("ACME_MODEL", "large-1"),
+            ("ACME_TIMEOUT", "600000"),
+        ] {
+            assert!(!may_be_key(name, value), "{name}");
+        }
     }
 
     #[test]

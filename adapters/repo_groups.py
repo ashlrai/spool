@@ -13,10 +13,11 @@ work:
                  "verify": ["python3", "check.py"]}]}]}
 
 A mission is the one of docs/protocol.md: it needs a check in "verify", and every
-path it names has to stay inside its repository. Without a results file this
+path it names has to stay inside its repository. A field that nobody knows is a
+mistake, and so is a repository without missions. Without a results file this
 prints the plan: each repository with a stable ID for each of its missions, and
 the order in which the repositories could land. A results file names each mission
-by its ID: {"lib/1": {"state": "verified", "base": "a1b2c3..."}}. With one, this
+by its ID: {"lib/1": {"state": "verified", "base": "a1b2c3"}}. With one, this
 says "verified" only when every mission of every repository was verified on the
 base commit that the file recorded, and names whatever keeps it from that. The
 repositories are only read: nothing is written to them and nothing is merged.
@@ -31,6 +32,13 @@ MOST = 8
 # Fields of a mission that hold paths inside its repository. "root" is one path,
 # each of these is a list.
 PATHS = ("files", "writable", "verify_files")
+# What may stand in a change, and in a repository and a mission of it. The fields of a
+# mission are those of `spool schema mission`, and tests/queue_group.rs compares them.
+CHANGE = ("version", "repositories")
+REPOSITORY = ("name", "path", "base", "after", "missions")
+MISSION = ("version", "family", "goal", "root", *PATHS, "verify", "guards", "verify_hints",
+           "verify_failure_line", "budget", "timeout_ms", "attempts", "requires",
+           "allow_resources", "public")
 
 
 def git(folder, *args):
@@ -44,10 +52,20 @@ def commit(folder, base):
     return git(folder, "rev-parse", "--verify", f"{base}^{{commit}}")
 
 
-def inside(folder, given):
+def same(folder, said, base):
+    """Whether a result names this commit, in full or in short. A branch does not: it moves."""
+    return isinstance(said, str) and base.startswith(said.lower()) and commit(folder, said) == base
+
+
+def unknown(who, given, fields):
+    """The fields that nobody reads. A misspelled one would otherwise count as left out."""
+    return [f"{who} has the unknown field {field}" for field in given if field not in fields]
+
+
+def inside(folder, given, absolute=False):
     """Whether a path of the change stays in the repository. A link out counts too."""
     path = Path(given)
-    if path.is_absolute() or ".." in path.parts:
+    if path.is_absolute() and not absolute or ".." in path.parts:
         return False
     try:
         return (folder / path).resolve().is_relative_to(folder)
@@ -62,9 +80,12 @@ def missions(repo, name, folder):
     if not isinstance(given, list):
         problems.append(f"{name} names missions that are no list")
         given = []
+    elif not given:
+        problems.append(f"{name} names no missions")
     for place, mission in enumerate(given, 1):
         mission = mission if isinstance(mission, dict) else {}
         mid = f"{name}/{place}"
+        problems += unknown(mid, mission, MISSION)
         verify = mission.get("verify")
         if not isinstance(verify, list) or not verify or not all(isinstance(word, str) for word in verify):
             problems.append(f"{mid} has no check")
@@ -72,7 +93,9 @@ def missions(repo, name, folder):
             paths = mission.get(field)
             paths = [paths] if isinstance(paths, str) else paths or []
             for one in paths:
-                if not isinstance(one, str) or not inside(folder, one):
+                # The queue takes `files` and `writable` only from the root of the mission on.
+                absolute = field in ("root", "verify_files")
+                if not isinstance(one, str) or not inside(folder, one, absolute):
                     problems.append(f"{mid} leaves its repository: {one}")
         checked.append({"id": mid, **mission})
     return checked, problems
@@ -101,6 +124,7 @@ def plan(file):
     except (OSError, ValueError):
         return {"state": "invalid", "problems": [f"{file} is no JSON change"],
                 "repositories": [], "land": []}
+    problems += unknown("the change", change, CHANGE)
     repos = change.get("repositories")
     if change.get("version") != 1 or not isinstance(repos, list) or not 1 <= len(repos) <= MOST:
         problems.append(f"a change is version 1 and names one to {MOST} repositories")
@@ -115,6 +139,7 @@ def plan(file):
             problems.append(f"two repositories are named {name}")
             continue
         seen.add(name)
+        problems += unknown(name, repo, REPOSITORY)
         record = {"name": name, "after": [], "missions": []}
         path = repo.get("path")
         if not isinstance(path, str) or not path:
@@ -162,7 +187,8 @@ def verdict(file, results):
     if isinstance(results, dict) and isinstance(results.get("results"), dict):
         results = results["results"]
     if not isinstance(results, dict):
-        results = {}
+        return dict(answer, state="unverified", problems=[
+            "the results cannot be read: the file is not there or holds no JSON object"])
     problems = []
     for repo in answer["repositories"]:
         for mission in repo["missions"]:
@@ -173,7 +199,7 @@ def verdict(file, results):
                 problems.append(f"{mid} has no result")
             elif state != "verified":
                 problems.append(f"{mid} is {state}")
-            elif got.get("base") != repo["base"]:
+            elif not same(repo["path"], got.get("base"), repo["base"]):
                 problems.append(f"{mid} was verified on another base")
     return dict(answer, state="verified" if not problems else "unverified", problems=problems)
 

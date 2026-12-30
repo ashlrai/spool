@@ -61,7 +61,14 @@ impl Ecosystem {
     }
 
     fn accepts(self, files: &[String]) -> bool {
-        files == self.files() || matches!(self, Self::Go) && files == ["go.mod"]
+        // Where its range allows the fixed version, only the lock of npm or Cargo changes.
+        let alone = match self {
+            Self::Npm => "package-lock.json",
+            Self::Cargo => "Cargo.lock",
+            Self::Go => "go.mod",
+            _ => return files == self.files(),
+        };
+        files == self.files() || files == [alone]
     }
 
     fn test(self) -> &'static str {
@@ -419,8 +426,27 @@ fn proposal(
             "missing repair test evidence"
         );
         let reached = reachability(repair);
+        let askers = repair["brought_by"].as_array().into_iter().flatten();
+        let askers: Vec<_> = askers
+            .filter_map(Value::as_str)
+            .map(|asker| format!("`{asker}`"))
+            .take(5)
+            .collect();
+        let brought = if askers.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\nThis project does not name it. It comes with {}.",
+                askers.join(", ")
+            )
+        };
+        let newer = repair["go_version_upgrade"]["to"]
+            .as_str()
+            .map_or(String::new(), |go| {
+                format!("\n\nThe fixed version needs Go {go}, so `go.mod` asks for that now.")
+            });
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
@@ -571,12 +597,16 @@ esac
         git(&["tag", "-a", "-m", "Local only", "local-only"])?;
         git(&["config", "push.followTags", "true"])?;
         let first = patch("a 1.0.1\nb 1.0.0\n", true)?;
-        let second = patch("a 1.0.0\nb 1.0.1\n", true)?;
+        // Only another package asks for this one, so its fixed version is just locked.
+        patch("a 1.0.0\nb 1.0.0\n", false)?;
+        fs::write(root.join("package-lock.json"), "a 1.0.0\nb 1.0.1\n")?;
+        let second = git(&["diff", "--binary", "HEAD"])?;
+        assert!(!second.contains("package.json"), "{second}");
         let scan = |_: &Path| {
             Ok(json!({"base":base,"repairs":[
                 {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0,
                  "reached":"imported","reachability_location":{"file":"src/main.js","line":7},"reachability_method":"Static scan of committed JS/TS source"},
-                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,
+                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,"brought_by":["c@2.0.0"],
                  "reached":"imported","reachability_location":{"file":"src/types.ts","line":4},"reachability_type_reference":true,
                  "reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tests_failed","package":"c"}
@@ -629,6 +659,8 @@ esac
         ] {
                 assert!(body.contains(evidence), "{body}");
             }
+            let brought = body.contains("does not name it. It comes with `c@2.0.0`.");
+            assert_eq!(brought, advisory == "OSV-b", "{body}");
         }
         assert_eq!(prepare(&program, scan)?["opened"], 0);
         assert_eq!(branch_count()?, 2);
@@ -739,7 +771,7 @@ esac
             assert!(matches!(ecosystem, Ecosystem::Go));
             Ok(json!({"base":go_base,"repairs":[
                 {"status":"tested","package":"example.org/a","version":"1.0.0","fixed":"1.0.1","patch":first_go,
-                 "advisories":["GO-2026-0001"],"test_exit":0,"reached":"imported",
+                 "advisories":["GO-2026-0001"],"test_exit":0,"reached":"imported","go_version_upgrade":{"from":"1.23","to":"1.25.0"},
                  "reachability_location":{"file":"main.go","line":3},"reachability_method":"Static scan of committed Go source"},
                 {"status":"tested","package":"example.org/b","version":"1.0.0","fixed":"1.0.1","patch":second_go,
                  "advisories":["GO-2026-0002"],"test_exit":0,"reached":"unknown",
@@ -815,6 +847,8 @@ esac
             ] {
                 assert!(body.contains(evidence), "{body}");
             }
+            let newer = body.contains("needs Go 1.25.0, so `go.mod` asks for that now.");
+            assert_eq!(newer, module == "a", "{body}");
         }
         assert_eq!(super::prepare(&program, go_scan)?["opened"], 0);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&go_base));
@@ -863,7 +897,9 @@ esac
             git(&["diff", "--binary", "HEAD", "--", "Cargo.lock", "Cargo.toml"])
         };
         let first_cargo = cargo_patch("alpha")?;
-        let second_cargo = cargo_patch("beta")?;
+        // The requirement of this one allows its fixed version, so it is just locked.
+        cargo_patch("beta")?;
+        let second_cargo = git(&["diff", "--binary", "HEAD", "--", "Cargo.lock"])?;
         let cargo_scan = |_: &Path, ecosystem| {
             assert!(matches!(ecosystem, Ecosystem::Cargo));
             Ok(json!({"base":cargo_base,"repairs":[
@@ -911,17 +947,20 @@ esac
         let delivered = super::prepare(&program, cargo_scan)?;
         assert_eq!(delivered["opened"], 2);
         assert_eq!(cargo_remotes()?.lines().count(), 2);
-        for (row, (name, other, advisory)) in
+        for (row, (name, other, moved, advisory)) in
             delivered["proposals"].as_array().unwrap().iter().zip([
-                ("alpha", "beta", "RUSTSEC-2026-0001"),
-                ("beta", "alpha", "RUSTSEC-2026-0002"),
+                ("alpha", "beta", "alpha = \"=1.0.1\"", "RUSTSEC-2026-0001"),
+                ("beta", "alpha", "alpha = \"=1.0.0\"", "RUSTSEC-2026-0002"),
             ])
         {
             let head = row["delivery"]["branch"].as_str().unwrap();
             let remote = |file| git(&["--git-dir=remote.git", "show", &format!("{head}:{file}")]);
             let manifest = remote("Cargo.toml")?;
-            assert!(manifest.contains(&format!("{name} = \"=1.0.1\"")));
-            assert!(manifest.contains(&format!("{other} = \"=1.0.0\"")));
+            assert_eq!(
+                manifest,
+                cargo_toml.replace("alpha = \"=1.0.0\"", moved),
+                "{name}"
+            );
             let lock = remote("Cargo.lock")?;
             assert!(lock.contains(&format!("name = \"{name}\"\nversion = \"1.0.1\"")));
             assert!(lock.contains(&format!("name = \"{other}\"\nversion = \"1.0.0\"")));

@@ -121,6 +121,20 @@ fn row(v: &Value, id: &str, agent: Option<&str>, states: &[&str]) -> Result<()> 
     Ok(())
 }
 
+/// The answer to a check. Only a failed one also says why, with the end of what it printed.
+fn verdict(v: &Value, id: &str) -> Result<()> {
+    let mut receipt = v.clone();
+    for key in ["reason", "why", "output"] {
+        let said = receipt.as_object_mut().and_then(|v| v.remove(key));
+        ensure!(
+            said.is_none_or(|said| v["status"] == "failed"
+                && said.as_str().is_some_and(|text| text.len() <= 16 * 1024)),
+            AGAIN
+        );
+    }
+    row(&receipt, id, None, &["verified", "failed"])
+}
+
 fn packet(v: &Value, id: &str, agent: &str) -> Result<()> {
     ensure!(
         keys(
@@ -465,7 +479,7 @@ impl Gate {
                 let v = ask(&pool, Some(&id), &["verify", "--expect", &pin], &|why| {
                     placeless(&why)
                 })?;
-                row(&v, &id, None, &["verified", "failed"])?;
+                verdict(&v, &id)?;
                 ensure!(v["review_sha256"] == pin, AGAIN);
                 Ok(v)
             }

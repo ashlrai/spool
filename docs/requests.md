@@ -52,6 +52,17 @@ spool requests linear --team ENG --label spool --mission fix.json
 spool requests jira --site example.atlassian.net --project APP --email you@example.com --label spool --mission fix.json
 ```
 
+The question follows its issue. The next look gives it the new words of an issue that somebody
+edited, and takes it away once the issue is closed or has lost the label. A job goes on with what it
+began with. A draft in `.spool/requests` that you changed by hand stays as you wrote it, and Spool
+says so when its issue says something else by now.
+
+Several labels, teams, projects and sites can go on side by side, each with a mission of its own. An
+issue with two of your labels is asked about once.
+
+When no issue has the label, Spool says so, and for Linear also whether the team has any open issue
+that your key can see. A name with a mistake in it shows that way.
+
 The key is in the variable `LINEAR_API_KEY` or `JIRA_API_TOKEN`, or in the [vault](vault.md) under
 the same name. `--key` names another one:
 
@@ -63,7 +74,7 @@ spool vault set LINEAR_API_KEY --for api.linear.app
 
 Whoever you name can write `@Spool fix the export forgets the last row` in one channel. The first
 word after the mention is the name of a mission in your folder, here `fix.json`. That folder holds
-nothing but such missions.
+nothing but such missions. If none has that name, or no words follow it, Spool says so once.
 
 ```sh
 spool requests slack --workspace T0123456789 --channel C0123456789 --person U0123456789 --missions missions
@@ -74,6 +85,8 @@ vault under that name. The app has to be in the channel and may read its history
 `channels:read` and `channels:history`, or `groups:read` and `groups:history` for a private one.
 Messages of bots, edited messages and channels that you share with another company are left out.
 The first look takes the newest hundred messages, and one after a long pause the newest 4,000.
+Answers count too, in the threads of the newest hundred messages and in up to 64 older ones. If
+Slack asks for a pause, a look waits for up to four minutes and then goes on.
 
 ## Keep it going
 
@@ -84,5 +97,5 @@ spool service stop github
 ```
 
 [`spool service`](queue.md#keep-it-running) looks again every five minutes, also after a restart.
-Give each place a name, so that several can go on side by side. After a restart no variable of your
+Give each place and label a name, so that several can go on side by side. After a restart no variable of your
 terminal is there, so keep the keys in the vault then.

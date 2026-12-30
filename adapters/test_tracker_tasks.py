@@ -1,6 +1,7 @@
 """Made-up saved pages only: no network, no account, nothing outside a temporary folder."""
 
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -134,8 +135,10 @@ class Tasks(unittest.TestCase):
                          ["jira-proj-1.json", "linear-eng-1.json"])
         # Whoever decides about a draft sees what it is about, without the mission.
         source = json.loads((self.out / "from/jira-proj-1.json").read_text(encoding="utf-8"))
+        written = hashlib.sha256((self.out / "jira-proj-1.json").read_bytes()).hexdigest()
         self.assertEqual(source, {"version": 1, "kind": "tracker_request", "place": "Jira PROJ-1",
-                                  "link": by_id["PROJ-1"]["link"], "request": "chosen two"})
+                                  "link": by_id["PROJ-1"]["link"], "request": "chosen two",
+                                  "look": None, "label": LABEL, "draft_sha256": written})
 
         draft = self.read("linear-eng-1.json")
         template = json.loads(self.template.read_text(encoding="utf-8"))
@@ -254,8 +257,8 @@ class Tasks(unittest.TestCase):
             with self.assertRaisesRegex(adapter.Refused, "advance"):
                 adapter.run(args, b"", {"T": TOKEN})
 
-    def jira(self, answer, *extra):
-        args = adapter.parse(["--fetch", "jira", "--site", "jira.example.net", "--project", "PROJ",
+    def jira(self, answer, *extra, site="jira.example.net"):
+        args = adapter.parse(["--fetch", "jira", "--site", site, "--project", "PROJ",
                               "--email", "a@b.c", "--token-env", "JIRA_TOKEN", *extra])
         with mock.patch.object(adapter, "request_json", answer):
             return adapter.run(args, b"", {"JIRA_TOKEN": TOKEN})
@@ -284,6 +287,9 @@ class Tasks(unittest.TestCase):
     def test_jira_pages_that_lead_nowhere(self):
         with self.assertRaisesRegex(adapter.Refused, "advance"):
             self.jira(lambda *_: {"issues": [], "isLast": False, "nextPageToken": "same"})
+        # One that breaks off is not the whole list, and what is missing on it is not closed.
+        with self.assertRaisesRegex(adapter.Refused, "advance"):
+            self.jira(lambda *_: {"issues": [], "isLast": False})
         count = iter(range(10 ** 6))
         with self.assertRaisesRegex(adapter.Refused, "did not end"):
             self.jira(lambda *_: {"issues": [], "nextPageToken": str(next(count))})
@@ -333,6 +339,296 @@ class Tasks(unittest.TestCase):
                                  self.out.relative_to(self.root) / "from/linear-eng-1.json",
                                  self.template.relative_to(self.root),
                                  (self.project / "note.py").relative_to(self.root)]))
+
+    def linear(self, *nodes, label=LABEL, team="team-1", open_=True, more=(), extra=()):
+        """One look at Linear, which answers with these issues and then with `more`."""
+        answers = [{"nodes": list(nodes), "pageInfo": {"hasNextPage": bool(more), "endCursor": "c"}}, *more]
+        self.asked = []
+
+        def answer(url, headers, payload):
+            self.asked.append(payload)
+            page = answers[len(self.asked) - 1]
+            if isinstance(page, Exception):
+                raise page
+            some = {"nodes": [{"id": "x"}] if open_ else []}
+            teams = {"nodes": [{"id": team, "issues": some}] if team else []}
+            return {"data": {"issues": page, "teams": teams}}
+
+        args = adapter.parse(["--fetch", "linear", "--team", "ENG", "--token-env", "T", "--label", label,
+                              "--template", str(self.template), "--out", str(self.out), *extra])
+        with mock.patch.object(adapter, "request_json", answer):
+            return adapter.run(args, b"", {"T": TOKEN})
+
+    def drafts(self):
+        return sorted(p.name for p in self.out.glob("*.json"))
+
+    def counts(self, out):
+        kinds = ("written", "changed", "unchanged", "removed", "conflicts")
+        return {kind: out[kind] for kind in kinds if out.get(kind)}
+
+    def test_a_draft_follows_its_task(self):
+        """Nobody gives an agent the words of yesterday, or a task that is closed."""
+        old, new = (linear_node("ENG-7", f"Export {what} the last row", f"{what} it", labels=[LABEL])
+                    for what in ("forgets", "doubles"))
+        self.assertEqual(self.counts(self.linear(old)), {"written": 1})
+        source = self.out / "from/linear-eng-7.json"
+        os.utime(source, (1000, 1000))
+        self.assertEqual(self.counts(self.linear(old)), {"unchanged": 1})
+
+        self.assertEqual(self.counts(self.linear(new)), {"changed": 1})
+        goal = self.read("linear-eng-7.json")["goal"]
+        self.assertIn("> doubles it", goal)
+        self.assertNotIn("forgets", goal)
+        self.assertEqual(self.read("from/linear-eng-7.json")["request"], "Export doubles the last row")
+        # The request is as old as it was.
+        self.assertEqual(source.stat().st_mtime, 1000)
+
+        # A mission that the owner repaired goes to the same drafts.
+        self.template.write_text(self.template.read_text(encoding="utf-8").replace('"pass"', '"assert 1"'),
+                                 encoding="utf-8")
+        self.assertEqual(self.counts(self.linear(new)), {"changed": 1})
+        self.assertEqual(self.read("linear-eng-7.json")["verify"][-1], "assert 1")
+
+        # Closed, or without the label, it is on the list no more.
+        self.assertEqual(self.counts(self.linear()), {"removed": 1})
+        self.assertEqual(self.drafts(), [])
+        self.assertEqual(self.counts(self.linear()), {})
+        self.assertEqual(self.counts(self.linear(new)), {"written": 1})
+        self.assertGreater(source.stat().st_mtime, 1000)
+        self.assertFalse([p for p in self.out.rglob("*") if p.name.endswith(".tmp")])
+
+    def test_a_draft_that_somebody_changed_stays_and_is_named(self):
+        old, new = (linear_node("ENG-7", title, labels=[LABEL]) for title in ("old", "new"))
+        self.linear(old)
+        file = self.out / "linear-eng-7.json"
+        mine = file.read_bytes().replace(b'"budget": 4', b'"budget": 9')
+        file.write_bytes(mine)
+        # As long as its task says the same, there is nothing to hear about it.
+        self.assertEqual(self.counts(self.linear(old)), {"unchanged": 1})
+        for nodes in ([new], []):
+            out = self.linear(*nodes)
+            self.assertEqual(self.counts(out), {"conflicts": 1})
+            self.assertEqual(out["kept"], [str(file)])
+            self.assertEqual(file.read_bytes(), mine)
+
+    def test_a_list_that_did_not_end_removes_nothing(self):
+        one, two = (linear_node(f"ENG-{n}", f"task {n}", labels=[LABEL]) for n in (1, 2))
+        self.linear(one, two)
+        both = ["linear-eng-1.json", "linear-eng-2.json"]
+        for broken in (adapter.Refused("fetch failed"),
+                       {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "c"}}):
+            with self.assertRaises(adapter.Refused):
+                self.linear(one, more=[broken])
+            self.assertEqual(self.drafts(), both)
+        with mock.patch.object(adapter, "PAGE_LIMIT", 1), self.assertRaises(adapter.Refused):
+            self.linear(one, more=[{"nodes": []}])
+        # Whether pages that somebody saved are all of them, nobody knows.
+        self.cli(self.args(), pages(linear_page([one])))
+        # A key for another team or another workspace says nothing about these either.
+        with self.assertRaisesRegex(adapter.Refused, "no team called ENG"):
+            self.linear(team=None)
+        self.assertEqual(self.counts(self.linear(team="team-2")), {})
+        self.assertEqual(self.drafts(), both)
+        self.assertEqual(self.counts(self.linear(one)), {"unchanged": 1, "removed": 1})
+
+    def test_the_draft_of_a_job_is_left_alone(self):
+        old, new = (linear_node("ENG-7", title, labels=[LABEL]) for title in ("old", "new"))
+        self.linear(old)
+        before = (self.out / "linear-eng-7.json").read_bytes()
+        (self.root / "jobs/linear-eng-7").mkdir(parents=True)
+        for nodes in ([new], []):
+            out = self.linear(*nodes, extra=["--jobs", str(self.root / "jobs")])
+            self.assertEqual(self.counts(out), {})
+            self.assertEqual((self.out / "linear-eng-7.json").read_bytes(), before)
+
+    def test_drafts_of_an_earlier_spool(self):
+        """It kept no hash. Where the words agree, the draft is its own, and it follows from then on."""
+        old, new = (linear_node("ENG-7", title, labels=[LABEL]) for title in ("old", "new"))
+        self.linear(old)
+        source = self.out / "from/linear-eng-7.json"
+        origin = self.read("from/linear-eng-7.json")
+        earlier = {key: origin[key] for key in ("version", "kind", "place", "link", "request")}
+        source.write_text(json.dumps(earlier), encoding="utf-8")
+        os.utime(source, (1000, 1000))
+        # It cannot be told from one that a person changed.
+        self.assertEqual(self.counts(self.linear(new)), {"conflicts": 1})
+        self.assertEqual(self.counts(self.linear()), {})
+        self.assertEqual(self.drafts(), ["linear-eng-7.json"])
+        self.assertEqual(self.counts(self.linear(old)), {"unchanged": 1})
+        self.assertEqual(source.stat().st_mtime, 1000)
+        self.assertEqual(self.counts(self.linear(new)), {"changed": 1})
+
+    def test_two_labels_of_one_team_do_not_undo_each_other(self):
+        bug, docs, both = (linear_node(f"ENG-{n}", f"task {n}", labels=labels)
+                           for n, labels in enumerate((["bug"], ["docs"], ["bug", "docs"]), 1))
+        self.assertEqual(self.counts(self.linear(bug, both, label="bug")), {"written": 2})
+        missions = {"bug": self.template, "docs": self.project / "docs.json"}
+        missions["docs"].write_text(self.template.read_text(encoding="utf-8").replace("triage", "docs"),
+                                    encoding="utf-8")
+
+        def look(label, *nodes):
+            self.template = missions[label]
+            return self.counts(self.linear(*nodes, label=label))
+
+        self.assertEqual(look("docs", docs, both), {"written": 1, "unchanged": 1})
+        self.assertEqual(self.read("linear-eng-3.json")["family"], "triage")
+        # Its new words are for whoever sees them first.
+        both = dict(both, title="task 3 again")
+        self.assertEqual(look("docs", docs, both), {"changed": 1, "unchanged": 1})
+        self.assertEqual(look("bug", bug, both), {"unchanged": 2})
+        self.assertEqual(self.read("linear-eng-3.json")["family"], "docs")
+        # Without the label of the one, it is the other's.
+        both = dict(both, labels={"nodes": [{"name": "Bug"}]})
+        self.assertEqual(look("bug", bug, both), {"changed": 1, "unchanged": 1})
+        self.assertEqual(self.read("linear-eng-3.json")["family"], "triage")
+        self.assertEqual(look("docs", docs), {"unchanged": 1})
+        self.assertEqual(self.drafts(), [f"linear-eng-{n}.json" for n in (1, 2, 3)])
+        self.assertEqual(look("bug", bug), {"unchanged": 1, "removed": 1})
+
+    def test_the_same_key_on_a_second_site_is_another_task(self):
+        def look(site):
+            issue = jira_issue("APP-1", f"from {site}", labels=[LABEL])
+            issue["self"] = f"https://{site}/rest/api/3/issue/1"
+            return self.jira(lambda *_: {"issues": [issue], "isLast": True}, *self.args(), site=site)
+
+        first = look("one.example.net")
+        self.assertEqual(first["tasks"][0]["draft"], "jira-app-1")
+        # A draft that an earlier Spool wrote has only its link to say where it is from.
+        source = self.out / "from/jira-app-1.json"
+        origin = self.read("from/jira-app-1.json")
+        source.write_text(json.dumps({key: origin[key] for key in ("version", "kind", "place", "link", "request")}),
+                          encoding="utf-8")
+        second = look("two.example.net")
+        self.assertEqual(self.counts(second), {"written": 1})
+        name = second["tasks"][0]["draft"]
+        self.assertRegex(name, r"\Ajira-app-1-[0-9a-f]{6}\Z")
+        self.assertIn("from two", self.read(f"{name}.json")["goal"])
+        self.assertIn("from one", self.read("jira-app-1.json")["goal"])
+        for site, draft in (("one.example.net", "jira-app-1"), ("two.example.net", name)):
+            again = look(site)
+            self.assertEqual((self.counts(again), again["tasks"][0]["draft"]), ({"unchanged": 1}, draft))
+        # The name stays with the first site, also when its task is closed.
+        none = {"issues": [], "isLast": True}
+        self.assertEqual(self.jira(lambda *_: none, *self.args(), site="one.example.net")["removed"], 1)
+        self.assertEqual(look("two.example.net")["tasks"][0]["draft"], name)
+        # Two workspaces of Linear can both have a team ENG.
+        node = linear_node("ENG-1", "t", labels=[LABEL])
+        names = [self.linear(node, team=team)["tasks"][0]["draft"] for team in ("t1", "t2", "t1", "t2")]
+        self.assertEqual(names[:2], names[2:])
+        self.assertEqual((names[0], len(set(names))), ("linear-eng-1", 2))
+
+    @unittest.skipIf(os.name == "nt", "no limit for the size of a file there")
+    def test_a_full_disk_spoils_no_draft(self):
+        """A file cannot get larger than 4 KiB here, which breaks a write off in its middle."""
+        import resource
+        text = "The long story of what went wrong.\n" * 200
+        small, large = (linear_node(f"ENG-{n}", f"part {n}", words, labels=[LABEL])
+                        for n, words in ((1, "short"), (2, text)))
+        command = [sys.executable, "-I", "-S", "-B", str(ADAPTER), *self.args()]
+        most = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+        limit = lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (4096, most))
+        full = subprocess.run(command, input=pages(linear_page([small, large])), capture_output=True,
+                              timeout=10, preexec_fn=limit)
+        self.assertEqual(full.returncode, 2, full.stderr)
+        self.assertRegex(json.loads(full.stdout)["error"], "^cannot keep the drafts: .+")
+        self.assertEqual(self.drafts(), ["linear-eng-1.json"])
+        self.assertFalse([p for p in self.out.rglob("*") if p.name.endswith(".tmp")])
+        out = self.cli(self.args(), pages(linear_page([small, large])))
+        self.assertEqual(self.counts(out), {"written": 1, "unchanged": 1})
+        # An edit that does not fit leaves the draft that was there.
+        before = (self.out / "linear-eng-1.json").read_bytes()
+        edited = dict(small, description=text)
+        subprocess.run(command, input=pages(linear_page([edited])), capture_output=True, timeout=10, preexec_fn=limit)
+        self.assertEqual((self.out / "linear-eng-1.json").read_bytes(), before)
+        self.assertEqual(self.counts(self.cli(self.args(), pages(linear_page([edited])))), {"changed": 1})
+
+    def test_an_odd_answer_gets_words_of_its_own(self):
+        half = linear_node("ENG-1", "Broken \ud83d title", "a \ud83d b", labels=[LABEL])
+        self.assertEqual(self.cli(self.args(), pages(linear_page([half])))["written"], 1)
+        self.assertIn("> a ? b", self.read("linear-eng-1.json")["goal"])
+        odd = jira_issue("P-1", TOKEN)
+        odd["fields"]["status"]["statusCategory"]["key"] = 7
+        why = self.cli([], pages(jira_page([odd])), fail=True)["error"]
+        self.assertEqual(why, "the tracker gave an answer that Spool does not know (AttributeError)")
+
+    def test_the_tracker_is_asked_for_the_label(self):
+        """A team of thousands has only a few with the label."""
+        self.linear(linear_node("ENG-1", "t", labels=["Spool"]), label=" Spool ")
+        sent = self.asked[0]
+        self.assertEqual(sent["variables"]["labels"], {"some": {"name": {"eqIgnoreCase": "Spool"}}})
+        self.assertIn("labels: $labels", sent["query"])
+        self.assertEqual(self.drafts(), ["linear-eng-1.json"])
+
+        seen = []
+
+        def answer(url, headers, payload):
+            seen.append(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["jql"][0])
+            return {"issues": [], "isLast": True}
+
+        args = self.args()
+        args[1] = 'so "called" \\'
+        self.jira(answer, *args)
+        self.jira(answer)
+        self.assertEqual(seen, [
+            'project = PROJ AND statusCategory != Done AND labels = "so \\"called\\" \\\\" ORDER BY key ASC',
+            "project = PROJ AND statusCategory != Done ORDER BY key ASC"])
+
+    def test_a_look_that_finds_nothing_says_what_is_there(self):
+        self.assertEqual(self.linear()["note"], "No open issue of ENG in Linear has the label “spool”.")
+        self.assertEqual(self.linear(open_=False)["note"], "ENG has no open issue in Linear that this key can see.")
+        with self.assertRaisesRegex(adapter.Refused, "this key sees no team called ENG in Linear"):
+            self.linear(team=None)
+        self.assertEqual(len(self.asked), 1)
+        self.assertIsNone(self.linear(linear_node("ENG-1", "t", labels=[LABEL]))["note"])
+        out = self.jira(lambda *_: {"issues": [], "isLast": True}, *self.args())
+        self.assertIn("No open issue of PROJ in Jira has the label “spool”", out["note"])
+
+    def test_a_duplicate_is_closed(self):
+        node = linear_node("ENG-1", "t", state=("Duplicate", "duplicate"), labels=[LABEL])
+        self.assertEqual(self.counts(self.cli(self.args(), pages(linear_page([node])))), {})
+
+    def test_a_jira_description_loses_nothing(self):
+        def text(words, href=None, **more):
+            marks = [{"type": "strong"}] + ([{"type": "link", "attrs": {"href": href}}] if href else [])
+            return {"type": "text", "text": words, "marks": marks, **more}
+
+        def part(kind, **attrs):
+            return {"type": kind, "attrs": attrs}
+
+        def line(*parts):
+            return {"type": "paragraph", "content": list(parts)}
+
+        site = "https://example.com"
+        self.assertEqual(adapter.adf({"type": "doc", "version": 1, "content": [
+            line(text("Keep column A"), {"type": "hardBreak"}, text("Drop column B")),
+            line(text("Match "), part("inlineCard", url=f"{site}/list"), text(".")),
+            line(text("Follow "), text("the ", f"{site}/rules"), text("rules", f"{site}/rules"), text(", not "),
+                 text("those", f"{site}/old"), text("these", f"{site}/new")),
+            line(text(f"{site}/a", f"{site}/a"), text(" "), text("example.com", f"{site}/"), text(" "),
+                 text("ada@example.com", "mailto:ada@example.com")),
+            line(text("Ask "), part("mention", id="1", text="@Ada"), text(" before "),
+                 part("date", timestamp="1798675200000"), text(" "), part("status", text="BLOCKED"), text(" "),
+                 part("emoji", shortName=":warning:", text="⚠️"), part("emoji", shortName=":ship:")),
+            {"type": "paragraph"},
+            part("blockCard", data={"url": f"{site}/card"}),
+            part("embedCard", url=f"{site}/board", layout="center"),
+            {"type": "expand", "attrs": {"title": "More"}, "content": [line(text("inside"))]},
+            {"type": "mediaSingle", "content": [part("media", type="file", id="9", alt="table.png")]},
+            {"type": "mediaSingle", "content": [part("media", type="file", id="9")]},
+            line(text("last"), part("newKind"), part("date", timestamp="soon"))]}).split("\n"), [
+                "Keep column A", "Drop column B",
+                f"Match {site}/list.",
+                f"Follow the rules ({site}/rules), not those ({site}/old)these ({site}/new)",
+                f"{site}/a example.com ada@example.com",
+                "Ask @Ada before 2026-12-31 BLOCKED ⚠️:ship:",
+                "",
+                f"{site}/card",
+                f"{site}/board",
+                "More", "inside", "",
+                "[media: table.png]", "", "[media]", "",
+                "last[newKind][date]"])
+        for nothing in (None, "", {"type": "doc", "version": 1}, {"type": "doc", "version": 1, "content": []}):
+            self.assertEqual(adapter.adf(nothing), "")
 
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native queue inspect")
     def test_each_draft_passes_queue_inspect(self):

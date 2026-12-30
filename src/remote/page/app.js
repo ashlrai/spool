@@ -322,7 +322,8 @@ const twice = (name, label, words, kind, go) => h('button', { key: name, class: 
 let asked, order = [], turned = 0
 /** The kinds that somebody wants to see one by one. */
 const apart = new Set()
-const alike = (a, b) => a.kind === b.kind && (a.all?.ask ?? a.ask) === (b.all?.ask ?? b.ask) && a.answers.map(x => x.label).join() === b.answers.map(x => x.label).join()
+/** Whether one answer can be for both. Two steps of the leader can begin with the same words and go on with others. */
+const alike = (a, b) => a.kind === b.kind && (a.kind !== 'step' || a.why === b.why) && (a.all?.ask ?? a.ask) === (b.all?.ask ?? b.ask) && a.answers.map(x => x.label).join() === b.answers.map(x => x.label).join()
 /** The question, and what else an agent said with it. Everybody else's words are Spool's own. */
 function parts({ kind, ask }) {
   const own = { question: /^[^?]{1,200}\?/, message: /^.{1,200}?[.!?](?=\s|$)/ }[kind]

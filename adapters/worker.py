@@ -40,7 +40,7 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PWD)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
 HERE = Path(__file__).resolve()
 
@@ -299,8 +299,10 @@ WITHIN = "cached_input_tokens cached_tokens cachedReadTokens cache_write_input_t
 def counts(usage, **about):
     """What a tool says it used, in the words of docs/protocol.md. A count that it
     leaves out stays unknown. If one makes no sense, none is taken."""
+    if not usage:
+        return {}
     told = {}
-    for name, value in (usage or {}).items():
+    for name, value in usage.items():
         told.update(value if isinstance(value, dict) else {name: value})
     with suppress(KeyError, TypeError):  # At xAI only the total has the thinking.
         told["completion_tokens"] = told["total_tokens"] - told["prompt_tokens"]
@@ -318,7 +320,7 @@ def at_the_end(event):
     """What the last event of a call says was used. Claude Code has a row for each
     model there, with all its helpers. Its `usage` leaves those out."""
     models = event.get("modelUsage") or {}
-    rows = [counts(usage, model=name) for name, usage in models.items()]
+    rows = [counts(usage, model=name) for name, usage in models.items() if isinstance(usage, dict)]
     return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 
@@ -339,6 +341,7 @@ class Steps:
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
         self.spent, self.said, self.recount = {}, [], False
+        self.sums = None
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -358,8 +361,12 @@ class Steps:
             self.changed.append(step)
 
     def record(self, key, row):
-        if self.spent.get(key) != row:
+        if row and (old := self.spent.get(key)) != row:
             self.spent[key] = row
+            if old is not None:  # A correction can change the model too.
+                self.sums = None
+            elif self.sums is not None:
+                self.add_usage(row)
             self.recount = True
 
     def spend(self, event):
@@ -375,6 +382,7 @@ class Steps:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
             self.spent = dict(enumerate(rows))
+            self.sums = None
             self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
@@ -385,20 +393,29 @@ class Steps:
         elif change.get("usage"):
             self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
 
+    def add_usage(self, row):
+        sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
+        for part, n in row.items():
+            sums[part] = sums.get(part, 0) + n if type(n) is int else n
+
     def used(self):
         """One row for each model, with the most tokens first."""
-        rows = {}
-        for row in filter(None, self.spent.values()):
-            sums = rows.setdefault((row.get("model"), row.get("fast")), {})
-            for part, n in row.items():
-                sums[part] = sums.get(part, 0) + n if type(n) is int else n
-        return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
+        if self.sums is None:
+            self.sums = {}
+            for row in filter(None, self.spent.values()):
+                self.add_usage(row)
+        # The next message must not change what the trace already said.
+        return sorted((row.copy() for row in self.sums.values()), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
         if self.on and self.recount and (used := self.used()) != self.said:
             self.said = used
-            while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
-                used = used[:-1]
+            size = 0
+            for at, row in enumerate(used):
+                size += len(json.dumps(row)) + 2  # The brackets for the first row, comma and space thereafter.
+                if size > 1000:  # The engine drops a longer line.
+                    used = used[:at]
+                    break
             self.write({"used": used})
         self.recount = False
         changed, self.changed = self.changed, []
@@ -581,8 +598,10 @@ class Steps:
                     *lines, rest = (rest + (data or b"\n")).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
-                            named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
-                            self.tell(model=named and named[1])
+                            if line.startswith(b"Model: "):  # Aider prints no events.
+                                named = re.match(r"Model: (\S+) with ", line.decode())
+                                self.tell(model=named and named[1])
+                                continue
                             for event in common(json.loads(line)):
                                 self.feed(event)
                 self.flush()
@@ -1812,10 +1831,35 @@ def speaks_in_events(output):
     return first is not None and events >= words
 
 
+def messages_reply(output):
+    """The last thing the agent said, from a list of all messages, which some print at
+    their end in place of events. None when it is something else."""
+    first = output.read(1)
+    while first.isspace():
+        first = output.read(1)
+    output.seek(0)
+    if first != b"[":
+        return None
+    with suppress(ValueError):
+        messages = json.loads(output.read())
+        output.seek(0)
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "assistant":
+                content = message.get("content")
+                if not isinstance(content, str):
+                    content = "".join(part["text"] for part in content or () if part.get("type") == "text")
+                if content.strip():
+                    return content
+    output.seek(0)
+    return None
+
+
 def stream_reply(provider, output, reading=None):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    said = None
+    said = messages_reply(output)
+    if said is not None:
+        return said, None
     finished, wrong, steps = False, {}, Steps()
     if not speaks_in_events(output):
         return None
@@ -1839,8 +1883,9 @@ def stream_reply(provider, output, reading=None):
                 said = event["item"]["text"]
             elif kind == "result":
                 finished = event["subtype"] == "success" and event["is_error"] is False
-                # Grok repeats everything it said on the way here.
-                said = event["result"] if provider == "claude" else said or event.get("result")
+                if finished:
+                    # Grok repeats everything it said on the way here.
+                    said = event["result"] if provider == "claude" else said or event.get("result")
             elif kind in ("turn.completed", "turn.failed"):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
     if reading is not None:
@@ -2058,7 +2103,8 @@ def prepare(args, request, room, env):
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             ) as child:
                 try:
-                    require(child.wait(timeout=args.setup_timeout) == 0, "setup failed")
+                    code = child.wait(timeout=args.setup_timeout)
+                    require(code == 0, f"--setup exited with status {code}. Run the command directly in a project copy to see its output")
                 finally:
                     # Something it left running could still change the copy.
                     with suppress(OSError):
@@ -2067,8 +2113,10 @@ def prepare(args, request, room, env):
                 path = room / name
                 same = path.resolve() == places[name] and path.is_file() and path.read_bytes() == text.encode()
                 require(same, "setup changed a file of the request")
-    except (TimeoutError, subprocess.TimeoutExpired):
-        reason = "setup took too long"
+    except subprocess.TimeoutExpired:
+        reason = f"--setup timed out after {args.setup_timeout}s. Shorten the command or increase --setup-timeout"
+    except TimeoutError:
+        reason = f"the worker reached its {args.timeout}s limit during setup. Check --timeout and the job's time limit"
     except Refusal as error:
         reason = str(error)
     except Exception:
@@ -2100,6 +2148,7 @@ def project_copy(args, request, room, agent_env):
     """The project at one commit, with the request's own files on top. It reads
     the original's history but cannot change it, and has nowhere to push.
     Returns what lists the files that changed since."""
+    require(args.project.is_dir(), "--project needs an existing directory")
     env, trusted = project_git()
 
     def git(where, *words):
@@ -2125,7 +2174,10 @@ def project_copy(args, request, room, agent_env):
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
-    commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    try:
+        commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    except subprocess.CalledProcessError:
+        raise Refusal("Git could not resolve --at to a commit in --project") from None
     source = ["."]
     if trusted:
         # A clone starts a program that looks again at whose folder it is, without these
@@ -2208,7 +2260,7 @@ def hands_prompt(request, args, apps):
         parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
     if request["feedback"]:
         said = model_feedback(request)
-        first = isinstance(said, dict) and said["stage"] == "baseline" and "proposal_rejections" not in said
+        first = isinstance(said, dict) and said["stage"] == "baseline" and not said.get("proposal_rejections")
         what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
         parts.append(f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()
@@ -2298,7 +2350,7 @@ def hands_request(args, request, tmp):
     scratch.mkdir()
     # What the operator's pool passed on, except SSH details and keys. A key
     # could turn a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k != "SSLKEYLOGFILE"}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
@@ -2353,7 +2405,7 @@ def filled(program, model=None, effort=None):
     the pool leaves open goes away with the option before it."""
     places, words = {"{model}": model, "{effort}": effort}, []
     for word in program:
-        if places.get(word, word):
+        if word not in places or places[word]:
             words.append(places.get(word, word))
         else:
             words.pop()
@@ -2375,12 +2427,18 @@ def fenced(args, *folders):
     home = Path(key("HOME")).resolve()
     kept = [(home / Path(name).expanduser()).resolve() for name in args.keep]
     require(not {home, *home.parents} & {*kept}, "--keep takes a settings folder, not the home folder or one above it")
+    # People empty these two to get room, and the agent fills them again.
+    caches = {(home / name).resolve() for name in (".cache", "Library/Caches")}
+    for name, folder in zip(args.keep, kept):
+        if caches & {*folder.parents}:
+            folder.mkdir(parents=True, exist_ok=True)
+        require(folder.is_dir(), f"{name} is not there. Start the agent once by hand, so that it has its settings again")
     fence = [sys.executable, "-I", str(HERE.with_name("fence.py"))]
     fence += [word for folder in (*folders, *kept) for word in ("--write", str(folder))]
     fence += ["--local"] if args.shell else []
     # Only a program that ran gives this code.
     done = subprocess.run([*fence, "--", "sh", "-c", "exit 7"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    require(done.returncode == 7, "the fence does not start. It needs fence.py beside this file, bubblewrap on Linux, and every --keep folder")
+    require(done.returncode == 7, "the fence does not start. It needs fence.py beside this file and bubblewrap on Linux")
     return fence
 
 
@@ -2407,7 +2465,7 @@ def run_any(args, task, room, env, tmp):
         done = False
         try:
             if speaks:
-                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch), None
+                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch, steps=args.steps), None
             else:
                 for _ in lines():
                     pass
@@ -2489,7 +2547,7 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
-def acp_reply(stdin, lines, task, room, scratch):
+def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     """One turn. The agent gets no servers, and no methods for files or
     terminals: it has tools of its own, and those run inside the fence."""
     said, before, calls = "", "", {}
@@ -2524,6 +2582,9 @@ def acp_reply(stdin, lines, task, room, scratch):
             message = decode(line)
             method = message.get("method")
             if method == "session/update":
+                if steps and not steps.on:  # With a trace, follow() counts these already.
+                    with suppress(Exception):
+                        steps.spend(message)
                 update(message["params"]["update"])
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})
@@ -2704,7 +2765,8 @@ def options():
     if args.project:
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
-        require(not (args.replace or args.quota_events), "--project returns whole files")
+        require(not args.replace, "--project returns whole files. Omit --replace")
+        require(not args.quota_events, "choose either --project or --quota-events")
         require(args.project.is_absolute(), "--project needs an absolute path")
         require(not args.at.startswith("-"), "--at needs a commit or branch without a leading dash")
     require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
@@ -2816,19 +2878,18 @@ def local_inventory(args):
     return "unavailable", "model_missing"
 
 
+def sign_in_output(argv, env):
+    return subprocess.run(
+        argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    ).stdout[:LIMIT]
+
+
 def grok_signed_out(args):
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
     none. A call would then end without an answer. Listing models asks
     none and says so. Only that exact sentence counts."""
-    result = subprocess.run(
-        cli_argv(["grok", "models"]),
-        env=cli_env("grok"),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    said = result.stdout[:LIMIT].decode("utf-8", "replace")
+    result = sign_in_output(cli_argv(["grok", "models"]), cli_env("grok"))
+    said = result.decode("utf-8", "replace")
     rows = re.findall(r"(?m)^[ \t]*[*-][ \t]+(grok-[a-z0-9.-]{1,80})[ \t]*(\(default\))?[ \t]*$", said)
     args.models = {name: {"model": name, "place": place} for place, (name, _) in enumerate(rows)}
     args.models.update({"default": args.models[name] for name, first in rows if first})
@@ -2837,15 +2898,11 @@ def grok_signed_out(args):
 
 def console_signed_out(args):
     """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
-    result = subprocess.run(
+    result = sign_in_output(
         cli_argv(["claude", "auth", "status"]),
         env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
     )
-    said = json.loads(result.stdout[:LIMIT])
+    said = json.loads(result)
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"
 
 
@@ -2942,12 +2999,12 @@ def probe(args):
             state, evidence = "unknown", "inventory_unknown"
     except OSError:
         state, evidence = "unknown", "inventory_unknown"
-    billing = (
-        "local" if args.provider in LOCAL else "api" if args.provider in API or args.console else "subscription"
-    )
-    about = dict(version=1, state=state, evidence=evidence, billing_class=billing)
-    if args.provider in ANY:  # Only its own settings know who pays.
-        del about["billing_class"]
+    about = dict(version=1, state=state, evidence=evidence)
+    # For acp and command, only the agent's own settings say who pays.
+    if args.provider not in ANY:
+        about["billing_class"] = (
+            "local" if args.provider in LOCAL else "api" if args.provider in API or args.console else "subscription"
+        )
     if os.environ.get("SPOOL_MODELS") and args.models:  # An older Spool does not expect it.
         about["models"] = args.models
     print(json.dumps(about))

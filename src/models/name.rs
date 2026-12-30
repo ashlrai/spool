@@ -2,6 +2,7 @@
 //! of a model into a name, so the app, the phone and the terminal say the same.
 //! Nothing is guessed: an ID nobody knows stays as it is, and an alias such as
 //! `opus` says that its version is not known.
+use super::clean_id;
 use crate::{
     spec::{Map, Pool, Resource, is_false},
     store::Ledger,
@@ -209,10 +210,19 @@ pub fn way(worker: &str, used: &Value) -> String {
 
 /// What `way` wrote, for a person: the worker, and what it worked with in words.
 pub fn told(way: &str) -> (&str, Option<String>) {
-    let mut parts = way.split(' ');
-    let (worker, model) = (parts.next().unwrap_or_default(), parts.next());
-    let (fast, effort): (Vec<_>, Vec<_>) = parts.partition(|part| *part == "fast");
-    let used = json!({"model":model, "effort":effort.first(), "fast":fast.first().map(|_| true)});
+    let mut parts: Vec<_> = way.split(' ').collect();
+    let worker = parts.remove(0);
+    // Some tools say "Grok 4.7 Fast", so it is read from its end. An effort is one small word.
+    let small = |word: &str| word.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_' | b'-'));
+    // What is left alone is the model, which can be such a word too.
+    let mut end = |is: &dyn Fn(&str) -> bool| {
+        let more = parts.len() > 1;
+        parts.pop_if(|last| more && is(last))
+    };
+    let fast = end(&|last| last == "fast").map(|_| true);
+    let effort = end(&small);
+    let model = Some(parts.join(" ")).filter(|model| !model.is_empty());
+    let used = json!({"model":model, "effort":effort, "fast":fast});
     let words = noted(&used).and_then(|row| row["words"].as_str().map(str::to_owned));
     (worker, words)
 }
@@ -398,6 +408,21 @@ pub fn bare(id: &str) -> &str {
     let last = || id.split(['/', '\\']).rfind(|part| !part.is_empty());
     let named = folder.map(|name| name.rsplit("--").next().unwrap_or(name));
     named.or_else(last).unwrap_or(id)
+}
+
+/// The ID in what a tool called its model. Some say "Grok 4.7 Fast", as people do. Any other
+/// text with spaces is no model.
+pub fn id(said: &str) -> Option<String> {
+    let apart = [' ', '(', ')', ','];
+    let id = if said.contains(apart) {
+        let name = read(said);
+        name.mark.filter(|_| name.exact)?;
+        let parts = said.split(apart).filter(|part| !part.is_empty());
+        parts.collect::<Vec<_>>().join("-").to_lowercase()
+    } else {
+        said.to_owned()
+    };
+    clean_id(&id).then_some(id)
 }
 
 /// What all ways to write the ID of one model have in common, and whether it is the
@@ -662,6 +687,42 @@ mod tests {
         ] {
             assert_eq!(way("opus", &used), name);
         }
+    }
+
+    #[test]
+    fn what_a_way_says_of_a_model_with_spaces_is_read_back_whole() {
+        for (used, text) in [
+            (
+                json!({"model":"Grok 4.7 Fast","effort":"high","fast":true}),
+                "Grok 4.7 high, fast",
+            ),
+            (
+                json!({"model":"grok-4.7-fast","effort":"high","fast":true}),
+                "Grok 4.7 high, fast",
+            ),
+            (json!({"model":"Grok 4.7"}), "Grok 4.7 high"),
+            (
+                json!({"model":"opus","fast":true}),
+                "Opus, version not known yet, fast",
+            ),
+            (
+                json!({"model":"Gemini 4 Neon (Low)","effort":"low"}),
+                "Gemini 4 Neon low",
+            ),
+            (
+                json!({"model":"gpt-6.3-astra","effort":"xhigh"}),
+                "GPT-6.3-Astra extra high",
+            ),
+            // A word for the effort that nobody here knows is still no part of the name.
+            (
+                json!({"model":"claude-opus-5-6[1m]","effort":"deep","fast":true}),
+                "Opus 5.6 deep, fast",
+            ),
+        ] {
+            let way = way("one", &used);
+            assert_eq!(told(&way), ("one", Some(text.into())), "{way}");
+        }
+        assert_eq!(told("one"), ("one", None));
     }
 
     #[test]
