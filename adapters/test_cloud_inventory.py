@@ -588,6 +588,11 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
+    def test_stdout_closed_at_startup_says_how_to_run_again(self):
+        with patch.object(sys, "stdout", None):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+
     def test_devnull_opened_as_stdout_is_not_closed_again(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
