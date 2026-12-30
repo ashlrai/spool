@@ -481,7 +481,8 @@ def read_codex(child, *, want_models=True):
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours. A new model with only those is left out,
                 # and the others are as good as before.
-                if effort in ("ultra", "persistent"):
+                skip = ("ultra", "persistent")
+                if effort in skip:
                     levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
                     if "max" not in levels:
                         require(not default)  # Skipping it could hide a second default.
@@ -491,11 +492,9 @@ def read_codex(child, *, want_models=True):
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
-                seen = set()
+                seen = set(skip)
                 for item in row.get("supportedReasoningEfforts") or ():
                     level = item["reasoningEffort"]
-                    if level in ("ultra", "persistent"):
-                        continue
                     require(isinstance(level, str))
                     if level not in seen:
                         seen.add(level)
