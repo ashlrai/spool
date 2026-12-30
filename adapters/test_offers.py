@@ -437,7 +437,8 @@ class OfferReaderTests(unittest.TestCase):
 
         parse_globals["ZoneInfo"] = opened
         self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
-        for alias in ("/America/New_York", "America/New_York/"):
+        for alias in ("/America/New_York", "America/New_York/",
+                      "America /New_York", "America/New_York "):
             with self.subTest(timezone=alias), self.assertRaises(ValueError):
                 D["parse"](dict(labels(), timezone=alias), START)
 
