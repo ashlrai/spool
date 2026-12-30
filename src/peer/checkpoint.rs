@@ -113,6 +113,17 @@ pub fn export(state: &Path) -> Result<Value> {
 const SPLIT: [&str; 4] = ["jobs", "runs", "plans", "registered"];
 /// All the rest of it.
 pub(crate) const HEAD: &str = "head";
+
+/// Whether a part of a checkpoint can have this name. No other one is taken, so a vault, a pairing,
+/// a key, a setting or a chat stays where it is.
+pub(crate) fn travels(name: &str) -> bool {
+    let known = |(folder, id): (&str, &str)| {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte);
+        SPLIT.contains(&folder) && (1..=200).contains(&id.len()) && id.bytes().all(plain)
+    };
+    name == HEAD || name.split_once('/').is_some_and(known)
+}
+
 /// Two changes right after each other can carry the same time. After this long there is only one.
 const SETTLED: Duration = Duration::from_secs(2);
 

@@ -459,7 +459,9 @@ standby URL` gives the factory a name and keeps the address and the token in
 the Spool home, because a service that starts with the system has no
 variables. With `--for NAME` a second computer joins as the standby. Each side
 then beats every 5 seconds, and [takes turns](three-macs.md#let-that-happen-by-itself)
-with the commands that work on the queue. Without that, a computer that
+with the commands that work on the queue. Two computers that reach each other over SSH
+need no Worker for this: the standby can keep the lease itself, by the same rules.
+Without any of that, a computer that
 is signed in with `spool cloud login` is the laptop of its factory. It asks the
 site, which passes each question to the lease, so it needs no token of the lease.
 `SPOOL_LEASE_URL` and `SPOOL_LEASE_TOKEN` talk to the Worker directly for one

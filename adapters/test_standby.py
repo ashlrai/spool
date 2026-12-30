@@ -3,6 +3,7 @@
 Both run the real supervisor, with a made-up worker, and the lease is the one that is deployed, on
 this computer and with a quicker clock. No network."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +29,8 @@ request = json.load(sys.stdin)
 name = next(name for name in request["writable"] if name.startswith("job-"))
 with open(root / "calls", "a") as calls:
     calls.write(name + "\n")
+with open(root / "times", "a") as times:
+    times.write(f"{time.time()}\n")
 while (root / "hold").exists():
     time.sleep(.02)
 print(json.dumps(dict(brief="done", edits={name: "ok\n" for name in request["writable"]})))
@@ -34,7 +38,7 @@ print(json.dumps(dict(brief="done", edits={name: "ok\n" for name in request["wri
 
 
 class Computer:
-    def __init__(self, test):
+    def __init__(self, test, slots=1):
         folder = tempfile.TemporaryDirectory()
         test.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
@@ -43,7 +47,7 @@ class Computer:
         self.pool = self.root / "pool.json"
         self.pool.write_text(json.dumps({
             "version": 1, "default": "one",
-            "groups": {"local": {"slots": 1, "limit": 20, "billing": "local"}},
+            "groups": {"local": {"slots": slots, "limit": 20, "billing": "local"}},
             "resources": {"cpu": {
                 "group": "local", "units": 1, "context_bytes": 393_216,
                 "command": [sys.executable, "-I", "-S", str(self.root / "worker.py"), str(self.root)]}},
@@ -112,18 +116,35 @@ class Computer:
         file = self.root / "calls"
         return [name[4:] for name in file.read_text().split()] if file.exists() else []
 
+    def starts(self):
+        return [float(line) for line in (self.root / "times").read_text().split()]
+
     def jobs(self):
         return {job["id"]: job["status"] for job in self.spool("queue", "status")["jobs"]}
 
+    def turn(self):
+        # There is none before the supervisor is there.
+        return self.spool("service", "status").get("turn", {})
+
     def says(self):
-        # There is no turn before the supervisor is there.
-        return self.spool("service", "status").get("turn", {}).get("says", "")
+        return self.turn().get("says", "")
+
+
+class Pair(unittest.TestCase):
+    maxDiff = None
+
+    def until(self, what, true, seconds=40):
+        end = time.monotonic() + seconds
+        while not true():
+            if time.monotonic() > end:
+                sides = {side: (one.calls(), (one.root / ".spool/service.log").read_text()[-3000:])
+                         for side, one in (("laptop", self.laptop), ("standby", self.standby))}
+                self.fail(f"waited for {what}: {json.dumps(sides, indent=1)}")
+            time.sleep(.1)
 
 
 @unittest.skipUnless(SPOOL and os.name == "posix" and shutil.which("node"), "needs an engine, Node and signals")
-class StandbyTests(unittest.TestCase):
-    maxDiff = None
-
+class StandbyTests(Pair):
     def setUp(self):
         self.lease = subprocess.Popen(
             ["node", str(ROOT / "cloudflare/stand-in.mjs")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -141,15 +162,6 @@ class StandbyTests(unittest.TestCase):
     def gone(self):
         self.lease.kill()
         self.lease.communicate()
-
-    def until(self, what, true, seconds=40):
-        end = time.monotonic() + seconds
-        while not true():
-            if time.monotonic() > end:
-                sides = {side: (one.calls(), (one.root / ".spool/service.log").read_text()[-3000:])
-                         for side, one in (("laptop", self.laptop), ("standby", self.standby))}
-                self.fail(f"waited for {what}: {json.dumps(sides, indent=1)}")
-            time.sleep(.1)
 
     def test_a_standby_goes_on_while_the_laptop_sleeps_and_gives_the_work_back(self):
         laptop, standby = self.laptop, self.standby
@@ -295,6 +307,58 @@ class StandbyTests(unittest.TestCase):
         self.until("both jobs", lambda: laptop.jobs().get("third") == "verified")
         self.assertEqual(laptop.jobs()["second"], "verified")
         self.assertEqual(standby.calls(), ["second"])
+
+    def test_the_lease_on_a_standby_says_what_the_one_in_the_cloud_says(self):
+        """Two programs keep the same rules, so each question gets the same answer from both."""
+        laptop, standby = {"host": "laptop"}, {"host": "standby"}
+        hashes = {text: hashlib.sha256(text.encode()).hexdigest() for text in ("{}", "one", "zwei ü")}
+        parts = {hash: text for text, hash in hashes.items()}
+        records = {"head": hashes["{}"], "jobs/one": hashes["one"], "runs/r-1.a": hashes["zwei ü"]}
+        steps = [
+            ({"op": "status"}, 100), ({"op": "beat", **laptop, "works": True}, 100),
+            ({"op": "beat", **standby, "works": True}, 104), ({"op": "claim", **standby}, 124),
+            ({"op": "dispatch", **laptop, "epoch": 1, "job": "a"}, 124),
+            ({"op": "dispatch", **laptop, "epoch": 1, "job": "a"}, 124),
+            ({"op": "dispatch", **laptop, "epoch": 2, "job": "a"}, 124),
+            ({"op": "save_checkpoint", **laptop, "epoch": 1, "records": {**records, "vault/key": "no"}}, 124),
+            ({"op": "save_checkpoint", **laptop, "epoch": 1, "records": {"jobs/one": hashes["one"]}}, 124),
+            ({"op": "save_checkpoint", **laptop, "epoch": 1, "records": {"head": hashes["{}"]}}, 124),
+            ({"op": "put_parts", **laptop, "epoch": 1, "parts": {hashes["one"]: "two"}}, 124),
+            ({"op": "put_parts", **laptop, "epoch": 1, "parts": parts}, 124),
+            ({"op": "save_checkpoint", **laptop, "epoch": 1, "records": records}, 124),
+            ({"op": "put_parts", **standby, "epoch": 1, "parts": {}}, 124),
+            ({"op": "beat", **laptop, "works": False}, 124), ({"op": "claim", **standby}, 160),
+            ({"op": "beat", **laptop, "works": True}, 160), ({"op": "claim", **standby}, 185),
+            ({"op": "claim", **laptop}, 190), ({"op": "handback", **laptop}, 190),
+            ({"op": "load_checkpoint"}, 190), ({"op": "get_parts", "hashes": list(parts)}, 190),
+            ({"op": "get_parts", "hashes": ["0" * 64]}, 190),
+            ({"op": "beat", **laptop, "works": False}, 191), ({"op": "beat", **standby}, 192),
+            ({"op": "checkpoint", **laptop}, 193), ({"op": "handback", **standby}, 194),
+            ({"op": "claim", **standby}, 194), ({"op": "checkpoint", **standby}, 195),
+            ({"op": "handback", **laptop}, 196), ({"op": "checkpoint", **standby}, 197),
+            ({"op": "beat", "host": "other"}, 198), ({"op": "odd", **laptop}, 199), ({"op": "status"}, 199)]
+        serve = subprocess.Popen([SPOOL, "lease", "serve", "one"], env=self.standby.environment(),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(serve.communicate)
+
+        def kept(body):
+            serve.stdin.write(json.dumps(body) + "\n")
+            serve.stdin.flush()
+            return json.loads(serve.stdout.readline())
+
+        def cloud(body):
+            ask = Request(f"{self.url}/lease/one", json.dumps(body).encode(), {"Authorization": "Bearer " + TOKEN})
+            try:
+                with urlopen(ask, timeout=5) as answer:
+                    return json.load(answer)
+            except HTTPError as answer:
+                with answer:
+                    return json.load(answer)
+
+        kept({"op": "open", "at": 1})
+        for body, at in steps:
+            body = {**body, "at": at}
+            self.assertEqual(kept(body), cloud(body), body)
 
     def test_who_only_signed_in_waits_for_nobody(self):
         alone = Computer(self)

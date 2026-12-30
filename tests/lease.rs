@@ -123,6 +123,21 @@ fn handback_waits_for_a_checkpoint_then_the_laptop_claims_the_next_epoch() {
     assert_eq!(back["epoch"], 3);
 }
 
+#[test]
+fn a_lease_from_before_it_knew_who_is_meant_to_work_still_counts() {
+    let factory = Factory::new();
+    let state = factory.0.path().join(".spool");
+    fs::create_dir_all(&state).unwrap();
+    let old = json!({"epoch": 4, "holder": "laptop", "last_beat": 1_000, "checkpoint": false,
+        "started": ["one"]});
+    fs::write(state.join("lease.json"), old.to_string()).unwrap();
+    let taken = factory.lease(1_025, &["claim", "--host", "standby"]);
+    assert_eq!(
+        (&taken["holder"], &taken["epoch"]),
+        (&json!("standby"), &json!(5))
+    );
+}
+
 /// The same moment for all of them, as when a shift and a second one start together.
 fn at_once(factory: &Factory, jobs: &[String]) -> usize {
     let start = |job: &String| {
@@ -293,4 +308,163 @@ fn the_laptop_takes_the_lease_back_from_a_standby_that_took_it_in_the_cloud() {
         (&json!("laptop"), &json!(3))
     );
     assert_eq!(heard.join().unwrap().len(), 2);
+}
+
+/// Asks the lease that a standby keeps, as the laptop does over SSH: one line for each question
+/// and one for each answer. The folder is that of somebody who signs in, with no factory in it.
+fn over_ssh(home: &std::path::Path, name: &str, asked: &[Value]) -> (Vec<Value>, Output) {
+    let mut serve = Command::new(SPOOL)
+        .args(["lease", "serve", name])
+        .env("XDG_CONFIG_HOME", home)
+        .current_dir(home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    for one in asked {
+        writeln!(input, "{one}").unwrap();
+    }
+    drop(input);
+    let out = serve.wait_with_output().unwrap();
+    let said = String::from_utf8(out.stdout.clone()).unwrap();
+    let said = said.lines().map(|line| serde_json::from_str(line).unwrap());
+    (said.collect(), out)
+}
+
+const ONE: &str = "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed";
+
+#[test]
+fn only_the_setup_makes_a_lease_on_the_standby_and_leaving_removes_all_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("spool/leases");
+    let unshared = json!({"error": "unshared"});
+    // A laptop whose lease is gone must not find a new one, in which it seems to come first.
+    let beat = json!({"op": "beat", "host": "laptop", "works": true});
+    let (said, _) = over_ssh(home.path(), "one", &[beat.clone(), json!({"op": "leave"})]);
+    assert_eq!(said, [unshared.clone(), json!({})]);
+    assert!(!folder.exists());
+
+    let open = json!({"op": "open", "at": 1000});
+    let again = json!({"op": "open", "at": 2000});
+    let (said, _) = over_ssh(home.path(), "one", &[open, beat.clone(), again]);
+    // A turn of an older lease with this name is never one of this one.
+    assert_eq!(said[0]["epoch"], 1000);
+    assert_eq!(said[1]["holder"], "laptop");
+    assert_eq!(said[2]["epoch"], 1000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |name: &str| folder.join(name).metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode("one"), mode("one/lease.json")), (0o700, 0o600));
+    }
+    let (said, _) = over_ssh(home.path(), "one", &[json!({"op": "leave"}), beat]);
+    assert_eq!(said, [json!({}), unshared]);
+    assert!(!folder.join("one").exists());
+}
+
+#[test]
+fn what_the_laptop_sends_stays_in_the_folder_of_its_lease() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("secret"), "mine").unwrap();
+    for name in ["../one", "a b", "", "-one"] {
+        let (said, out) = over_ssh(home.path(), name, &[json!({"op": "open"})]);
+        assert!(said.is_empty() && !out.status.success(), "{name}: {out:?}");
+    }
+    assert!(!home.path().join("spool").exists());
+
+    let mine = |op: &str, mut more: Value| {
+        (more["op"], more["host"], more["epoch"]) = (json!(op), json!("laptop"), json!(5));
+        more
+    };
+    let head = |more: Value| {
+        let mut records = json!({"head": ONE});
+        for (name, hash) in more.as_object().unwrap() {
+            records[name] = hash.clone();
+        }
+        json!({"records": records})
+    };
+    let mut asked = vec![
+        json!({"op": "open", "at": 5}),
+        json!({"op": "beat", "host": "laptop", "at": 6}),
+    ];
+    let before = asked.len();
+    let refused = [
+        (mine("put_parts", json!({"parts": {ONE: "two"}})), "hash"),
+        (
+            mine("put_parts", json!({"parts": {"../../../x": "one"}})),
+            "hash",
+        ),
+        (
+            mine("save_checkpoint", head(json!({"vault/key": ONE}))),
+            "refused",
+        ),
+        (
+            mine("save_checkpoint", head(json!({"jobs/../x": ONE}))),
+            "refused",
+        ),
+        (
+            mine(
+                "save_checkpoint",
+                head(json!({"jobs/x": "../../../../secret"})),
+            ),
+            "hash",
+        ),
+        (mine("save_checkpoint", json!({"records": {}})), "head"),
+        (
+            json!({"op": "get_parts", "hashes": ["../../../../secret"]}),
+            "hash",
+        ),
+        (
+            json!({"op": "put_parts", "host": "laptop", "epoch": 4, "parts": {}}),
+            "does not hold",
+        ),
+        (
+            json!({"op": "save_checkpoint", "host": "standby", "epoch": 5}),
+            "does not hold",
+        ),
+        (json!({"op": "serve"}), "unknown action"),
+        (json!("nothing"), "unknown action"),
+    ];
+    asked.extend(refused.iter().map(|(one, _)| one.clone()));
+    let put = mine("put_parts", json!({"parts": {ONE: "one"}}));
+    let save = mine("save_checkpoint", head(json!({"jobs/x": ONE})));
+    let load = json!({"op": "load_checkpoint"});
+    let get = json!({"op": "get_parts", "hashes": [ONE]});
+    asked.extend([save.clone(), load.clone(), put, save, load, get]);
+    let (said, _) = over_ssh(home.path(), "one", &asked);
+    for ((one, why), said) in refused.iter().zip(&said[before..]) {
+        let error = said["error"].as_str().unwrap_or_default();
+        assert!(error.contains(why), "{one} got {said}");
+    }
+    let [early, none, _, stored, kept, parts] = &said[before + refused.len()..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(*early, json!({"stored": false, "missing": [ONE]}));
+    assert_eq!(*none, json!({"checkpoint": null}));
+    assert_eq!(*stored, json!({"stored": true}));
+    assert_eq!(kept["checkpoint"]["records"]["jobs/x"], ONE);
+    assert_eq!(*parts, json!({"parts": {ONE: "one"}}));
+    let parts = home.path().join("spool/leases/one/parts");
+    assert_eq!(fs::read_dir(parts).unwrap().count(), 1);
+}
+
+#[test]
+fn a_clock_that_was_set_back_keeps_nobody_out_for_long() {
+    let home = tempfile::tempdir().unwrap();
+    let speaks = |host: &str, at: u64| json!({"op": "beat", "host": host, "works": true, "at": at});
+    let claim = |at: u64| json!({"op": "claim", "host": "standby", "at": at});
+    let asked = [
+        json!({"op": "open", "at": 90_000}),
+        speaks("laptop", 90_000),
+        // From here on the clock there is a day behind, and the laptop is gone.
+        speaks("standby", 3_600),
+        claim(3_610),
+        claim(3_625),
+    ];
+    let (said, _) = over_ssh(home.path(), "one", &asked);
+    assert_eq!(said[2]["last_beat"], 3_600);
+    assert_eq!(said[3]["error"], "the holder is not offline");
+    assert_eq!(said[4]["holder"], "standby");
 }

@@ -1,10 +1,15 @@
 //! Device login for Spool Cloud. The token stays in the Spool home and is
 //! never printed after login. Linking sends the factory id and the pool hash,
-//! never the vault. Two computers that share a queue meet at a lease, which has
-//! a token of its own.
+//! never the vault. Two computers that share a queue meet at a lease. In the cloud
+//! it has a token of its own. On the second computer it needs none, because only who
+//! can sign in there over SSH reaches it.
 use crate::{
-    lease::{HOSTS, OFFLINE},
-    spec::{Pool, digest, hash},
+    lease::{
+        HOSTS, OFFLINE,
+        kept::{self, UNSHARED},
+        over_ssh,
+    },
+    spec::{Pool, digest, hash, ssh_alias},
     store::{self, save},
     transport,
 };
@@ -44,8 +49,10 @@ enum Action {
     Status,
     /// Share the queue with a second computer, which goes on while this one is away.
     Standby {
-        /// Where the lease is. Its token comes from SPOOL_LEASE_TOKEN and is kept for the service.
-        #[arg(required_unless_present = "off")]
+        /// Where the lease is. ssh:HOST on the first computer puts it on the second one, with the
+        /// name that ~/.ssh/config has for that. Or on both the address of one in the cloud,
+        /// whose token comes from SPOOL_LEASE_TOKEN and is kept for the service.
+        #[arg(required_unless_present_any = ["off", "name"], value_name = "URL|ssh:HOST")]
         url: Option<String>,
         /// On the second computer: the name that the first one gave.
         #[arg(long = "for", value_name = "NAME")]
@@ -68,7 +75,14 @@ pub(crate) struct Lease {
     /// It is asked through the site, by an account that is signed in.
     #[serde(skip)]
     pub site: bool,
+    /// Somebody ended this here while the other computer did not answer. It has to hear of it, or
+    /// it would go on with this queue once it is there again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
 }
+
+/// The address of a lease that this computer keeps itself.
+const HERE: &str = "here";
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -226,6 +240,7 @@ fn without_token(mut value: Value) -> Value {
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
     match options.action {
+        Action::Standby { off: true, .. } => off(state),
         Action::Standby { url, name, .. } => standby(state, url, name),
         Action::Login => login(),
         Action::Link => link(pool),
@@ -410,68 +425,163 @@ fn lease_path(state: &Path) -> Result<PathBuf> {
     Ok(store::home()?.join(format!("lease-{}.json", &id[..12])))
 }
 
+/// What was kept about the lease of this factory, if it can be read.
+fn shared(path: &Path) -> Option<Lease> {
+    let raw = fs::read(path).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn off(state: &Path) -> Result<Value> {
+    let path = lease_path(state)?;
+    let shares = path.exists();
+    let mut summary = String::from(match shares {
+        true => {
+            "This computer goes on alone. Say the same on the other one, or both do the same jobs."
+        }
+        false => "This computer shares its queue with no other one.",
+    });
+    let lease = shared(&path);
+    let (status, leave) = (json!({"op": "status"}), json!({"op": "leave"}));
+    if let Some(lease) = lease.as_ref().filter(|lease| lease.url == HERE) {
+        let book = kept::answer(&lease.factory, &status);
+        lease.ask(&leave)?;
+        summary = "This computer shares its queue no more. The laptop starts nothing until you \
+                   say spool cloud standby --off there, too. What this one has in its queue it \
+                   still does: spool service stop queue ends that."
+            .into();
+        if book["holder"] == HOSTS[1] {
+            summary += " What it did since the laptop left is only here. spool peer --checkpoint \
+                        writes that for the laptop.";
+        }
+    }
+    if let Some((lease, host)) = lease.as_ref().and_then(|lease| Some((lease, lease.ssh()?))) {
+        let mut line = Line::default();
+        let book = line.say(lease, &status);
+        // What the other one did is not here before this one has the queue back.
+        ensure!(
+            book.as_ref()
+                .map_or(true, |book| book["holder"] != HOSTS[1]),
+            "{host} has this queue now. Say it again once this computer has it back, half a \
+             minute after both are there. spool service status shows who has it"
+        );
+        if book.and_then(|_| line.ask(lease, &leave)).is_err() {
+            let mut lease = lease.clone();
+            lease.ended = true;
+            keep_private(&path, &lease)?;
+            return Ok(json!({"version": 1, "shared": false, "summary": format!(
+                "This computer goes on alone. {host} does not answer, so it does not know that \
+                 yet. While spool service runs here, it hears of it within seconds once it is \
+                 there. Start it only while this computer is awake, or both do the same jobs."
+            )}));
+        }
+        summary = format!("This computer goes on alone, and {host} leaves its queue alone.");
+    }
+    if shares {
+        fs::remove_file(&path)?;
+    }
+    Ok(json!({"version": 1, "shared": false, "summary": summary}))
+}
+
 fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Value> {
     let path = lease_path(state)?;
-    let Some(url) = url else {
-        let shared = path.exists();
-        if shared {
-            fs::remove_file(&path)?;
-        }
-        return Ok(json!({"version": 1, "shared": false, "summary": if shared {
-            "This computer goes on alone. Say the same on the other one, or both do the same jobs."
-        } else {
-            "This computer shares its queue with no other one."
-        }}));
-    };
-    ensure!(
-        url.starts_with("https://") || url.starts_with("http://127.0.0.1:"),
-        "the lease needs an address that begins with https://"
-    );
-    let token = env::var("SPOOL_LEASE_TOKEN")
-        .ok()
-        .filter(|token| !token.is_empty())
-        .context("put the token of the lease into SPOOL_LEASE_TOKEN for this one command")?;
-    let before = fs::read(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Lease>(&raw).ok());
+    let mut token = String::new();
+    if let Some(host) = url.as_ref().and_then(|url| url.strip_prefix("ssh:")) {
+        ssh_alias(host).context(
+            "after ssh: comes the name of the other computer in ~/.ssh/config, such as ssh:desk",
+        )?;
+        ensure!(
+            name.is_none(),
+            "the lease is on {host} itself. Say there: spool cloud standby --for NAME"
+        );
+    } else if let Some(url) = &url {
+        ensure!(
+            url.starts_with("https://") || url.starts_with("http://127.0.0.1:"),
+            "the lease needs an address that begins with https://, or ssh: and the name of the \
+             other computer"
+        );
+        token = env::var("SPOOL_LEASE_TOKEN")
+            .ok()
+            .filter(|token| !token.is_empty())
+            .context("put the token of the lease into SPOOL_LEASE_TOKEN for this one command")?;
+    }
+    let url = url.unwrap_or_else(|| HERE.into());
+    let before = shared(&path);
+    if let Some(before) = before
+        .as_ref()
+        .filter(|before| before.url != url && !before.ended)
+        && let Some(host) = before.ssh()
+    {
+        bail!(
+            "this computer shares its queue with {host}, which would go on with it. End that first: \
+             spool cloud standby --off"
+        );
+    }
     let host = HOSTS[usize::from(name.is_some())].to_owned();
-    let factory = match (name, before) {
+    let factory = match (name, &before) {
         (Some(name), _) => name,
-        (None, Some(before)) if before.host == host => before.factory,
+        (None, Some(before)) if before.host == host => before.factory.clone(),
         _ => new_id()?,
     };
-    ensure!(
-        !factory.is_empty() && factory.bytes().all(|byte| byte.is_ascii_alphanumeric()),
-        "that is no name of a factory"
-    );
+    kept::name_ok(&factory)?;
     let lease = Lease {
         url,
         token,
         factory,
         host,
         site: false,
+        ended: false,
     };
+    let status = json!({"op": "status"});
+    if lease.url == HERE && kept::answer(&lease.factory, &status)["error"] == UNSHARED {
+        bail!(
+            "no laptop shares its queue with this computer under the name {}. On the laptop: \
+             spool cloud standby ssh:HOST, with its name for this computer. Then say here what it \
+             answers",
+            lease.factory
+        );
+    }
     // Better to hear now that it is out of reach than from the service later.
-    let book = lease.ask(&json!({"op": "status"}))?;
+    let first = if lease.ssh().is_some() {
+        "open"
+    } else {
+        "status"
+    };
+    let book = lease.ask(&json!({"op": first}))?;
     ensure!(
         book["at"].is_u64(),
         "the cloud lease runs an older program. Deploy it again"
     );
     keep_private(&path, &lease)?;
+    if let Some(before) = before.filter(|old| old.url == HERE && old.factory != lease.factory) {
+        kept::answer(&before.factory, &json!({"op": "leave"}));
+    }
     let name = &lease.factory;
-    let next = if lease.host == HOSTS[0] {
-        format!(
+    let next = match (lease.ssh(), lease.host == HOSTS[0]) {
+        (Some(host), _) => format!(
+            "This computer comes first. On {host}, in the folder with the same pool: \
+             spool cloud standby --for {name}"
+        ),
+        (None, true) => format!(
             "This computer comes first. On the second one, with the same pool and SPOOL_LEASE_TOKEN: \
              spool cloud standby {} --for {name}",
             lease.url
-        )
-    } else {
-        "This computer goes on once the other one is quiet for 25 seconds.".into()
+        ),
+        (None, false) => "This computer goes on once the other one is quiet for 25 seconds.".into(),
     };
     Ok(json!({
         "version": 1, "shared": true, "name": name, "host": lease.host, "holder": book["holder"],
         "summary": format!("{next}\nKeep the queue going on both: spool service start queue work --all-in --live"),
     }))
+}
+
+/// The other computer knows now that this one goes on alone. Somebody can have shared the queue
+/// anew meanwhile.
+pub(crate) fn heard(state: &Path, lease: &Lease) -> Result<()> {
+    let path = lease_path(state)?;
+    if shared(&path).as_ref() == Some(lease) {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 impl Lease {
@@ -513,7 +623,18 @@ impl Lease {
             factory: saved.factory_id,
             host: HOSTS[0].into(),
             site: !direct,
+            ended: false,
         }))
+    }
+
+    /// The other computer, if the lease is there.
+    pub(crate) fn ssh(&self) -> Option<&str> {
+        self.url.strip_prefix("ssh:")
+    }
+
+    /// Whether one of the two computers keeps it. Such a clock is less right than one in the cloud.
+    pub(crate) fn at_home(&self) -> bool {
+        self.url == HERE || self.ssh().is_some()
     }
 
     /// What the lease answers. A refusal is an error in its own words.
@@ -525,10 +646,40 @@ impl Lease {
 /// A connection to a lease that stays open, so a word every few seconds starts no program and
 /// greets nobody anew.
 #[derive(Default)]
-pub(crate) struct Line(Option<(Child, BufReader<ChildStdout>)>);
+pub(crate) struct Line(
+    Option<(Child, BufReader<ChildStdout>)>,
+    Option<over_ssh::Talk>,
+);
 
 impl Line {
     pub(crate) fn ask(&mut self, lease: &Lease, action: &Value) -> Result<Value> {
+        let value = self.say(lease, action)?;
+        match value.get("error").and_then(Value::as_str) {
+            Some(UNSHARED) => match lease.ssh() {
+                Some(host) => bail!("{host} shares this queue no more"),
+                None => bail!("the laptop goes on alone, so nothing starts here"),
+            },
+            Some("signed_out") if lease.site => {
+                bail!("nobody is signed in any more. Sign in again with spool cloud login")
+            }
+            Some("signed_out") => bail!("the cloud lease does not take this token"),
+            Some("unavailable") => bail!("the cloud has no lease now"),
+            Some("lease_timeout") => bail!("the cloud lease did not answer"),
+            Some("unlinked") => bail!("this factory is not linked yet. Say spool cloud link"),
+            Some(error) => bail!("{error}"),
+            None if value.is_object() => Ok(value),
+            None => bail!("the cloud lease gave a broken answer"),
+        }
+    }
+
+    /// The answer as it came, also a refusal.
+    fn say(&mut self, lease: &Lease, action: &Value) -> Result<Value> {
+        if lease.url == HERE {
+            return Ok(kept::answer(&lease.factory, action));
+        }
+        if let Some(host) = lease.ssh() {
+            return over_ssh::ask(&mut self.1, host, &lease.factory, action);
+        }
         let base = lease.url.trim_end_matches('/');
         let mut action = action.clone();
         let url = if lease.site {
@@ -553,18 +704,7 @@ impl Line {
             !raw.contains(&lease.token),
             "the cloud lease reply must not print the lease token"
         );
-        match value.get("error").and_then(Value::as_str) {
-            Some("signed_out") if lease.site => {
-                bail!("nobody is signed in any more. Sign in again with spool cloud login")
-            }
-            Some("signed_out") => bail!("the cloud lease does not take this token"),
-            Some("unavailable") => bail!("the cloud has no lease now"),
-            Some("lease_timeout") => bail!("the cloud lease did not answer"),
-            Some("unlinked") => bail!("this factory is not linked yet. Say spool cloud link"),
-            Some(error) => bail!("{error}"),
-            None if value.is_object() => Ok(value),
-            None => bail!("the cloud lease gave a broken answer"),
-        }
+        Ok(value)
     }
 
     /// One line with the question, and one with the answer.
@@ -633,9 +773,9 @@ for asked in sys.stdin:
     print(json.dumps(ask(json.loads(asked))), flush=True)
 "#;
 
-/// One question to the lease in the cloud, if this computer has one. No token is ever printed.
+/// One question to the lease that this computer shares, if it does. No token is ever printed.
 pub fn post_lease(state: &Path, action: Value) -> Result<Option<Value>> {
-    let lease = Lease::load(state)?;
+    let lease = Lease::load(state)?.filter(|lease| !lease.ended);
     lease.map(|lease| lease.ask(&action)).transpose()
 }
 

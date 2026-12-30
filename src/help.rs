@@ -554,6 +554,8 @@ spool cloud login
 spool cloud link
 spool cloud unlink
 spool cloud logout
+spool cloud standby ssh:desk
+spool cloud standby --for NAME
 spool cloud standby https://spool-cloud-lease.YOU.workers.dev
 spool cloud standby --off
 spool cloud status

@@ -1,10 +1,10 @@
-//! Two computers with one queue. The lease in the cloud says whose turn it is: the laptop works
-//! as long as it is there, and the standby goes on once it is quiet. Whoever begins takes over
-//! what the other one did first, and whoever ends finishes what it began.
+//! Two computers with one queue. A lease in the cloud, or on the standby, says whose turn it is:
+//! the laptop works as long as it is there, and the standby goes on once it is quiet. Whoever
+//! begins takes over what the other one did first, and whoever ends finishes what it began.
 use super::log;
 use crate::{
-    cloud::{Lease, Line},
-    lease::{HOSTS, OFFLINE},
+    cloud::{Lease, Line, heard},
+    lease::{HOSTS, OFFLINE, pace},
     peer::checkpoint::{self, HEAD, Parts},
     spec::digest,
     store::{LAST_WORDS, now, save},
@@ -35,13 +35,6 @@ const MUCH: usize = 2_000_000;
 /// How long the end of the work here waits until the lease has the last of it.
 const LAST: Duration = Duration::from_secs(60);
 const FILE: &str = "turns.json";
-
-/// Tests cannot wait that long. The stand-in for the lease has a clock that is as quick.
-fn pace() -> u32 {
-    let test = std::env::var("SPOOL_TEST_TURNS").ok();
-    let test = test.filter(|_| cfg!(debug_assertions));
-    test.and_then(|times| times.parse().ok()).unwrap_or(1)
-}
 
 /// What stays when the supervisor ends.
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -74,6 +67,8 @@ struct Shared {
     /// By the clock on the wall, because the other one stands still while a computer sleeps.
     from: u64,
     until: u64,
+    /// When this computer asked for that, by the clock that nobody can set. None means for good.
+    since: Option<Instant>,
     /// Somebody wants this computer to work.
     wanted: bool,
     /// Nothing works here, and nothing will start before this side says so.
@@ -81,6 +76,14 @@ struct Shared {
     /// Somebody ended the work here. The other computer still gets what was done.
     leaves: bool,
     ended: bool,
+}
+
+impl Shared {
+    /// Whether the last word of the lease still counts.
+    fn mine(&self) -> bool {
+        let fresh = |since: Instant| since.elapsed() < Duration::from_secs(TRUST) / pace();
+        (self.from..=self.until).contains(&now()) && self.since.is_none_or(fresh)
+    }
 }
 
 #[derive(Clone)]
@@ -100,7 +103,9 @@ impl Turns {
                 ..Kept::default()
             };
         }
-        let alone = lease.site && !kept.shared;
+        // Somebody ended this here, and only the other computer does not know yet.
+        kept.shared &= !lease.ended;
+        let alone = lease.ended || lease.site && !kept.shared;
         let shared = Shared {
             wanted,
             from: now() + 3,
@@ -119,6 +124,8 @@ impl Turns {
             parts: Parts::default(),
             back: None,
             sent: None,
+            asked: (0, Instant::now()),
+            word: None,
         };
         thread::spawn(move || side.run());
         turns
@@ -135,7 +142,7 @@ impl Turns {
     /// Whether work may start here. Asked again and again, with what is wanted and what still runs.
     pub fn mine(&self, wanted: bool, busy: impl FnOnce() -> bool) -> bool {
         let mut shared = self.lock();
-        let mine = (shared.from..=shared.until).contains(&now());
+        let mine = shared.mine();
         shared.wanted = wanted;
         shared.idle = !mine && !busy();
         mine
@@ -162,6 +169,12 @@ impl Turns {
     }
 }
 
+/// How many seconds ago that was, by the clock of the lease.
+fn ago(book: &Value, key: &str) -> u64 {
+    let at = |key: &str| book[key].as_u64().unwrap_or(0);
+    at("at").saturating_sub(at(key))
+}
+
 /// This computer, as the lease knows it.
 struct Side {
     state: PathBuf,
@@ -173,13 +186,20 @@ struct Side {
     back: Option<Instant>,
     /// The parts that the lease has, and their head without its time.
     sent: Option<(BTreeMap<String, String>, String)>,
+    /// When it last asked the lease for more time, by both clocks.
+    asked: (u64, Instant),
+    /// The last word of whoever has the lease, and when this computer first saw it.
+    word: Option<(Value, Instant)>,
 }
 
 impl Side {
     fn run(&mut self) {
         while !self.turns.lock().ended {
             if self.turns.lock().leaves {
-                if let Err(err) = self.last() {
+                // Whoever goes on alone leaves nothing to the other one.
+                if !self.turns.lease.ended
+                    && let Err(err) = self.last()
+                {
                     let error = format!("{err:#}");
                     log(&self.state, json!({"event": "turn", "error": error}));
                 }
@@ -187,12 +207,21 @@ impl Side {
             }
             if let Err(err) = self.step() {
                 let mut works = self.kept.works;
+                let mut says = format!("{err:#}");
                 if !self.kept.shared {
                     // Nobody else is there as far as this computer knows.
                     self.allow();
                     works = self.turns.lock().wanted;
+                } else if !self.turns.lock().mine() {
+                    works = false;
+                    // From here a computer that is off looks like one behind a broken network.
+                    // Only a person can tell.
+                    if self.turns.lease.ssh().is_some() {
+                        says += ". It may be at work on this queue, so nothing new starts here. If \
+                                 you know that it is not, go on alone: spool cloud standby --off";
+                    }
                 }
-                self.say(works, format!("{err:#}"));
+                self.say(works, says);
             }
             let next = Instant::now() + Duration::from_secs(BEAT) / pace();
             let over = || {
@@ -235,18 +264,21 @@ impl Side {
     fn beat(&mut self) -> Result<(Value, bool)> {
         let wanted = self.turns.lock().wanted;
         let beat = self.turns.beat(wanted);
+        // The other computer counts from when the lease hears this, and the answer can take long.
+        self.asked = (now(), Instant::now());
         Ok((self.line.ask(&self.turns.lease, &beat)?, wanted))
     }
 
     /// Work may start here for a while.
     fn allow(&self) {
         let mut shared = self.turns.lock();
-        let at = now();
-        (shared.from, shared.until) = if self.kept.shared {
+        let (at, since) = self.asked;
+        (shared.from, shared.until, shared.since) = if self.kept.shared {
             // The clock can be set right by a second or two in between.
-            (at.saturating_sub(TRUST), at + TRUST / u64::from(pace()))
+            let until = at + TRUST / u64::from(pace());
+            (at.saturating_sub(TRUST), until, Some(since))
         } else {
-            (0, u64::MAX)
+            (0, u64::MAX, None)
         };
     }
 
@@ -262,22 +294,51 @@ impl Side {
         let (book, _) = self.beat()?;
         ensure!(book["epoch"] == *epoch, "the other computer took over");
         let mut shared = self.turns.lock();
-        if shared.until > 0 {
-            shared.until = shared.until.max(now() + TRUST / u64::from(pace()));
+        if shared.until > 0 && shared.since.is_some() {
+            shared.until = self.asked.0 + TRUST / u64::from(pace());
+            shared.since = Some(self.asked.1);
+        }
+        Ok(())
+    }
+
+    /// Whether the last word of whoever has the lease is old. The clock of a lease at home can be
+    /// set, or stand still with its computer. So this one also has to wait as long itself, which
+    /// gives the other one time to speak first.
+    fn gone(&mut self, book: &Value) -> bool {
+        let word = &book["last_beat"];
+        if self.word.as_ref().is_none_or(|(last, _)| last != word) {
+            self.word = Some((word.clone(), Instant::now()));
+        }
+        let waited = |(_, since): &(Value, Instant)| {
+            since.elapsed() >= Duration::from_secs(OFFLINE) / pace()
+        };
+        ago(book, "last_beat") >= OFFLINE
+            && (!self.turns.lease.at_home() || self.word.as_ref().is_some_and(waited))
+    }
+
+    /// Somebody said that this computer goes on alone. The other one was off then or out of reach,
+    /// and it must not take over once it is back.
+    fn part(&mut self) -> Result<()> {
+        self.allow();
+        let wanted = self.turns.lock().wanted;
+        let host = self.turns.lease.ssh().unwrap_or("the other computer");
+        let says = format!("This computer goes on alone. It tells {host} as soon as that answers.");
+        self.say(wanted, says);
+        if self.ask("leave", &Value::Null, json!({})).is_ok() {
+            heard(&self.state, &self.turns.lease)?;
         }
         Ok(())
     }
 
     fn step(&mut self) -> Result<()> {
+        if self.turns.lease.ended {
+            return self.part();
+        }
         let (mut book, wanted) = self.beat()?;
         ensure!(
             book["at"].is_u64(),
             "the cloud lease runs an older program. Deploy it again"
         );
-        let ago = |book: &Value, key: &str| {
-            let at = |key: &str| book[key].as_u64().unwrap_or(0);
-            at("at").saturating_sub(at(key))
-        };
         if !self.kept.shared && (!self.laptop() || book["other"].as_u64() > Some(0)) {
             self.kept.shared = true;
             save(&Kept::path(&self.state), &self.kept)?;
@@ -285,7 +346,7 @@ impl Side {
         let mut left = !self.laptop();
         if book["holder"] != self.turns.lease.host.as_str() {
             let idle = self.rest();
-            let gone = ago(&book, "last_beat") >= OFFLINE;
+            let gone = self.gone(&book);
             let ready = self.laptop() && book["checkpoint"] == true;
             if !(gone || ready) || !wanted || !idle {
                 let says = match (idle, self.laptop()) {
@@ -395,15 +456,9 @@ impl Side {
                 }
                 let mut some = self.ask("get_parts", epoch, json!({"hashes": missing}))?;
                 let some: BTreeMap<String, String> = serde_json::from_value(some["parts"].take())?;
-                ensure!(
-                    !some.is_empty(),
-                    "the cloud lease lost a part of the checkpoint"
-                );
+                ensure!(!some.is_empty(), "the lease lost a part of the checkpoint");
                 for (hash, text) in some {
-                    ensure!(
-                        digest(text.as_bytes()) == hash,
-                        "the cloud lease changed a part"
-                    );
+                    ensure!(digest(text.as_bytes()) == hash, "the lease changed a part");
                     texts.insert(hash, text);
                 }
                 self.still(epoch)?;
@@ -421,7 +476,7 @@ impl Side {
             );
         }
         self.sent = None;
-        self.kept.epoch = epoch.as_u64().context("the cloud lease names no turn")?;
+        self.kept.epoch = epoch.as_u64().context("the lease names no turn")?;
         save(&Kept::path(&self.state), &self.kept)
     }
 
@@ -444,14 +499,14 @@ impl Side {
         let mut answer = self.ask("save_checkpoint", epoch, records.clone())?;
         if answer["stored"] != true {
             let missing: Vec<String> = serde_json::from_value(answer["missing"].take())
-                .context("the cloud lease did not take the checkpoint")?;
+                .context("the lease did not take the checkpoint")?;
             let mut some = BTreeMap::new();
             let mut much = 0;
             for hash in missing {
                 let Some(text) = self.parts.texts.get(&hash) else {
                     // It had this once. All of it is read again the next time.
                     self.parts = Parts::default();
-                    bail!("the cloud lease lost a part of the checkpoint");
+                    bail!("the lease lost a part of the checkpoint");
                 };
                 much += text.len();
                 some.insert(hash, text.clone());
@@ -467,7 +522,7 @@ impl Side {
         }
         ensure!(
             answer["stored"] == true,
-            "the cloud lease did not take the checkpoint"
+            "the lease did not take the checkpoint"
         );
         self.parts.texts.clear();
         self.sent = Some((self.parts.hashes.clone(), self.parts.head.clone()));
@@ -484,5 +539,49 @@ impl Side {
             (self.kept.works, self.kept.says) = (works, says);
             let _ = save(&Kept::path(&self.state), &self.kept);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The standby waits 25 seconds from when it heard a beat. An answer that was long on its way
+    /// must not keep the laptop at work until after that.
+    #[test]
+    fn a_late_answer_counts_from_when_it_was_asked_for() {
+        let lease = json!({"url": "ssh:desk", "token": "", "factory": "one", "host": "laptop"});
+        let turns = Turns {
+            shared: Arc::default(),
+            lease: serde_json::from_value(lease).unwrap(),
+        };
+        let mut side = Side {
+            state: PathBuf::new(),
+            turns: turns.clone(),
+            kept: Kept {
+                shared: true,
+                ..Kept::default()
+            },
+            line: Line::default(),
+            parts: Parts::default(),
+            back: None,
+            sent: None,
+            asked: (0, Instant::now()),
+            word: None,
+        };
+        let mine = |side: &mut Side, wall: u64, steady: u64| {
+            let steady = Instant::now().checked_sub(Duration::from_secs(steady));
+            side.asked = (now() - wall, steady.unwrap());
+            side.allow();
+            turns.mine(true, || false)
+        };
+        assert!(mine(&mut side, 0, 0));
+        assert!(mine(&mut side, TRUST - 5, TRUST - 5));
+        // It came after all of its time.
+        assert!(!mine(&mut side, TRUST + 1, TRUST + 1));
+        // This computer slept in between, which only the clock on the wall knows.
+        assert!(!mine(&mut side, TRUST + 1, 1));
+        // Somebody set that clock back.
+        assert!(!mine(&mut side, 1, TRUST));
     }
 }
