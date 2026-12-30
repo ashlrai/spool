@@ -611,11 +611,12 @@ class Storage:
             if marker in seen:
                 continue
             seen.add(marker)
-            if not os.path.lexists(root):
+            if not os.path.isabs(root):
+                why = "is not an absolute path, list its full path instead"
+            elif not os.path.lexists(root):
                 why = "is not there"
             elif os.path.realpath(root) != root:
-                why = ("is a link to " + os.path.realpath(root) if os.path.isabs(root)
-                       else "is not an absolute path, list its full path instead")
+                why = "is a link to " + os.path.realpath(root)
             elif not os.path.isdir(root):
                 why = "is not a folder, list a folder instead"
             elif (self.home + os.sep).startswith(root.rstrip(os.sep) + os.sep):
