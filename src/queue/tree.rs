@@ -1680,6 +1680,7 @@ mod tests {
         let long = Long::new()?;
         let oldest = long.change("Begin", &[("oldest", "the oldest\n")])?;
         long.many("before")?;
+        long.change("Needed", &[("needed", "the needed\n")])?;
         let middle = long.change("Middle", &[("shared", "line 50\n => the middle\n")])?;
         long.change("Clash", &[("shared", "line 30\n => ours 30\n")])?;
         // What landed beside the branch comes with one step.
@@ -1696,24 +1697,30 @@ mod tests {
         let head = long.tree.head()?;
 
         let looks = std::cell::Cell::new(0);
-        // It fails as soon as these words are somewhere.
-        let first = |words: &str| {
+        // It fails as soon as these words are somewhere, or without those that it needs.
+        let first_with = |words: &str, needs: &str| {
             long.tree.first(&base, &head, &|commit| {
                 looks.set(looks.get() + 1);
-                let there = |words| long.tree.git(&["grep", "-q", words, commit], &[]);
-                assert!(there("theirs 30")?.success, "not on the newest commit");
-                Ok(there(words)?.success)
+                let there = |words| {
+                    let found = long.tree.git(&["grep", "-q", words, commit], &[])?;
+                    Ok::<_, anyhow::Error>(found.success)
+                };
+                assert!(there("theirs 30")?, "not on the newest commit");
+                Ok(there(words)? || *commit != *base && !there(needs)?)
             })
         };
+        let first = |words: &str| first_with(words, "line");
         let before = long.objects()?;
         assert_eq!(first("the oldest")?, Some(oldest));
         assert_eq!(first("the middle")?, Some(middle));
-        assert_eq!(first("the one beside")?, Some(beside));
+        assert_eq!(first_with("the one beside", "the needed")?, Some(beside));
         assert_eq!(first("the newest")?, Some(newest));
-        assert_eq!((first("line 1")?, first("nowhere")?), (None, None));
-        // Not one for each of the 86 changes, and not all of them made again.
+        // Not one for each of the 87 changes, and not all of them made again.
         let new = long.objects()? - before;
-        assert!(looks.get() < 50 && new < 100, "{} {new}", looks.get());
+        assert!(looks.take() < 50 && new < 100, "{new}");
+        // What fails without the branch, or not at all, is no reason to search.
+        assert_eq!((first("line 1")?, first("nowhere")?), (None, None));
+        assert_eq!(looks.get(), 3);
         assert_eq!(long.tree.head()?, head);
         assert_eq!(long.tree.text(&["status", "--porcelain"])?, "");
         Ok(())
