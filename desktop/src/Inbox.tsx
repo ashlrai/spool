@@ -4,6 +4,7 @@ import { helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
+import { draftsOf } from './lasting'
 import { absolute, count, duration, elapsed, named, workerName } from './model'
 import { Slide } from './motion'
 import { nameOf, services } from './names'
@@ -79,10 +80,15 @@ const Way=({then,children}:{then?:string;children:ReactNode})=><div className="i
 /** One question, with everything that answers it. */
 function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;same:Entry[];tried?:Try;give:(all:Entry[],said:Said,says?:string)=>void;small:boolean;draft:Record<string,string>;each:()=>void}){
   const {profile}=useContext(LeaderIdentity)
-  // A question about several has only the answers that can be for all of them.
-  const all=same.length>1?entry.all:undefined,e:Entry=all?{...entry,...all,text:undefined,answers:entry.answers.map((a,i)=>({...a,...all.answers[i]})).filter(a=>!a.open)}:entry
+  const alike=same.length>1?entry.all:undefined
   // Where words are the real answer, there is room for them from the start.
-  const [typing,setTyping]=useState<boolean|'now'>(!!e.text&&e.answers.length<2||!!draft[e.id]),[text,setText]=useState(draft[e.id]??'')
+  const [typing,setTyping]=useState<boolean|'now'>(!alike&&!!entry.text&&entry.answers.length<2||!!draft[entry.id]),[text,setText]=useState(draft[entry.id]??'')
+  // A question about several has only the answers that can be for all of them. Whoever writes
+  // about one of them goes on with that one when more of its kind come.
+  const all=typing?undefined:alike,e:Entry=all?{...entry,...all,text:undefined,answers:entry.answers.map((a,i)=>({...a,...all.answers[i]})).filter(a=>!a.open)}:entry
+  const words=typing?e.text:undefined
+  // The question also stands beside other pages, so what was begun here goes on there.
+  useEffect(()=>{const begun=draft[entry.id]??'';setText(begun);if(begun)setTyping(true)},[app.page,draft,entry.id])
   const [question,rest]=parts(app,e),[mark,name]=about(app,e,20,profile),H=small?'h3':'h1',s=app.snapshot
   const doing=tried?.says??e.doing?.says,failed=tried?.failed??e.failed,busy=!!tried&&tried.failed===undefined
   const duetRead=e.kind==='page'&&e.account==='claude-duet',duetAt=duetRead?s?.windows['duet-week']?.observed_at:null
@@ -101,12 +107,12 @@ function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;s
     {failure&&<p className="bad" role="alert">That did not work: {failure}</p>}
     {duetRead&&<p>{typeof duetAt==='number'&&Number.isSafeInteger(duetAt)&&duetAt>0&&s&&duetAt<=s.as_of?<span title={absolute(duetAt)}>Last recorded Duet weekly reading: {elapsed(duetAt,app.now)}. This is not a new reading.</span>:'No recorded Duet weekly reading is available in this ledger.'}</p>}
     {doing?<p className="ibDoing" role="status"><LoaderCircle size={16} className="spin"/>{doing}</p>:<>
-      {typing&&<textarea aria-label={e.text!.label} placeholder={e.text!.label} rows={small?2:3} value={text} autoFocus={typing==='now'} disabled={busy}
+      {words&&<textarea aria-label={words.label} placeholder={words.label} rows={small?2:3} value={text} autoFocus={typing==='now'} disabled={busy}
         onChange={x=>{setText(x.target.value);draft[e.id]=x.target.value}} onKeyDown={x=>{if(x.key==='Enter'&&!x.shiftKey&&!x.nativeEvent.isComposing){x.preventDefault();send()}}}/>}
       <div className="ibAnswers">
-        {typing&&<Way then={e.text!.then}><button className={best} disabled={busy||!text.trim()} onClick={send}>Send</button></Way>}
-        {e.answers.map((a,i)=><Way key={a.id} then={[a.then,!i&&e.best].filter(Boolean).join(' ')}><button className={!i&&!typing?best:a.id==='cancel'?'btn apart':'btn'} disabled={busy}
-          onClick={()=>a.open?go(app,e,a.open):give(all?same:[e],{answer:a.id},a.doing)}>{a.open?.startsWith('https://')?'Copy its link':label(a.label)}{!i&&!typing&&!small&&<span aria-hidden><Kbd>Y</Kbd></span>}</button></Way>)}
+        {words&&<Way then={words.then}><button className={best} disabled={busy||!text.trim()} onClick={send}>Send</button></Way>}
+        {e.answers.map((a,i)=><Way key={a.id} then={[a.then,!i&&e.best].filter(Boolean).join(' ')}><button className={!i&&!words?best:a.id==='cancel'?'btn apart':'btn'} disabled={busy}
+          onClick={()=>a.open?go(app,e,a.open):give(all?same:[e],{answer:a.id},a.doing)}>{a.open?.startsWith('https://')?'Copy its link':label(a.label)}{!i&&!words&&!small&&<span aria-hidden><Kbd>Y</Kbd></span>}</button></Way>)}
         {e.text&&!typing&&<Way then={e.text.then}><button className="btn" disabled={busy} onClick={()=>setTyping('now')}>{e.text.label}</button></Way>}
       </div>
       {e.nothing&&<p>{e.nothing}</p>}
@@ -208,9 +214,9 @@ export function want(id:string){wanted=id;window.dispatchEvent(new Event('spool-
  * On its page `children` stand beside the question, and the rest are lines below. With `first` it is only
  * the question and how many more there are, for a narrow place such as above a conversation. */
 export function Inbox({app,first=false,compact=false,children}:{app:App;first?:boolean;compact?:boolean;children?:ReactNode}){
-  const {profile}=useContext(LeaderIdentity)
+  const {profile}=useContext(LeaderIdentity),draft=draftsOf(app.session?.file)
   const [at,setAt]=useState(''),[tries,setTries]=useState<Record<string,Try|undefined>>({}),[fresh,setFresh]=useState(false),[apart,setApart]=useState<string[]>([]),[shown,more]=useMore(6,30)
-  const section=useRef<HTMLElement>(null),draft=useRef<Record<string,string>>({}),before=useRef<string[]>([]),mine=useRef(false)
+  const section=useRef<HTMLElement>(null),before=useRef<string[]>([]),mine=useRef(false)
   const groups:Entry[][]=[]
   for(const e of asks(app)){const like=apart.includes(e.kind)?undefined:groups.find(([x])=>alike(x,e));if(like)like.push(e);else groups.push([e])}
   const order=groups.flat(),find=(id:string)=>order.find(e=>e.id===id)
@@ -224,7 +230,7 @@ export function Inbox({app,first=false,compact=false,children}:{app:App;first?:b
     mine.current=!!section.current?.contains(document.activeElement)
     note({says})
     let failed
-    try{await app.call({op:'answer',ids:all.map(e=>e.id).join(),...said})}catch(e){failed=e instanceof Error?e.message:String(e)}
+    try{await app.call({op:'answer',ids:all.map(e=>e.id).join(),...said});for(const e of all)delete draft[e.id]}catch(e){failed=e instanceof Error?e.message:String(e)}
     await app.pull();note(failed===undefined?undefined:{failed})
   }
   const pick=(id:string)=>{setAt(id);section.current?.focus()}
@@ -258,7 +264,7 @@ export function Inbox({app,first=false,compact=false,children}:{app:App;first?:b
   const rest=groups.filter(g=>!g.includes(e)),left=order.length-1,condensed=compact&&order.length===1
   const ask=<section className={'inbox'+(first||condensed?' first':'')+(fresh?' fresh':'')} aria-label="Needs you" ref={section} tabIndex={-1}><News app={app}/>
     {!first&&app.readError&&<p className="caption warn" role="status">Last Inbox reading. Current requests are unknown.</p>}
-    <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first||condensed} draft={draft.current} each={()=>setApart([...apart,e.kind])}/>
+    <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first||condensed} draft={draft} each={()=>setApart([...apart,e.kind])}/>
     {first&&left>0&&<button className="link ibLeft" onClick={()=>app.navigate('overview')}>{left} more</button>}</section>
   // Keep the status outside the duplicate question panel, which Home hides at wide widths.
   if(first)return <>{app.readError&&<p className="caption warn ibReadWarning" role="status">Last Inbox reading. Current requests are unknown.</p>}{ask}</>
