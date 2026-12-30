@@ -157,6 +157,11 @@ pub enum Action {
         #[arg(long, default_value = "main")]
         id: String,
     },
+    /// Begin its branch anew after somebody rewrote the one that it goes to.
+    Anew {
+        #[arg(long, default_value = "main")]
+        id: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -2999,7 +3004,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         | Action::Status { id, .. }
         | Action::Idea { id, .. }
         | Action::Pause { id }
-        | Action::Continue { id } => id,
+        | Action::Continue { id }
+        | Action::Anew { id } => id,
     };
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
@@ -3033,6 +3039,15 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 crate::store::sync_directory(&dir)?;
             }
             return Ok(json!({"version":1, "paused":false}));
+        }
+        Action::Anew { .. } => {
+            ensure!(
+                load(&dir)?.delivery.held(),
+                "nothing was taken out of the branch that this loop goes to, so its own can stay"
+            );
+            // The runner owns the branch, so it does this between two landings.
+            save(&dir.join(ship::ANEW), &true)?;
+            return Ok(json!({"version":1, "anew":true, "running":running(&dir)}));
         }
         Action::Idea { area, text, .. } => {
             fs::create_dir_all(&dir)?;
@@ -3303,7 +3318,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         let time_is_up = Instant::now() >= end;
         let switching = !time_is_up && newest::aim(state, false).is_some();
-        moved |= p.land(time_is_up, !switching)?;
+        // What is on its way to the branch would bring the old one back.
+        let anew = p.dir.join(ship::ANEW).exists();
+        moved |= p.land(time_is_up, !switching && !anew)?;
+        if p.flight.is_none() {
+            moved |= ship::anew(&p.tree, &p.dir, &mut p.progress, &mut watch)?;
+        }
         moved |= look::ask(&mut p)?;
         // It can move the branch. Where GitHub does not check what comes of
         // that, it goes between two landings.

@@ -1232,7 +1232,7 @@ impl<'a> See<'a> {
                     ..Entry::new(CLOSED, &format!("{name}-{}", d["number"]), "", "")
                 });
             // Agents repair what fails in an open one.
-            } else if d["stage"] == "idle" && d["why"].is_string() {
+            } else if d["stage"] == "idle" && d["why"].is_string() && d["held"].is_null() {
                 let (then, sent) = (said(d, "then"), said(d, "commit"));
                 out.push(Entry {
                     since,
@@ -1275,6 +1275,40 @@ impl<'a> See<'a> {
                                 ),
                                 (_, true) => "No area of the loop owns it.".into(),
                                 _ => "Three changes of the loop did not make that shorter.".into(),
+                            }
+                        ),
+                    )
+                });
+            }
+            // It does not matter how far the request is. None goes out now.
+            if let Some(titles) = d["held"]["titles"].as_array() {
+                let titles: Vec<_> = titles.iter().filter_map(Value::as_str).collect();
+                let there = said(d, "there").trim_start_matches("refs/remotes/");
+                let more = titles.len().saturating_sub(3);
+                let more = if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                };
+                out.push(Entry {
+                    since: d["held"]["since"].as_u64(),
+                    case: "release.rewritten",
+                    answers: vec![
+                        Answer::new("anew", "", &["improve", "anew", "--id", name]),
+                        Answer::go(""),
+                    ],
+                    ..Entry::new(
+                        "release",
+                        &key(&titles.concat()),
+                        "Begin Spool's branch anew?",
+                        format!(
+                            "Somebody rewrote {there}, and Spool's branch still has what was \
+                             taken out: {}{more}. So nothing goes out.{}",
+                            titles[..titles.len().min(3)].join(", "),
+                            if d["held"]["here"] == true {
+                                " Your own folder has it too, so bring that up to date first."
+                            } else {
+                                ""
                             }
                         ),
                     )

@@ -1272,6 +1272,32 @@ impl Tree {
         Ok(())
     }
 
+    /// Begin the branch anew from `base`, with Spool's own changes that are not in there yet,
+    /// and nothing else of its history. The one before stays under `refs/spool/before/`.
+    /// Returns the commit that each of these changes has now, or none if it no longer fits.
+    pub(super) fn anew(&self, base: &str) -> Result<Vec<(String, Option<String>)>> {
+        let head = self.head()?;
+        let own = self.made(&format!("{base}..{head}"))?.into_iter();
+        let own = own.filter(|(_, text)| text.contains("\nSpool-Job: "));
+        let (mut last, mut moved) = (base.to_owned(), vec![]);
+        for (change, text) in own {
+            let one = (self.patch(&change, false)?, text);
+            let made = self.stack(&last, &[one], true)?.pop().flatten();
+            if let Some(commit) = &made {
+                // It is in there with another commit, for example after a rebase.
+                if self.git(&["diff", "--quiet", &last, commit], &[])?.success {
+                    continue;
+                }
+                last.clone_from(commit);
+            }
+            moved.push((change, made));
+        }
+        let before = format!("refs/spool/before/{}", self.branch);
+        self.text(&["update-ref", &before, &head])?;
+        self.advance(&head, &last)?;
+        Ok(moved)
+    }
+
     /// Commit one change aside, check the exact commit, and only then move the
     /// branch. A change that fails is never on it, not even for a moment.
     pub(super) fn land(
