@@ -3,7 +3,8 @@ import { textSizes, type TextSize, type Theme } from './layout'
 import { dispatch } from './dispatch'
 import { arrived, chosenIn, forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
-import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Outside, ReportedCloud, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
+import { chooser, closed, follow } from './changed'
+import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Opened, Operation, Outside, ReportedCloud, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
 import { reportedCloudWorking } from './reportedCloud'
 
@@ -22,16 +23,6 @@ export function useSeconds(every=1000){
 const same=(a:unknown,b:unknown):boolean=>a===b||!!a&&!!b&&typeof a==='object'&&typeof b==='object'&&Object.keys(a).length===Object.keys(b).length&&
   Object.entries(a).every(([key,value])=>same(value,(b as Record<string,unknown>)[key]))
 const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
-/** Jobs whose receipts stay as they are. */
-const closed=['verified','failed','already_passing','cancelled']
-/** The jobs that came, among those that were here. One that is not over comes each time, so one that did not is gone. */
-function merge(old:Job[],news:Job[]){
-  const came=new Map(news.map(j=>[j.id,j]))
-  const jobs=old.map(j=>{const now=came.get(j.id);came.delete(j.id);return now??(closed.includes(j.status)&&!j.pending?j:[])}).flat()
-  return [...jobs,...came.values()]
-}
-/** How many jobs the engine counts, listed or not. */
-const total=(queue:Snapshot['queue'])=>Object.values(queue.all_counts).reduce<number>((n,m)=>n+(m??0),0)
 type Last={session:Workspace;snapshot:Snapshot}
 const lastKey='spool.last'
 /** The factory as it stood here last. It is there at once, while the engine still starts. Another version of Spool may read it
@@ -132,7 +123,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const workingRef=useRef(false)
   const asking=useRef(false)
   const lastLive=useRef(0)
-  const latest=useRef(snapshot)
+  const latest=useRef(snapshot),asks=useRef(chooser()).current
   useEffect(()=>{latest.current=snapshot},[snapshot])
   useEffect(()=>{if(snapshot?.inbox)arrived(session?.file,snapshot.inbox.entries)},[snapshot,session?.file])
   const token=session?.token??''
@@ -277,14 +268,14 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       if(generation===epoch.current&&!latest.current)setReadSlow(true)
     },30_000):undefined
     try{
-      // Only what changed since the last answer, and a minute more for a receipt that was just being written.
-      const had=latest.current,since=had&&total(had.queue)===had.queue.jobs.length+(had.queue.older??0)?Math.max(0,had.as_of-60):0
+      const since=asks.since(latest.current)
       const result=await call<Snapshot>({op:'snapshot',refresh,since})
       if(generation!==epoch.current)return
+      asks.came(since,result.queue)
       const shown=latest.current
       setSnapshot(prev=>{
         if(prev&&prev.as_of>result.as_of)return prev
-        const queue=since&&prev?{...result.queue,...prev.queue.older&&{older:prev.queue.older},jobs:merge(prev.queue.jobs,result.queue.jobs)}:result.queue
+        const queue=since&&prev?follow(prev.queue,result.queue):result.queue
         const next=retainProbes({...result,queue},prev)
         // Most readings say what the last one did, and nothing is drawn for those.
         if(!prev||!same({...prev,as_of:0},{...next,as_of:0}))return next
@@ -294,7 +285,6 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       // Do not qualify a cached, newer snapshot from an older response.
       if(!shown||shown.as_of<=result.as_of)setReadBinding(was=>was?.token===token&&was.pool===result.pool_sha256?was:{token,pool:result.pool_sha256})
       setReadError('')
-      return total(result.queue)
     }catch(e){
       if(generation!==epoch.current)return
       if(refresh){if(asked)report(e);return}
@@ -313,7 +303,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       if(slow!==undefined){clearTimeout(slow);if(generation===epoch.current)setReadSlow(false)}
       if(refresh){refreshingRef.current=false;setRefreshing(false)}
     }
-  },[call,session,token,open,report,select,show,observeFactsWorkspace])
+  },[call,session,token,asks,open,report,select,show,observeFactsWorkspace])
   useEffect(()=>{
     if(!session)return
     let done=false
@@ -323,26 +313,24 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       if(done||checking)return
       clearTimeout(timer)
       checking=true
-      let jobs=0
       // A WebView can start hidden; read the selected factory once even then.
       // Afterwards hidden windows still do not poll or make live probes.
       if(!document.hidden||(!latest.current&&firstRead.current!==epoch.current)){
         firstRead.current=epoch.current
-        jobs=await pull()??0
+        await pull()
         if(!done && !document.hidden && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true,false)
         // The leader also speaks at night, to a phone and in a terminal. If this fails, what was read before stays.
         if(!done&&!document.hidden&&!asking.current&&(heard.current.open||seconds()-heard.current.at>=60))void pullHistory().catch(()=>undefined)
       }
       checking=false
-      // The engine still looks at every job there is. This keeps it at a twentieth of one processor core.
-      if(!done)timer=setTimeout(tick,Math.min(30_000,Math.max(workingRef.current||asking.current?1300:3500,jobs/4)))
+      if(!done)timer=setTimeout(tick,asks.wait(workingRef.current||asking.current))
     }
     const visible=()=>{if(!document.hidden)void tick()}
     void tick()
     void pullHistory().catch(report)
     document.addEventListener('visibilitychange',visible)
     return()=>{done=true;clearTimeout(timer);document.removeEventListener('visibilitychange',visible)}
-  },[session,pull,pullHistory,report])
+  },[session,asks,pull,pullHistory,report])
 
   const perform=useCallback(async(fn:()=>Promise<void>)=>{
     if(inAction.current)return
