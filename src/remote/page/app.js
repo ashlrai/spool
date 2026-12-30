@@ -409,7 +409,7 @@ function question(one, same, own) {
     a.id === 'cancel' ? twice(e.id + a.id, a.label, many ? 'Tap again to cancel all ' + same.length : 'Tap again to cancel this job', kind, give(ids, a.id, 'Canceled')) :
     h('button', { key: e.id + a.id, class: kind, onclick: a.open === 'job' ? tap => job(tap, e.job) : a.open ? shift : give(ids, a.id, a.doing) }, a.label)
   const can = e.answers.filter(a => here(a) && a.id !== 'cancel'), first = can.find(a => !a.open), cancel = e.answers.find(a => a.id === 'cancel' && a.away)
-  const far = e.answers.filter(a => !here(a)).map(a => '“' + a.label + '”').join(' or ')
+  const far = [...new Set(e.answers.filter(a => !here(a)).map(a => '“' + a.label + '”'))].join(' or ')
   // Where words are the real answer, they come first.
   const words = e.text && can.length < 2 && e.kind === 'question'
   const facts = many ? [...same.slice(0, 3).map(x => x.job && h('b', { key: x.id }, jobName(x.job))),
