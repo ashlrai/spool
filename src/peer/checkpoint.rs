@@ -522,7 +522,7 @@ fn read_job(root: &Path, id: &str) -> Result<(Job, Option<Run>)> {
         run_id(&id)?;
         let dir = root.join("runs").join(&id);
         if exists_dir(root, &dir)? {
-            let files = run_files(root, &dir)?;
+            let files = run_files(root, &dir, &mission_files(&files))?;
             run = Some(Run { id, files });
         }
     }
@@ -634,22 +634,33 @@ fn job_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
         let path = dir.join(&name);
         if JOB_FILES.contains(&name.as_str()) {
             files.insert(name, read_text(root, &path)?);
-        } else if name == "source" {
-            ensure!(is_dir(root, &path)?, "job source is not a directory");
-            collect_tree(root, &path, "source", &mut files)?;
         } else {
-            bail!("unrecognized job file {name}");
+            ensure!(name == "source", "unrecognized job file {name}");
+            ensure!(is_dir(root, &path)?, "job source is not a directory");
         }
     }
     ensure!(whole(&files), "job is missing mission or receipt");
+    let named = mission_files(&files);
+    collect_named(root, dir, "source", &named, &mut files)?;
     Ok(files)
+}
+
+/// The files that a job works on. Its result has the same ones.
+fn mission_files(job: &BTreeMap<String, String>) -> Vec<String> {
+    let mission = job
+        .get("mission.json")
+        .map(|text| serde_json::from_str(text));
+    let files = mission.and_then(|mission: serde_json::Result<Value>| {
+        serde_json::from_value(mission.ok()?["files"].take()).ok()
+    });
+    files.unwrap_or_default()
 }
 
 fn whole(job: &BTreeMap<String, String>) -> bool {
     job.contains_key("mission.json") && job.contains_key("receipt.json")
 }
 
-fn run_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
+fn run_files(root: &Path, dir: &Path, named: &[String]) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     for name in finished(root, dir)? {
         let path = dir.join(&name);
@@ -662,13 +673,12 @@ fn run_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
         }
         if RUN_FILES.contains(&name.as_str()) {
             files.insert(name, read_text(root, &path)?);
-        } else if name == "candidate" {
-            ensure!(is_dir(root, &path)?, "candidate is not a directory");
-            collect_tree(root, &path, "candidate", &mut files)?;
         } else {
-            bail!("unrecognized run file {name}");
+            ensure!(name == "candidate", "unrecognized run file {name}");
+            ensure!(is_dir(root, &path)?, "candidate is not a directory");
         }
     }
+    collect_named(root, dir, "candidate", named, &mut files)?;
     ensure!(
         files.contains_key("record.json"),
         "run is missing record.json"
@@ -676,20 +686,21 @@ fn run_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
     Ok(files)
 }
 
-fn collect_tree(
+/// These files in a folder that people look into as well. What else lies there is not of the job,
+/// such as what the Finder leaves behind.
+fn collect_named(
     root: &Path,
     dir: &Path,
-    prefix: &str,
+    folder: &str,
+    named: &[String],
     files: &mut BTreeMap<String, String>,
 ) -> Result<()> {
-    for name in names(root, dir)? {
+    for name in named {
+        let name = format!("{folder}/{name}");
+        safe_rel(&name)?;
         let path = dir.join(&name);
-        let rel = format!("{prefix}/{name}");
-        safe_rel(&rel)?;
-        if is_dir(root, &path)? {
-            collect_tree(root, &path, &rel, files)?;
-        } else {
-            files.insert(rel, read_text(root, &path)?);
+        if inspect(root, &path)?.is_some() {
+            files.insert(name, read_text(root, &path)?);
         }
     }
     Ok(())
@@ -721,12 +732,6 @@ fn named_json(root: &Path, dir: &Path) -> Result<Vec<Named>> {
 /// The names in a folder that only Spool writes to. Only a file that is not finished yet begins
 /// with a dot there, and what the Finder leaves beside them.
 fn finished(root: &Path, dir: &Path) -> Result<Vec<String>> {
-    let mut names = names(root, dir)?;
-    names.retain(|name| !name.starts_with('.'));
-    Ok(names)
-}
-
-fn names(root: &Path, dir: &Path) -> Result<Vec<String>> {
     ensure!(is_dir(root, dir)?, "{} is not a directory", dir.display());
     let mut names = Vec::new();
     for item in fs::read_dir(dir)? {
@@ -736,7 +741,9 @@ fn names(root: &Path, dir: &Path) -> Result<Vec<String>> {
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-utf8 name in state"))?;
         safe_name(&name)?;
-        names.push(name);
+        if !name.starts_with('.') {
+            names.push(name);
+        }
     }
     names.sort();
     Ok(names)

@@ -348,7 +348,12 @@ fn symlink_out_of_state_is_not_followed() {
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(&outside, &link).unwrap();
+    // A file that the mission does not name is no part of the job.
+    assert!(!export(root).to_string().contains(OUTSIDE));
 
+    let mission = json!({"version": 1, "goal": SOURCE, "files": ["mean.py", "leak.py"]});
+    let job = state(root).join("queue/jobs").join(JOB);
+    write(&job.join("mission.json"), &mission.to_string());
     let out = invoke(root, &["--pool", "pool.json", "peer", "--checkpoint"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -587,6 +592,10 @@ fn what_the_finder_or_a_crash_leaves_in_the_queue_stops_no_checkpoint() {
     seed_workload(root);
     let own = state(root).join("queue/jobs").join(JOB);
     write(&own.join("source/.hidden"), "of the project");
+    write(&own.join("source/lib/part.py"), "in a folder");
+    let mission =
+        json!({"version": 1, "goal": SOURCE, "files": ["mean.py", ".hidden", "lib/part.py"]});
+    write(&own.join("mission.json"), &mission.to_string());
     let mut before = export(root);
     for place in [
         "queue/jobs/.DS_Store",
@@ -595,8 +604,14 @@ fn what_the_finder_or_a_crash_leaves_in_the_queue_stops_no_checkpoint() {
         "queue/discovery/nightly.json.4711.tmp",
         &format!("queue/jobs/{JOB}/.DS_Store"),
         &format!("runs/{RUN}/.DS_Store"),
+        // Where people look at what a job has and at what came of it.
+        &format!("queue/jobs/{JOB}/source/.DS_Store"),
+        &format!("queue/jobs/{JOB}/source/lib/.DS_Store"),
+        &format!("runs/{RUN}/candidate/.DS_Store"),
     ] {
-        write(&state(root).join(place), "\u{0}Bud1");
+        let path = state(root).join(place);
+        write(&path, "");
+        fs::write(path, b"\0\0\0\x01Bud1\xff\xfe").unwrap();
     }
     let mut after = export(root);
     (before["made_at"], after["made_at"]) = (Value::Null, Value::Null);
@@ -605,6 +620,10 @@ fn what_the_finder_or_a_crash_leaves_in_the_queue_stops_no_checkpoint() {
     assert_eq!(
         after["jobs"][0]["files"]["source/.hidden"],
         "of the project"
+    );
+    assert_eq!(
+        after["jobs"][0]["files"]["source/lib/part.py"],
+        "in a folder"
     );
 }
 
