@@ -50,6 +50,8 @@ pub(super) struct GrantRollover {
 const APART: u64 = 30;
 /// Ends that are this close are the same. Some tools say only how long it is until then.
 pub(crate) const CLOSE: u64 = 300;
+/// What is this much later than now, in seconds, was written with a wrong clock.
+const LATE: u64 = 120;
 
 /// A reading that says more is left than there can be, or that the limit ends at another
 /// time. One can be wrong. If the next one says the same, the limit has started over
@@ -271,7 +273,18 @@ impl Usage {
         };
         let mut early = None;
         if let Some(counter) = prior {
-            let old = counter.observation.context("missing observation")?;
+            let mut old = counter.observation.context("missing observation")?;
+            if counter.last_at > at {
+                // A call can have started while this one waited for the lock.
+                ensure!(
+                    counter.last_at > at + LATE,
+                    "clock moved backwards for window {id}"
+                );
+                // The clock was ahead then, so this reading is newer than all of it.
+                old.observed_at = old.observed_at.min(observed_at);
+                old.last_charge_at = old.last_charge_at.map(|t| t.min(observed_at));
+                old.doubt = None;
+            }
             observation.revision = old
                 .revision
                 .checked_add(1)
