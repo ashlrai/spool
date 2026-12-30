@@ -1003,7 +1003,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     let button=try only(view.buttons)
     try check(named(button,"Reset for free Weekly reset"))
     try press(button,view.area)
-    for _ in 0..<20 {
+    confirming: for _ in 0..<20 {
         Thread.sleep(forTimeInterval:0.2)
         try check(permitted(view.area))
         knownRoles.removeAll()
@@ -1019,7 +1019,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         var todo = try children(modal).map { ($0, false) }, items = [AXUIElement](), proseNodes = [AXUIElement]()
         for _ in 0..<1800 {
             guard let (n, inButton) = todo.popLast() else { break }
-            try check(!isBusy(n))
+            if isBusy(n) { continue confirming }
             let r = role(n)
             let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
             try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind))

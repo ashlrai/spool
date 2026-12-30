@@ -1391,6 +1391,23 @@ onPress = {
 pressed = []
 precondition((try? redeem(lateView,deadline:deadline,remaining:0)) != nil)
 precondition(pressed == [lateReset, lateConfirm] && settling[lateSlot] == 0)
+// So is one whose text is still loading inside it.
+let slowConfirm = node("AXButton",["AXTitle":"Reset for free"])
+let slowPrompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+let slowSlot = node("AXGroup")
+let (slowView, slowReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [slowSlot]
+fields[slowSlot]!["AXParent"] = page
+onPress = {
+    fields[slowSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    fields[slowSlot]!["AXChildren"] = [slowPrompt, slowConfirm]
+    fields[slowPrompt]!["AXParent"] = slowSlot
+    fields[slowConfirm]!["AXParent"] = slowSlot
+    settling[slowPrompt] = 2
+}
+pressed = []
+precondition((try? redeem(slowView,deadline:deadline,remaining:0)) != nil)
+precondition(pressed == [slowReset, slowConfirm] && settling[slowPrompt] == 0)
 onPress = nil
 // Refresh polling skips walking an unchanged document before Chrome swaps it.
 func claudePage(_ used: String, _ count: Int) -> AXUIElement {
