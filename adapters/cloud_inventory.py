@@ -116,6 +116,8 @@ def executable_in(name, entries, windows):
         filenames.append((filename, key))
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
+        if names is not None and not names:
+            continue
         for filename, key in filenames:
             if names is not None and key not in names:
                 continue

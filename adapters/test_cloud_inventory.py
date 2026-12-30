@@ -568,6 +568,21 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(cloud.folder_entries(self.root, True), {"codex.exe", "claude.cmd"})
         self.assertEqual(folded, 4 * len(names) + sum(map(len, names[:2])))
 
+    def test_windows_path_skips_name_checks_in_folders_with_only_dlls(self):
+        checked = []
+
+        class Names(frozenset):
+            def __contains__(self, name):
+                checked.append(name)
+                return super().__contains__(name)
+
+        listings = [["lib.dll"]] * 15 + [["other.exe"]]
+        entries = tuple(self.root / str(i) for i in range(len(listings)))
+        with patch.object(os, "listdir", side_effect=listings), \
+                patch.object(cloud, "frozenset", Names, create=True):
+            self.assertIsNone(cloud.executable_in("codex", entries, True))
+        self.assertEqual(checked, ["codex.exe", "codex.cmd"])
+
     def test_windows_path_search_builds_each_filename_once(self):
         suffixes = []
 
