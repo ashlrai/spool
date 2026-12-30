@@ -768,6 +768,22 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     usage.fetch("codex", 1)
             self.assertEqual(str(stopped.exception), message)
 
+    def test_fetch_says_when_home_and_userprofile_are_not_set_on_windows(self):
+        message = ("HOME or USERPROFILE is not set. Set HOME or USERPROFILE so the CLI "
+                   "can find your sign-in.")
+        installed = str(FILTER.resolve().with_name("codex.exe"))
+        for extra in ({}, {"HOME": "", "USERPROFILE": ""}):
+            env = dict(PATH="path", SYSTEMROOT="root", **extra)
+            with self.subTest(extra=extra), _DIRECT, patch.multiple(
+                usage,
+                WINDOWS=True,
+                os=Mock(environ=env, path=usage.os.path),
+                shutil=Mock(which=Mock(return_value=installed)),
+            ):
+                with self.assertRaises(usage.Reason) as stopped:
+                    usage.fetch("codex", 1)
+            self.assertEqual(str(stopped.exception), message)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
