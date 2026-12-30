@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// Fewer jobs say little about their share, because people use the same plan.
-const ENOUGH: f64 = 5.0;
+pub(crate) const ENOUGH: f64 = 5.0;
 
 /// Adds it to the rows that `holdings::list` made.
 pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
