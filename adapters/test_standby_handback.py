@@ -32,6 +32,13 @@ class StandbyHandback(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         return result.stdout
 
+    def assert_rejected(self, raw, reason):
+        result = self.run_command(raw)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(reason, result.stderr.decode())
+        self.assertNotIn(b"Traceback", result.stderr)
+
     def test_one_action_per_job_in_id_order(self):
         jobs = [
             {"id": "resume", "state": "running", "checkpoint": True},
@@ -63,8 +70,59 @@ class StandbyHandback(unittest.TestCase):
                 plan = json.loads(self.output(request(standby_fenced_epoch=fence, jobs=jobs)))
                 self.assertEqual(plan["status"], "wait")
                 self.assertEqual(plan["epoch"], 7)
-                self.assertIn("fenc", plan["reason"])
+                self.assertIn("fenced for epoch 7", plan["reason"])
                 self.assertEqual(plan["jobs"], [])
+
+    def test_empty_queue_at_epoch_zero(self):
+        output = self.output(request(epoch=0, standby_fenced_epoch=0))
+        self.assertEqual(json.loads(output), {"status": "ready", "epoch": 1, "jobs": []})
+
+    def test_duplicate_ids_are_rejected_even_when_waiting(self):
+        jobs = [{"id": "same", "state": "completed"}, {"id": "same", "state": "queued"}]
+        for fence in (7, None):
+            with self.subTest(fence=fence):
+                data = request(jobs=jobs, standby_fenced_epoch=fence)
+                self.assert_rejected(json.dumps(data).encode(), "duplicate job id")
+
+    def test_invalid_snapshot_has_no_plan(self):
+        missing = request()
+        del missing["standby_fenced_epoch"]
+        for data, reason in [
+            ([], "object"),
+            (missing, "standby_fenced_epoch"),
+            (request(primary=" "), "primary"),
+            (request(standby=None), "standby"),
+            (request(standby="first"), "distinct"),
+            (request(epoch=False, standby_fenced_epoch=0), "epoch"),
+            (request(epoch=7.0), "epoch"),
+            (request(epoch=1, standby_fenced_epoch=True), "standby_fenced_epoch"),
+            (request(standby_fenced_epoch="7"), "standby_fenced_epoch"),
+            (request(jobs={}), "jobs"),
+        ]:
+            with self.subTest(data=data):
+                self.assert_rejected(json.dumps(data).encode(), reason)
+
+    def test_invalid_job_after_a_valid_one_has_no_partial_output(self):
+        for job, reason in [
+            (None, "jobs[1]"),
+            ({"id": "", "state": "queued"}, "id"),
+            ({"state": "running"}, "id"),
+            ({"id": "b"}, "state"),
+            ({"id": "b", "state": "other"}, "state"),
+            ({"id": "b", "state": "running", "checkpoint": 1}, "checkpoint"),
+            ({"id": "b", "state": "running", "checkpoint": "false"}, "checkpoint"),
+            ({"id": "b", "state": "completed", "checkpoint": None}, "checkpoint"),
+        ]:
+            with self.subTest(job=job):
+                data = request(jobs=[{"id": "a", "state": "queued"}, job])
+                self.assert_rejected(json.dumps(data).encode(), reason)
+
+    def test_malformed_json_and_repeated_fields_are_rejected(self):
+        for raw in (b"{", b"\xff", json.dumps(request()).encode() + b"{}"):
+            with self.subTest(raw=raw):
+                self.assert_rejected(raw, "Invalid handback input")
+        repeated = b'{"standby_fenced_epoch": null, ' + json.dumps(request()).encode()[1:]
+        self.assert_rejected(repeated, "duplicate JSON key")
 
 
 if __name__ == "__main__":
