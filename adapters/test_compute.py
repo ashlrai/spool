@@ -1310,8 +1310,7 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(), 1)
             self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
             self.assertEqual(err.getvalue(), f"Compute sampling does not support the {platform} system. "
-                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n"
-                                             "Compute sampling failed. Check that system counters are readable and try again.\n")
+                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n")
 
     def test_unknown_arguments_are_rejected_with_a_next_step(self):
         out, err = io.StringIO(), io.StringIO()
@@ -1321,8 +1320,18 @@ class ComputeTests(unittest.TestCase):
         collect.assert_not_called()
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
         self.assertEqual(err.getvalue(), "Compute sampling does not understand its arguments. "
-                                         "Run it with no arguments, or with --disk-only for only disk data.\n"
-                                         "Compute sampling failed. Check that system counters are readable and try again.\n")
+                                         "Run it with no arguments, or with --disk-only for only disk data.\n")
+
+    def test_main_reports_a_missing_cpu_thread_count_only_once(self):
+        host = Fixture()
+        host.threads = 0
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(m, "collect", side_effect=lambda: sample(host)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+        self.assertIn("CPU thread count", err.getvalue())
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
 
     def test_missing_cpu_or_memory_totals_explain_what_failed_on_stderr(self):
         for threads, total, expected in (

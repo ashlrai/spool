@@ -709,6 +709,15 @@ def disk_fields(machine):
                 disk_available_bytes=room, disk_pressure=storage)
 
 
+# These failures have already been explained on stderr.
+class ReportedValueError(ValueError):
+    pass
+
+
+class ReportedOSError(OSError):
+    pass
+
+
 def sample(machine):
     before = machine.snapshot()
     # Time only the gap between the readings. A slow first reading must not
@@ -730,7 +739,7 @@ def sample(machine):
     if missing:
         print(f"Compute sampling could not read {' or '.join(missing)}. "
               "Check that system counters are readable (such as /proc on Linux) and try again.", file=sys.stderr)
-        raise ValueError
+        raise ReportedValueError
     memory["ram_total_bytes"] = total
     available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
     if memory.get("memory_pressure") == "unknown":
@@ -779,7 +788,7 @@ def collect(disk_only=False):
         # The fixed reply looks like a failed reading, which invites a retry.
         print(f"Compute sampling does not support the {sys.platform} system. "
               "Retrying will not help. Use a macOS, Linux or Windows computer.", file=sys.stderr)
-        raise OSError
+        raise ReportedOSError
     try:
         return disk_fields(machine) if disk_only else sample(machine)
     finally:
@@ -810,13 +819,14 @@ def main(argv=()):
         elif argv:
             print("Compute sampling does not understand its arguments. "
                   "Run it with no arguments, or with --disk-only for only disk data.", file=sys.stderr)
-            raise ValueError
+            raise ReportedValueError
         else:
             report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
         status = 0
-    except Exception:
-        print("Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr)
+    except Exception as error:
+        if not isinstance(error, (ReportedValueError, ReportedOSError)):
+            print("Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr)
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
         print(payload)
