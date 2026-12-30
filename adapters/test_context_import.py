@@ -260,6 +260,18 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_patched_or_strongly_encrypted_member_reports_unsupported_member(self):
+        bundle = self.root / "export.zip"
+        raw = archive([("summary.md", ANS)])
+        entry = raw.rfind(b"PK\x01\x02")
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        for flag in (0x20, 0x40):
+            bundle.write_bytes(raw[:entry + 8] + bytes((flag, 0)) + raw[entry + 10:])
+            with self.subTest(flag=flag):
+                with self.assertRaisesRegex(converter.Refused, "unsupported_member"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_member")
+
     def test_claude_memory_markdown_selector_ignores_fenced_headings(self):
         bundle = self.root / "export.zip"
         content = "~~~\n# Summary\nPRIVATE_CODE\n~~~\n# Summary\n" + ANS + "\n# Other\nPRIVATE_OTHER"
