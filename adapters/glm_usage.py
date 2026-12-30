@@ -131,7 +131,7 @@ def fetch(connections=None, key=None):
             raise QuotaError("The quota response is too large.")
         require(size is None or size >= 0)
         try:
-            raw = response.read(MAX_BYTES + 1)
+            raw = b"" if size == 0 else response.read(MAX_BYTES + 1)
         except (http.client.IncompleteRead, ConnectionResetError):
             raise QuotaError(CUT_SHORT)
         if size is not None and len(raw) != size:

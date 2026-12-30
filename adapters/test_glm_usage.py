@@ -674,6 +674,13 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT, WEEK), "--fetch", *MAPS, reason="cut short")
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_fetch_skips_reads_for_known_empty_bodies(self):
+        self.response.length = 0
+        for _ in range(10):
+            self.invoke(b"", "--fetch", reason="Try again later")
+        self.assertEqual(self.response.read.call_count, 0)
+        self.assertEqual(self.response.close.call_count, 10)
+
     def test_empty_fetch_body_is_no_reading_not_a_response_to_check(self):
         for length in (0, None):
             with self.subTest(length=length):
