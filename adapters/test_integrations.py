@@ -372,6 +372,21 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai", "gemini"]))
 
+    def test_python_sdks_skip_error_handlers_for_unrelated_packages(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "openai-1.dist-info").mkdir()
+            for i in range(32):
+                (root / f"pkg_{i}-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.suppress", wraps=scan.suppress) as guard,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(guard.call_count, 1)
+
     def test_python_sdks_do_not_call_normcase_for_every_site_entry(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

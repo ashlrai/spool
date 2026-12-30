@@ -299,9 +299,12 @@ def python_sdks():
                 if not version:
                     continue
                 name = lower[:version.start()].replace("-", "_")
+                sdk = PYTHON.get(name)
+                if sdk is None:
+                    continue
                 with suppress(FileNotFoundError, NotADirectoryError):
-                    if name in PYTHON and entry.is_dir(follow_symlinks=False):
-                        yield PYTHON[name]
+                    if entry.is_dir(follow_symlinks=False):
+                        yield sdk
 
     return sdks(
         label
