@@ -226,6 +226,11 @@ impl Sample {
             .is_some_and(|age| age <= 120)
     }
 
+    /// Quiet enough that a shift would still give it work.
+    fn idle(&self) -> bool {
+        self.cpu_busy_bps.is_some_and(|busy| busy <= 5000) && !self.overloaded()
+    }
+
     fn overloaded(&self) -> bool {
         self.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
             || self
@@ -325,6 +330,24 @@ impl Machine {
         });
         idle.collect()
     }
+    /// How much of today this computer was idle while it could have taken work.
+    /// Without a sample from today that is unknown, not zero.
+    fn idle_today(&self, at: u64) -> Value {
+        let day = crate::leftover::wall(at) / 86_400;
+        let today: Vec<_> = self
+            .trend
+            .iter()
+            .filter(|sample| crate::leftover::wall(sample.observed_at) / 86_400 == day)
+            .collect();
+        if today.is_empty() {
+            return json!({"says": "unknown"});
+        }
+        let idle = today.iter().filter(|sample| sample.idle()).count();
+        let share = (idle as u64) * 10_000 / today.len() as u64;
+        json!({"share_bps": share, "idle": idle, "samples": today.len(),
+            "says": format!("{}% of today", share / 100)})
+    }
+
     /// How fast the disk fills and when it would be full, from the oldest to
     /// the newest sample. They have to be a few minutes apart, and what is more
     /// than a week away nobody can tell from them.
@@ -800,7 +823,8 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
         };
         share["cpu_busy_bps"] = json!(m.recent(at).and_then(|s| s.cpu_busy_bps));
         let mut row = json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
-            "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models()});
+            "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models(),
+            "idle_today":m.idle_today(at)});
         if m.scan_failed {
             let next = refresh_hint(&host);
             let reason = match errors.get(&host) {

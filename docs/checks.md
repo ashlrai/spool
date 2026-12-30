@@ -80,6 +80,7 @@ One check for each of four languages:
 | `run` | The command. It starts at the top of the project, without a shell. |
 | `needs` | The files it can use. `*` stays inside a folder, `**` goes through folders, and a leading `!` leaves files out again. |
 | `each` | One check for every file like this one. `{name}` is the part that varies. |
+| `naming` | Of those files only the ones that name this file. With a leading `!` only the others. |
 | `fix` | How to repair what it finds. |
 | `first` | A build that the whole group shares. It runs once, before the checks. |
 | `first_needs` | The files that `first` is made from, such as a lock file. While they stay the same, `first` [does not run again](#install-packages-once). |
@@ -157,6 +158,11 @@ for by themselves, so splitting them is up to you.
   to anything else in `needs` runs them all. Groups with the same `first`, `keep`
   and `needs` share one build. A group that only uses what another one built names
   that one in `from`, and lists in `needs` what it reads itself.
+- **The slow build only where it is used.** If only some of the tests start your server,
+  they mostly name one helper that does it. Make two groups with the same `each`: one with
+  `"naming": "tests/server.ts"` and the build of the server, one with
+  `"naming": "!tests/server.ts"` and only what a page needs. A change to the server then
+  leaves the second group alone. Each new test goes to the right one by itself.
 
   ```json
   { "id": "tests", "each": "tests/{name}.rs", "needs": ["Cargo.*", "src/**", "tests/**"],
