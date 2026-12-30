@@ -390,13 +390,12 @@ class Slack:
             if data.get("has_more") is True and (not cursor or cursor in seen):
                 raise Trouble("offline")
         start, found = self.after, []
-        after = float(self.after)
+        latest, after = start, float(start)
         stamped = ((float(m["ts"]), m) for m in rows)
         for ts, m in sorted(stamped, key=lambda pair: pair[0]):
             if ts <= after:
                 continue
-            self.after = m["ts"]
-            after = ts
+            latest, after = m["ts"], ts
             if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
                 # Slack escapes exactly these three.
                 text = re.sub(r"&lt;|&gt;|&amp;", lambda match: {
@@ -404,7 +403,8 @@ class Slack:
                 }[match.group()], m["text"])
                 found.append(dict(
                     id=m["ts"], sender=self.person, chat=self.room,
-                    at=int(ts), text=text, cursor=self.after))
+                    at=int(ts), text=text, cursor=latest))
+        self.after = latest
         yield from messages_or_cursor(found, self.after, self.after != start)
 
     def send(self, chat, text, _reply):
