@@ -1469,6 +1469,8 @@ class Readiness(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, b"")
             self.assertIn(b"takes names of programs", proc.stdout)
+            self.assertIn(b"signed out even when access.py exits 0", proc.stdout)
+            self.assertIn(b"Check that providers.<name>.state is signed_in", proc.stdout)
             for name in access.COMMANDS:
                 self.assertIn(name.encode("ascii"), proc.stdout)
 

@@ -468,7 +468,9 @@ if __name__ == "__main__":
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
-                 "It prints the sign-in status of each as JSON.")
+                 "It prints the sign-in status of each as JSON. "
+                 "A program can be signed out even when access.py exits 0. "
+                 "Check that providers.<name>.state is signed_in.")
         if helping:
             try:
                 print(usage, flush=True)
