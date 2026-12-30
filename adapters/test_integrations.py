@@ -1138,6 +1138,17 @@ class Integrations(unittest.TestCase):
             scan.inventory(False)
         self.assertEqual(len(checked), len(entries))
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    @patch("integrations.tempfile.TemporaryDirectory")
+    def test_cli_resolves_relative_scratch_paths_before_changing_directory(self, scratch):
+        scratch.return_value.__enter__.return_value = os.path.join(".", "scratch")
+        with patch("integrations.run_cli", return_value=b"") as cli:
+            scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        _, cwd, env, _ = cli.call_args[0]
+        self.assertEqual(cwd, os.path.abspath("scratch"))
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            self.assertEqual(env[key], cwd)
+
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
 
