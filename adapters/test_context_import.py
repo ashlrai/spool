@@ -321,6 +321,12 @@ class Import(unittest.TestCase):
                 self.assertEqual(self.convert(*args)["memories"][0]["bytes"], len(chosen.encode()))
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_underlined_heading_can_start_with_inline_code(self):
+        chosen = "## Summary\n````\n" + ANS + "\n````"
+        self.note.write_text(chosen + "\n```Next``` section\n---\nPRIVATE_BODY\n", encoding="utf-8")
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        self.assertEqual(self.write(args)["text"], chosen)
+
     def test_multiline_underlined_heading_ends_before_its_first_line(self):
         chosen = "## Summary\n" + ANS
         self.note.write_text(chosen + "\n\nNext section\ncontinues here\n---\nPRIVATE_BODY\n", encoding="utf-8")
