@@ -605,8 +605,7 @@ def windows_memory(stats, pagefiles):
         signal = strongest(signal, memory_signal(limit, max(0, limit - used)))
     # A dynamic commit limit can change during the read. Preserve the
     # remaining observations if the pair is temporarily inconsistent.
-    if used is not None and (limit is None or used > limit):
-        used = None
+    used = within(used, limit)
     swap_total, swap_used = (pages(count, stats.page_size) for count in pagefiles or (None, None))
     return dict(ram_total_bytes=total, ram_available_bytes=available,
                 swap_total_bytes=swap_total, swap_used_bytes=swap_used,
