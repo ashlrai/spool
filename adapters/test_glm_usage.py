@@ -808,6 +808,10 @@ class GlmTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.invoke(envelope(), *args, reason="No model quota")
 
+    def test_summary_points_to_zai_when_the_only_model_quota_is_disabled(self):
+        data = envelope(MCP, dict(SHORT, disabled=True))
+        self.invoke(data, "--fetch", "--summary", reason="disabled. Check Plan Overview in Z.ai")
+
     def test_only_disabled_rows_report_disabled_not_missing(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):

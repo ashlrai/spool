@@ -259,7 +259,9 @@ def readings(rows, now, *, summary=False, mapped=False):
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
-        raise QuotaError("A quota period is disabled. " + LOOK)
+        raise QuotaError(
+            "All reported model quotas are disabled. Check Plan Overview in Z.ai before retrying."
+        )
     if summary:
         return {period: windows.get(period, {"state": "missing"}) for period in DURATIONS}
     return windows
