@@ -1315,6 +1315,11 @@ def native_package(install):
     )
 
 
+def check_macos_minimum(minimum):
+    require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
+    require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+
+
 def package_source(install, target, meta):
     require(
         native_package(install) and brew_version(install.tool, meta["version"]) == target, "plan_changed"
@@ -1326,9 +1331,7 @@ def package_source(install, target, meta):
     if requirements.get("macos"):
         minimum = requirements["macos"]
         require(set(minimum) == {">="} and len(minimum[">="]) == 1, "unsupported_platform")
-        minimum = minimum[">="][0]
-        require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
-        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+        check_macos_minimum(minimum[">="][0])
     host = "downloads.cursor.com"
     suffix = meta["version"].partition(",")[2]
     if install.tool == "cursor-cli":
@@ -1599,11 +1602,8 @@ def check_bundle(path, tool, target, cwd):
     require(platform.machine() in archs, "unsupported_platform")
     minimum = info.get("LSMinimumSystemVersion")
     if minimum:
-        require(
-            isinstance(minimum, str) and re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum),
-            "unsupported_platform",
-        )
-        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+        require(isinstance(minimum, str), "unsupported_platform")
+        check_macos_minimum(minimum)
 
 
 def rename_macos(src, dst, *, swap):
