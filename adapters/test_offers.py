@@ -160,12 +160,15 @@ class OfferReaderTests(unittest.TestCase):
 
         re_module.sub = counted
         self.addCleanup(re_module.__setattr__, "sub", original)
+        D["plain_spaces"].cache_clear()
         panel = labels()
         first = D["parse"](panel, START)
+        self.assertEqual(calls, 0)
+        panel["weekly_reset"] = panel["weekly_reset"].replace(" ", "\u202f")
         for step in range(1, 20):
             self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"],
                              first["weekly_expires_at"])
-        self.assertLessEqual(calls, 11)
+        self.assertEqual(calls, 1)
 
     def test_repeated_parses_reuse_time_zones(self):
         calls = 0

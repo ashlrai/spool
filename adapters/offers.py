@@ -30,6 +30,8 @@ MONTHS = {name: number for number, name in enumerate(
 @lru_cache(maxsize=64)
 def plain_spaces(text):
     """Browsers may show a no-break space, such as before AM or PM."""
+    if text.isascii():
+        return text
     return re.sub("[\u00a0\u202f]", " ", text)
 
 
