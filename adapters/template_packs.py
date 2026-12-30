@@ -54,9 +54,13 @@ def inside(root, base, name):
 
 def entries(root):
     """Every regular file in the pack. A link or a stranger is refused, and
-    followlinks=False keeps the walk itself from leaving the pack."""
+    followlinks=False keeps the walk itself from leaving the pack.
+
+    What Git keeps beside them differs from clone to clone and is no part of it."""
     found = []
     for here, dirs, names in os.walk(root):
+        if Path(here) == Path(root):
+            dirs[:], names = ([name for name in all_ if name != ".git"] for all_ in (dirs, names))
         for name in dirs:
             require(not os.path.islink(os.path.join(here, name)), "link_in_pack")
         for name in names:
