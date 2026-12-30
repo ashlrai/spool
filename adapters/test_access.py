@@ -799,6 +799,24 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(first), calls[0])
         self.assertIn("PROFILE=" + str(second), calls[1])
 
+    def test_windows_builds_shim_names_once_per_path_search(self):
+        suffixes = []
+
+        class Name(str):
+            def __add__(self, suffix):
+                suffixes.append(suffix)
+                return super().__add__(suffix)
+
+        folders = [self.root / f"folder{i}" for i in range(10)]
+        for folder in folders:
+            folder.mkdir()
+        (folders[-1] / "codex.bat").touch()
+        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", folders), \
+                patch.object(access.PATH_LISTINGS, "current", access.path_listings(), create=True):
+            with self.assertRaises(access.Unavailable):
+                access.executable(Name("codex"))
+        self.assertCountEqual(suffixes, [".exe", ".cmd", ".bat"])
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()
