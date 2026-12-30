@@ -471,6 +471,24 @@ class GlmTests(unittest.TestCase):
             )
         alarm.assert_not_called()
 
+    def test_deadline_is_not_lost_to_a_retry_on_the_next_address(self):
+        handlers = []
+        self.mock("glm_usage.signal.signal", side_effect=lambda _, new: handlers.append(new))
+        self.mock("glm_usage.signal.alarm", create=True)
+
+        def connect(*args, **kwargs):
+            try:
+                handlers[0](None, None)
+            except OSError:
+                pass  # As socket.create_connection does before its next address.
+
+        self.connection.request.side_effect = connect
+        with patch.object(glm_usage, "WINDOWS", False), patch.object(
+            glm_usage, "alarm_in_use", return_value=False
+        ):
+            self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        self.connection.close.assert_called_once_with()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
