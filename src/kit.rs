@@ -87,6 +87,16 @@ pub(crate) fn put(dir: &Path, scripts: &[(&str, &str)], mut notes: Notes) -> Res
     save(&path, &notes)
 }
 
+/// Bring these to a pool that a person wrote without them. What is there stays.
+pub(crate) fn bring(dir: &Path, names: &[&str]) -> Result<()> {
+    let mut new = SCRIPTS.to_vec();
+    new.retain(|(name, _)| names.contains(name) && dir.join(name).symlink_metadata().is_err());
+    if new.is_empty() {
+        return Ok(());
+    }
+    put(dir, &new, read(&dir.join(NOTES)).unwrap_or_default())
+}
+
 /// Bring them up to date and tell a person who sees it. A program expects
 /// nothing here but its answer or one error.
 pub fn renew(dir: &Path, state: &Path) {

@@ -39,6 +39,11 @@ impl Desk {
 
     /// What Spool said, and whether it did it.
     fn spool(&self, words: &str) -> (bool, String) {
+        self.with(words, &[])
+    }
+
+    /// The same where these variables are set.
+    fn with(&self, words: &str, keys: &[(&str, &str)]) -> (bool, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .args(words.split(' '))
             .current_dir(self.0.path())
@@ -48,6 +53,7 @@ impl Desk {
                 "PATH",
                 format!("{}/bin:/usr/bin:/bin", self.0.path().display()),
             )
+            .envs(keys.iter().copied())
             .output()
             .unwrap();
         let said = [out.stdout, out.stderr].concat();
@@ -56,6 +62,29 @@ impl Desk {
 
     fn pool(&self) -> Value {
         serde_json::from_slice(&fs::read(self.0.path().join("new/pool.json")).unwrap()).unwrap()
+    }
+
+    /// The pool file by the letter.
+    fn text(&self) -> String {
+        fs::read_to_string(self.0.path().join("new/pool.json")).unwrap()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.0.path().join(name), text).unwrap();
+    }
+
+    /// What a command on the pool said, once it is done.
+    fn does(&self, words: &str) -> Value {
+        let (done, said) = self.spool(&format!("--pool new/pool.json {words}"));
+        assert!(done, "{words}: {said}");
+        serde_json::from_str(&said).expect(&said)
+    }
+
+    /// It says why, and the pool stays by the letter.
+    fn keeps(&self, words: &str, why: &str) {
+        let before = self.text();
+        self.refuses(&format!("--pool new/pool.json {words}"), why);
+        assert_eq!(self.text(), before, "{words}");
     }
 
     fn refuses(&self, words: &str, why: &str) {
@@ -422,6 +451,432 @@ fn it_says_what_is_missing_and_makes_nothing() {
         "--pool new/pool.json pool --connect codex --project repo",
         "codex is connected when you make a factory",
     );
+}
+
+/// Each worker in the cloud with what only a person knows, how it is paid, its key and
+/// where that may go. Codex needs none.
+const CLOUD: [[&str; 5]; 4] = [
+    [
+        "claude-cloud",
+        "--routine trig_01Ab-c",
+        "subscription",
+        "CLAUDE_ROUTINE_TOKEN",
+        "api.anthropic.com",
+    ],
+    [
+        "codex-cloud",
+        "--environment asenvcfg_7",
+        "subscription",
+        "HOME",
+        "",
+    ],
+    [
+        "devin-cloud",
+        "--organization org-12ab --most-acus 5",
+        "credit",
+        "DEVIN_API_KEY",
+        "api.devin.ai",
+    ],
+    [
+        "grok-cloud",
+        "",
+        "credit",
+        "GROK_BUILD_API_KEY",
+        "api.cursor.com",
+    ],
+];
+
+/// A computer with a `codex` that writes down each call, and a new factory.
+fn cloudy(init: &str) -> Desk {
+    let desk = Desk::new(&["codex"], &[]);
+    let calls = desk.0.path().join("calls");
+    let codex = format!(
+        "#!/bin/sh\necho \"$@\" >> {}\ncat > /dev/null\necho '{}'\n",
+        calls.display(),
+        r#"{"type":"thread.started","thread_id":"task_1"}"#
+    );
+    desk.write("bin/codex", &codex);
+    let (done, said) = desk.spool(&format!("init new{init}"));
+    assert!(done, "{said}");
+    desk
+}
+
+#[test]
+fn a_session_in_the_cloud_of_each_maker_is_connected_with_one_command() {
+    const SECRET: &str = "made-up-secret-0123";
+    for [id, own, billing, key, host] in CLOUD {
+        let desk = cloudy("");
+        let before = desk.text();
+        let connect = format!("pool --connect {id} {own} --limit 7").replace("  ", " ");
+        let said = desk.does(&connect);
+        assert_eq!(said["contacted"], false);
+        let summary = said["summary"].as_str().unwrap();
+        for part in [
+            "Nothing has started or left this computer",
+            "at most 7 sessions in all",
+            &format!("\n  \"cloud\": [\"{id}\"]\n"),
+            "\n  spool improve run improve.json --plan\n",
+        ] {
+            assert!(summary.contains(part), "{part} is missing in {summary}");
+        }
+
+        // All that was there is there, and nothing but one group and one worker is new.
+        let (mut pool, old) = (desk.pool(), serde_json::from_str::<Value>(&before).unwrap());
+        let group = pool["groups"].as_object_mut().unwrap().remove(id);
+        let worker = pool["resources"].as_object_mut().unwrap().remove(id);
+        assert_eq!(pool, old);
+        assert_eq!(
+            group.unwrap(),
+            json!({"billing":billing,"slots":1,"limit":7})
+        );
+        let provider = id.strip_suffix("-cloud").unwrap();
+        let script = desk.0.path().canonicalize().unwrap().join("new/hosted.py");
+        let mut command = vec![json!("python3"), json!("-I"), json!("-S"), json!(script)];
+        command.push(json!(provider));
+        command.extend(own.split(' ').filter(|w| !w.is_empty()).map(|w| json!(w)));
+        assert_eq!(
+            worker.unwrap(),
+            json!({"group":id,"units":1,"context_bytes":65536,"probe":true,
+                "env":[key],
+                "target":{"kind":"hosted_session","provider":provider},"command":command})
+        );
+
+        // The doctor says the same, and how to keep the key.
+        let doctor = format!("doctor --live --allow {billing}");
+        let seen = desk.does(&doctor)["sessions"][id].take();
+        assert_eq!(
+            (&seen["can_start"], &seen["why"]),
+            (&said["can_start"], &said["why"])
+        );
+        if host.is_empty() {
+            assert_eq!(seen["can_start"], true, "{seen}");
+        } else {
+            let how = format!("`spool vault set {key} --for {host}`");
+            assert!(seen["why"].as_str().unwrap().contains(&how), "{seen}");
+            assert!(summary.contains(&how), "{summary}");
+        }
+        // With the key its adapter agrees with all that was written.
+        let keys: &[(&str, &str)] = if host.is_empty() {
+            &[]
+        } else {
+            &[(key, SECRET)]
+        };
+        let words = format!("--pool new/pool.json {doctor}");
+        let (_, ready) = desk.with(&words, keys);
+        assert!(!ready.contains(SECRET), "{ready}");
+        let ready: Value = serde_json::from_str(&ready).unwrap();
+        assert_eq!(ready["sessions"][id]["can_start"], true, "{ready}");
+        assert_eq!(
+            ready["resources"][id]["observation"]["evidence"], "worker_ready",
+            "{ready}"
+        );
+
+        // Twice is the same as once, also where the key is there.
+        let after = desk.text();
+        let words = format!("--pool new/pool.json {connect}");
+        let (done, again) = desk.with(&words, keys);
+        assert!(done && !again.contains(SECRET), "{again}");
+        let again: Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(again["can_start"], true, "{again}");
+        assert!(
+            again["summary"]
+                .as_str()
+                .unwrap()
+                .contains("nothing changed")
+        );
+        assert_eq!(desk.text(), after);
+        desk.keeps(
+            &connect.replace("--limit 7", "--limit 8"),
+            "with another limit",
+        );
+
+        desk.does(&format!("pool --disconnect {id}"));
+        assert_eq!(desk.text(), before);
+        desk.keeps(
+            &format!("pool --disconnect {id}"),
+            &format!("unknown worker {id}"),
+        );
+        assert!(!desk.0.path().join("calls").exists(), "{id} was asked");
+    }
+}
+
+#[test]
+fn a_connected_session_is_started_with_the_words_in_the_pool() {
+    let desk = cloudy("");
+    desk.does("pool --connect codex-cloud --environment asenvcfg_7 --limit 7");
+    let command = desk.pool()["resources"]["codex-cloud"]["command"].take();
+    let words: Vec<String> = serde_json::from_value(command).unwrap();
+    let job = json!({"folder":desk.0.path().join("jobs"),"job":"one","task":"Repair it.",
+        "remote":"https://github.com/acme/app.git"});
+    desk.write("job.json", &job.to_string());
+    let out = Command::new(&words[0])
+        .args(&words[1..])
+        .arg("start")
+        .stdin(fs::File::open(desk.0.path().join("job.json")).unwrap())
+        .env(
+            "PATH",
+            format!("{}/bin:/usr/bin:/bin", desk.0.path().display()),
+        )
+        .output()
+        .unwrap();
+    let said: Value = serde_json::from_slice(&out.stdout).expect("an answer");
+    assert_eq!(
+        (&said["state"], &said["id"]),
+        (&json!("started"), &json!("task_1"))
+    );
+    let calls = fs::read_to_string(desk.0.path().join("calls")).unwrap();
+    assert!(calls.contains("--cloud --env asenvcfg_7"), "{calls}");
+}
+
+/// Written by a person, in an order and in lines of their own, with a session that they
+/// connected by hand.
+const BY_HAND: &str = r#"{
+    "default": "solo",   "version": 1,
+
+    "resources": {
+        "small": {"command": ["/opt/tools/worker"], "group": "laptop", "units": 1, "context_bytes": 32768},
+        "own-cloud": { "group": "own-cloud", "units": 1, "context_bytes": 9000, "probe": true,
+            "target": {"provider": "grok", "kind": "hosted_session"}, "env": ["GROK_BUILD_API_KEY"],
+            "command": ["python3", "/opt/tools/hosted.py", "grok", "--model", "own"] }
+    },
+    "groups": {
+        "own-cloud": {"slots": 2, "billing": "credit", "limit": 40},
+        "laptop": {"slots": 1, "billing": "local", "name": "My desk", "spare": false}
+    },
+    "actions": {"solo": {"writer": "small"}},
+    "storage": {"local": {"caches": ["~/caches/mine"]}}
+}
+"#;
+
+#[test]
+fn a_pool_written_by_hand_keeps_every_letter() {
+    let desk = Desk::new(&["pi"], &[".pi"]);
+    fs::create_dir(desk.0.path().join("new")).unwrap();
+    desk.write("new/pool.json", BY_HAND);
+    let here = |name: &str| desk.0.path().join("new").join(name).exists();
+    desk.keeps("pool --connect grok-cloud", "needs a `limit`");
+    assert!(!here("hosted.py"), "a refusal writes nothing");
+    desk.does("pool --connect grok-cloud --limit 3");
+    // The adapter came along with what it needs, and works.
+    assert!(here("hosted.py") && here("runtime.py") && !here("worker.py"));
+    let (_, said) = desk.with(
+        "--pool new/pool.json doctor --live --allow credit",
+        &[("GROK_BUILD_API_KEY", "made-up-secret")],
+    );
+    let seen: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(seen["sessions"]["grok-cloud"]["can_start"], true, "{seen}");
+
+    let text = desk.text();
+    let mut rest = text.lines();
+    for line in BY_HAND.lines() {
+        let same = |new: &str| new.trim_end_matches(',') == line.trim_end_matches(',');
+        assert!(rest.any(same), "{line} is gone or elsewhere in {text}");
+    }
+    desk.keeps("pool --disconnect small", "`spool pool --off small`");
+    desk.does("pool --disconnect grok-cloud");
+    assert_eq!(desk.text(), BY_HAND);
+    // One that a person connected goes in the same way, by its own name.
+    desk.does("pool --disconnect own-cloud");
+    let left = desk.pool();
+    assert_eq!(left["groups"].as_object().unwrap().len(), 1, "{left}");
+    assert!(
+        desk.text()
+            .contains(r#""name": "My desk", "spare": false}"#)
+    );
+
+    // An agent of this computer is put in with the same care.
+    let worker = r#""command": ["python3", "-I", "/opt/tools/worker.py", "codex"]"#;
+    let text = BY_HAND.replace(r#""command": ["/opt/tools/worker"]"#, worker);
+    desk.write("new/pool.json", &text);
+    desk.does("pool --connect pi --project repo --may-cost-money");
+    let new = desk.text();
+    let start = text.find("\n    },\n    \"groups\"").unwrap();
+    assert_eq!(new[..start], text[..start]);
+    assert!(new.contains(r#""storage": {"local": {"caches": ["~/caches/mine"]}}"#));
+}
+
+#[test]
+fn a_session_in_the_cloud_is_refused_until_a_person_said_all_of_it() {
+    let desk = cloudy("");
+    let limit = "It is paid for each use, so its group needs a `limit` in the pool. Say the most \
+                 sessions that it may start in all, such as --limit";
+    for (words, why) in [
+        ("claude-cloud", "claude-cloud needs --routine trig_ID"),
+        ("codex-cloud --limit 5", "needs --environment asenvcfg_ID"),
+        ("devin-cloud --most-acus 5", "needs --organization org-ID"),
+        (
+            "devin-cloud --organization org-1 --limit 5",
+            "needs --most-acus N",
+        ),
+        ("devin-cloud --organization org-1 --most-acus 5", limit),
+        ("grok-cloud", limit),
+        // The pool of this factory reads no plan, and then nothing else would end it.
+        (
+            "claude-cloud --routine trig_1",
+            "nothing in the pool says what is left of this plan of Claude",
+        ),
+        ("grok-cloud --limit 0", "0 is not in 1.."),
+        ("grok-cloud --limit 4294967295", "is not in 1.."),
+        (
+            "grok-cloud --limit 5 --routine trig_1",
+            "--routine is not for grok-cloud",
+        ),
+        (
+            "claude-cloud --routine trig_1 --limit 5 --account claude",
+            "and the pool has none",
+        ),
+        (
+            "claude-cloud,grok-cloud --limit 5",
+            "one session in the cloud",
+        ),
+        ("pi --project repo --limit 5", "one session in the cloud"),
+        (
+            "grok-cloud --limit 5 --project repo",
+            "grok-cloud takes no --project",
+        ),
+    ] {
+        desk.keeps(&format!("pool --connect {words}"), why);
+    }
+    // A key in the place of an ID goes nowhere, and nobody reads it in the answer.
+    for words in [
+        "claude-cloud --limit 5 --routine",
+        "codex-cloud --limit 5 --environment",
+        "devin-cloud --limit 5 --most-acus 5 --organization",
+    ] {
+        for value in ["cog_made_up_secret", "trig_made/up?secret", "org-a.secret"] {
+            let words = format!("--pool new/pool.json pool --connect {words} {value}");
+            let (done, said) = desk.spool(&words);
+            assert!(!done && said.contains("never a key"), "{words}: {said}");
+            assert!(!said.contains("secret"), "{said}");
+        }
+    }
+    // Without its program nothing could start one.
+    fs::remove_file(desk.0.path().join("bin/codex")).unwrap();
+    desk.keeps(
+        "pool --connect codex-cloud --environment asenvcfg_7 --limit 5",
+        "Codex is not installed",
+    );
+
+    // What a person calls so stays theirs.
+    for part in ["resources", "groups"] {
+        let desk = cloudy("");
+        let mut pool = desk.pool();
+        pool[part]["grok-cloud"] = pool[part]["grok"].clone();
+        desk.write("new/pool.json", &pool.to_string());
+        desk.keeps(
+            "pool --connect grok-cloud --limit 5",
+            "something else with the name grok-cloud",
+        );
+    }
+    let desk = cloudy("");
+    desk.does("pool --connect claude-cloud --routine trig_1 --limit 5");
+    desk.keeps(
+        "pool --connect claude-cloud --routine trig_2 --limit 5",
+        "`spool pool --disconnect claude-cloud`",
+    );
+}
+
+#[test]
+fn a_session_on_a_plan_starts_only_while_something_is_left_of_it() {
+    let desk = cloudy(" --all-in --track claude-cli,codex,grok-cli,devin-max-cli");
+    for (words, windows) in [
+        (
+            "claude-cloud --routine trig_1",
+            json!(["claude-short", "claude-week"]),
+        ),
+        (
+            "codex-cloud --environment asenvcfg_7",
+            json!(["codex-short", "codex-week"]),
+        ),
+        (
+            "devin-cloud --organization org-1 --most-acus 5 --limit 5",
+            json!(["devin-max-week"]),
+        ),
+        // Where it can cost money, an estimate is no limit.
+        ("grok-cloud --limit 5", json!(null)),
+    ] {
+        let said = desk.does(&format!("pool --connect {words}"));
+        let id = said["connected"][0].as_str().unwrap();
+        let group = desk.pool()["groups"][id].take();
+        assert_eq!(group["windows"], windows, "{group}");
+        let limit = words.contains("--limit").then_some(5);
+        assert_eq!(group["limit"], json!(limit), "{group}");
+        let summary = said["summary"].as_str().unwrap();
+        let left = summary.contains("only while something is left of `");
+        assert_eq!(left, windows.is_array(), "{summary}");
+        // Nobody read them yet, and there is no key, so it would start none.
+        assert_eq!(said["can_start"], false, "{said}");
+    }
+    desk.does("pool --disconnect claude-cloud");
+
+    // With two accounts nobody but the person knows whose plan it is.
+    let mut pool = desk.pool();
+    for part in ["groups", "resources", "actions"] {
+        pool[part]["second"] = pool[part]["claude"].clone();
+    }
+    pool["resources"]["second"]["group"] = json!("second");
+    pool["actions"]["second"]["writer"] = json!("second");
+    pool["groups"]["second"]["windows"] = json!(["second-week"]);
+    pool["windows"]["second-week"] = pool["windows"]["claude-week"].clone();
+    desk.write("new/pool.json", &pool.to_string());
+    let connect = "pool --connect claude-cloud --routine trig_1";
+    desk.keeps(connect, "--account: claude or second");
+    desk.keeps(
+        &format!("{connect} --account codex"),
+        "that Spool reads: claude or second",
+    );
+    desk.does(&format!("{connect} --account second"));
+    let group = desk.pool()["groups"]["claude-cloud"].take();
+    assert_eq!(group["windows"], json!(["second-week"]));
+    let after = desk.text();
+    for again in [connect, &format!("{connect} --account second")] {
+        desk.does(again);
+        assert_eq!(desk.text(), after);
+    }
+    desk.keeps(
+        &format!("{connect} --account claude"),
+        "another limit or account",
+    );
+}
+
+#[test]
+fn a_session_that_may_still_work_keeps_its_worker() {
+    let desk = cloudy("");
+    desk.does("pool --connect grok-cloud --limit 5");
+    fs::create_dir_all(desk.0.path().join("new/.spool")).unwrap();
+    let later = 4_000_000_000_u64;
+    let open =
+        json!({"spent":{"grok-cloud":5},"pending":{},"sessions":{"job":["grok-cloud", later]}});
+    desk.write("new/.spool/capacity.json", &open.to_string());
+    desk.keeps("pool --disconnect grok-cloud", "may still work");
+    desk.does("pool --off grok-cloud");
+    let ended = json!({"spent":{"grok-cloud":5},"pending":{}});
+    desk.write("new/.spool/capacity.json", &ended.to_string());
+
+    // The group stays with whoever else is in it, and so does what an action names.
+    let mut pool = desk.pool();
+    pool["resources"]["other-cloud"] = pool["resources"]["grok-cloud"].clone();
+    pool["resources"]["other-cloud"]["command"][3] = json!("/opt/tools/hosted.py");
+    pool["actions"]["far"] = json!({"writer":"grok-cloud"});
+    desk.write("new/pool.json", &pool.to_string());
+    desk.keeps(
+        "pool --disconnect grok-cloud",
+        "something else in the pool needs it",
+    );
+    pool["actions"].as_object_mut().unwrap().remove("far");
+    desk.write("new/pool.json", &pool.to_string());
+    desk.does("pool --disconnect grok-cloud");
+    assert!(desk.pool()["groups"]["grok-cloud"].is_object());
+    desk.does("pool --disconnect other-cloud");
+
+    // What it has spent of the limit stays spent.
+    let said = desk.does("pool --connect grok-cloud --limit 5");
+    let (_, said_with_key) = desk.with(
+        "--pool new/pool.json pool --connect grok-cloud --limit 5",
+        &[("GROK_BUILD_API_KEY", "made-up-secret")],
+    );
+    assert_eq!(said["can_start"], false);
+    assert!(said_with_key.contains("is used up"), "{said_with_key}");
 }
 
 /// Cloud session routes the factory can list. Jules is left out.

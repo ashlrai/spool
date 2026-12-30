@@ -58,6 +58,9 @@ spool pool --on codex
 
 A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
 
+A session on the computers of Claude, Codex, Devin or Grok is [connected with one command
+too](hosted.md#sessions-in-the-cloud).
+
 ## See who is signed in
 
 ```sh

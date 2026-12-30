@@ -4,7 +4,7 @@
 use crate::{
     Permissions, access,
     fleet::LOCAL,
-    health, inbox, integrations,
+    health, hosted, inbox, integrations,
     queue::Queue,
     rehearsal,
     report::countdown,
@@ -191,12 +191,8 @@ pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {
 /// Why a worker in the cloud cannot start a session now, or nothing if it can as far as
 /// Spool knows. It says variables by their names only, and asks nobody.
 pub(crate) fn sessions(pool: &Pool, ledger: &Ledger, at: u64) -> Map<Option<String>> {
-    let hosted = |worker: &Resource| {
-        let target = worker.target.as_ref();
-        let hosted = |t: &topology::Target| t.kind == topology::Environment::HostedSession;
-        !worker.disabled && target.is_some_and(hosted)
-    };
-    let all = pool.resources.iter().filter(|(_, worker)| hosted(worker));
+    let on = |worker: &Resource| !worker.disabled && hosted::is(worker);
+    let all = pool.resources.iter().filter(|(_, worker)| on(worker));
     all.map(|(id, worker)| (id.clone(), held_back(pool, ledger, at, id, worker)))
         .collect()
 }
@@ -209,18 +205,21 @@ fn held_back(
     worker: &Resource,
 ) -> Option<String> {
     let missing = worker.env.iter().filter(|name| !crate::vault::has(name));
-    let missing: Vec<_> = missing.map(|name| format!("`{name}`")).collect();
+    let missing: Vec<_> = missing.collect();
     if !missing.is_empty() {
         let is = if missing.len() == 1 { "is" } else { "are" };
-        let names = missing.join(" and ");
+        let names: Vec<_> = missing.iter().map(|name| format!("`{name}`")).collect();
+        let keep = missing.iter().filter_map(|name| hosted::keep(name));
+        let keep: String = keep.map(|how| format!(" {how}")).collect();
         return Some(format!(
-            "{names} {is} not set here, and not in Spool's vault either."
+            "{} {is} not set here, and not in Spool's vault either.{keep}",
+            names.join(" and ")
         ));
     }
     let group = &pool.groups[&worker.group];
     // The loop starts none then, because nobody said how much that may cost.
     if matches!(&*group.billing, "api" | "credit") && group.limit >= unlimited() {
-        return Some("It is paid for each use, so its group needs a `limit` in the pool.".into());
+        return Some(hosted::PAID.into());
     }
     let units = u64::from(worker.units);
     let spent = ledger.spent.get(&worker.group).copied().unwrap_or(0);

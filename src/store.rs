@@ -102,12 +102,16 @@ pub(crate) fn cache() -> Result<PathBuf> {
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let dir = path.parent().unwrap();
     // One write. Straight to the file would be a system call per JSON token,
     // which was once nine tenths of the time a run took.
-    let raw = serde_json::to_vec_pretty(value)?;
+    write(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// The same with bytes that are ready. Whoever reads the file meanwhile gets all of the old one.
+pub(crate) fn write(path: &Path, raw: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap();
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut temp, &raw)?;
+    std::io::Write::write_all(&mut temp, raw)?;
     crate::io_counts::written(raw.len());
     replace(temp, path)?;
     sync_directory(dir)

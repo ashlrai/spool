@@ -9,6 +9,7 @@ use std::{
 };
 
 mod names;
+pub(crate) mod written;
 use names::no_parent;
 pub(crate) use names::{source_path, windows_component};
 
