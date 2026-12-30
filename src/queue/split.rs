@@ -50,6 +50,7 @@ struct Cx<'a> {
 }
 
 const MARK: &str = " smaller jobs with the same checks.";
+const NOTHING: &str = "the smaller jobs changed nothing together";
 const STUCK: &str = "They are done, but the original checks do not pass yet, and all files together \
                      are too large for every allowed route.";
 
@@ -288,15 +289,31 @@ pub(super) fn begin(
 fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
     let queue = cx.queue;
     let plan: Plan = read(&queue.path(&parent.id).join(PLAN))?;
+    let mut changed = false;
     for id in &plan.children {
         let child = queue.get(id)?;
         if child.status == Status::Verified || child.status == Status::AlreadyPassing {
+            changed |= child.status == Status::Verified;
+            continue;
+        }
+        if child.status == Status::Failed && unchanged(queue, &child) {
+            // Not every file of a job needs a change. The checks of the whole decide.
+            let mut next = child.clone();
+            next.set(Status::AlreadyPassing, None);
+            next.why = Some(format!(
+                "Its agent changed nothing here. The checks of {} say whether that is right.",
+                parent.id
+            ));
+            queue.replace(&child, &next, None, None)?;
             continue;
         }
         if child.status.finished() {
             fail(queue, parent, "a smaller job did not finish")?;
         }
         return Ok(());
+    }
+    if !changed {
+        return fail(queue, parent, NOTHING);
     }
     if !queue.has_job(&plan.join)? {
         publish_join(queue, cx.pool, parent, &plan)?;
@@ -307,6 +324,12 @@ fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
         status if status.finished() => fail(queue, parent, "the original checks did not pass"),
         _ => Ok(()),
     }
+}
+
+/// Whether its agent answered, and with nothing that changes a file.
+fn unchanged(queue: &Queue, child: &Entry) -> bool {
+    let last = |rec: &Record| Some(rec.events.last()?["event"] == "no_valid_edit");
+    queue.record(child).as_ref().and_then(last) == Some(true)
 }
 
 fn fail(queue: &Queue, parent: &Entry, why: &str) -> Result<()> {
@@ -327,7 +350,7 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
     let snapshot = queue.frozen(parent)?;
     let after = combined(queue, parent, plan)?;
     if after == snapshot.files {
-        return fail(queue, parent, "the smaller jobs changed nothing together");
+        return fail(queue, parent, NOTHING);
     }
     // The last job has run the original checks on these very files, so they are not run again.
     let sha = hash(&after)?;
