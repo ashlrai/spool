@@ -176,6 +176,12 @@ class SourceTests(unittest.TestCase):
         Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertEqual((self.output / "src/main.rs").read_bytes(), b"src/main.rs")
 
+    def test_unpack_checks_each_source_path_once(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        with patch.object(Builder, "allowed", wraps=Builder.allowed) as allowed:
+            self.assertEqual(Builder.unpack(self.source, TAG, SHA), self.files)
+        self.assertCountEqual([c.args[0] for c in allowed.call_args_list], self.files)
+
     def test_unpack_creates_each_checkout_directory_once(self):
         files = {**self.files, **{f"src/mod_{i}.rs": b"fn main() {}" for i in range(200)}}
         self.source.write_bytes(Builder.pack(files, TAG, SHA))
