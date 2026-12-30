@@ -147,7 +147,8 @@ Never add the rows. Two workers can live from the same plan. The mix below them 
 each limit once.
 
 `spool usage --resets` lists each account by what starts over or ends next on it, the
-soonest first, with how much is left of that. An account without a known reset comes last.
+soonest first, with how much is left of that. An account without a known reset comes last,
+and a credit that has ended says since when it has nothing left.
 
 ## What a job takes
 

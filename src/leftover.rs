@@ -592,6 +592,7 @@ fn account(id: &str) -> &str {
 
 struct View<'a> {
     pool: &'a Pool,
+    at: u64,
     all: History,
     /// The windows with a reading from the last hour. A forecast is for hours or days,
     /// so it does not go away with one poll that fails.
@@ -650,6 +651,7 @@ impl<'a> View<'a> {
         }));
         Self {
             pool,
+            at,
             all,
             now,
             users,
@@ -719,7 +721,8 @@ impl<'a> View<'a> {
     fn given(&self) -> BTreeSet<String> {
         let gave = |id: &String| {
             let levels = &self.all[id];
-            let last = levels.last().filter(|l| l.ends_at > l.at);
+            // One that has ended has no share for today, and none tomorrow.
+            let last = levels.last().filter(|l| l.ends_at > self.at.max(l.at));
             last.is_some_and(|l| {
                 let days = (l.ends_at - l.at) as f64 / DAY as f64;
                 used(levels, None, DAY as f64).0 >= l.left_bps as f64 / days
