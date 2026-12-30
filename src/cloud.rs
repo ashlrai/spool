@@ -353,7 +353,11 @@ impl Lease {
             .ok()
             .filter(|url| !url.is_empty())
         else {
-            return match fs::read(lease_path(state)?) {
+            // Without a home folder nothing was kept.
+            let Ok(path) = lease_path(state) else {
+                return Ok(None);
+            };
+            return match fs::read(path) {
                 Ok(raw) => serde_json::from_slice(&raw)
                     .context("what is kept about the cloud lease is unreadable")
                     .map(Some),
