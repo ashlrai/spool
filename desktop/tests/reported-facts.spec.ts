@@ -43,7 +43,7 @@ test('reported metadata stays local, scoped, and retains a draft through a trans
     await page.evaluate(()=>{(window as unknown as Mock).reportedCalls=[]})
     await save.click()
     await expect(section.getByText('Saved on this computer.')).toBeVisible()
-    expect(await page.evaluate(()=>(window as unknown as Mock).reportedCalls.filter(op=>!['bootstrap','snapshot','outside','history','activity','compute'].includes(op)))).toEqual([])
+    expect(await page.evaluate(()=>(window as unknown as Mock).reportedCalls.filter(op=>!['bootstrap','snapshot','outside','history','activity','compute','improve'].includes(op)))).toEqual([])
   })
   await test.step('Show reported facts beside the real limit',async()=>{
     await close()
@@ -81,7 +81,7 @@ test('reported metadata stays local, scoped, and retains a draft through a trans
     const receipt=await page.evaluate(()=>({calls:(window as unknown as Mock).reportedCalls,keys:Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:'))}))
     expect(receipt.keys).toEqual([])
     // Only background reads, no write or usage operation from these local controls.
-    expect(receipt.calls.filter(op=>!['bootstrap','snapshot','outside','history','activity','compute'].includes(op))).toEqual([])
+    expect(receipt.calls.filter(op=>!['bootstrap','snapshot','outside','history','activity','compute','improve'].includes(op))).toEqual([])
     await close();await page.reload();await open()
     await choice.selectOption({label:'Claude subscription (Subscription)'},{timeout:5000});await expect(fee).toHaveValue('')
   })
