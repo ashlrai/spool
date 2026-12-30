@@ -58,6 +58,20 @@ class ChecksJsonTests(unittest.TestCase):
         # One of these looks at every script, for models without a price.
         self.assertTrue(finds(groups["unit"], "adapters/a_script_of_its_own.py"))
 
+    def test_a_page_with_made_up_answers_does_not_wait_for_the_engine(self):
+        # `naming` finds the tests that start the engine. The others need what the page is built from and nothing
+        # of the engine, so what they read outside `desktop/` has to be named.
+        screens = next(group for group in GROUPS if group["id"] == "screens")
+        for path in ("src/main.rs", "Cargo.lock", "adapters/worker.py", "docs/checks.md", "desktop/src-tauri/src/main.rs"):
+            with self.subTest(path):
+                self.assertFalse(finds(screens, path))
+        page = [path for path in (ROOT / "desktop/src").rglob("*.ts*") if path.is_file()]
+        read = {(path.parent / name).resolve() for path in page
+                for name in re.findall(r"""from ['"](\.\./[^'"]+)""", path.read_text(encoding="utf-8"))}
+        outside = {path.relative_to(ROOT).as_posix() for path in read if not path.is_relative_to(ROOT / "desktop")}
+        self.assertIn("adapters/agents.json", outside)
+        self.assertEqual([path for path in sorted(outside) if not finds(screens, path)], [])
+
 
 if __name__ == "__main__":
     unittest.main()

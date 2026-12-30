@@ -98,7 +98,8 @@ names every program that is missing and, for common ones, how to install it.
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list
 starts from every file, `**`, and only takes away. What is new counts by itself.
-Take away more where you are sure.
+Take away more where you are sure. If a check then fails and names a file of the
+project that it does not get, the last line of what it said tells you.
 
 No disk notes that a check only asked whether a file is there. Most checks that do
 so fail without it, and then get every file. Look out for one that does not mind,
