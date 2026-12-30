@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod first;
+
 #[derive(Clone)]
 pub(super) struct Tree {
     pub(super) dir: PathBuf,
@@ -460,21 +462,6 @@ impl Tree {
         Ok(true)
     }
 
-    /// What makes `head` out of `base`, change by change: a commit without any
-    /// of them, with the first one, with the first two and so on, and those in
-    /// `last` on top. None if the end is not the same as `head`, because then
-    /// they say nothing about it.
-    pub(super) fn steps(
-        &self,
-        base: &str,
-        head: &str,
-        last: &[String],
-    ) -> Result<Option<Vec<String>>> {
-        let own = self.every(&format!("{base}..{head}"))?;
-        let patches = self.step_patches(&own)?;
-        self.replay_steps(base, head, &patches, last)
-    }
-
     /// Prepare the immutable inputs once for a search. Reordering borrows the
     /// same binary patches, including when a dependency invalidates a hint.
     pub(super) fn step_patches(&self, own: &[(String, String)]) -> Result<Vec<ReplayInput>> {
@@ -488,6 +475,10 @@ impl Tree {
             .collect()
     }
 
+    /// What makes `head` out of `base`, change by change: a commit without any
+    /// of them, with the first one, with the first two and so on, and those in
+    /// `last` on top. None if the end is not the same as `head`, because then
+    /// they say nothing about it.
     pub(super) fn replay_steps(
         &self,
         base: &str,
@@ -1674,6 +1665,49 @@ mod tests {
         let (shared, also) = (long.read("shared"), long.read("also"));
         assert!(shared.contains("theirs 30\n") && shared.contains("line ten\n"));
         assert!(also.contains("theirs 30\n") && also.contains("line 50\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_change_that_breaks_something_is_found_from_a_few_states() -> Result<()> {
+        let long = Long::new()?;
+        let oldest = long.change("Begin", &[("oldest", "o\n")])?;
+        long.many("before")?;
+        long.change("Clash", &[("shared", "line 30\n => ours 30\n")])?;
+        // What landed beside the branch comes with one step.
+        long.tree.text(&["switch", "-qc", "side"])?;
+        long.change("Good", &[("good", "g\n")])?;
+        let beside = long.change("Bad", &[("beside", "b\n")])?;
+        long.change("Good again", &[("better", "g\n")])?;
+        long.tree.text(&["switch", "-q", "own"])?;
+        long.many("after")?;
+        long.tree.text(&["merge", "-q", "--no-edit", "side"])?;
+        let newest = long.change("End", &[("newest", "n\n")])?;
+        let base = long.upstream(&[("shared", "line 30\n => theirs 30\n")])?;
+        assert_eq!(long.tree.take(&base)?.len(), 1);
+        let head = long.tree.head()?;
+
+        let looks = std::cell::Cell::new(0);
+        // It fails as soon as there is such a file.
+        let first = |file: &str| {
+            long.tree.first(&base, &head, &|commit| {
+                looks.set(looks.get() + 1);
+                let shared = long.tree.text(&["show", &format!("{commit}:shared")])?;
+                assert!(shared.contains("theirs 30\n"), "not on the newest commit");
+                let file = format!("{commit}:{file}");
+                Ok(long.tree.git(&["cat-file", "-e", &file], &[])?.success)
+            })
+        };
+        let before = long.objects()?;
+        assert_eq!(first("oldest")?, Some(oldest));
+        assert_eq!(first("newest")?, Some(newest));
+        assert_eq!(first("beside")?, Some(beside));
+        assert_eq!((first("notes")?, first("nowhere")?), (None, None));
+        // Not one for each of the 85 changes, and not all of them made again.
+        let new = long.objects()? - before;
+        assert!(looks.get() < 40 && new < 85, "{} {new}", looks.get());
+        assert_eq!(long.tree.head()?, head);
+        assert_eq!(long.tree.text(&["status", "--porcelain"])?, "");
         Ok(())
     }
 
