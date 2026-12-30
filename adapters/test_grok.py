@@ -332,6 +332,15 @@ print(commands[tuple(sys.argv[2:])])
         response.read.assert_called_once_with(response.length + 1)
         self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
 
+    def test_unusable_cloud_content_length_is_rejected_before_reading(self):
+        for length in ("bad", "-1", "12, 13"):
+            client = self.reply(200, [{"id": MODEL}])
+            response = client.getresponse.return_value
+            headers = {"Content-Type": "application/json", "Content-Length": length}
+            response.getheader.side_effect = headers.get
+            self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+            response.read.assert_not_called()
+
     def test_multiple_content_types_are_rejected_as_invalid_response(self):
         client = self.reply(200, [{"id": MODEL}])
         client.getresponse.return_value.getheader.side_effect = lambda h, default="": (
