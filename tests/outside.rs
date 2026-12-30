@@ -964,12 +964,19 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     );
     assert_eq!(job["away"]["session"], "https://claude.ai/code/session_1");
     assert_eq!((&run["run"], &run["job"]), (&job["id"], &Value::Null));
+    let only_started = |run: &Value| {
+        assert_eq!(
+            (&run["status"], &run["calls"]),
+            (&json!("started"), &json!([]))
+        );
+        assert_eq!(run["session"]["outcome"], "started");
+    };
     let call = |run: &Value| {
         let call = &run["calls"][0];
         let minutes = call["elapsed_ms"].as_u64().map(|ms| ms / 60_000);
         (call["outcome"].as_str().unwrap().to_owned(), minutes)
     };
-    assert_eq!(call(&run), ("working".into(), None));
+    only_started(&run);
 
     // Its branch tells whose it is. Whoever has a copy of the project can use
     // the same name.
@@ -985,7 +992,7 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     f.hand_in(50, branch(true), good);
     f.pass();
     assert_eq!(f.row(41)["by"], "@helper");
-    assert_eq!(call(&shown().1), ("working".into(), None));
+    only_started(&shown().1);
     f.hand_in(50, branch(false), good);
     f.later(3600);
     f.pass();
@@ -1009,6 +1016,48 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     assert_eq!(run["marks"][0]["kind"], "passed");
     f.later(2 * DAY);
     assert_eq!(shown(), (Value::Null, Value::Null));
+}
+
+#[test]
+fn a_session_is_at_work_only_once_something_shows_it() {
+    let f = Outside::new(json!({"cloud":["sky"]}));
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    f.pass();
+    let shown = |state: &str| {
+        f.write("sky.look", &json!({"version":1,"state":state}));
+        f.later(400);
+        f.pass();
+        f.json(&["activity", "--all"])["runs"][0].clone()
+    };
+    // Its maker accepted the start, and cannot say more.
+    let run = shown("unknown");
+    assert_eq!(
+        (&run["status"], &run["calls"]),
+        (&json!("started"), &json!([]))
+    );
+    let mut session = json!({"provider":"claude","worker":"sky","start":run["session"]["start"],
+        "end":null,"outcome":"started"});
+    assert!(session["start"].is_u64());
+    assert_eq!(run["session"], session);
+
+    let run = shown("working");
+    assert_eq!(
+        (&run["status"], &run["calls"][0]["outcome"]),
+        (&json!("running"), &json!("working"))
+    );
+    assert_eq!(run["session"]["outcome"], "working");
+    // That stays known when nobody can tell how it goes now.
+    assert_eq!(shown("unknown")["calls"][0]["outcome"], "working");
+
+    let run = shown("ended");
+    let call = &run["calls"][0];
+    assert_eq!(
+        (&call["outcome"], call["end"].is_u64()),
+        (&json!("stopped"), true)
+    );
+    (session["start"], session["end"]) = (call["start"].clone(), call["end"].clone());
+    session["outcome"] = json!("stopped");
+    assert_eq!(run["session"], session);
 }
 
 fn shared_plan(limit: u64) -> Outside {
@@ -1093,8 +1142,13 @@ fn a_start_without_an_answer_is_never_repeated_and_given_up_after_a_while() {
     assert!(job["calling"].is_null());
     let no_call = || {
         let activity = f.json(&["activity", "--all", "--minutes", "1440"]);
-        let runs = activity["runs"].as_array().unwrap();
-        assert!(runs.iter().all(|r| r["run"] != job["run"]));
+        let mut runs = activity["runs"].as_array().unwrap().iter();
+        let run = runs.find(|r| r["run"] == job["run"]).unwrap();
+        assert_eq!(
+            (&run["calls"], &run["session"]["outcome"]),
+            (&json!([]), &json!("unknown"))
+        );
+        assert!(run["status"] != "running" && run["session"]["end"].is_null());
     };
     no_call();
     f.later(4 * 3600);
