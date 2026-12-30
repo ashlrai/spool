@@ -633,20 +633,18 @@ class Storage:
         unseen = set(roots)
         model_trees = sorted(os.path.normcase(model) for model in models.found if isinstance(model, str))
         model_paths = set(model_trees)
+
+        def has_parent(path, paths):
+            return any(path[:end] in paths for end, char in enumerate(path) if char == os.sep)
+
         for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
             if marker not in unseen:
                 continue
             # A root may lie inside a model. The last separator checks the root itself.
-            if any(marker[:end] in model_paths for end, char in enumerate(marker + os.sep) if char == os.sep):
+            if has_parent(marker + os.sep, model_paths):
                 continue
             try:
-                parent = os.path.dirname(root)
-                inside = False
-                while parent != os.path.dirname(parent):
-                    if parent in found:
-                        inside = True
-                        break
-                    parent = os.path.dirname(parent)
+                inside = has_parent(root, found)
                 disk, stack = os.lstat(root).st_dev, [(root, inside)]
             except OSError:
                 continue
