@@ -49,10 +49,11 @@ impl Factory {
         f.git(&["remote", "add", "origin", hub.to_str().unwrap()]);
         let program = json!({"version":1,"repo":"app","budget":9,"ship":{},
             "newest":{"build":["python3","-B","build.py"],"program":"out/spool"},
-            "areas":[{"id":"sum","files":["src/sum.py"],"tests":["test.py"],"test":["true"]}]});
+            // Its test fails without a change, so nobody is asked for one. The loop stays for
+            // an issue, because a paused one explains a bad hour.
+            "issues":"ready",
+            "areas":[{"id":"sum","files":["src/sum.py"],"tests":["test.py"],"test":["false"]}]});
         fs::write(f.root().join("improve.json"), program.to_string()).unwrap();
-        // It asks for no change.
-        assert!(f.spool(&["improve", "pause"]).status().unwrap().success());
         f
     }
 
@@ -73,6 +74,8 @@ impl Factory {
         let path = std::env::var("PATH").unwrap();
         spool.args(args).current_dir(self.root());
         spool.env("HOME", self.root()).env("SPOOL_SOURCE", SPOOL);
+        // Long ago, because a computer that has just started explains one too.
+        spool.env("SPOOL_TEST_STARTED", "1");
         spool.env("PATH", format!("{}/bin:{path}", self.root().display()));
         spool
             .stdin(Stdio::null())

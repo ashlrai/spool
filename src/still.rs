@@ -550,18 +550,38 @@ impl Looker {
     }
 }
 
-/// Seconds on a clock that stands still while this computer sleeps. It begins anew when the
-/// computer starts.
+/// Seconds on a clock that begins anew when the computer starts.
+#[cfg(unix)]
+fn clock(id: libc::clockid_t) -> Option<u64> {
+    // SAFETY: the system fills a struct that lives here.
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    let known = unsafe { libc::clock_gettime(id, &mut time) } == 0;
+    known.then_some(time.tv_sec as u64)
+}
+
+/// When this computer started last, or 0 where nobody can tell. Its clock counts the sleep too.
+pub(crate) fn started() -> u64 {
+    let test = std::env::var("SPOOL_TEST_STARTED").ok();
+    let test = test.filter(|_| cfg!(debug_assertions));
+    #[cfg(target_os = "linux")]
+    let clock = || clock(libc::CLOCK_BOOTTIME);
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let clock = || clock(libc::CLOCK_MONOTONIC);
+    #[cfg(not(unix))]
+    let clock = || None::<u64>;
+    let since = || clock().map(|seconds| now().saturating_sub(seconds));
+    let known = test.and_then(|at| at.parse().ok()).or_else(since);
+    known.unwrap_or(0)
+}
+
+/// The same without the time in which this computer sleeps.
 #[cfg(unix)]
 fn awake() -> Option<u64> {
     #[cfg(target_os = "macos")]
-    const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+    const AWAKE: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
     #[cfg(not(target_os = "macos"))]
-    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
-    // SAFETY: the system fills a struct that lives here.
-    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
-    let known = unsafe { libc::clock_gettime(CLOCK, &mut time) } == 0;
-    known.then_some(time.tv_sec as u64)
+    const AWAKE: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    clock(AWAKE)
 }
 
 /// What Windows tells without another library counts the sleep too.

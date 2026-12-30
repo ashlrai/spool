@@ -7,7 +7,7 @@ use crate::{
     activity, cores,
     queue::{Entry, Queue},
     spec::{Pool, read},
-    still::{CLOSED, ENDED, Event, NEWEST, RELEASE, REQUEST, known},
+    still::{CLOSED, ENDED, Event, NEWEST, RELEASE, REQUEST, known, started},
     store::{self, Ledger, now, save, saved},
     transport, upkeep,
 };
@@ -289,8 +289,13 @@ pub(crate) fn leads(state: &Path) -> bool {
 }
 
 /// The shift or the loop ended without being told to. If its program is not proven yet,
-/// it goes on as the former one.
-pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf> {
+/// it goes on as the former one. What was over when the computer started has no fault in that.
+pub(crate) fn fell(
+    state: &Path,
+    shift: bool,
+    program: &Path,
+    ended: Option<u64>,
+) -> Option<PathBuf> {
     let record = load(state);
     let program = program.canonicalize().ok()?;
     let new = program == record.to;
@@ -302,7 +307,7 @@ pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf>
         Stage::Back if new => return Some(record.former.last()?.0.clone()),
         _ => false,
     };
-    if !unproven {
+    if !unproven || ended.is_some_and(|at| at < started()) {
         return None;
     }
     let who = if shift { "shift" } else { "loop" };
@@ -314,14 +319,16 @@ pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf>
     change(state, back).ok().flatten()
 }
 
-/// Whether an hour can be a bad one without any fault of the program.
-fn excused(state: &Path, before: &Hour, after: &Hour) -> bool {
+/// Whether the last hour can be a bad one without any fault of the program.
+fn excused(state: &Path, id: &str, before: &Hour, after: &Hour) -> bool {
     let queue = Queue::new(state);
     let runs = queue.consumer_active().unwrap_or(false) && still::any(state);
     let elsewhere =
         |event: &Event| [CLOSED, ENDED, RELEASE, REQUEST].contains(&event.kind.as_str());
     !runs
         || queue.paused().unwrap_or(true)
+        || still::idle(state, id, now() - HOUR)
+        || started() + PROOF > now()
         || after.accounts * 2 < before.accounts
         || crate::still::events(state).iter().any(elsewhere)
 }
@@ -340,7 +347,7 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     }
     let after = Hour::now(pool, state)?;
     let worse = after.worse(&record.before);
-    let excused = worse.is_some() && excused(state, &record.before, &after);
+    let excused = worse.is_some() && excused(state, &record.id, &record.before, &after);
     let was = (record.stage, record.since, record.not_before);
     change(state, |record| {
         // The other one was faster.

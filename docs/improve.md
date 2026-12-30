@@ -371,13 +371,15 @@ Both of them compare the hours, so a new version is never the only one that judg
 itself. The first half hour after each change does not count, so calls can begin again.
 
 Spool goes back if the new program ends unexpectedly during the trial in the
-factory, or if far fewer changes land or far more calls fail. An hour with fewer
-than half as many landings counts against the version only if at least four
-landed before. Half or more calls failing counts only if there were at least eight,
-and fewer than a quarter failed before. If something else could account for a bad hour, such as a
-paused queue, plans that are used up or a GitHub standstill, the next hour counts
-instead. If a newer commit has passed its checks by then, that one takes its place at once,
-because it can be the repair. A commit that Spool went back from is not tried again.
+factory, or if far fewer changes land or far more calls fail. What ends because the
+computer starts again does not count. An hour with fewer than half as many landings
+counts against the version only if at least four landed before. Half or more calls
+failing counts only if there were at least eight, and fewer than a quarter failed
+before. If something else could account for a bad hour,
+the next hour counts instead: the queue or the loop was paused, the budget allowed no
+change, plans are used up, the computer started again or GitHub stands still. If a newer
+commit has passed its checks by then, that one takes its place at once, because it can be
+the repair. A commit that Spool went back from is not tried again.
 
 `spool improve status` shows which commit runs, when the shift and loop changed,
 and the landed changes, calls and failed calls in the hours before and after. It

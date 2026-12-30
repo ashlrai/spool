@@ -155,7 +155,8 @@ pub(crate) fn begin(
         let set = set.filter(|name| crate::providers::present(name));
         let keys: BTreeSet<_> = set.chain(&lost).cloned().collect();
         if last.kept && run.kept && last.stops == stops && last.program != run.program {
-            let _ = improve::newest::fell(state, name == SHIFT, &last.program);
+            let ended = last.end(&path);
+            let _ = improve::newest::fell(state, name == SHIFT, &last.program, ended);
         }
         Run {
             ends: now() + seconds,
@@ -267,6 +268,13 @@ impl Run {
         })
     }
 
+    /// When it ended, or the last time that it was seen, if it left no word.
+    fn end(&self, note: &Path) -> Option<u64> {
+        let last = || note.metadata().and_then(|note| note.modified()).ok();
+        let last = || Some(last()?.duration_since(UNIX_EPOCH).ok()?.as_secs());
+        self.ended.or_else(last)
+    }
+
     /// How often it was started again in vain. One that ran for long has a new start.
     fn vain(&self) -> usize {
         let long = self.ended.is_some_and(|end| end > self.began + LONG);
@@ -354,9 +362,7 @@ fn gone(state: &Path) -> Map<Run> {
         if run.stops != stops || run.ends <= at || run.back > at || runs(state, name) {
             return None;
         }
-        let last = || path.metadata().and_then(|note| note.modified()).ok();
-        let last = || Some(last()?.duration_since(UNIX_EPOCH).ok()?.as_secs());
-        run.ended = run.ended.or_else(last);
+        run.ended = run.end(&path);
         Some((name.to_owned(), run))
     });
     gone.collect()
@@ -421,7 +427,8 @@ fn kept(state: &Path, run: &Run) -> bool {
 }
 
 fn again(state: &Path, name: &str, mut run: Run) -> Result<Child> {
-    if let Some(program) = improve::newest::fell(state, name == SHIFT, &run.program) {
+    let fell = improve::newest::fell(state, name == SHIFT, &run.program, run.ended);
+    if let Some(program) = fell {
         run.program = program;
     }
     // An update can have taken the folder of that version away.

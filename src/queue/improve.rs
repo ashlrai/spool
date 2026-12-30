@@ -539,6 +539,9 @@ struct Progress {
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
+    /// When the loop last asked for nothing, because it was paused or could not afford a change.
+    #[serde(default)]
+    idle_at: u64,
     /// Why nothing can land at the moment, whatever it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
@@ -2849,8 +2852,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut context_noted = BTreeSet::new();
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
+    let need = u64::from(p.program.attempts) + 2;
     let status = loop {
         crate::again::alive();
+        // Whoever compares the hours of two versions has to know that before it does.
+        if p.paused()? || !p.affords(need) {
+            p.progress.idle_at = now();
+            p.save()?;
+        }
         // A shift looks at both.
         if !queue.consumer_active()? {
             looker.look(pool, state, |_| 0);
@@ -3127,7 +3136,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     if let Some(goes_on) = goes_on {
         out["goes_on"] = goes_on;
     }
-    let need = u64::from(p.program.attempts) + 2;
     if status == "resting" && !p.affords(need) {
         eprintln!(
             "the budget is too small for another change: {} of {} units are granted, and one more needs {need}. Raise `budget` in the program to go on",

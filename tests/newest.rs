@@ -134,6 +134,8 @@ impl Factory {
             )
             .env("TEST_ROOT", self.root())
             .env("TEST_SPOOL", SPOOL)
+            // Long ago, because a computer that has just started excuses a bad hour.
+            .env("SPOOL_TEST_STARTED", "1")
             .env_remove("DISABLE_UPDATES")
             .env_remove("SPOOL_TEST_UPDATES");
         command
@@ -282,6 +284,17 @@ impl Factory {
 
     fn age(&self) {
         self.change(|row| row["since"] = json!(now() - 5401));
+    }
+
+    /// As if the loop had asked for changes all the time. The factory has it paused, so that
+    /// nobody is asked, and that excuses a bad hour.
+    fn asks(&self) {
+        self.json(&["improve", "continue"]);
+        let name = ".spool/improve/main/progress.json";
+        let mut progress = self.read(name);
+        assert!(progress["idle_at"].as_u64().unwrap() > now() - 60);
+        progress["idle_at"] = json!(0);
+        self.save(name, progress);
     }
 
     fn lock_loop(&self) -> File {
@@ -452,6 +465,7 @@ fn a_bad_hour_brings_the_former_program_back_and_gives_the_loop_an_idea() {
     fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
     f.landings(1);
     f.age();
+    f.asks();
     {
         let _loop = f.lock_loop();
         success(f.spool(&["queue", "work"]));
@@ -465,6 +479,8 @@ fn a_bad_hour_brings_the_former_program_back_and_gives_the_loop_an_idea() {
         status.contains("Spool went back to its former version"),
         "{status}"
     );
+    // A paused one keeps the idea and gives it to nobody yet.
+    f.json(&["improve", "pause"]);
     success(f.run("1"));
     let progress = fs::read_to_string(f.root().join(".spool/improve/main/progress.json")).unwrap();
     assert!(
@@ -497,6 +513,7 @@ fn a_new_shift_that_compares_nothing_is_judged_by_the_loop() {
     fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
     f.landings(1);
     f.age();
+    f.asks();
     // It is at work and says nothing.
     let shift = File::open(f.root().join(".spool/queue/worker.lock")).unwrap();
     shift.lock().unwrap();
@@ -526,6 +543,89 @@ fn a_paused_queue_explains_a_bad_hour() {
             .unwrap()
             > now()
     );
+}
+
+#[test]
+fn an_hour_without_requests_says_nothing_about_a_version() {
+    for (paused, budget) in [(true, 90), (false, 1), (false, 90)] {
+        let f = Factory::new();
+        f.ready();
+        success(f.shift());
+        fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
+        f.landings(1);
+        f.age();
+        f.asks();
+        let mut config = f.read("improve.json");
+        config["budget"] = json!(budget);
+        f.save("improve.json", config);
+        if paused {
+            f.json(&["improve", "pause"]);
+        }
+        let shift = File::open(f.root().join(".spool/queue/worker.lock")).unwrap();
+        shift.lock().unwrap();
+        success(f.run("2"));
+        let excused = paused || budget == 1;
+        let record = f.read(".spool/newest/record.json");
+        let told = format!("paused {paused}, budget {budget}: {record}");
+        assert_eq!(record["stage"] == "shift", excused, "{told}");
+        assert_eq!(record["bad"] == json!([]), excused, "{told}");
+        assert_eq!(
+            record["not_before"].as_u64() > Some(now()),
+            excused,
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn a_computer_that_starts_again_is_no_fault_of_a_new_version() {
+    let f = Factory::new();
+    f.ready();
+    fs::write(f.root().join("ends"), "").unwrap();
+    let kept = |started: u64| {
+        let mut child = f
+            .tool(SPOOL)
+            .args(["--kept", "queue", "work", "--for-seconds", "2"])
+            .env("SPOOL_TEST_STARTED", started.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _parent = child.stdin.take().unwrap();
+        child.wait_with_output().unwrap()
+    };
+    // The new version is at work, and the power goes.
+    assert_eq!(kept(1).status.code(), Some(7));
+    fs::remove_file(f.root().join("ends")).unwrap();
+    let note = File::options()
+        .append(true)
+        .open(f.root().join(".spool/again/queue.json"));
+    let long = UNIX_EPOCH + Duration::from_secs(now() - 100);
+    note.unwrap().set_modified(long).unwrap();
+    success(kept(now() - 50));
+    assert_eq!(f.newest()["stage"], "shift");
+    assert_eq!(f.changed(), "queue work\nqueue work\n");
+
+    // What did not land while it was off counts against nobody either.
+    f.landings(1);
+    f.age();
+    f.asks();
+    let _loop = f.lock_loop();
+    let look = |started: u64| {
+        let mut shift = f.tool(SPOOL);
+        shift.args(["queue", "work"]);
+        success(
+            shift
+                .env("SPOOL_TEST_STARTED", started.to_string())
+                .output()
+                .unwrap(),
+        );
+        f.newest()["stage"].clone()
+    };
+    assert_eq!(look(now() - 5000), "shift");
+    f.change(|row| row["not_before"] = json!(0));
+    assert_eq!(look(now() - 6000), "back");
 }
 
 #[test]
@@ -701,6 +801,7 @@ fn status_names_each_time_it_went_back_and_the_rule() {
         assert_eq!(f.newest()["stage"], "back", "{commit}");
     };
     f.landings(1);
+    f.asks();
     bad_hour("a1", json!({"landed":4,"calls":0,"failed":0,"accounts":2}));
     let first = "1 changes landed in an hour, and 4 before";
     let returns = f.newest()["returns"].clone();
