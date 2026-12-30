@@ -354,8 +354,11 @@ def advertised(text, usage, name):
         heading += "|setup:"
     if agy_root:
         heading += "|available subcommands:"
+    # Two spaces introduce a command description, which can also end in a colon.
+    next_heading = r"[ \t]+\S+(?: \S+)*:[ \t]*$"
     return bool(re.search(
-        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        rf"(?im)^(?:{heading})(?:\n(?!{next_heading})(?:[^\S\n].*)?)*\n"
+        rf"[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
     ))
 

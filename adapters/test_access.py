@@ -337,6 +337,11 @@ class Readiness(unittest.TestCase):
             self.assertTrue(access.advertised("\n".join(lines), "codex", "login"))
         self.assertEqual(len(matches), 0)
 
+    def test_an_indented_heading_ends_the_command_list(self):
+        for line, expected in (("help  Show help for:", True), ("Examples:", False), ("More examples:", False)):
+            text = f"Usage: grok\nCommands:\n  {line}\n    models  List models"
+            self.assertEqual(access.advertised(text, "grok", "models"), expected)
+
     def test_advertised_matches_command_names_literally(self):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         self.assertFalse(access.advertised(text, "codex", "log.n"))
