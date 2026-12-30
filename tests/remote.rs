@@ -1249,21 +1249,33 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
 
 #[test]
 fn a_phone_hears_why_nobody_works_after_it_started_work() {
-    let factory = Factory::new(&["--start"]);
+    let mut factory = Factory::new(&["--start"]);
     let token = factory.join();
-    let start = || factory.post("/api/start", &token, json!({"hours":0}));
+    let start = |factory: &Factory| factory.post("/api/start", &token, json!({"hours":0}));
     let refused = |why: &str| (409, json!({"error":why}));
     let nothing = "Nothing waits for an agent. Add a job on your computer";
-    assert_eq!(start(), refused(nothing));
+    assert_eq!(start(&factory), refused(nothing));
+    factory.json(&["queue", "pause"]);
+    let paused = "The queue is paused. Resume it, and then start work";
+    assert_eq!(start(&factory), refused(paused));
+    factory.json(&["queue", "resume"]);
 
-    // The only worker is off, so nobody can take them.
+    // The only worker is off, so nobody can take them. A server serves the pool that was
+    // there when it began.
     let path = factory.root().join("pool.json");
-    let pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let mut off = pool.clone();
+    let on: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut off = on.clone();
     off["resources"]["solo"]["disabled"] = json!(true);
-    fs::write(&path, off.to_string()).unwrap();
+    let again = |factory: &mut Factory, pool: &Value| {
+        fs::write(&path, pool.to_string()).unwrap();
+        let mut server = factory.server.take().unwrap();
+        drop(server.stdin.take());
+        server.wait().unwrap();
+        factory.serve(&["--start"]);
+    };
+    again(&mut factory, &off);
     factory.json(&["queue", "add", "m.json", "--id", "one"]);
-    let (status, said) = start();
+    let (status, said) = start(&factory);
     let why = said["error"].as_str().unwrap();
     assert_eq!(status, 409, "{said}");
     assert!(
@@ -1271,16 +1283,16 @@ fn a_phone_hears_why_nobody_works_after_it_started_work() {
         "{why}"
     );
     factory.json(&["queue", "add", "m.json", "--id", "two"]);
-    let why = start().1["error"].clone();
+    let why = start(&factory).1["error"].clone();
     let why = why.as_str().unwrap();
     assert!(
         why.starts_with("Nobody can take any of the 2 jobs that wait: "),
         "{why}"
     );
 
+    again(&mut factory, &on);
     // Work that is over in a moment was started all the same.
-    fs::write(&path, pool.to_string()).unwrap();
-    assert_eq!(start(), (200, json!({"started":true})));
+    assert_eq!(start(&factory), (200, json!({"started":true})));
     factory.until("done", || {
         let jobs = listed(&factory, &token);
         !jobs.is_empty() && jobs.iter().all(|(_, status)| status == "verified")
@@ -1359,6 +1371,8 @@ fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
     let pause = json!({"action":"pause","id":null});
     assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
     fs::write(&path, reviewed).unwrap();
+    let resume = json!({"action":"resume","id":null});
+    assert_eq!(factory.post("/api/queue", &token, resume).0, 200);
     assert_eq!(start().0, 200);
 }
 

@@ -1415,6 +1415,11 @@ impl Server {
         ensure!(hours <= self.options.max_hours, "That shift is too long");
         let _one = self.shift.lock().expect("remote shift");
         ensure!(!self.working()?, "The queue is already running");
+        let paused = queue::Queue::new(&self.state).paused()?;
+        ensure!(
+            !paused,
+            "The queue is paused. Resume it, and then start work"
+        );
         let seconds = |hours: u8| (u32::from(hours) * 3600).to_string();
         let mut command = self.spool(&[
             "queue",
@@ -1456,7 +1461,7 @@ impl Server {
                     1 => "the job that waits".to_owned(),
                     n => format!("any of the {n} jobs that wait"),
                 };
-                bail!("Nobody can take {jobs}: {why}");
+                bail!("Nobody can take {jobs}: {why}{}", self.left_out(&[]));
             }
         }
         Ok(json!({"started":true}))
