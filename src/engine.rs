@@ -853,7 +853,7 @@ impl Engine<'_> {
         if self.permissions.all_in {
             let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
             (ledger.early, ledger.given) = (standing.early, standing.given);
-            ledger.last = standing.last;
+            (ledger.last, ledger.unbegun) = (standing.last, standing.unbegun);
         }
         Ok(ledger)
     }
@@ -2173,7 +2173,7 @@ impl Engine<'_> {
         };
         let once = || {
             let dir = crate::storage::Folder::new()?;
-            materialize(dir.path(), files)?;
+            self.mission.place(dir.path(), files)?;
             admitted()?;
             let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
@@ -2546,7 +2546,7 @@ impl Engine<'_> {
             }
             if passed {
                 let staged = tempfile::tempdir_in(dir)?;
-                materialize(staged.path(), &files)?;
+                self.mission.place(staged.path(), &files)?;
                 let dest = dir.join("candidate");
                 if dest.try_exists()? {
                     ensure!(tree_hash(&dest)? == sha, "candidate drift");

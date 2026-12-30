@@ -747,6 +747,8 @@ pub(crate) struct Standing {
     pub(crate) unused: BTreeMap<String, u64>,
     /// Those of `early` that have less than a tenth left.
     pub(crate) last: BTreeSet<String>,
+    /// Limits whose time begins with the first request, and there was none yet.
+    pub(crate) unbegun: BTreeSet<String>,
 }
 
 pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Standing {
@@ -769,6 +771,12 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
         early,
         given: view.given(),
         unused: view.unused(),
+        unbegun: pool
+            .windows
+            .keys()
+            .filter(|id| view.now.contains(id.as_str()) && view.unstarted(id))
+            .cloned()
+            .collect(),
     }
 }
 

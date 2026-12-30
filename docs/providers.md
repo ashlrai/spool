@@ -85,7 +85,8 @@ counted. With `--json` each has its `state`: `signed_in`, `signed_out`, `missing
 Where nobody is signed in, your [inbox](inbox.md) has one entry for the tool and the
 computer. **Sign in** opens a terminal with the tool's own command, also for another
 computer, through SSH. You sign in with the provider. Then Spool asks the tool, the entry
-goes, and the jobs that wait go on. The same without the inbox:
+goes, and the jobs that wait go on. If it cannot ask just then, it says `unknown`, and a
+shift asks later. The same without the inbox:
 
 ```sh
 spool access --sign-in codex
