@@ -46,29 +46,33 @@ export async function stripeForm(fetcher, secret, path, fields, headers) {
   })
   const timer = setTimeout(() => controller.abort(), 6000)
   const until = work => Promise.race([work, expired])
+  // A dropped connection and a temporary HTTP failure share one retry.
+  let canRetry = Boolean(headers?.['Idempotency-Key'])
+  const retry = async (error, after = null) => {
+    if (!canRetry || controller.signal.aborted) throw error
+    const delay = after !== null && !Number.isNaN(Number(after)) ? Number(after) * 1000 : 250
+    if (delay > 1000 || delay >= ends - Date.now()) throw error
+    canRetry = false
+    await until(new Promise(resolve => setTimeout(resolve, delay)))
+    if (controller.signal.aborted || Date.now() >= ends) throw error
+  }
   try {
-    let retried = false
     for (;;) {
-      const response = await until(fetcher('https://api.stripe.com' + path, { ...init, signal: controller.signal }))
+      let response
+      try {
+        response = await until(fetcher('https://api.stripe.com' + path, { ...init, signal: controller.signal }))
+      } catch (error) {
+        await retry(error)
+        continue
+      }
       const data = await until(response.json().catch(() => null))
       if (response.ok && data && typeof data === 'object') return data
       // An Idempotency-Key reused with different parameters answers with type idempotency_error.
       const conflict = data?.error?.type === 'idempotency_error' || data?.error?.code === 'idempotency_key_in_use'
-      // A passing Stripe failure is sent once more as the same form, but only where the key makes it safe.
-      let delay = !retried && !conflict && headers?.['Idempotency-Key'] !== undefined && retryable.has(response.status) ? 250 : null
-      const after = response.headers.get('retry-after')
-      if (delay !== null && after !== null && !Number.isNaN(Number(after))) {
-        delay = Number(after) * 1000
-        if (delay > 1000 || delay > ends - Date.now()) delay = null
-      }
-      if (delay !== null) {
-        retried = true
-        await until(new Promise(resolve => setTimeout(resolve, delay)))
-        continue
-      }
       const failed = new Error('stripe')
       if (conflict) failed.code = 'idempotency_conflict'
-      throw failed
+      if (conflict || !retryable.has(response.status)) throw failed
+      await retry(failed, response.headers.get('retry-after'))
     }
   } finally {
     clearTimeout(timer)

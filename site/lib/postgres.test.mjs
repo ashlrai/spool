@@ -124,7 +124,7 @@ test('after a mistake the line stays, after a cut or a silence the next question
     await assert.rejects(query('SELECT 1'), code('42P01'))
     assert.deepEqual(await query('SELECT 2'), [])
     assert.equal(seen.lines, 1)
-    await assert.rejects(query('SELECT 3'), code('line'))
+    await assert.rejects(query('UPDATE plan SET done = true'), code('line'))
     await assert.rejects(query('SELECT 4'), code('time'))
     assert.deepEqual(await query('SELECT 5'), [])
     assert.equal(seen.lines, 3)
