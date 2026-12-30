@@ -1315,6 +1315,8 @@ fn what_nobody_can_repair_is_taken_back() {
         "{said}"
     );
     assert_eq!(done["lines"], 0);
+    let week = f.json(&["analytics"])["way"]["week"].clone();
+    assert_eq!(week["undone"], 1, "{week}");
     let results = fs::read_to_string(f.root().join(".spool/queue/results.jsonl")).unwrap();
     assert_eq!(
         results.matches("\"lost\":\"improve-main-mean-1\"").count(),
@@ -4778,4 +4780,108 @@ fn a_change_that_undoes_one_from_the_last_days_needs_a_reason() {
     let done = reverse("Raise on an empty list. Zero would hide a missing reading.");
     assert_eq!(done["landed"], 2, "{done}");
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let week = f.json(&["analytics"])["way"]["week"].clone();
+    assert_eq!(week["undone"], 1, "{week}");
+}
+
+fn writing(done: &Value) -> Vec<String> {
+    let mut areas: Vec<_> = done["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["state"] == "writing")
+        .map(|row| row["area"].as_str().unwrap().to_owned())
+        .collect();
+    areas.sort();
+    areas
+}
+
+#[test]
+fn without_at_once_the_loop_keeps_its_usual_pace() {
+    let f = four_parts("import a, b, c, d");
+    let mut program: Value =
+        serde_json::from_slice(&fs::read(f.root().join("improve.json")).unwrap()).unwrap();
+    program.as_object_mut().unwrap().remove("backlog");
+    fs::write(f.root().join("improve.json"), program.to_string()).unwrap();
+    let done = f.pass();
+    // Default still starts three, as it did before `at_once`.
+    assert_eq!(writing(&done).len(), 3, "{done}");
+}
+
+#[test]
+fn at_once_starts_that_many_disjoint_areas() {
+    let f = four_parts("import a, b, c, d");
+    f.program(json!({"areas": serde_json::from_slice::<Value>(&fs::read(f.root().join("improve.json")).unwrap()).unwrap()["areas"], "at_once": 2}));
+    let done = f.pass();
+    assert_eq!(writing(&done), ["a", "b"], "{done}");
+    let rooms = f.root().join(".spool/improve/main");
+    let trees: Vec<_> = fs::read_dir(&rooms)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("work-"))
+        .collect();
+    assert_eq!(trees.len(), 2, "{trees:?}");
+}
+
+#[test]
+fn areas_that_share_a_file_do_not_run_together() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    fs::write(app.join("shared.py"), "VALUE = 0\n").unwrap();
+    for name in ["a", "b"] {
+        fs::write(
+            app.join(format!("{name}.py")),
+            "def value():\n    return 0\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join(format!("check_{name}.py")),
+            format!("from {name} import value\nassert value() in (0, 1)\n"),
+        )
+        .unwrap();
+    }
+    f.commit("Shared file");
+    f.program(json!({"at_once": 2, "areas": [
+        {"id":"a","files":["a.py","shared.py"],"tests":["check_a.py"],"test":[PYTHON,"-B","check_a.py"]},
+        {"id":"b","files":["b.py","shared.py"],"tests":["check_b.py"],"test":[PYTHON,"-B","check_b.py"]}
+    ]}));
+    let done = f.pass();
+    assert_eq!(writing(&done).len(), 1, "{done}");
+}
+
+#[test]
+fn with_at_once_accepted_changes_land_one_after_another() {
+    let f = four_parts("import a, b, c, d");
+    f.program(json!({"areas": serde_json::from_slice::<Value>(&fs::read(f.root().join("improve.json")).unwrap()).unwrap()["areas"], "at_once": 2}));
+    f.turns(2);
+    let first = f.pass();
+    assert_eq!(first["landed"], 1, "{first}");
+    let second = f.pass();
+    assert_eq!(second["landed"], 2, "{second}");
+}
+
+#[test]
+fn at_once_auto_follows_free_pool_slots() {
+    let f = four_parts("import a, b, c, d");
+    edit(&f.root().join("pool.json"), |pool| {
+        pool["groups"]["ann"]["slots"] = json!(1);
+        pool["groups"]["bob"]["slots"] = json!(1);
+        pool["groups"]["ann"]["billing"] = json!("subscription");
+        pool["groups"]["bob"]["billing"] = json!("subscription");
+    });
+    f.program(json!({"areas": serde_json::from_slice::<Value>(&fs::read(f.root().join("improve.json")).unwrap()).unwrap()["areas"], "at_once": "auto"}));
+    let done = f.pass();
+    assert_eq!(writing(&done).len(), 2, "{done}");
+}
+
+#[test]
+fn a_program_refuses_an_at_once_that_is_neither_a_count_nor_auto() {
+    let f = Factory::new();
+    f.program(json!({"at_once": 0}));
+    let failed = f.run(&["improve", "run", "improve.json"]);
+    assert!(!failed.status.success());
+    f.program(json!({"at_once": "many"}));
+    let failed = f.run(&["improve", "run", "improve.json"]);
+    assert!(!failed.status.success());
 }

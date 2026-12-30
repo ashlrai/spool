@@ -35,6 +35,7 @@ mod io_counts;
 mod kit;
 mod lab;
 mod lead;
+mod lease;
 mod leftover;
 mod live;
 mod map;
@@ -195,6 +196,8 @@ enum Command {
     Models,
     /// See what makers offer you, and watch for a free Claude reset.
     Offers(offers::Options),
+    /// Hold the writer lease between the laptop and the standby.
+    Lease(lease::Options),
     /// Keep Spool and your agents up to date.
     Upkeep {
         #[command(subcommand)]
@@ -846,6 +849,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Models => return models::run(&pool, state),
         Command::Offers(options) => return offers::run(&pool, state, options),
         Command::Cloud(options) => return cloud::run(&pool, options),
+        Command::Lease(options) => return lease::run(state, options),
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
         Command::Map(options) => return map::run(&pool, state, &options),

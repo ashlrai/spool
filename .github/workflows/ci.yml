@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/3, groups: &linux --except app --except ui --except page --except types --except bridge}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/3, groups: &linux --except app --except ui --except page --except types --except bridge --long engine/improve --long engine/service --long engine/storage --long engine/left --long lint --long unit}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,7 +129,7 @@ jobs:
         include:
           - {name: Linux 2, os: ubuntu-latest, build: engine, part: 2/3, groups: *linux}
           - {name: Linux 3, os: ubuntu-latest, build: engine, part: 3/3, groups: *linux}
-          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/2, groups: &interface --only ui --only page --only types --only bridge}
+          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/2, groups: &interface --only ui --only page --only types --only bridge --long ui/design --long page --long ui/phone --long ui/maintenance --long ui/pool --long ui/leader}
           - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/2, groups: *interface}
     steps: *steps
 

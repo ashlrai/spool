@@ -27,7 +27,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ELSEWHERE: [(&str, &str); 18] = [
     ("start", "up init access factories cloud"),
     ("releases", "changelog"),
-    ("three-macs", "compute peer"),
+    ("three-macs", "compute peer lease"),
     ("providers", "pool models"),
     ("usage", "offers observe"),
     ("integrations", "topology upkeep"),

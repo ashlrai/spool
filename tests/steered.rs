@@ -81,7 +81,12 @@ impl Home {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
-        for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"] {
+        for name in [
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "GROK_HOME",
+            "XDG_DATA_HOME",
+        ] {
             spool.env_remove(name);
         }
         for name in ["HOME", "USERPROFILE"] {
@@ -589,4 +594,53 @@ mod brief {
             "{said}"
         );
     }
+}
+
+#[test]
+fn a_devin_session_of_the_person_is_found_and_one_of_spool_is_not() {
+    let home = Home::outside_temp();
+    let shop = home.path("shop");
+    fs::create_dir_all(&shop).unwrap();
+    let spool = home.path("spool-call");
+    fs::create_dir_all(&spool).unwrap();
+    let db = home.path(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let script = r#"
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("CREATE TABLE sessions (id TEXT, working_directory TEXT, created_at INTEGER, last_activity_at INTEGER, title TEXT, hidden INTEGER)")
+db.execute("CREATE TABLE message_nodes (session_id TEXT, chat_message TEXT)")
+now = int(sys.argv[2])
+db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,0)", ("fix-shop", sys.argv[3], now - 60, now - 10, "Fix the shop"))
+db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,0)", ("from-spool", sys.argv[4], now - 60, now - 10, "A job of Spool"))
+db.execute("INSERT INTO message_nodes VALUES (?,?)", ("fix-shop", "PRIVATE words of a person"))
+db.commit()
+"#;
+    let out = Command::new("python3")
+        .args([
+            "-B",
+            "-c",
+            script,
+            db.to_str().unwrap(),
+            &now().to_string(),
+            shop.to_str().unwrap(),
+            spool.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let all = home.sessions();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let s = &all[0];
+    assert_eq!(
+        (&s["tool"], &s["id"], &s["title"], &s["folder"]),
+        (
+            &json!("Devin"),
+            &json!("fix-shop"),
+            &json!("Fix the shop"),
+            &json!("shop")
+        )
+    );
+    let raw = serde_json::to_string(&home.cli(&[])).unwrap();
+    assert!(!raw.contains("PRIVATE"), "{raw}");
 }

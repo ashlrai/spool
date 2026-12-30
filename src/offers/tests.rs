@@ -2035,3 +2035,20 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
         );
     }
 }
+
+#[test]
+fn offers_that_end_soon_and_are_unused_are_listed_with_their_end() {
+    let at = 1_000_000;
+    let day = 86_400;
+    let rows = [
+        json!({"name":"soon","until": at + 2 * day, "used": false, "gone": []}),
+        json!({"name":"later","until": at + 5 * day, "used": false, "gone": []}),
+        json!({"name":"used","until": at + day, "used": true, "gone": []}),
+        json!({"name":"gone","until": at + day, "gone": ["$100"]}),
+        json!({"name":"open"}),
+    ];
+    assert_eq!(
+        ending_soon(&rows, at),
+        [json!({"name":"soon","ends": at + 2 * day})]
+    );
+}
