@@ -433,6 +433,17 @@ class SlackTests(unittest.TestCase):
             http.return_value.close.assert_not_called()
             self.assertEqual(trust.call_count, 1)
 
+    def test_json_rate_limits_keep_the_retry_delay(self):
+        for code in ("ratelimited", "rate_limited"):
+            with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({"ok": False, "error": code}).encode("utf8")
+                response.getheader.return_value = "17"
+                with self.assertRaisesRegex(bus.Hold, "rate_limited") as held:
+                    bus.api(TOKEN, "auth.test", {})
+                self.assertEqual(held.exception.details, {"retry_after_seconds": 17})
+
     def test_rate_limit_output_carries_the_retry_after_second_count(self):
         stdout = io.StringIO()
         argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
