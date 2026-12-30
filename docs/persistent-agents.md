@@ -100,6 +100,8 @@ Messages. It is not required for GitHub work; leave it off if you do not want th
 - Spool reads only your talk with that number or address, only what the other side wrote, and
   only since its first handoff or a confirmed message sent through `spool teammates --write`.
   A failed or unconfirmed manual send does not open the history. Groups and all other talks stay unread.
+  The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
+  A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
 - It opens the database of Messages for reading alone, and changes nothing there.
 - An answer is a sign that the agent is there. If it begins with "Waiting for", it stands in
   your inbox, as on GitHub.
