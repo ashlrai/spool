@@ -59,6 +59,10 @@ class Unfinished(ReleaseError):
     pass
 
 
+class Lost(ReleaseError):
+    """A program did not answer. For one that asks GitHub, that says nothing about the release."""
+
+
 def require(condition, message):
     if not condition:
         raise ReleaseError(message)
@@ -74,9 +78,9 @@ def run(*argv, timeout=60, cwd=ROOT, env=None):
         # Avoid printing arbitrary API bodies, command lines or workflow environment.
         late = isinstance(error, subprocess.TimeoutExpired)
         end = f"took more than {timeout} seconds" if late else "did not complete successfully"
-        raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} {end}") from error
+        raise Lost(f"{Path(argv[0]).name} {argv[1]} {end}") from error
     except OSError as error:
-        raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} could not start: {error.strerror}") from error
+        raise Lost(f"{Path(argv[0]).name} {argv[1]} could not start: {error.strerror}") from error
 
 
 def api(route=""):
@@ -179,11 +183,18 @@ def check_ci(sha):
 def wait_ci(sha, minutes=40):
     """The packages are built while the checks run. Without all of them green there is no draft."""
     end = time.monotonic() + minutes * 60
+    lost = 0
     while True:
         try:
             return check_ci(sha)
         except Unfinished:
+            lost = 0
             if time.monotonic() > end:
+                raise
+        except (Lost, ValueError):
+            # One lost answer does not throw away packages that are built. Many in a row do.
+            lost += 1
+            if lost == 15 or time.monotonic() > end:
                 raise
         time.sleep(20)
 

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changelog  # noqa: E402
 import publish  # noqa: E402
 
-OLD, NEW = "a" * 40, "b" * 40
+OLD, NEW, NEXT = "a" * 40, "b" * 40, "c" * 40
 
 
 def git(repo, *argv, who="a"):
@@ -140,12 +140,14 @@ class PublishTests(unittest.TestCase):
             if argv[1] == "reset":
                 self.head = argv[-1]
             if argv[1] == "commit":
-                self.head = "c" * 40
+                self.head = NEXT
             if argv[1] == "log" and "--format=%cI" in argv:
                 return "2026-12-01T00:00:00+00:00"
             if argv[1:3] == ("log", "--format=%H"):
                 self.assertNotIn("None", argv[3])
                 return "\n".join(self.landed)
+            if argv[1:4] == ("log", "-1", "--format=%s"):
+                return f"Spool v{self.now}" if argv[4] in (NEW, NEXT) else "Merge pull request #7"
             if argv[1] == "log":
                 return self.unread
             if argv[1] == "diff":
@@ -226,7 +228,7 @@ class PublishTests(unittest.TestCase):
         self.run_all()
         self.assertEqual([r["display_title"] for r in self.runs], [f"Build {tag}"] * 2)
         self.assertEqual(self.out, [tag])
-        self.assertEqual(self.tags, {tag: OLD})
+        self.assertEqual(self.tags, {tag: NEXT})
 
     def test_a_build_that_github_began_from_a_newer_commit_is_not_waited_for(self):
         self.missed = True
@@ -237,7 +239,26 @@ class PublishTests(unittest.TestCase):
     def test_a_merge_before_dispatch_is_taken_along(self):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
-        self.assertEqual(self.runs[0]["head_sha"], OLD)
+        # The checks of a merge end with the next merge that waits. Those of a commit "Spool v…" do not.
+        self.assertEqual(self.runs[0]["head_sha"], NEXT)
+        self.assertEqual([d.split("\n")[0] for d in self.did if "-m Spool v" in d],
+                         [f"git commit --quiet --only --allow-empty -m Spool v{self.now}"])
+
+    def test_a_commit_of_a_release_without_changes_leaves_alone_what_is_staged(self):
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *a],  # noqa: E731
+                                        cwd=self.root, check=True, capture_output=True, text=True).stdout
+        git("init", "-q", "-b", "main")
+        git("config", "user.name", "t")
+        git("config", "user.email", "t@localhost")
+        git("add", "-A")
+        git("commit", "-q", "-m", "before")
+        (self.root / "new").write_text("mine")
+        git("add", "new")
+        run = lambda *a, timeout=60: "" if a[1] == "push" else git(*a[1:]).strip()  # noqa: E731
+        with patch.multiple(publish, ROOT=self.root, run=run):
+            publish.commit("Spool v1.2.3", (), lambda: None)
+        self.assertEqual(git("log", "--format=%s", "--name-only", "-1").strip(), "Spool v1.2.3")
+        self.assertEqual(git("status", "--short").strip(), "A  new")
 
     def test_what_no_judge_has_read_yet_is_not_released(self):
         self.unread = "abc1234"

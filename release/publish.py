@@ -161,13 +161,13 @@ def newest_main():
 
 
 def commit(message, files, change):
-    """Change these files on main, or leave everything as it was."""
+    """Change these files on main, or leave everything as it was. Without files the commit is empty."""
     head = run("git", "rev-parse", "HEAD")
     saved = {name: (ROOT / name).read_bytes() for name in files}
     try:
         change()
         # Names the files instead of staging them, so a failure leaves nothing staged.
-        run("git", "commit", "--quiet", "-m", message, "--", *files)
+        run("git", "commit", "--quiet", *(() if files else ("--only", "--allow-empty")), "-m", message, "--", *files)
     except BaseException:
         # Also after Ctrl-C. Changes left here would block the next run.
         for name, data in saved.items():
@@ -621,6 +621,10 @@ def publish(given, every=0, at_once=False):
         if run("git", "rev-parse", "origin/main") != head:
             # GitHub builds the newest commit there. Take along what came in.
             return publish(given, every, at_once)
+        if not at and not run("git", "log", "-1", "--format=%s", head).startswith("Spool v"):
+            # The name keeps the checks of this commit apart, as .github/workflows/ci.yml says.
+            # Those of any other one end once two more commits are on main, and the release with them.
+            head = commit(f"Spool {tag}\n\nBuilt from here. Nothing else changed.", (), lambda: None)
     if not at and run("git", "tag", "--list", tag):
         # An old publisher may have stopped before pushing. Its local ref would
         # prevent the next fetch from receiving the public tag, even for a resumed draft.
