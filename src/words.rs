@@ -1,6 +1,9 @@
 //! Names come out right when someone dictates. Up to four words are replaced
 //! when, written as one, they are exactly a name Spool knows or a mishearing
 //! listed for it. Nothing is guessed, and two possible names change nothing.
+mod waiting;
+pub(crate) use waiting::waiting;
+
 use crate::{
     spec::read,
     store::{home, lock, save},

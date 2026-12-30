@@ -331,6 +331,23 @@ fn typed(key: &str, value: &Value) -> Option<String> {
     Some(words.join(" "))
 }
 
+/// Why a job waits, in the one phrase for it. The JSON keeps the code.
+fn waits(row: &Map<String, Value>, key: &str, value: &Value) -> Option<String> {
+    let status = row.get("status")?.as_str()?;
+    let waits = [
+        "queued",
+        "blocked",
+        "paused",
+        "held",
+        "uncertain",
+        "interrupted",
+    ];
+    if key != "reason" || !waits.contains(&status) {
+        return None;
+    }
+    crate::words::waiting(value.as_str()?).map(str::to_owned)
+}
+
 /// A value that fits on one line.
 fn short(value: &Value, unit: Option<Unit>) -> Option<String> {
     Some(match value {
@@ -395,7 +412,8 @@ impl Page {
         let (mut facts, mut parts) = (vec![], vec![]);
         for (key, value) in fields(map) {
             let (name, unit) = label(key);
-            match typed(key, value).or_else(|| short(value, unit)) {
+            let told = waits(map, key, value).or_else(|| typed(key, value));
+            match told.or_else(|| short(value, unit)) {
                 Some(value) => facts.push((name, value)),
                 None => parts.push((name, value)),
             }
@@ -449,7 +467,9 @@ impl Page {
             let mut column = vec![name];
             for ((_, row), below) in shown.iter().zip(&mut below) {
                 let value = fields(row).into_iter().find(|(k, _)| *k == key);
-                let cell = value.map_or(Some(String::new()), |(_, v)| short(v, unit));
+                let cell = value.map_or(Some(String::new()), |(_, v)| {
+                    waits(row, key, v).or_else(|| short(v, unit))
+                });
                 let cell = cell.filter(|cell| cell.chars().count() <= CELL);
                 if cell.is_none() {
                     below.insert(key.clone(), row[key].clone());
@@ -833,5 +853,20 @@ sentence that is long
         ] {
             assert_eq!(page(&result, 80), shown);
         }
+    }
+
+    #[test]
+    fn a_waiting_job_is_told_in_words() {
+        let jobs = json!({"jobs": [
+            {"id": "a", "status": "paused", "reason": "waiting_for_capacity"},
+            {"id": "b", "status": "failed", "reason": "no_new_change"},
+        ]});
+        let text = page(&jobs, 80);
+        assert!(text.contains("No account has room now"), "{text}");
+        assert!(!text.contains("waiting_for_capacity"), "{text}");
+        // What no longer waits keeps its code.
+        assert!(text.contains("no_new_change"), "{text}");
+        let one = page(&json!({"status": "held", "reason": "asked"}), 80);
+        assert!(one.contains("Its agent asked you something"), "{one}");
     }
 }

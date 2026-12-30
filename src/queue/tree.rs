@@ -313,7 +313,23 @@ impl Tree {
                 }
                 Trial::Broke(index, _) => {
                     made.truncate(index);
+                    // The later of two that contradict each other fails with it.
+                    // Each passes alone, so both stay out.
+                    let later = (own[index].0.clone(), String::new());
+                    let mut partner = None;
+                    for (k, (patch, _)) in own.iter().enumerate().take(index) {
+                        let earlier = (patch.clone(), String::new());
+                        if self.contradicts(base, &earlier, &later)? {
+                            partner = Some(k);
+                            break;
+                        }
+                    }
                     lost.push(own.remove(index).1);
+                    if let Some(k) = partner {
+                        lost.push(own.remove(k).1);
+                        made.clear();
+                        last = base.to_owned();
+                    }
                 }
                 Trial::Unsound(failing) => bail!(
                     "the project's latest commits fail its own checks: {}",
@@ -568,6 +584,64 @@ impl Tree {
         Ok(failing)
     }
 
+    /// Whether this change passes the project's checks on `base` by itself.
+    fn passes_alone(&self, base: &str, change: &(Vec<u8>, String)) -> Result<bool> {
+        if change.0.is_empty() {
+            return Ok(false);
+        }
+        let made = self.stack(base, std::slice::from_ref(change), false)?;
+        let ok = match made.first().and_then(|c| c.as_deref()) {
+            Some(commit) => self.failing(commit, &[])?.is_empty(),
+            None => false,
+        };
+        self.text(&["reset", "--hard", "HEAD"])?;
+        Ok(ok)
+    }
+
+    /// Two changes that each pass alone and fail together contradict each other.
+    fn contradicts(
+        &self,
+        base: &str,
+        a: &(Vec<u8>, String),
+        b: &(Vec<u8>, String),
+    ) -> Result<bool> {
+        if !self.passes_alone(base, a)? || !self.passes_alone(base, b)? {
+            return Ok(false);
+        }
+        let made = self.stack(base, &[a.clone(), b.clone()], false)?;
+        // A patch that does not fit is a conflict, not a contradiction.
+        let together = if !made.iter().all(Option::is_some) {
+            true
+        } else {
+            made.iter()
+                .flatten()
+                .next_back()
+                .map(|commit| self.failing(commit, &[]))
+                .transpose()?
+                .is_some_and(|failing| failing.is_empty())
+        };
+        self.text(&["reset", "--hard", "HEAD"])?;
+        Ok(!together)
+    }
+
+    /// Another change that this one contradicts, if there is one.
+    fn partner(
+        &self,
+        base: &str,
+        changes: &[(Vec<u8>, String)],
+        n: usize,
+    ) -> Result<Option<usize>> {
+        if changes.get(n).is_none_or(|change| change.0.is_empty()) {
+            return Ok(None);
+        }
+        for m in 0..changes.len() {
+            if m != n && self.contradicts(base, &changes[n], &changes[m])? {
+                return Ok(Some(m));
+            }
+        }
+        Ok(None)
+    }
+
     /// One run of the checks for commits on top of each other. After a failure,
     /// only what failed is run again on some of them, until it is clear which
     /// is the first to fail. So that costs little, also among many.
@@ -629,7 +703,8 @@ impl Tree {
             let tip = made.iter().flatten().next_back().unwrap_or(&last);
             let own = made[..changes.len()].iter().flatten();
             let alone = own.clone().count() == 1;
-            for (id, said) in self.look(tip, until)? {
+            let failed = self.look(tip, until)?;
+            for (id, said) in failed {
                 let (commit, why) = match self.pointed(&said, tip, own.clone())? {
                     Some(commit) => (commit, "failed with it"),
                     // A regression can name only the older test that caught it.
@@ -641,6 +716,16 @@ impl Tree {
                 };
                 let n = made.iter().position(|c| c.as_ref() == Some(commit));
                 let n = n.context("missing change")?;
+                // One of two that contradict each other can be the one a log names.
+                if let Some(m) = self.partner(base, &changes, n)? {
+                    let why = "These two changes contradict each other. Both are left out.";
+                    named.insert(n, why.into());
+                    named.insert(m, why.into());
+                    changes[n].0.clear();
+                    changes[m].0.clear();
+                    found = true;
+                    break;
+                }
                 named.insert(n, format!("{id} {why}. Its log says: {said}"));
                 // Nothing fits an empty patch, so it keeps its place.
                 changes[n].0.clear();

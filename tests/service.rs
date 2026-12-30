@@ -1101,6 +1101,37 @@ fn a_failed_command_says_how_to_try_again_now() {
 }
 
 #[test]
+fn status_says_when_a_command_last_failed_how_often_in_a_row_and_when_it_tries_again() {
+    let place = Place::new();
+    let fails = ["service", "start", "improve", "run", "missing.json"];
+    assert_eq!(place.run(&fails).status.code(), Some(1));
+    place.start("queue work --live");
+    for (times, words) in [
+        (1, "ago, starts again in"),
+        (2, "ago, 2 times in a row, starts"),
+    ] {
+        let row = place.until_status("improve", "failed");
+        assert_eq!(row["failed_in_a_row"], times, "{row}");
+        assert_eq!(row["failed_at"], row["ended_at"], "{row}");
+        assert!(row["next_at"].as_u64() > row["failed_at"].as_u64(), "{row}");
+        let status = place.status();
+        assert!(says(&status, "summary", words), "{status}");
+        // This one never failed.
+        let queue = &status["commands"]["queue"];
+        assert_eq!(queue["failed_in_a_row"], 0, "{queue}");
+        assert!(
+            queue["failed_at"].is_null() && queue["starts"] == 1,
+            "{queue}"
+        );
+        place.hurry();
+        place.until("another try", || {
+            place.status()["commands"]["improve"]["starts"] == times + 1
+        });
+    }
+    place.end();
+}
+
+#[test]
 fn upkeep_does_not_take_flags_from_positional_arguments() {
     let place = Place::new();
     let out = place.run(&[

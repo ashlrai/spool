@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { type Page } from '@playwright/test'
 import { expect, test, visit } from './app'
 import type { ProviderReport } from '../src/Providers'
@@ -44,6 +45,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
     const host=(at:number)=>({version:1,observed_at:at,devin:offer(at),grok:null,cloud:null})
     const report:ProviderReport={version:1,as_of:now,pool_sha256:hash,settings,accounts:{devin:{billing:'subscription',slots:1,active:0,spent:0,limit:9,windows:{},
       workers:{helper:{enabled:true,host:'local',model:'glm-5.2',windows:[],included_only:false}}}},
+      sessions:{antigravity:'none',claude:'hosted_session',codex:'hosted_session',devin:'local',gemini:'none',grok:'local'},
       machines:{local:host(stamp),peer:host(stamp),older:host(now-900),other:{scan_failed:true}}}
     if(r.cloud)report.machines.local={...host(stamp),cloud:{version:1,observed_at:now,
       state:'ok',models:['grok-4.6'],cloud_key:true,billing:'unknown'}}
@@ -121,5 +123,25 @@ test('a model names the agents that use it, and what nobody uses has no section'
   await expect(model).toContainText('Used byhelper')
   await expect(page.getByRole('heading',{name:/^Devin/,level:2})).toBeVisible()
   await expect(page.getByRole('heading',{name:/Grok/})).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('each maker says whether its cloud sessions are set up, and looking starts none',async({page})=>{
+  const {calls,errors,copies,button}=await resources(page)
+  const makers=page.getByRole('region',{name:'Cloud sessions'}).getByRole('listitem')
+  await expect(makers).toHaveText(['ClaudeSet up','CodexSet up','DevinOnly local','GrokOnly local','AntigravityNot set up','Gemini CLINot set up'])
+  await expect(makers.locator('img[data-brand]')).toHaveCount(6)
+  await button('Copy link to the setup').click()
+  await expect.poll(()=>copies).toEqual(['https://github.com/ashlrai/spool/blob/main/docs/hosted.md#sessions-in-the-cloud'])
+  expect(calls).toEqual([{op:'providers',refresh:false}])
+  for(const width of [1440,585]){
+    await page.setViewportSize({width,height:900})
+    await makers.last().scrollIntoViewIfNeeded()
+    expect(await page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(3)
+    if(process.env.SPOOL_TEST_SHOTS)for(const theme of ['light','dark']){
+      await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
+      await page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,`cloud-routes-${theme}-${width}.png`),animations:'disabled'})
+    }
+  }
   expect(errors).toEqual([])
 })

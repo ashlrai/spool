@@ -120,6 +120,7 @@ that was refused or taken back is not in it.
 - **Share** is the part's share of all that time, and **Slowest** has the three jobs that
   waited longest there.
 - **Day before** says the same about the 24 hours before.
+- **Week** counts landed changes of the last seven days that were taken back or undone within seven days, and the share of those landed changes. A change undone after eight days is not counted.
 
 | Part | From | To |
 | --- | --- | --- |
@@ -160,6 +161,7 @@ places of an account are its `slots`. A place that stands idle has one reason:
 | Reason | What it means |
 | --- | --- |
 | `no_job`, `no_fitting_job` | Nothing waited, or nothing that may go there |
+| `open_issue` | Nothing waited, but an open issue with the label in [`improve.json`](improve.md) could have been work. One issue counts at one place |
 | `waits_for_quicker` | With `--learn` a job waited for a busy agent that would still be done sooner |
 | `too_many_jobs` | As many jobs ran as `--jobs` allows, or so many waited for their checks that more answers would not help |
 | `limit`, `unreadable`, `off`, `unreachable`, `full_disk` | A job waited, and this account could not take it: its allowance is used up or cannot be read, it is turned off, does not answer, or its disk is full |
@@ -167,6 +169,8 @@ places of an account are its `slots`. A place that stands idle has one reason:
 | `paused`, `other` | The queue was paused, or Spool knows no reason |
 
 One waiting job is missing at one place only, however many could have taken it.
+`spool status` says how much of the last day the places stood idle, and the reason that
+took most of it.
 
 Both begin with the version that writes them down, in `queue/arrived.jsonl` and
 `queue/places.json`. Nothing of it leaves this computer.
