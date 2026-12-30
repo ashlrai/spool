@@ -460,6 +460,11 @@ pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read()
                 self.assertEqual(room.parent, Path(place).resolve())
                 self.assertFalse(room.exists())
 
+    def test_a_changed_file_with_invalid_utf8_stops_the_worker(self):
+        done = self.start("pathlib.Path('sum.py').write_bytes(bytes([255]))")
+        self.assertEqual((done.returncode, done.stderr), (68, "changed file is not valid UTF-8\n"))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+
     def test_no_change_a_link_and_a_failure_are_not_proposals(self):
         cases = [
             ("pass", 65),
