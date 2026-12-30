@@ -49,6 +49,7 @@ PYTEST_REPORT_LIMIT = 32 * 1024 * 1024
 # After this time the repairs of a project begin no other one. Their caller waits for an hour.
 REPAIR_TIME = 25 * 60
 NPM_GROUPS = {"dependencies": "--save-prod", "devDependencies": "--save-dev", "optionalDependencies": "--save-optional"}
+OUTSIDE = "the fixed version is outside of a range"
 REPAIR_DIFF = ("git", "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD", "--")
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
@@ -1110,15 +1111,38 @@ def npm_lock_fix(root, before, name, version, fixed):
             return
         if not left:
             asked = ", ".join(f"{asker} asks for {spec}" for asker, spec in npm_askers(packages, places)[:3])
-            raise ValueError(f"the fixed version is outside of a range: {asked or 'npm took another one'}")
+            raise ValueError(f"{OUTSIDE}: {asked or 'npm took another one'}")
         moved += left
 
 
-def npm_check_fix(before, after, own, new_own, name, version, fixed):
-    """Nothing may change but this package and what it needs."""
+def npm_update_askers(root, before, name, version):
+    """Updates who asks for the vulnerable version as far as every range allows, then who asks for those,
+    until nobody needs it. Says which packages these are."""
+    _, packages = npm_project(before)
+    own, lock = npm_own(packages), root / "package-lock.json"
+    raw, level = lock.read_bytes(), set(npm_places(packages, name, version))
+    # A newer version of these may only allow the fix, so the vulnerable one is updated with them.
+    moved = set(level)
+    while level:
+        level = {place for place in packages if place not in own and place not in moved
+                 and any(found in level for *_, found in npm_needs(packages, place))}
+        moved |= level
+        names = {place.rpartition("node_modules/")[2] for place in moved}
+        if level:
+            lock.write_bytes(raw)
+            repair_command(root, ["npm", "update", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund",
+                                  "--registry=https://registry.npmjs.org", "--", *sorted(names)])
+            if not npm_places(npm_repair_files(root)[1]["packages"], name, version):
+                return names
+    raise ValueError("the newest versions of the packages that ask for it still need it")
+
+
+def npm_check_fix(before, after, own, new_own, name, version, fixed, askers=()):
+    """Nothing may change but this package, or the ones that ask for it, and what they need."""
     (_, old), (_, new) = npm_project(before), npm_project(after)
-    places = npm_places(new, name, fixed)
-    if not places or npm_places(new, name, version):
+    moved = [npm_places(old, name, version), npm_places(new, name, fixed)] if not askers else [
+        [place for place in packages if place.rpartition("node_modules/")[2] in askers] for packages in (old, new)]
+    if not moved[1] or npm_places(new, name, version):
         raise ValueError("npm kept the vulnerable version, because another package asks for it")
     names = {owner[2] for owner in npm_owners(old, npm_places(old, name, version))}
 
@@ -1137,7 +1161,7 @@ def npm_check_fix(before, after, own, new_own, name, version, fixed):
         return {key: value for key, value in packages.get(place, {}).items()
                 if key not in ("dev", "optional", "devOptional", "peer")}
 
-    needed = npm_reach(old, npm_places(old, name, version)) | npm_reach(new, places)
+    needed = npm_reach(old, moved[0]) | npm_reach(new, moved[1])
     changed = {place for place in {*old, *new} - set(own) if entry(old, place) != entry(new, place)}
     if without(own, old) != without(new_own, new) or changed - needed:
         raise ValueError("npm changed more than the selected dependency pin")
@@ -1148,14 +1172,17 @@ def npm_check_fix(before, after, own, new_own, name, version, fixed):
     pins = [{npm_locked(place, packages[place]) for place in packages if place} - {None} for packages in (old, new)]
     if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "npm"):
         raise ValueError("the fixed version needs another vulnerable package")
+    return fixed or taken_instead(*pins, name, "npm")
 
 
 def npm_test_fix(clone, relative, before, name, version, fixed):
     root = clone / relative
     own = npm_manifests(root, npm_project(before)[1])
-    npm_lock_fix(root, before, name, version, fixed)
+    askers = npm_update_askers(root, before, name, version) if fixed is None else ()
+    if not askers:
+        npm_lock_fix(root, before, name, version, fixed)
     after = npm_repair_files(root)
-    npm_check_fix(before, after, own, npm_manifests(root, npm_project(after)[1]), name, version, fixed)
+    fixed = npm_check_fix(before, after, own, npm_manifests(root, npm_project(after)[1]), name, version, fixed, askers)
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / folder / "package.json").as_posix()) for folder in own}
@@ -1172,7 +1199,7 @@ def npm_test_fix(clone, relative, before, name, version, fixed):
         return {"status": "tests_failed", "test_exit": result.returncode}
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
-    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    return {"status": "tested", "fixed": fixed, "test_exit": result.returncode, "patch": patch.decode("utf-8")}
 
 
 def npm_repair_all(project):
@@ -1517,6 +1544,16 @@ def newly_vulnerable(before, after, ecosystem):
     return any((name, advisory) not in known for name, ids in holes for advisory in ids)
 
 
+def taken_instead(before, after, name, ecosystem):
+    """The version that came for the vulnerable one with the packages that ask for it. None if they need
+    none any more."""
+    fresh = sorted({pin for pin in set(after) - set(before) if pin[0] == name},
+                   key=lambda pin: version_order(pin[1], ecosystem))
+    if fresh and any(osv_matches(fresh, ecosystem)):
+        raise ValueError("the newest versions of the packages that ask for it need another vulnerable one")
+    return fresh[0][1] if fresh else None
+
+
 def repairs_in_time(findings, repair):
     """What the project itself names comes first. What there is no time for says so."""
     findings.sort(key=lambda finding: "brought_by" in finding)
@@ -1530,7 +1567,7 @@ def npm_repair_cause(project, finding):
         require_npm_test(before)
         return npm_test_fix(clone, relative, before, name, finding["version"], fixed)
 
-    return repair_cause(project, finding, "npm", test)
+    return repair_cause(project, finding, "npm", test, askers=True)
 
 
 PYPI_ORDER = re.compile(
@@ -1583,7 +1620,9 @@ def also_changed(before, after, name):
             for other in sorted({package for package, _ in old ^ new} - {name})]
 
 
-def repair_cause(project, finding, ecosystem, test):
+def repair_cause(project, finding, ecosystem, test, askers=False):
+    """Tries the fixed versions from the nearest one up. If there is none, or a range of another package
+    leaves them out, `test` can also try without one, by a newer version of that package."""
     versions = {version for fix in finding["fixes"] for version in fix.get("versions", [])}
     if ecosystem == "Go":
         versions = {version.removeprefix("v") for version in versions}
@@ -1593,13 +1632,17 @@ def repair_cause(project, finding, ecosystem, test):
     if not versions:
         status = ("fix_evidence_unavailable" if any(fix["status"] == "unavailable" for fix in finding["fixes"])
                   else "no_fixed_version_listed")
-        return {**finding, "status": status}
+        if not askers or not finding.get("brought_by"):
+            return {**finding, "status": status}
 
     attempts = []
     name = finding["package"]
-    for fixed in sorted(versions, key=lambda version: (order(version), version)):
+    for fixed in [*sorted(versions, key=lambda version: (order(version), version)), None]:
+        outside = not versions or any(OUTSIDE in attempt.get("reason", "") for attempt in attempts)
+        if not fixed and not (askers and outside):
+            continue
         try:
-            if osv_matches([(name, fixed)], ecosystem)[0]:
+            if fixed and osv_matches([(name, fixed)], ecosystem)[0]:
                 attempts.append({"fixed": fixed, "status": "affected"})
                 continue
             with repair_checkout(project) as (clone, relative):
@@ -1613,7 +1656,7 @@ def repair_cause(project, finding, ecosystem, test):
         if result["status"] == "tested":
             return {**finding, "fixed": fixed, **result, "attempts": attempts}
         attempts.append({"fixed": fixed, **result})
-    return {**finding, "status": "no_tested_repair", "attempts": attempts}
+    return {**finding, "status": "no_tested_repair" if versions else status, "attempts": attempts}
 
 
 def repair_files(root, ecosystem, manifest, lock):
@@ -1974,7 +2017,7 @@ def cargo_lock_fix(clone, relative, name, version, fixed):
         moved += more
     write()
     if asker:
-        raise ValueError("the fixed version is outside of a range: {}@{} asks for {}".format(*asker))
+        raise ValueError(OUTSIDE + ": {}@{} asks for {}".format(*asker))
 
     def without(packages):
         return [{**package, "dependencies": [
@@ -1985,17 +2028,41 @@ def cargo_lock_fix(clone, relative, name, version, fixed):
         raise ValueError("Cargo.toml asks for this crate in a way that the repair cannot change")
 
 
-def cargo_check_fix(before, after, name, version, fixed):
-    """Nothing may change but this package and what it needs. Says whether the lockfile has a newer format."""
+def cargo_update_askers(clone, relative, name, version):
+    """Updates who asks for the vulnerable version as far as every requirement allows, then who asks for
+    those, until nobody needs it. Says which packages these are."""
+    packages, graph, _ = cargo_project(clone, relative)
+    lock, own = clone / relative / "Cargo.lock", cargo_own(packages)
+    raw = lock.read_bytes()
+    level = target = {package for package in graph if package[:2] == (name, version) and cargo_public(package)}
+    # A newer version of these may only allow the fix, so the vulnerable one is updated with them.
+    moved = set(target)
+    while level:
+        level = {asker for asker, row in graph.items() if asker not in own | moved and row["needs"] & level}
+        moved |= level
+        if level:
+            lock.write_bytes(raw)
+            args = [arg for package in sorted(moved, key=str) for arg in ("--package", "{}@{}".format(*package))]
+            cargo_repair_command(clone / relative, clone.parent, ["update", *args])
+            if not target & set(cargo_graph(cargo_lock_sections(lock.read_bytes())[1])):
+                return {package[0] for package in moved}
+    raise ValueError("the newest versions of the packages that ask for it still need it")
+
+
+def cargo_check_fix(before, after, name, version, fixed, askers=()):
+    """Nothing may change but this package, or the ones that ask for it, and what they need. Says whether
+    the lockfile has a newer format, and which version is in it."""
     (header, old), (new_header, new) = cargo_lock_sections(before), cargo_lock_sections(after)
     upgraded = header != new_header and new_header == re.sub(
         r"(?m)^([ \t]*version = )3(?=[ \t]*\r?$)", r"\g<1>4", header)
     old, new = cargo_graph(old), cargo_graph(new)
     target, = [package for package in old if package[:2] == (name, version) and cargo_public(package)]
     repaired = [package for package in new if package[:2] == (name, fixed) and cargo_public(package)]
-    if target in new or len(repaired) != 1:
+    if target in new or not askers and len(repaired) != 1:
         raise ValueError("Cargo kept the vulnerable version, because another package asks for it")
-    needed = cargo_reach(old, target) | cargo_reach(new, repaired[0])
+    moved = [(old, target), *((new, package) for package in repaired)] if not askers else [
+        (graph, package) for graph in (old, new) for package in graph if package[0] in askers]
+    needed = {package for graph, start in moved for package in cargo_reach(graph, start)}
 
     def same(package):
         if package not in old or package not in new or old[package]["checksum"] != new[package]["checksum"]:
@@ -2011,15 +2078,17 @@ def cargo_check_fix(before, after, name, version, fixed):
     pins = [{package[:2] for package in graph if cargo_public(package)} for graph in (old, new)]
     if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "crates.io"):
         raise ValueError("the fixed version needs another vulnerable crate")
-    return upgraded
+    return upgraded, fixed or taken_instead(*pins, name, "crates.io")
 
 
 def cargo_test_fix(clone, relative, name, version, fixed):
     root = clone / relative
     _, lock = cargo_repair_files(clone, relative)
     manifests = {Path(package["manifest_path"]) for package in cargo_packages(clone, relative)}
-    cargo_lock_fix(clone, relative, name, version, fixed)
-    upgraded = cargo_check_fix(lock, cargo_repair_files(clone, relative)[1], name, version, fixed)
+    askers = cargo_update_askers(clone, relative, name, version) if fixed is None else ()
+    if not askers:
+        cargo_lock_fix(clone, relative, name, version, fixed)
+    upgraded, fixed = cargo_check_fix(lock, cargo_repair_files(clone, relative)[1], name, version, fixed, askers)
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode(path.relative_to(clone).as_posix()) for path in {root / "Cargo.toml", *manifests}}
@@ -2038,7 +2107,7 @@ def cargo_test_fix(clone, relative, name, version, fixed):
         raise ValueError("Cargo repair needs at least one passing project test")
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
-    repair = {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    repair = {"status": "tested", "fixed": fixed, "test_exit": result.returncode, "patch": patch.decode("utf-8")}
     if len(manifests) > 1:
         repair["test_command"] = " ".join(["cargo", *test])
     if upgraded:
@@ -2084,7 +2153,7 @@ def cargo_repair_all(project):
             def test(candidate, path, name, fixed):
                 return cargo_test_fix(candidate, path, name, finding["version"], fixed)
 
-            return repair_cause(clone / relative, finding, "crates.io", test)
+            return repair_cause(clone / relative, finding, "crates.io", test, askers=True)
 
         repairs = repairs_in_time(findings, repair)
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
@@ -2465,7 +2534,7 @@ def uv_lock_fix(root, workspace, packages, name, fixed):
         for key in sorted(packages, key=str):
             asked = re.search(rf"\b{re.escape(key[0])}[^\s]* depends on {re.escape(name)}([<>=!~][^\s]*)", words)
             if asked and packages[key]["own"] is None and not pypi_allows(asked[1].rstrip(",."), fixed):
-                raise ValueError(f"the fixed version is outside of a range: {key[0]}@{key[1]} asks for "
+                raise ValueError(f"{OUTSIDE}: {key[0]}@{key[1]} asks for "
                                  + asked[1].rstrip(",."))
         raise ValueError(f"uv lock exited {result.returncode}")
     return moved
@@ -2727,7 +2796,7 @@ def gem_lock_fix(root, workspace, name, fixed):
     if status := lock(named or manifest + f'\ngem "{name}", "= {fixed}"\n'.encode("ascii")):
         askers = [row for row in gem_askers(graph, name) if not gem_allows(row[2], fixed)]
         if askers:
-            raise ValueError("the fixed version is outside of a range: {}@{} asks for {}".format(*askers[0]))
+            raise ValueError(OUTSIDE + ": {}@{} asks for {}".format(*askers[0]))
         if not named and name in gem_direct(sections):
             raise ValueError("the Gemfile asks for this gem in a way that the repair cannot change")
         raise ValueError(f"bundle lock exited {status}")

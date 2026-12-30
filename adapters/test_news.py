@@ -1205,6 +1205,8 @@ class CargoRangeRepairTests(unittest.TestCase):
         "helper": {"1.0.0": {}},
         "middle": {"1.0.0": {"deep": "1.0.0"}},
         "strict": {"1.0.0": {"deep": "=1.0.0"}},
+        "wider": {"1.0.0": {"deep": "=1.0.0"}, "1.1.0": {"deep": "1.0.0"}},
+        "without": {"1.0.0": {"wider": "=1.0.0"}, "1.1.0": {}},
         "deep": {"1.0.0": {}, "1.0.1": {}, "1.9.0": {}, "2.0.0": {}},
     }
     REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1307,8 +1309,11 @@ class CargoRangeRepairTests(unittest.TestCase):
         if args[1] == "test":
             self.assertEqual("--workspace" in args, len(list(root.glob("**/Cargo.toml"))) > 1)
             return subprocess.CompletedProcess(args, 0, b"test result: ok. 1 passed; 0 failed;\n")
-        self.assertEqual((args[1:3], args[4]), (["update", "--package"], "--precise"))
+        self.assertEqual(args[1:3], ["update", "--package"])
         locked = re.findall(r'name = "(\w+)"\nversion = "([^"]+)"\nsource', (root / "Cargo.lock").read_text())
+        if args[4:5] != ["--precise"]:
+            self.save(root, [row for row in locked if "@".join(row) not in args[3::2]])
+            return subprocess.CompletedProcess(args, 0)
         refused = self.save(root, locked, args[3], args[5])
         return subprocess.CompletedProcess(args, 101 if refused else 0, refused or b"")
 
@@ -1365,6 +1370,22 @@ class CargoRangeRepairTests(unittest.TestCase):
         self.assertEqual(repair["status"], "no_tested_repair")
         self.assertEqual(repair["attempts"][0]["reason"],
                          "the fixed version is outside of a range: strict@1.0.0 asks for =1.0.0")
+        self.assertEqual(repair["attempts"][1]["reason"],
+                         "the newest versions of the packages that ask for it still need it")
+
+    def test_who_asks_for_the_vulnerable_version_is_updated_where_that_helps(self):
+        self.project('[dependencies]\nwider = "1.0.0"\n', ("wider", "1.0.0"), ("deep", "1.0.0"))
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["fixed"], repair["brought_by"]), ("tested", "1.9.0", ["wider@1.0.0"]))
+        self.assertEqual(repair["also_changed"], [{"package": "wider", "from": ["1.0.0"], "to": ["1.1.0"]}])
+        self.assertNotIn("b/Cargo.toml", repair["patch"])
+
+    def test_an_update_may_leave_nobody_who_needs_the_vulnerable_crate(self):
+        self.project('[dependencies]\nwithout = "1.0.0"\n', ("without", "1.0.0"), ("wider", "1.0.0"), ("deep", "1.0.0"))
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", None))
+        self.assertEqual([(row["package"], row["to"]) for row in repair["also_changed"]],
+                         [("wider", []), ("without", ["1.1.0"])])
 
     def test_a_fix_that_needs_another_vulnerable_crate_is_none(self):
         self.fixes["direct"] = ["2.0.0"]
@@ -2013,6 +2034,8 @@ class NpmRangeRepairTests(unittest.TestCase):
         "helper": {"1.0.0": {}},
         "middle": {"1.0.0": {"deep": "^1.0.0"}},
         "strict": {"1.0.0": {"deep": "1.0.0"}},
+        "wider": {"1.0.0": {"deep": "1.0.0"}, "1.1.0": {"deep": "^1.0.0"}},
+        "without": {"1.0.0": {"wider": "1.0.0"}, "1.1.0": {}},
         "deep": {"1.0.0": {}, "1.0.1": {}, "1.9.0": {}},
     }
 
@@ -2055,19 +2078,21 @@ class NpmRangeRepairTests(unittest.TestCase):
     def npm(self, root, args, **options):
         if args[0] != "npm":
             return self.command(root, args, **options)
-        if args[1] != "install":
+        if args[1] not in ("install", "update"):
             return subprocess.CompletedProcess(args, 0)
         _, lock = news.npm_repair_files(root)
-        asked = args[-1].partition("@")
+        asked, targets = args[-1].partition("@"), args[args.index("--") + 1:] if "--" in args else []
         locked = {place.removeprefix("node_modules/"): entry["version"]
                   for place, entry in lock["packages"].items() if place.startswith("node_modules/")}
+        if args[1] == "update":
+            locked, targets = {name: version for name, version in locked.items() if name not in targets}, []
         folders = [folder for flag, folder in zip(args, args[1:]) if flag == "-w"]
         if not folders or "--include-workspace-root" in args:
             folders.append("")
         packages, todo = {}, []
         for folder in news.npm_own(lock["packages"]):
             manifest = json.loads((root / folder / "package.json").read_text(encoding="utf-8"))
-            if "--" in args and folder in folders:
+            if targets and folder in folders:
                 self.assertIn("--save-exact", args)
                 manifest["dependencies"][asked[0]] = locked[asked[0]] = asked[2]
                 (root / folder / "package.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -2155,6 +2180,37 @@ class NpmRangeRepairTests(unittest.TestCase):
         self.assertEqual(repair["status"], "no_tested_repair")
         self.assertEqual(repair["attempts"][0]["reason"],
                          "the fixed version is outside of a range: strict@1.0.0 asks for 1.0.0")
+        self.assertEqual(repair["attempts"][1]["reason"],
+                         "the newest versions of the packages that ask for it still need it")
+
+    def test_who_asks_for_the_vulnerable_version_is_updated_where_that_helps(self):
+        self.project({"wider": "^1.0.0"}, wider="1.0.0", deep="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual((repair["status"], repair["fixed"], repair["brought_by"]), ("tested", "1.9.0", ["wider@1.0.0"]))
+        self.assertEqual(repair["also_changed"], [{"package": "wider", "from": ["1.0.0"], "to": ["1.1.0"]}])
+        self.assertNotIn("b/package.json", repair["patch"])
+
+    def test_an_update_may_leave_nobody_who_needs_the_vulnerable_package(self):
+        self.project({"without": "^1.0.0"}, without="1.0.0", wider="1.0.0", deep="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", None))
+        self.assertEqual([(row["package"], row["to"]) for row in repair["also_changed"]],
+                         [("wider", []), ("without", ["1.1.0"])])
+
+    def test_an_update_can_help_where_no_version_is_fixed(self):
+        self.fixes["deep"] = []
+        for asker, status in ("without", "tested"), ("strict", "no_fixed_version_listed"):
+            with self.subTest(asker):
+                self.project({asker: "^1.0.0"}, **{asker: "1.0.0"}, wider="1.0.0", deep="1.0.0")
+                repair, = self.repairs()["repairs"]
+                self.assertEqual((repair["status"], repair.get("fixed")), (status, None))
+
+    def test_an_update_that_brings_another_vulnerable_version_is_none(self):
+        self.affected.add(("deep", "1.9.0"))
+        self.project({"wider": "^1.0.0"}, wider="1.0.0", deep="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual((repair["status"], repair["attempts"][1]["reason"]), (
+            "no_tested_repair", "the newest versions of the packages that ask for it need another vulnerable one"))
 
     def test_a_fix_that_needs_another_vulnerable_package_is_none(self):
         self.fixes["direct"] = ["2.0.0"]

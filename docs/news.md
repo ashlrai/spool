@@ -112,8 +112,10 @@ A repair changes as little as it can:
   form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact. With
   workspaces, only those change whose range is too narrow.
 - If only another package asks for the vulnerable version, the report names it
-  in `brought_by`. If the range of that package leaves the fix out, there is no
-  repair, and the reason says who asks for which version. Update that package.
+  in `brought_by`. If the range of that package leaves the fix out, or no version
+  is fixed, Spool updates that package as far as your own ranges allow. `fixed` is
+  then the version that comes with it, or `null` if nothing needs the package any more.
+  If that does not help, the reason says who asks for which version.
 
 What the fixed version itself needs may change with it. A repair that would
 change anything else, take a package from another registry or bring in another
@@ -203,8 +205,8 @@ form: `"~1.0.0"` becomes `"~2.0.0"`, and every other byte of `Cargo.toml` stays.
 In a workspace that can be a member, or `[workspace.dependencies]` at the root,
 and the tests run with `--workspace`.
 If only another crate asks for the vulnerable version, the report names it in
-`brought_by`. If the requirement of that crate leaves the fix out, there is no
-repair, and the reason says who asks for which version.
+`brought_by`. If the requirement of that crate leaves the fix out, Spool updates that
+crate the same way as for npm.
 
 Each candidate gets its own checkout of the scanned commit, Cargo home,
 and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
