@@ -51,10 +51,11 @@ async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:numbe
   return {rack,thread,errors}
 }
 
-test('the rack draws what is left and groups windows that share a provider',async({page})=>{
+test('the rack draws what is left without inferring account ownership',async({page})=>{
   const {rack,thread,errors}=await usage(page)
-  const claude=rack.locator('.shelf[data-thread=claude]')
+  const claude=rack.locator('.shelf[data-thread=claude]').filter({hasText:'13% left'})
   await expect(claude).toContainText('13% left')
+  await expect(claude).toContainText('account unconfirmed')
   await expect(claude).toContainText('Weekly')
   await expect(rack.locator('.shelf[data-thread=gemini]>ul>li')).toHaveCount(2)
   const width=async(text:string)=>Number(await thread(text).getAttribute('width'))
@@ -64,6 +65,35 @@ test('the rack draws what is left and groups windows that share a provider',asyn
   await expect(rack.locator('.warn',{hasText:'1.8% left'})).toBeVisible()
   // Only pages that could give one of these limits have a place here.
   await expect(page.getByRole('group',{name:'Usage views'}).getByRole('button')).toHaveText(['Allowances','Offers','Grok'])
+  expect(errors).toEqual([])
+})
+
+test('the rack groups uniquely bound windows by account rather than by mark, and never duplicates ambiguous readings',async({page})=>{
+  const {rack,errors}=await usage(page,'light',row=>{
+    const windows={'google-a-week':row(8200,20),'google-a-short':row(6800,3),'google-b-week':row(4700,30),
+      'google-shared':row(1700,15),'google-unbound':row(500,12)}
+    const limit=(id:keyof typeof windows,name:string):Limit=>({id,name,state:'current',percent_left:windows[id].observed_remaining_bps!/100})
+    const account=(id:string,name:string,limits:Limit[]):Account=>({id,name,kind:'Subscription',mark:'antigravity',state:'ready',groups:[],workers:[],limits})
+    return {windows,accounts:[
+      account('personal','Google AI Ultra personal',[limit('google-a-week','Weekly'),limit('google-a-short','5 hours'),limit('google-shared','Shared')]),
+      account('team','Google AI Ultra team',[limit('google-b-week','Weekly'),limit('google-shared','Shared')]),
+    ]}
+  })
+  const personal=rack.locator('.shelf').filter({has:page.getByRole('heading',{name:'Google AI Ultra personal',exact:true})})
+  const team=rack.locator('.shelf').filter({has:page.getByRole('heading',{name:'Google AI Ultra team',exact:true})})
+  await expect(personal).toHaveAttribute('data-thread','antigravity')
+  await expect(team).toHaveAttribute('data-thread','antigravity')
+  await expect(personal.locator('ul>li')).toHaveCount(2)
+  await expect(personal).toContainText('82% left')
+  await expect(personal).toContainText('68% left')
+  await expect(team.locator('ul>li')).toHaveCount(1)
+  await expect(team).toContainText('47% left')
+  await expect(rack.locator('.shelf').filter({hasText:'account unconfirmed'})).toHaveCount(2)
+  await expect(rack.locator('.shelf>ul>li')).toHaveCount(5)
+  await expect(rack.locator('.shelf>ul>li').filter({hasText:'17% left'})).toHaveCount(1)
+  await expect(rack.locator('.shelf>ul>li').filter({hasText:'5% left'})).toHaveCount(1)
+  await expect(personal).not.toContainText('17% left')
+  await expect(team).not.toContainText('17% left')
   expect(errors).toEqual([])
 })
 
