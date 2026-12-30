@@ -225,6 +225,11 @@ class UpkeepTests(unittest.TestCase):
             "Retry when all have run for at least 15 minutes.",
             text,
         )
+        self.assertIn(
+            "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
+            "over SSH, retry from a terminal on the Mac's desktop.",
+            text,
+        )
         self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
         self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
         self.assertIn(
@@ -339,6 +344,25 @@ class UpkeepTests(unittest.TestCase):
             self.assertRaisesRegex(u.Refusal, "invalid_version"),
         ):
             u.probed("claude", self.claude.path, self.root)
+
+    def test_bounded_skips_oversized_local_metadata(self):
+        path = self.root / "package.json"
+        data = b"x" * u.LIMIT
+        path.write_bytes(data)
+        self.assertEqual(u.bounded(path), data)
+        at_limit = path.stat()
+        path.write_bytes(data + b"x")
+        with (
+            path.open("rb") as file,
+            patch.object(Path, "open", return_value=contextlib.nullcontext(file)),
+        ):
+            with self.assertRaisesRegex(u.Refusal, "identity_mismatch"):
+                u.bounded(path)
+            self.assertEqual(file.tell(), 0)
+            # The file can grow between the size check and the read.
+            with patch.object(os, "fstat", return_value=at_limit), self.assertRaises(u.Refusal):
+                u.bounded(path)
+            self.assertEqual(file.tell(), u.LIMIT + 1)
 
     def test_metadata_skips_a_body_known_to_exceed_the_limit(self):
         class Response(io.BytesIO):
@@ -1036,6 +1060,20 @@ class UpkeepTests(unittest.TestCase):
             u.mac_app("claude-duet")
         check.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_dangling_ollama_app_link_blocks_cli_fallback(self):
+        app = u.MAC_APPS / "Ollama.app"
+        app.parent.mkdir()
+        app.symlink_to(self.root / "PRIVATE")
+        with (
+            patch.object(Path, "exists", autospec=True, side_effect=Path.exists) as check,
+            patch("shutil.which", return_value=None) as lookup,
+            self.assertRaisesRegex(u.Refusal, "identity_mismatch"),
+        ):
+            u.discover("ollama", self.root)
+        check.assert_not_called()
+        lookup.assert_not_called()
+
     def test_missing_or_malformed_bundle_metadata_is_named(self):
         app = u.MAC_APPS / "Claude Duet.app"
         folder = app / "Contents"
@@ -1469,6 +1507,9 @@ class UpkeepTests(unittest.TestCase):
                 patch.object(u, "alive", side_effect=lambda pid: stays):
             for row, why in (((13, 12, "14:59", "/bin/sh"), "busy_inside"),
                              ((13, 1, "00:01", helper), "busy_inside"),
+                             ((13, 12, "00-00:00:01", "/bin/sh"), "busy_inside"),
+                             ((13, 12, "bad-00:00:01", "/bin/sh"), "process_state_unavailable"),
+                             ((13, 12, "15:60", "/bin/sh"), "process_state_unavailable"),
                              ((13, 20, "05:00:00", str(bot / "Contents/Resources/codex")), "used_elsewhere"),
                              ((os.getpid(), 12, "05:00:00", "/usr/bin/python3"), "asked_from_inside")):
                 table = [*rests, row]
@@ -1487,6 +1528,14 @@ class UpkeepTests(unittest.TestCase):
                     self.assertEqual(go(*mode), ("available", "process_state_unavailable"))
                     self.assertEqual(calls, [])
             table = rests
+            for ready in (None, ("1.15.1", 1001)):
+                with patch.object(u, "downloaded", side_effect=[("1.15.0", 1000), ready]):
+                    self.assertEqual(go("--now"), ("blocked", "plan_changed"))
+                    self.assertEqual(calls, [])
+            with patch.object(u, "quiet", side_effect=lambda *_: version("1.14.1")):
+                self.assertEqual(go(), ("blocked", "plan_changed"))
+                self.assertEqual(calls, [])
+            version("1.14.0")
             for said in (
                 "person_at_work",
                 "app_in_front",
@@ -1549,6 +1598,7 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", side_effect=command),
             patch.object(u, "alive", return_value=False),
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
             patch.object(u, "PATIENCE", 0),
         ):
             result = u.restart(install, "1.15.0", False)
@@ -1572,6 +1622,8 @@ class UpkeepTests(unittest.TestCase):
             if name == "ps":
                 return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
+                self.assertEqual(len(reads), 1, "check the installed version before quitting")
+                reads.clear()
                 return b"10"
             if name in {"codesign", "open"}:
                 return b""
@@ -1588,6 +1640,7 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", side_effect=command),
             patch.object(u, "alive", return_value=False),
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
             patch.object(u, "PATIENCE", 10),
             patch.object(u.time, "monotonic", monotonic),
             patch.object(u.time, "sleep", sleep),
@@ -1703,9 +1756,11 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", return_value=raw),
             patch.object(u, "Path", wraps=Path) as path,
+            patch.object(u.re, "fullmatch", wraps=u.re.fullmatch) as match,
         ):
             u.quiet(bot, self.root, False)
         self.assertEqual(path.call_count, 0)
+        self.assertEqual([call.args[1] for call in match.call_args_list], ["02-01:00:00", "01:00:00"])
 
     def test_quiet_normalizes_duplicate_process_images_once(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
@@ -2178,6 +2233,12 @@ time.sleep(60)"""
         resolve.assert_called_once_with("/nowhere/bin/gemini")
         self.assertEqual(images, ["/usr/bin/node", "/nowhere/gemini.js"])
         self.assertEqual(args.tell(), 8192)
+
+    def test_node_loader_options_do_not_hide_the_script(self):
+        loader = str(self.root / "loader.mjs")
+        script = str(self.bin / "gemini")
+        for flag in ("--loader", "--experimental-loader"):
+            self.assertEqual(u.node_script([flag, loader, script]), [script], flag)
 
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):

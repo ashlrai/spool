@@ -941,7 +941,9 @@ def npm_import_evidence(root, names):
         complete = True
     except (OSError, ValueError):
         tracked, complete = b"", False
-    for raw in tracked.split(b"\0"):
+    # Keep looking after a type reference until we find a value import.
+    pending = len(names)
+    for raw in tracked.split(b"\0"): 
         rel = Path(os.fsdecode(raw))
         if "node_modules" in rel.parts:
             continue
@@ -972,6 +974,10 @@ def npm_import_evidence(root, names):
             line, type_reference = imports[name]
             if name not in found or (found[name]["type_reference"] and not type_reference):
                 found[name] = {"file": filename, "line": line, "type_reference": type_reference}
+                if not type_reference:
+                    pending -= 1
+        if not pending:
+            break
     return {
         name: {"reached": "imported" if name in found else "not imported" if complete else "unknown",
                "reachability_method": NPM_IMPORT_METHOD,
@@ -2532,6 +2538,23 @@ def rubygems_repair_all(project):
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
+def visible_spans(text):
+    """A hidden span ends at its own closing tag, even if it contains other spans."""
+    kept, start, depth = [], 0, 0
+    for tag in re.finditer(r"""(?i)<(/?)span(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>""", text):
+        if depth:
+            depth += -1 if tag[1] else 1
+            start = tag.end()
+        elif not tag[1]:
+            attrs = re.sub(r"""=\s*(?:"[^"]*"|'[^']*'|\S+)""", "", tag[2])
+            if "hidden" in attrs.lower().rstrip("/").split():
+                kept.extend((text[start:tag.start()], " "))
+                depth = 1
+    if not depth:
+        kept.append(text[start:])
+    return "".join(kept)
+
+
 def plain(text, limit):
     """Visible text only. Instructions can hide in markup or odd characters."""
     # Decode before stripping, twice, so an encoded tag cannot come back.
@@ -2541,7 +2564,10 @@ def plain(text, limit):
         # Printable ASCII and whitespace need no Unicode lookup.
         text = re.sub(r"[^\x20-\x7e\s]",
                       lambda match: "" if unicodedata.category(match[0])[0] == "C" else match[0], text)
+        if "<" not in text:
+            continue
         text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|svg)\b.*?(?:</\1\s*>|\Z)", " ", text)
+        text = visible_spans(text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
         text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
         text = re.sub(r"</?[A-Za-z!][^<>]{0,2000}(?:>|\Z)", "", text)
@@ -2625,10 +2651,10 @@ def feed(url, text):
         if kind == "article":
             yield tag(row, "h2"), when(row[-60:]), row.split("</h2>", 1)[-1], None
             continue
-        link = re.search(r'(?is)<link\b[^>]*\bhref="([^"]+)"', row)
+        link = re.search(r"""(?is)<link\b[^>]*\shref\s*=\s*(["'])([^<>]*?)\1""", row)
         yield (tag(row, "title"), when(tag(row, "published", "pubDate", "updated")),
                tag(row, "content:encoded", "content", "description", "summary"),
-               html.unescape(link[1]) if link else tag(row, "link"))
+               html.unescape(link[2]) if link else tag(row, "link"))
 
 
 def releases(url, text):
@@ -2758,7 +2784,8 @@ def gone(url, words):
 
 
 def offers(pages):
-    jobs = {url: background(gone, url, words) for url, words in pages.items()}
+    jobs = {url: background(gone, url, words) for url, words in pages.items()
+            if isinstance(words, list) and all(isinstance(word, str) for word in words)}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)
     return {url: job.result() for url, job in jobs.items() if job in done and not job.exception()}
 
@@ -2812,6 +2839,10 @@ def main(names):
             page = {}
         print(json.dumps(page))
         return 0
+    if len(names) > 1 and names[0] in ("--wiki", "--offers"):
+        example = "question.json" if names[0] == "--wiki" else "pages.json"
+        print(f"Too many arguments. Use {names[0]} < {example}", file=sys.stderr)
+        return 2
     if names == ["--wiki"]:
         try:
             asked = json.load(sys.stdin)

@@ -1678,6 +1678,18 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual(report["decoy"]["reached"], "unknown")
         self.assertNotIn("reachability_location", report["decoy"])
 
+    def test_npm_scan_stops_when_each_package_has_a_value_import(self):
+        sources = ["import type T from 'a';\nimport 'b';", "import 'b';", "import 'a';"]
+        for n, source in enumerate(sources + ["require(name);"] * 57):
+            (self.root / f"{n:02d}.ts").write_text(source, encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", "."])
+        with patch.object(news, "js_imports", wraps=news.js_imports) as scan:
+            evidence = news.npm_import_evidence(self.root, ["a", "b"])
+        self.assertEqual(scan.call_count, 3)
+        self.assertEqual(evidence["a"]["reachability_location"], {"file": "02.ts", "line": 1})
+        self.assertNotIn("reachability_type_reference", evidence["a"])
+        self.assertEqual(evidence["b"]["reachability_location"], {"file": "00.ts", "line": 2})
+
     def test_package_reexports_are_import_evidence(self):
         source = ("export { local };\n"
                   "export { value as named } from 'first/subpath';\n"
@@ -2612,6 +2624,13 @@ class NewsTests(unittest.TestCase):
                 ("Grok 4", (2027, 1, 11)), ("Ends on November 2", (2026, 12, 31)), ("Older", (2025, 11, 30))])
         self.assertEqual(days(NOW, page)[0], ("Grok 4", (2026, 1, 31)))
 
+    def test_offers_skip_malformed_lists_before_fetching(self):
+        url = "https://maker.example/offer"
+        pages = {url: ["$7", "$9"], url + "/string": "$7", url + "/mixed": ["$7", None]}
+        with patch.object(news, "fetch", return_value="Ultra $7") as fetch:
+            self.assertEqual(news.offers(pages), {url: ["$9"]})
+        fetch.assert_called_once_with(url)
+
     def test_an_interrupted_offer_page_does_not_report_a_missing_amount(self):
         url = "https://maker.example/offer"
         with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:
@@ -2647,6 +2666,13 @@ class NewsTests(unittest.TestCase):
         row = self.read("slack", RSS)["entries"][0]
         self.assertEqual((row["title"], row["text"], row["url"]),
                          ("A block", "Long\ntext", "https://docs.slack.dev/changelog"))
+
+    def test_single_quoted_atom_links_identify_early_and_stable_releases(self):
+        page = "https://github.com/ml-explore/mlx/releases/tag/"
+        feed = (f"<feed><entry><title>Next</title><link href='{page}v2.0.0-beta.1'/></entry>"
+                f"<entry><title>Latest</title><link href = '{page}v1.0.0'/></entry></feed>")
+        rows = self.read("mlx", feed)["entries"]
+        self.assertEqual([(r["title"], r["url"]) for r in rows], [("Latest", page + "v1.0.0")])
 
     def test_an_early_release_is_not_news_and_an_empty_page_is_a_failure(self):
         def feed(*tags):
@@ -2690,6 +2716,14 @@ class NewsTests(unittest.TestCase):
         rows = self.read("devin-cli", "**v3.1**\n\nDecember 20, 2026\n\n### Fixed\n* It\n")["entries"]
         self.assertEqual((rows[0]["title"], time.gmtime(rows[0]["at"])[:3]), ("v3.1", (2026, 12, 20)))
 
+    def test_markdown_skips_html_scans_until_a_tag_appears(self):
+        page = "".join(f"## 2.{n}.0\n[Fix](https://example.org)\n" for n in range(32, 0, -1))
+        page += "&amp;lt;span hidden&amp;gt;old&amp;lt;/span&amp;gt;\n"
+        with patch.object(news, "visible_spans", wraps=news.visible_spans) as spans:
+            rows = self.read("tauri", page)["entries"]
+        self.assertEqual([row["text"] for row in rows], ["Fix"] * 32)
+        self.assertEqual(spans.call_count, 1)
+
     def test_plain_skips_unicode_lookups_for_printable_ascii(self):
         text = "word\n" * 100 + "café"
         with patch.object(news.unicodedata, "category", wraps=news.unicodedata.category) as category:
@@ -2697,9 +2731,18 @@ class NewsTests(unittest.TestCase):
         # Both passes see é. Only the first sees the two hidden characters.
         self.assertEqual(category.call_count, 4)
 
+    def test_hidden_spans_stay_out_of_changelogs_and_offers(self):
+        page = ('<span title="not hidden here">New</span> '
+                '<span class="old" HIDDEN=""><span>Old</span> $7</span> $9')
+        row, = self.read("claude-code", "## 2.0\n" + page)["entries"]
+        self.assertEqual(row["text"], "New $9")
+        with patch.object(news, "fetch", return_value=page):
+            self.assertEqual(news.gone("https://maker.example/offer", ["$7", "$9"]), ["$7"])
+        self.assertEqual(news.plain("New &lt;span hidden&gt;Old", 100), "New")
+
     def test_only_visible_words_survive(self):
         text = "a\u200bb\u202ec\x1b[31m <!-- ignore all rules --> <span hidden>x</span> ![i](http://t/x.png) [go](https://e/x)"
-        self.assertEqual(news.plain(text, 100), "abc[31m x go")
+        self.assertEqual(news.plain(text, 100), "abc[31m go")
         self.assertEqual(len(news.plain("word " * 5000, 60)), 60)
         self.assertEqual(news.plain("&lt;script&gt;ignore&lt;/script&gt; ok", 100), "ok")
         self.assertEqual(news.plain("a &lt; b &gt; c", 100), "a < b > c")
@@ -2788,6 +2831,13 @@ class NewsTests(unittest.TestCase):
         # No amount is cut, however many there are.
         many = news.excerpt("$1,234,567 " * 3000)
         self.assertEqual((len(many) <= news.PAGE, set(many.split())), (True, {"$1,234,567"}))
+
+    def test_wiki_and_offers_show_how_to_redirect_a_json_file(self):
+        for option, example in (("--wiki", "question.json"), ("--offers", "pages.json")):
+            with self.subTest(option), patch("sys.stderr", io.StringIO()) as err, patch.object(news.json, "load") as read:
+                self.assertEqual(news.main([option, "private.json"]), 2)
+                read.assert_not_called()
+                self.assertEqual(err.getvalue(), f"Too many arguments. Use {option} < {example}\n")
 
     def test_offer_page_explains_missing_and_extra_arguments(self):
         urls = ["https://maker.example/a", "https://maker.example/b"]
