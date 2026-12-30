@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -446,6 +447,21 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
             with self.subTest(trace):
                 code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
                 self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
+
+    def test_the_trace_skips_aider_model_checks_on_json_events(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        event = dict(event="step_update", step_update=dict(step_type="checkpoint", usage=dict(input_tokens=1)))
+        with tempfile.TemporaryFile() as output, patch("worker.re", wraps=re) as patterns:
+            with steps.follow(output, self.repo):
+                output.write(b"Model: m with diff edit format\n")
+                output.write((json.dumps(event) + "\n").encode() * 100)
+                output.flush()
+        self.assertEqual(patterns.match.call_count, 1)
+        self.assertIn({"from": "tool", "model": "m"}, lines)
+        self.assertEqual(steps.used(), [dict(input=100)])
 
     def test_the_trace_counts_tokens_without_a_final_newline(self):
         done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
