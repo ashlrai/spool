@@ -536,6 +536,23 @@ pathlib.Path('new.py').write_text('x')
         self.assertEqual((done.returncode, done.stderr), (1, "--project needs an absolute path\n"))
         self.assertIsNone(self.seen)
 
+    def test_request_files_cannot_write_into_git_metadata(self):
+        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}")
+        for name in (".git/hooks/trap", "sub/.git/config", ".", ""):
+            with self.subTest(name):
+                seen = self.home / "seen.json"
+                seen.unlink(missing_ok=True)
+                request = dict(
+                    version=1, role="writer", goal="Fix it. DO:pathlib.Path('sum.py').write_text('x')END",
+                    files={"sum.py": "a - b\n", name: "x\n"}, briefs=[], writable=["sum.py"], feedback="",
+                )
+                done = subprocess.run(
+                    [sys.executable, "-I", WORKER, "grok", "--allow-remote", "--project", self.repo],
+                    input=json.dumps(request), env=env, capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual((done.returncode, done.stderr), (68, "invalid file name\n"))
+                self.assertFalse(seen.exists())
+
 
 def load_tests(loader, tests, pattern):
     return together.suite(tests)

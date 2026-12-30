@@ -2066,8 +2066,9 @@ def project_copy(args, request, room, agent_env):
                 at = os.lstat(args.project / name).st_mtime_ns
                 os.utime(room / name, ns=(at, at), follow_symlinks=False)
     for name, text in request["files"].items():
+        part = Path(name)
+        require(part.parts and not part.is_absolute() and {"..", ".git"}.isdisjoint(part.parts), "invalid file name")
         path = room / name
-        require(not Path(name).is_absolute() and ".." not in Path(name).parts, "invalid file name")
         require(path.resolve() == path, "the project has a link here")
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.is_file() or path.read_bytes() != text.encode():
