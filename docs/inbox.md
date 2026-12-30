@@ -178,7 +178,7 @@ a button in the notification itself. An iPhone shows no such button.
 
 - Something new waits a minute for more to come, and then nothing follows for ten minutes.
 - You hear of each thing once. On a Mac the notification goes once nothing of it waits any
-  more, on a phone when you open the page.
+  more or you open another factory, on a phone when you open the page.
 - **Only what a job waits for** leaves out the rest.
 - In **Quiet hours** you hear nothing. What still waits afterwards is told then.
 

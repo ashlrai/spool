@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { checkQuota, currentSession, readEntitlement } from '../../lib/account.mjs'
+import { checkQuota, currentSession, readEntitlement, seatsOf } from '../../lib/account.mjs'
 import { fail, json } from '../../lib/cloud.mjs'
 import { planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
@@ -49,10 +49,10 @@ async function quota(request, options) {
   }
 
   if (!ctx.pricing) return unavailable()
-  const { planId, status } = await readEntitlement(ctx.store, userId, ctx.pricing)
+  const { planId, status, seats: paid } = await readEntitlement(ctx.store, userId, ctx.pricing)
   const plan = planById(options.pricing ?? JSON.parse(source), planId)
   if (!plan) return unavailable()
-  const seats = plan.per_seat ? plan.min_seats : 1
+  const { seats } = seatsOf(plan, { plan: planId, seats: paid })
   const allowance = plan.included?.[name]
   if (!count(seats) || !seats || (allowance !== null && !count(allowance))) return unavailable()
   const limit = allowance === null ? null : allowance * seats
