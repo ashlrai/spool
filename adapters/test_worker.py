@@ -1381,6 +1381,49 @@ time.sleep(30)
             self.gone("helper")
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_an_answer_counts_although_something_still_writes_where_the_agent_worked(self):
+        events = [dict(type="thread.started"),
+                  dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(ANSWER))),
+                  dict(type="turn.completed")]
+        # Such as a development server that it forgot.
+        (self.home / "server.py").write_text("""
+import itertools, os, pathlib, sys, time
+home, until = pathlib.Path(sys.argv[1]), time.monotonic() + 20
+for n in itertools.count():
+    if (home / "enough").exists() or time.monotonic() > until:
+        break
+    try:
+        os.makedirs("cache", exist_ok=True)
+        open("cache/%d" % n, "w").close()
+        (home / "writes").write_text(os.getcwd())
+    except OSError:
+        pass
+(home / "stopped").touch()
+""")
+        self.fake_cli("codex", f"""
+import json, os, pathlib, subprocess, sys, time
+home = pathlib.Path(os.environ["HOME"])
+subprocess.Popen([sys.executable, str(home / "server.py"), str(home)], start_new_session=True,
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+while not (home / "writes").exists():
+    time.sleep(0.01)
+for event in {events!r}:
+    print(json.dumps(event))
+""")
+        try:
+            self.expect_ok(self.invoke("codex", "--allow-remote"))
+        finally:
+            (self.home / "enough").touch()
+            until = time.monotonic() + 20
+            while not (self.home / "stopped").exists() and time.monotonic() < until:
+                time.sleep(0.01)
+        # What is left of the folder says that it may go, as after a call that was killed.
+        place = Path((self.home / "writes").read_text()).parent
+        if place.exists():
+            self.assertEqual((place / "lock").read_text(), worker.NOTE)
+            shutil.rmtree(place)
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_codex_stops_name_the_fixed_stream_or_terminal_stage(self):
         def stream(*events, code=0):
             raw = "".join((event if isinstance(event, str) else json.dumps(event)) + "\n"

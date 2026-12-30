@@ -56,8 +56,10 @@ if key == 'primary' and (root/'drop-cash').exists():
     (root/'cash.offline').touch()
 if mode == 'wrong-then-stop':
     mode = 'wrong' if json.loads(data["feedback"])["stage"] == "baseline" else "stop"
-if mode in ("first-step", "silent", "slow-answer"):
+if mode in ("first-step", "silent", "slow-answer", "slow-start"):
     import time
+    if mode == "slow-start":
+        time.sleep(2)
     if mode == "silent":
         print("still starting", file=sys.stderr, flush=True)
         time.sleep(60)
@@ -1050,6 +1052,8 @@ fn a_displaced_checkpoint_cannot_supply_a_writer_stage_or_handoff() {
 #[test]
 fn hard_mission_budget_and_pins_still_apply() {
     let mut f = Fixture::new();
+    // A provider that only refuses takes nothing of it.
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
     f.mission["budget"] = json!(2);
     f.invoke(
         &[
@@ -1196,7 +1200,7 @@ fn a_silent_worker_with_fast_first_steps_hands_off_before_the_deadline() {
     let out = f.run(0);
     assert_eq!(out["writer"], "backup");
     assert_eq!(out["units"], 3);
-    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(started.elapsed() < Duration::from_secs(12));
     let trace = f.invoke(&["trace", "live"], 0);
     assert!(
         trace.lines().any(|line| {
@@ -1216,6 +1220,18 @@ fn the_first_step_leaves_the_worker_its_normal_deadline() {
     f.mission["timeout_ms"] = json!(15_000);
     learn_first_step(&f);
     fs::write(f.dir.path().join("primary"), "slow-answer").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["writer"], "primary");
+    assert_eq!(out["units"], 2);
+}
+
+#[test]
+fn a_worker_that_usually_begins_at_once_may_begin_late_once() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    f.mission["timeout_ms"] = json!(15_000);
+    learn_first_step(&f);
+    fs::write(f.dir.path().join("primary"), "slow-start").unwrap();
     let out = f.run(0);
     assert_eq!(out["writer"], "primary");
     assert_eq!(out["units"], 2);
@@ -1749,7 +1765,8 @@ fn forecast_reports_the_missing_budget_in_units() {
     f.pool["resources"]["review"]["units"] = json!(2);
     f.pool["resources"]["primary"]["units"] = json!(3);
     f.pool["resources"]["backup"]["units"] = json!(4);
-    // Both teams fit in isolation. Stopping the primary consumes five units.
+    // Both teams fit in isolation. A useless answer of the primary consumes five units.
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
     f.mission["budget"] = json!(6);
     let preview = handoff_forecast(&f);
     assert_eq!(preview["first_units"], 5);

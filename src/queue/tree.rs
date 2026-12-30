@@ -497,6 +497,31 @@ impl Tree {
         }
     }
 
+    /// What a job changed, as a patch for this branch. It is empty if only line ends differ.
+    /// A job can start from a draft that nobody committed. Git needs that file to know
+    /// where a change belongs. Otherwise it takes lines that look the same, which can be
+    /// those of another function.
+    pub(super) fn change(&self, before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
+        let (mut before, mut after) = (before.clone(), after.clone());
+        after.retain(|name, text| before.get(name) != Some(&*text));
+        before.retain(|name, _| after.contains_key(name));
+        for (name, was) in &mut before {
+            let now = after.get_mut(name).context("missing file")?;
+            let there = self.git(&["cat-file", "blob", &format!("HEAD:{name}")], &[]);
+            let there = there.map_or(vec![], |out| out.stdout);
+            (*was, *now) = as_kept(&there, was, now);
+            if there != was.as_bytes() {
+                let args = ["hash-object", "-w", "--no-filters", "--stdin"];
+                let kept = self.git(&args, was.as_bytes())?;
+                ensure!(kept.success, "cannot keep what {name} was before");
+            }
+        }
+        if before == after {
+            return Ok(vec![]);
+        }
+        patch::diff(&before, &after)
+    }
+
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
         let args = ["apply", "--3way", "--index", "--whitespace=nowarn", "-"];
         Ok(self.git(&args, patch)?.success)
@@ -1083,6 +1108,16 @@ impl Tree {
         self.text(&["reset", "--hard", "HEAD"])?;
         landing
     }
+}
+
+/// A file before and after a change, with the line ends it has in the repository. Git can
+/// give a checkout others, and does so by itself on Windows.
+pub(super) fn as_kept(there: &[u8], before: &str, after: &str) -> (String, String) {
+    let crlf = |text: &[u8]| text.windows(2).any(|two| two == b"\r\n");
+    if !crlf(before.as_bytes()) || crlf(there) {
+        return (before.into(), after.into());
+    }
+    (before.replace("\r\n", "\n"), after.replace("\r\n", "\n"))
 }
 
 /// The commit of each change that fits, and why some were taken out.

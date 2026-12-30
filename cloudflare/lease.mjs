@@ -1,11 +1,11 @@
 /** Lease rules shared by the Durable Object and the tests. Times are seconds. */
-export const BLIP = 15
 export const OFFLINE = 25
 
 const hosts = new Set(['laptop', 'standby'])
 
+/** `other` is when the one without the lease last spoke, and `works` whether its holder is meant to. */
 export function empty() {
-  return {epoch: 1, holder: 'laptop', last_beat: 0, checkpoint: false, started: []}
+  return {epoch: 1, holder: 'laptop', last_beat: 0, checkpoint: false, started: [], other: 0, works: true}
 }
 
 function refuse(error, status = 409) {
@@ -17,13 +17,7 @@ function hostOk(host) {
 }
 
 export function apply(book, action, at) {
-  const next = {
-    epoch: book.epoch,
-    holder: book.holder,
-    last_beat: book.last_beat,
-    checkpoint: book.checkpoint,
-    started: [...book.started],
-  }
+  const next = {...empty(), ...book, started: [...book.started]}
   const quiet = Math.max(0, at - next.last_beat)
   if (action.op === 'status') return {ok: true, status: 200, book: next}
   if (!hostOk(action.host) && action.op !== 'checkpoint') return refuse('host is laptop or standby', 400)
@@ -32,19 +26,25 @@ export function apply(book, action, at) {
     if (next.holder === action.host || next.last_beat === 0) {
       next.holder = action.host
       next.last_beat = at
+      next.works = action.works !== false
+    } else {
+      next.other = at
     }
     return {ok: true, status: 200, book: next}
   }
 
+  // Whoever holds the lease says with this that it works again, and that its last word is out of date.
   if (action.op === 'claim') {
-    if (action.host !== 'standby') return refuse('only the standby claims a quiet lease')
-    if (quiet < OFFLINE || quiet < BLIP) return refuse('the holder is not offline')
-    if (next.holder !== 'standby') {
+    if (next.holder !== action.host) {
+      if (quiet < OFFLINE) return refuse('the holder is not offline')
+      if (action.host === 'standby' && !next.works) return refuse('somebody stopped the work on the laptop')
       next.epoch += 1
-      next.holder = 'standby'
-      next.checkpoint = false
+      next.holder = action.host
       next.started = []
+      next.other = 0
+      next.works = true
     }
+    next.checkpoint = false
     next.last_beat = at
     return {ok: true, status: 200, book: next}
   }
@@ -73,6 +73,7 @@ export function apply(book, action, at) {
     next.checkpoint = false
     next.started = []
     next.last_beat = at
+    next.other = at
     return {ok: true, status: 200, book: next}
   }
 

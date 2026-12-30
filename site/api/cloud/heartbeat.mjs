@@ -1,3 +1,4 @@
+import {withinGrace} from '../../lib/account.mjs'
 import {json, route} from './device.mjs'
 import {ownedFactory} from './state.mjs'
 
@@ -13,9 +14,11 @@ export const POST = route('POST', async ({user, store, body}) => {
   }
   await store.beat(user.user_id, factory.factory_id)
   const response = {ok: true, factory_id: factory.factory_id}
-  const {status} = await store.entitlement(user.user_id) ?? {}
+  const {status, until_at} = await store.entitlement(user.user_id) ?? {}
   if (status === 'canceled' || status === 'incomplete_expired') {
     response.control = {action: 'checkpoint_and_stop', reason: 'subscription_ended'}
+  } else if (status === 'unpaid' || status === 'past_due' && !withinGrace(until_at)) {
+    response.control = {action: 'checkpoint_and_stop', reason: 'past_due'}
   }
   return json(response)
 })

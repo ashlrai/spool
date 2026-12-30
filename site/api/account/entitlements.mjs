@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { fail, json } from '../../lib/cloud.mjs'
-import { currentSession, readEntitlement } from '../../lib/account.mjs'
+import { currentSession, readEntitlement, seatsOf } from '../../lib/account.mjs'
 import { planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import defaultPricing from '../../pricing.json' with { type: 'json' }
@@ -43,24 +43,26 @@ function quotePlan(params, pricing, row, entitlement, now) {
   if (target?.checkout !== true) return fail('checkout_unsupported', 400)
   const minimum = target.per_seat ? target.min_seats ?? 1 : 1
   if (!Number.isSafeInteger(minimum) || minimum < 1 || !amount(target.monthly_usd)) return unavailable()
-  const raw = params.get('seats') ?? String(minimum)
+  const current = planById(pricing, row?.plan)
+  const { seats: have, known } = seatsOf(current ?? {}, row)
+  // As in the portal: a team keeps its seats unless the customer names a number.
+  const raw = params.get('seats') ?? String(target.per_seat ? Math.max(minimum, have) : 1)
   const seats = Number(raw)
   if (!/^\d+$/.test(raw) || seats < minimum || seats > (target.per_seat ? 1000 : 1)) {
     return fail('invalid_seats', 400)
   }
 
-  const current = planById(pricing, row?.plan)
   if (!['active', 'trialing'].includes(row?.status) || !amount(current?.monthly_usd)
       || current.monthly_usd === 0 || current.billing?.plan === false) {
     return fail('no_subscription', 409)
   }
   if (row.interval === 'year') return fail('annual_subscription', 409)
-  if (current.per_seat) return fail('seats_unknown', 409)
+  if (current.per_seat && !known) return fail('seats_unknown', 409)
   const end = Number(row.until_at)
   const start = monthBefore(end)
   if (!Number.isSafeInteger(end) || !(start <= now && now < end)) return fail('period_unknown', 409)
 
-  const credit = proratedCents(current.monthly_usd, end - now, end - start)
+  const credit = proratedCents(current.monthly_usd * have, end - now, end - start)
   const charge = proratedCents(target.monthly_usd * seats, end - now, end - start)
   if (!Number.isSafeInteger(credit) || !Number.isSafeInteger(charge)) return unavailable()
   return json({ ...entitlement, quote: {
@@ -69,7 +71,7 @@ function quotePlan(params, pricing, row, entitlement, now) {
   } })
 }
 
-function comparePlans(pricing, totals, repositories) {
+function comparePlans(pricing, totals, repositories, current) {
   const estimates = [], skipped = []
   for (const plan of pricing.plans) {
     if (plan.checkout !== true) continue
@@ -79,7 +81,7 @@ function comparePlans(pricing, totals, repositories) {
       continue
     }
 
-    const seats = plan.per_seat ? plan.min_seats : 1
+    const { seats, known } = seatsOf(plan, current)
     const fixed = plan.billing?.plan ?? (plan.monthly_usd > 0)
     if (!Number.isSafeInteger(seats) || seats < 1 || (fixed && !amount(plan.monthly_usd))) return null
     const fee = fixed ? cents(plan.monthly_usd * seats) : 0
@@ -108,7 +110,7 @@ function comparePlans(pricing, totals, repositories) {
     }
     if (!Number.isSafeInteger(fee + extra + outcome)) return null
     estimates.push({
-      plan: plan.id, seats, seats_estimated: true,
+      plan: plan.id, seats, seats_estimated: !known,
       plan_usd: fee / 100, usage_usd: extra / 100, outcome_usd: outcome / 100,
       total_usd: (fee + extra + outcome) / 100,
     })
@@ -157,7 +159,7 @@ export function handler(options = {}) {
     const pricing = options.pricing ?? (source ? JSON.parse(source) : defaultPricing)
     const period = new Date(now).toISOString().slice(0, 7)
     const [totals, factories] = await Promise.all([ctx.store.meterTotals(userId, period), ctx.store.factories(userId)])
-    const comparison = comparePlans(pricing, totals, factories.length)
+    const comparison = comparePlans(pricing, totals, factories.length, { plan: entitlement.planId, seats: entitlement.seats })
     return comparison ? json({ ...entitlement, comparison }) : unavailable()
   }
 }

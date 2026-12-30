@@ -1,8 +1,8 @@
 # Programs beside Spool
 
 In the [source](https://github.com/ashlrai/spool), `adapters/` holds small programs beside
-Spool. They need only Python. Some turn requests from GitHub, Linear, Jira, Slack or a
-calendar into jobs, some repair a pull request, and some answer one question about a plan.
+Spool. They need only Python. Some turn requests from GitHub, Linear, Jira or Slack
+into jobs, some repair a pull request, and some answer one question about a plan.
 None of those on this page starts an agent, answers anybody or merges anything.
 
 The examples run in `spool-home` from [Start](start.md):
@@ -71,22 +71,8 @@ SPOOL_SLACK_TOKEN=... python3 $A/slack_requests.py --fetch --workspace T0123 --c
   --person U0123 --templates templates --drafts slack-drafts
 ```
 
-**The calendar.** A schedule hands in its mission by itself, since you approved exactly this
-file, and any change to it stops the schedule. `precheck` ends with 0 if there is something
-to do. A time that the computer slept through is made up for within `grace_seconds`, once:
-
-```sh
-cat > schedules.json <<JSON
-{"version": 1, "schedules": [{
-  "name": "tidy", "enabled": true, "mission": "../my-project/mission.json",
-  "mission_sha256": "$(shasum -a 256 ../my-project/mission.json | cut -d' ' -f1)",
-  "schedule": {"kind": "daily", "at": "02:30", "offset": "+01:00"},
-  "daily_limit": 1, "grace_seconds": 3600,
-  "precheck": ["sh", "-c", "cd ../my-project && ! python3 check_mean.py"]}]}
-JSON
-python3 $A/recurring_missions.py --spool "$(command -v spool)" --pool pool.json \
-  --schedules schedules.json --watch
-```
+**The calendar.** Spool does this itself. `spool queue schedule` adds
+[missions at set times](queue.md#add-missions-at-set-times).
 
 ## Go on with a finished change
 

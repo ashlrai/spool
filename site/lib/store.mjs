@@ -103,7 +103,7 @@ function memory() {
       const last = turns.get(row.stripe_subscription_id)
       if (row.at !== undefined && row.at < last) return
       if (row.at !== undefined) turns.set(row.stripe_subscription_id, row.at)
-      entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '' })
+      entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '', seats: row.seats ?? 0 })
       billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
     },
     async entitlementByCustomer(customerId) {
@@ -115,7 +115,11 @@ function memory() {
       const own = [...factories.values()].filter(row => row.user_id === userId)
       return own.sort((a, b) => beat(b) - beat(a))
     },
-    async addFactory(row) { factories.set(row.user_id + ':' + row.factory_id, row) },
+    async addFactory(row) {
+      if ([...factories.values()].some(other => other.factory_id === row.factory_id && other.user_id !== row.user_id)) return false
+      factories.set(row.user_id + ':' + row.factory_id, row)
+      return true
+    },
     async usage(userId, name) {
       if (name === 'factories') return (await this.factories(userId)).length
       return 0
@@ -293,10 +297,10 @@ function tables(query) {
            WHERE $3 OR subscription_events.created_at <= EXCLUDED.created_at
          RETURNING subscription_id
        ), bought AS (
-         INSERT INTO entitlements (user_id, plan, status, until_at, interval)
-         SELECT $4, $5, $6, $7::bigint, $8 FROM turn
+         INSERT INTO entitlements (user_id, plan, status, until_at, interval, seats)
+         SELECT $4, $5, $6, $7::bigint, $8, $11::bigint FROM turn
          ON CONFLICT (user_id) DO UPDATE SET plan = EXCLUDED.plan, status = EXCLUDED.status,
-           until_at = EXCLUDED.until_at, interval = EXCLUDED.interval
+           until_at = EXCLUDED.until_at, interval = EXCLUDED.interval, seats = EXCLUDED.seats
        )
        INSERT INTO billing_customers (user_id, stripe_customer_id, stripe_subscription_id)
        SELECT $4, $9, $10 FROM turn
@@ -305,7 +309,7 @@ function tables(query) {
       [
         row.stripe_subscription_id ?? '', row.at ?? 0, row.at === undefined,
         row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? '',
-        row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null,
+        row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null, row.seats ?? 0,
       ],
     ),
     async entitlementByCustomer(customerId) {
@@ -318,11 +322,16 @@ function tables(query) {
        WHERE user_id = $1 ORDER BY beat_at DESC NULLS LAST, factory_id`,
       [userId],
     ),
-    addFactory: row => query(
-      `INSERT INTO factories (user_id, factory_id, pool_sha256) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, factory_id) DO UPDATE SET pool_sha256 = EXCLUDED.pool_sha256`,
-      [row.user_id, row.factory_id, row.pool_sha256 ?? ''],
-    ),
+    /** Whether it is this user's now. One that somebody else linked stays with them. */
+    async addFactory(row) {
+      const rows = await query(
+        `INSERT INTO factories (user_id, factory_id, pool_sha256)
+         SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM factories WHERE factory_id = $2 AND user_id <> $1)
+         ON CONFLICT (user_id, factory_id) DO UPDATE SET pool_sha256 = EXCLUDED.pool_sha256 RETURNING factory_id`,
+        [row.user_id, row.factory_id, row.pool_sha256 ?? ''],
+      )
+      return rows.length === 1
+    },
     async usage(userId, name) {
       if (name !== 'factories') return 0
       const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
