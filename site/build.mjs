@@ -16,6 +16,7 @@ import { starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
 import contactForm from './contact-form.mjs'
+import { html as pricingHtml, load as loadPricing, markdown as pricingMarkdown } from './pricing.mjs'
 import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -106,7 +107,7 @@ const list = parse(read('docs/README.md')).find(block => block.type === 'table')
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/pricing.md', '/pricing'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
@@ -378,6 +379,15 @@ ${list.map(({ subject, pages }) => `<p>${safe(subject)}</p><ul>${pages.map(item)
 const crumbs = (...steps) => [{ '@type': 'BreadcrumbList', itemListElement: steps.map(([name, address], i) => ({ '@type': 'ListItem', position: i + 1, name, item: SITE + address })) }]
 
 /* Contact, with its own small script and field styles, outside the home page's first load. */
+const pricing = loadPricing(ROOT)
+page('site/pricing.md', '/pricing', {
+  title: 'Pricing', words: 'Pricing', article: false,
+  about: 'Plans for Spool Cloud: Local, pay as you go, Pro, Team and Enterprise.',
+  nodes: crumbs(['Spool', '/'], ['Pricing', '/pricing']),
+  main: `<link rel="stylesheet" href="${named('pricing.css')}">\n${pricingHtml(pricing)}`,
+})
+write('pricing.md', pricingMarkdown(pricing))
+
 page('site/contact.md', '/contact', {
   title: 'Contact the Spool team', words: 'Contact the Spool team', article: false,
   about: 'Get help with implementation, deployment, commercial licensing and enterprise support for Spool.',
