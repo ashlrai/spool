@@ -1540,6 +1540,15 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     assert!(said.starts_with("Claude Code asks something"), "{said}");
     let all: String = chat.replies().into_iter().map(|(_, text)| text).collect();
     assert!(!all.contains("launch") && !all.contains("never?"), "{all}");
+
+    // An update starts Spool again, and the message is still the last one in the chat.
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    assert_eq!(Chat(&factory).ask("1"), "Done\n\nNothing needs you");
+    let kept = fs::read_to_string(factory.root().join(".spool/chat/numbers.json")).unwrap();
+    assert!(!kept.contains("never?"), "{kept}");
 }
 
 #[test]
