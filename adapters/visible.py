@@ -167,6 +167,8 @@ _TABLE = r"""
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
+    const columns = table.getAttribute('aria-colcount');
+    if (columns !== null && columns !== String(expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies);

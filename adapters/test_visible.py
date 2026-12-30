@@ -819,6 +819,12 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+const withColumns = value => t => {
+    t.getAttribute = name => name === "aria-colcount" ? value : null;
+};
+if (project(withColumns("4")).length !== 2) process.exit(10);
+for (const value of ["3", "5", "-1"])
+    if (project(withColumns(value)) !== "") process.exit(11);
 for (const selector of ["progress", '[role="progressbar"]'])
     if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
 const link = rel => (_,r,c) => {
