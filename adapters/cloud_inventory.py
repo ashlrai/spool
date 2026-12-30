@@ -423,14 +423,15 @@ def write_report(data):
         sys.stdout.flush()
     except OSError as error:
         # Windows can report a closed pipe as an invalid argument on flush.
-        if (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+        if (not isinstance(error, BrokenPipeError) and error.errno not in (errno.EBADF, errno.ENOSPC)
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         if devnull != sys.stdout.fileno():
             os.close(devnull)
-        sys.exit(closed)
+        sys.exit("cloud inventory found no space for its report; free disk space and run it again"
+                 if error.errno == errno.ENOSPC else closed)
 
 
 if __name__ == "__main__":

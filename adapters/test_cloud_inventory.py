@@ -593,6 +593,17 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
 
+    def test_full_disk_on_stdout_says_to_free_space(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "free disk space and run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_devnull_opened_as_stdout_is_not_closed_again(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
