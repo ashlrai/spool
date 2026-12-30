@@ -645,6 +645,17 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_closed_text_streams_do_not_raise(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        out, err = io.StringIO(), io.StringIO()
+        out.close()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertIn("standard output", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+            err.close()
+            self.assertEqual(glm_usage.main([]), 1)
+
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
             def result(self, timeout):
