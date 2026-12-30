@@ -1004,6 +1004,16 @@ class Import(unittest.TestCase):
         self.note.write_text("Gemini said the check passed.\nKeep using Gemini for reviews.")
         self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
 
+    def test_unicode_line_separators_require_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        for separator in ("\u2028", "\u2029"):
+            self.note.write_text("User: PRIVATE_QUESTION" + separator + answer, encoding="utf-8")
+            with self.subTest(separator=ascii(separator)), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 

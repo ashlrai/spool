@@ -420,6 +420,8 @@ def selected_text(args, raw):
             raise Refused("unsupported_format")
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "\u2028" in text or "\u2029" in text:
+        text = text.replace("\u2028", "\n").replace("\u2029", "\n")
     # Only a line or heading selector needs each line.
     if args.lines is not None:
         start, end = line_bounds(args.lines)
