@@ -28,6 +28,9 @@ pub(crate) enum Part {
 }
 
 impl Part {
+    /// Every part, in the order a finished trial hands over to one never tried.
+    const ALL: [Self; 4] = [Self::Measured, Self::Refused, Self::Landed, Self::LastTime];
+
     fn name(self) -> &'static str {
         match self {
             Self::Measured => "what was measured",
@@ -136,11 +139,20 @@ impl Trials {
     }
 
     /// Begin with the part that the program names, unless another one is still open.
-    /// Without a name, what is open ends without a result.
+    /// A finished trial hands over to the next part never tried, until all four have
+    /// been. Without a name, what is open ends without a result.
     pub fn follow(&mut self, named: Option<Part>) {
         match named {
             None => self.0.retain(|_, count| count.stays.is_some()),
-            Some(part) if self.running().is_none() => _ = self.0.entry(part).or_default(),
+            Some(part) if self.running().is_none() => {
+                let at = Part::ALL.iter().position(|p| *p == part).unwrap_or(0);
+                let next = (0..Part::ALL.len())
+                    .map(|n| Part::ALL[(at + n) % Part::ALL.len()])
+                    .find(|next| !self.0.contains_key(next));
+                if let Some(next) = next {
+                    _ = self.0.entry(next).or_default();
+                }
+            }
             Some(_) => {}
         }
     }
@@ -266,6 +278,29 @@ mod tests {
         assert_eq!(trials.told(), None);
         trials.follow(Some(Part::Landed));
         assert!(trials.lot(Part::Landed, "job").is_some());
+    }
+
+    #[test]
+    fn a_finished_trial_starts_the_next_untried_part() {
+        let finish = |trials: &mut Trials, part: Part| {
+            while trials.running() == Some(part) {
+                for left_out in [true, false] {
+                    trials.count(Lot { part, left_out }, !left_out);
+                }
+            }
+        };
+        let mut trials = begun(Part::LastTime);
+        finish(&mut trials, Part::LastTime);
+        // The trial goes on by itself through the parts that were never tried.
+        for part in [Part::Measured, Part::Refused, Part::Landed] {
+            trials.follow(Some(Part::LastTime));
+            assert!(trials.lot(part, "job").is_some(), "{part:?}");
+            finish(&mut trials, part);
+        }
+        trials.follow(Some(Part::LastTime));
+        assert_eq!(trials.running(), None);
+        trials.follow(None);
+        assert_eq!(trials.running(), None);
     }
 
     #[test]

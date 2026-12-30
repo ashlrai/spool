@@ -351,7 +351,7 @@ impl Bridge {
     }
 
     /// What was read last, or now if that is too long ago.
-    fn looked(&self) -> MutexGuard<'_, Look> {
+    pub(super) fn looked(&self) -> MutexGuard<'_, Look> {
         let mut look = self.look.lock().unwrap();
         if look.asked.elapsed() >= EVERY {
             look.asked = Instant::now();

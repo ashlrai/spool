@@ -1584,6 +1584,71 @@ fn maintenance_approved_again_from_the_inbox_goes_on_in_the_app() -> Result<()> 
     Ok(())
 }
 
+#[test]
+fn maintenance_that_this_person_leaves_off_stays_off_in_the_app() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let mission = root.path().join("mission.json");
+    let goal = |goal: &str| {
+        let mut said = json!({"version":1,"family":"demo","root":".","files":["code"],
+            "writable":["code"],"verify":["true"],"budget":1,"timeout_ms":1000});
+        said["goal"] = json!(goal);
+        fs::write(&mission, said.to_string())
+    };
+    fs::write(root.path().join("code"), "original")?;
+    goal("Small change")?;
+    // Approved in a terminal, which gives this app no consent.
+    let args = "upkeep configure --interval-hours 24 --news --news-reader local --improve-test code --improve";
+    let args: Vec<_> = args.split(' ').chain([path_str(&mission)?]).collect();
+    app.engine.json(Some(&ws.file), &args, None)?;
+    goal("Another change")?;
+    let send = |data: Value| app.handle(&ws.token, request(data));
+    let snapshot = send(json!({"op":"snapshot","refresh":false}))?;
+    let entry = &snapshot["inbox"]["entries"][0];
+    assert_eq!(entry["kind"], "policy");
+    send(json!({"op":"answer","ids":entry["id"],"answer":"go"}))?;
+    let status = send(json!({"op":"upkeep","refresh":false}))?;
+    assert!(status["policy_sha256"].is_string());
+    assert_eq!(status["authorized"], false);
+    assert_eq!(app.selected()?.unwrap().maintenance, None);
+    Ok(())
+}
+
+#[test]
+fn a_notification_ends_with_the_factory_that_it_came_from() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    let (_, other) = neighbour(&app, "other")?;
+    let ask = |ws: &Workspace| -> Result<Vec<String>> {
+        let args = ["ask", "May I go on?", "--from", "claude"];
+        app.engine.json(Some(&ws.file), &args, None)?;
+        let snapshot = request(json!({"op":"snapshot","refresh":false}));
+        app.handle(&ws.token, snapshot)?;
+        app.notify(ws);
+        Ok(app.look.lock().unwrap().shown.clone().unwrap())
+    };
+    let first = ask(&ws)?;
+    assert_eq!(first.len(), 1);
+    // More access to the same factory leaves it on the screen.
+    ws.access.all_in = true;
+    app.select(ws)?;
+    assert_eq!(app.look.lock().unwrap().shown.as_ref(), Some(&first));
+    app.handle("", Request::OpenFactory { id: other })?;
+    {
+        let look = app.look.lock().unwrap();
+        assert_eq!((&look.waits, &look.shown), (&None, &Some(vec![])));
+    }
+    // The same question has the same ID in every factory. Here nobody was told.
+    let mut there = app.selected()?.unwrap();
+    there.access.trusted = true;
+    app.select(there.clone())?;
+    assert_eq!(ask(&there)?, Vec::<String>::new());
+    assert_eq!(app.look.lock().unwrap().waits.as_ref(), Some(&first));
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn phone_access_serves_only_the_pool_that_was_reviewed() -> Result<()> {

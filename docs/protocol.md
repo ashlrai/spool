@@ -74,7 +74,7 @@ One job, with everything needed to do it and to judge it:
 | `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that stops the job |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
 | `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
-| `budget` | Units this job may spend in all. A call costs one unless the pool says more |
+| `budget` | Units this job may spend in all. A call costs one unless the pool says more. One that the provider refused with 75 does not count |
 | `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
 | `public` | With `true`, an account that [shares its traffic](providers.md#an-account-that-shares-its-traffic) may see the files. GitHub has to say too that everybody can read the repository |
@@ -218,7 +218,8 @@ fails if that was the last one. Without `attempts` there is only one. After 68 t
 agent answers again, or after ten minutes, and each further wait is twice as long, up to two
 hours. `until` in its status is that moment. A job in the queue does so by itself, sooner with
 `spool queue retry ID`. Continue a single run with `spool resume MISSION --id RUN` from
-then on. The units of each call stay spent.
+then on. The units of each call stay spent. Only a call that ended with 75 takes nothing of the
+`budget` of its job.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
