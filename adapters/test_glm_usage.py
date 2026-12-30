@@ -300,6 +300,13 @@ class GlmTests(unittest.TestCase):
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
 
+    def test_summary_reports_unused_quotas_without_reset_times(self):
+        short = dict(SHORT, percentage=0)
+        del short["nextResetTime"]
+        week = dict(WEEK, percentage=0.0, nextResetTime=None)
+        full = {"state": "reported", "remaining_bps": 10000, "reset_at": None}
+        self.invoke(envelope(short, week), "--summary", expected={"5h": full, "weekly": full})
+
     def test_a_plan_that_rested_gets_work_again(self):
         """Do not turn this around, as was done once. Refusing here is a deadlock.
 
