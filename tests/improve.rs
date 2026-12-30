@@ -1285,7 +1285,9 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
 fn a_repair_needs_no_reason_to_change_what_it_repairs() {
     let f = faulty();
     let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
-    f.changes(LISTED, test, "Take the mean of a generator.");
+    let counted =
+        "def mean(rows):\n    rows = list(rows)\n    return sum(rows) / max(len(rows), 1)\n";
+    f.changes(counted, test, "Take the mean of a generator.");
     f.pass();
     f.json(&["queue", "work", "--live"]);
     let done = f.pass();
