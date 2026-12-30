@@ -336,6 +336,13 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen, lines[-2:])
         self.assertEqual(sub.call_count, 1)
 
+    def test_heading_scan_skips_underline_regex_on_list_items(self):
+        chosen = ["## Summary", ANS] + [f"- item {i}" for i in range(200)]
+        lines = chosen + ["Next section", "--- \t", "PRIVATE_BODY"]
+        with mock.patch.object(converter.re, "fullmatch", wraps=converter.re.fullmatch) as fullmatch:
+            self.assertEqual(converter.section(lines, "Summary"), chosen)
+        self.assertEqual(fullmatch.call_count, 2)
+
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \

@@ -330,7 +330,7 @@ def section(lines, title):
                 if label.endswith("#"):
                     label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip()
                 headings.append((i, len(match[1]), label or None))
-        elif i and stripped.startswith(("=", "-")):
+        elif i and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
             text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|`{3}|~{3})[^ \t]"
