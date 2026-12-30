@@ -880,6 +880,36 @@ fn a_full_disk_stays_cleaning_when_another_sweep_is_already_at_work() {
 }
 
 #[test]
+fn held_disk_is_read_sooner_until_it_has_room() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 1, 0);
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    let mut shift = place
+        .shift(&["--for-seconds", "60"])
+        .env("SPOOL_TEST_DISK_LOOK", "6000")
+        .spawn()
+        .unwrap();
+    let file = place.path("pool/.spool/queue/storage.json");
+    let holds = || {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
+    };
+    until("full disk", || holds()["local"]["status"] == "full");
+    place.disk("local", 500, 0);
+    let start = Instant::now();
+    until("room for jobs", || holds() == json!({}));
+    let elapsed = start.elapsed();
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+    assert!(elapsed < Duration::from_secs(4), "held for {elapsed:?}");
+    let sweeps = place.sweeps();
+    let local = sweeps.iter().filter(|line| line.starts_with("local "));
+    assert_eq!(local.count(), 1, "{sweeps:?}");
+}
+
+#[test]
 fn a_full_disk_keeps_to_the_next_sweep_while_another_is_at_work() {
     let place = Place::new();
     place.stand_ins();
