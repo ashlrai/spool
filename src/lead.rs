@@ -1180,6 +1180,11 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Valu
         let turn = opts.id.as_deref().context("leader turn ID required")?;
         return acts::press((pool, state, path), turn, n, opts.undo.is_some());
     }
+    // Its steps can answer a question for a person, too.
+    ensure!(
+        !opts.act || std::env::var_os(inbox::WORKER).is_none(),
+        "an agent cannot let the leader act. Without --act it offers its steps to a person"
+    );
     execute((pool, state, path), opts, From::Person)
 }
 

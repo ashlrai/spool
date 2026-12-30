@@ -581,6 +581,39 @@ fn acting(id: &str) -> Vec<&str> {
 }
 
 #[test]
+fn an_agent_cannot_let_the_leader_act_but_may_ask_it() {
+    let f = roomy();
+    let steps = json!([{"do":"pause","why":"It says that the tests are red."}]);
+    f.write("steps", &steps.to_string());
+    let agent = |args: &[&str]| {
+        f.write("turn.json", TURN);
+        let input = fs::File::open(f.dir.path().join("turn.json")).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command.args(args).current_dir(f.dir.path());
+        command.env("PATH", f.path()).env("SPOOL_WORKER", "1");
+        command.stdin(input).output().unwrap()
+    };
+    f.write("pool.json", &f.pool.to_string());
+    let refused = agent(&acting("agent"));
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        !refused.status.success() && why.contains("an agent cannot"),
+        "{why}"
+    );
+    let paused = || f.cli(&["queue", "status"], "", 0)["paused"].clone();
+    assert_eq!(paused(), false);
+
+    // Without that its steps wait for a person.
+    let mut ask = LEAD.to_vec();
+    ask[2] = "offers";
+    let asked = agent(&ask);
+    assert!(asked.status.success(), "{asked:?}");
+    let said: Value = serde_json::from_slice(&asked.stdout).unwrap();
+    assert_eq!(said["steps"][0]["state"], "offered");
+    assert_eq!(paused(), false);
+}
+
+#[test]
 fn a_leader_does_what_it_can_at_once_and_a_person_can_take_it_back() {
     let f = roomy();
     f.write(
