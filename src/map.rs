@@ -94,6 +94,18 @@ struct Found {
     numbers: Option<Value>,
     /// How the first and the last hang together, with the words between them.
     path: Vec<String>,
+    /// The states that there are, where nothing is in the one that was asked for.
+    states: BTreeSet<String>,
+}
+
+fn plain(says: String, things: Vec<Thing>) -> Found {
+    Found {
+        says,
+        things,
+        numbers: None,
+        path: vec![],
+        states: BTreeSet::new(),
+    }
 }
 
 struct Asker<'a> {
@@ -243,6 +255,9 @@ impl<'a> Asker<'a> {
         if !found.path.is_empty() {
             answer["path"] = json!(found.path);
         }
+        if !found.states.is_empty() {
+            answer["states"] = json!(found.states);
+        }
         let mut answer = self.shown(answer);
         let mut left = most.saturating_sub(answer.to_string().len() + 20);
         let limit = options.limit.unwrap_or(LISTED);
@@ -345,12 +360,6 @@ impl<'a> Asker<'a> {
             Some(_) => vec![whole.clone()],
             None => options.names.clone(),
         };
-        let plain = |says: String, things| Found {
-            says,
-            things,
-            numbers: None,
-            path: vec![],
-        };
         Ok(match &names[..] {
             [] => {
                 let numbers = Some(self.world.numbers("")?);
@@ -373,9 +382,7 @@ impl<'a> Asker<'a> {
                 })
             }
             [name] => match words::kind(name) {
-                Some(kind) => self
-                    .list(kind, options)?
-                    .map(|(says, things)| plain(says, things)),
+                Some(kind) => self.list(kind, options)?,
                 None => match self.resolve(name)? {
                     Some(ids) => {
                         let title = self.title(&ids[0]);
@@ -534,11 +541,7 @@ impl<'a> Asker<'a> {
         }
     }
 
-    fn list(
-        &mut self,
-        kind: &Kind,
-        options: &Options,
-    ) -> Result<Result<(String, Vec<Thing>), Unknown>> {
+    fn list(&mut self, kind: &Kind, options: &Options) -> Result<Result<Found, Unknown>> {
         let mut says = kind.many.to_owned();
         let state = match options.failed {
             true => Some("failed"),
@@ -598,6 +601,15 @@ impl<'a> Asker<'a> {
                 .cloned()
                 .collect(),
         };
+        // Who asks for a state that nothing is in may only have another word for it.
+        let is = |t: &Thing| ["state", "outcome"].map(|fact| t.says(fact).to_owned());
+        let mut states: BTreeSet<_> = match state {
+            Some(state) if !things.iter().any(|t| is(t).iter().any(|s| s == state)) => {
+                things.iter().flat_map(is).collect()
+            }
+            _ => BTreeSet::new(),
+        };
+        states.remove("");
         let since = self
             .world
             .at
@@ -644,7 +656,10 @@ impl<'a> Asker<'a> {
         let says = first
             .next()
             .map(|c| c.to_uppercase().chain(first).collect());
-        Ok(Ok((says.unwrap_or_default(), things)))
+        Ok(Ok(Found {
+            states,
+            ..plain(says.unwrap_or_default(), things)
+        }))
     }
 
     /// These and the agents that belong to them.
@@ -795,6 +810,10 @@ pub fn text(answer: &Value) -> String {
     }
     if let Some(more) = answer["more"].as_u64() {
         out += &format!("\n\n{more} more with --limit");
+    }
+    if let Some(states) = answer["states"].as_array() {
+        let states: Vec<_> = states.iter().filter_map(Value::as_str).collect();
+        out += &format!(" States there are: {}.", states.join(", "));
     }
     out
 }
