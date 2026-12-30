@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { textSizes, type TextSize, type Theme } from './layout'
 import { dispatch } from './dispatch'
-import { chosenIn, forget, stood, useLasting } from './lasting'
+import { arrived, chosenIn, forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
 import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Outside, ReportedCloud, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
@@ -134,6 +134,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const lastLive=useRef(0)
   const latest=useRef(snapshot)
   useEffect(()=>{latest.current=snapshot},[snapshot])
+  useEffect(()=>{if(snapshot?.inbox)arrived(session?.file,snapshot.inbox.entries)},[snapshot,session?.file])
   const token=session?.token??''
   const leaders=useMemo(()=>snapshot?leaderRouting(snapshot,chosen):[],[snapshot,chosen])
   const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])
@@ -411,10 +412,11 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     await pull();navigate('queue')
     tell(result.duplicate?'This job is already in the queue.':'Job added to the queue.')
   })
-  /** What stops something waits for nothing else that is under way. The same press twice is one. */
+  /** What stops something waits for nothing else that is under way, nor for a yes to a new version of the pool. The same press twice is one. */
   const control=async(action:Control,id?:string)=>{
     const from=sheet,press=action+' '+id
-    if(!requireTrust()||pressed.has(press))return
+    const stops=/^(pause|checkpoint|drain|handsStop)$/.test(action)
+    if(!(stops&&session?.changed)&&!requireTrust()||pressed.has(press))return
     pressed.add(press);setError('')
     try{
       const told=await call<{cancels?:string}|null>({op:'control',action,id});await pull()
@@ -432,11 +434,13 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     return choices.current=choices.current.then(()=>call({op:'switch',worker:id,on}))
       .then(()=>tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new jobs.')),report).then(()=>{if(!--waits.turns)return pull()})
   }
-  /** Without accounts it is for the whole pool. */
-  const mayUse=(accounts:string[],how:string)=>{
-    if(!requireTrust())return
+  /** Without accounts it is for the whole pool. It says whether the choice was saved. */
+  const mayUse=async(accounts:string[],how:string)=>{
+    if(!requireTrust())return false
     // One after the other, because somebody who goes down the list is faster than the engine, and each choice counts.
-    return choices.current=choices.current.then(()=>call({op:'mayUse',accounts,how})).then(()=>setError(''),report).then(()=>pull())
+    const saved=choices.current.then(()=>call({op:'mayUse',accounts,how})).then(()=>{setError('');return true},e=>{report(e);return false})
+    await (choices.current=saved.then(()=>pull()))
+    return saved
   }
   /** Without a yes it ends. */
   const leftovers=(yes?:Yes)=>perform(async()=>{

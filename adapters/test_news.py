@@ -1,4 +1,5 @@
 """Offline tests of the changelog reader against the shapes real pages use."""
+import hashlib
 import io
 import json
 import os
@@ -453,12 +454,18 @@ BUNDLED WITH
         self.assertEqual(Path(env["BUNDLE_GEMFILE"]), root / "Gemfile")
         command = args[1:]
         manifest = (root / "Gemfile").read_text(encoding="utf-8")
-        name, = [name for name, line in (("good-gem", "gem(\"good-gem\", '= 1.1')"), ("broken", 'gem "broken", "1.1"'))
-                 if line in manifest]
+        trial = re.search(r"""gem[ (]"([\w-]+)", "= 1.1\"""", manifest)
+        name = trial[1] if trial else "good-gem" if "gem(\"good-gem\", '= 1.1')" in manifest else "broken"
         lock = root / "Gemfile.lock"
         self.assertEqual(env["BUNDLE_FROZEN"], "false" if command[0] == "lock" else "true")
-        if command[0] == "lock":
-            self.assertEqual(command, ["lock", "--update", name, "--conservative"])
+        if command[0] == "lock" and trial is None:
+            # The Gemfile is as it was but for the requirement, and what is locked stays.
+            self.assertEqual(command, ["lock"])
+            self.assertIn(workspace, self.workspaces)
+            self.assertEqual(sorted(set(manifest.splitlines()) - set(self.manifest.splitlines())),
+                             ["gem(\"good-gem\", '= 1.1') # keep this" if name == "good-gem" else 'gem "broken", "1.1"'])
+        elif command[0] == "lock":
+            self.assertEqual(command, ["lock"])
             self.assertNotIn(workspace, self.workspaces)
             self.workspaces.add(workspace)
             old = lock.read_text(encoding="utf-8")
@@ -489,8 +496,9 @@ BUNDLED WITH
 
     def matches(self, versions, ecosystem):
         self.assertEqual(ecosystem, "RubyGems")
-        self.assertLessEqual(set(dict(versions)), {"good-gem", "unfixed", "broken"})
-        return [{"OSV-fixture"} if version == "1.0" else set() for _, version in versions]
+        self.assertLessEqual(set(dict(versions)), {"good-gem", "unfixed", "broken", "range", "helper"})
+        return [{"OSV-fixture"} if version == "1.0" and name not in ("range", "helper") else set()
+                for name, version in versions]
 
     def fixes(self, advisory, names, ecosystem):
         self.assertEqual((advisory, ecosystem), ("OSV-fixture", "RubyGems"))
@@ -499,37 +507,30 @@ BUNDLED WITH
     def single(self, name="good-gem"):
         return news.rubygems_repair(self.root, name, "OSV-fixture", "1.1")
 
-    def test_gemfile_pin_preserves_trailing_keyword_options(self):
+    def test_a_new_requirement_leaves_every_other_byte_of_the_gemfile(self):
+        move = lambda line: news.gem_manifest(line, "good-gem", lambda asked: news.gem_moved(asked, "1.1"))
         for line in (
             b'gem "good-gem", "1.0", require: false # keep',
             b'gem("good-gem", "1.0", require: false, group: :test) # keep',
+            b'gem "good-gem",\n  "1.0"',
+            b'gem "good-gem", "1.0", "< 2", require: false',
+            b'gem "good-gem", "1.0", :require => "1.0"',
         ):
             with self.subTest(line=line):
-                pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
-                version, start, end = pins["good-gem"]
-                self.assertEqual(version, "1.0")
-                self.assertEqual(line[:start] + b"1.1" + line[end:], line.replace(b'"1.0"', b'"1.1"'))
-        for line in (b'gem "good-gem",\n  "1.0"', b'gem "good-gem", "1.0", "< 2", require: false'):
-            with self.subTest(line=line):
-                pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
-                self.assertNotIn("good-gem", pins)
-
-    def test_gemfile_skips_continued_keyword_options(self):
+                self.assertEqual(move(line), line.replace(b'"1.0"', b'"1.1"', 1))
         for tail in (
             b', require: false,\n  group: :test',
             b', require: false, # continue\n  group: :test',
             b', require: false \\' + b'\n  if enabled',
             b', group: [:test\n  ]',
             b', platforms: {ruby: [:test]\n  }',
-            b', platforms: [:test}',
+            b', group: [:test, :dev], require: "path[#,") # ignore ] \\',
         ):
             with self.subTest(tail=tail):
-                pins, _ = news.rubygems_pins(b'gem "good-gem", "1.0"' + tail,
-                                            *news.gem_lock_sections(self.lock.encode()))
-                self.assertNotIn("good-gem", pins)
-        line = b'gem("good-gem", "1.0", group: [:test, :dev], require: "path[#,") # ignore ] \\'
-        pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
-        self.assertIn("good-gem", pins)
+                self.assertEqual(move(b'gem "good-gem", "1.0"' + tail), b'gem "good-gem", "1.1"' + tail)
+        # Two lines for one gem, or none, are not Spool's to choose from.
+        self.assertIsNone(move(b'gem "good-gem", "1.0"\ngem "good-gem", "1.0", platforms: :jruby'))
+        self.assertIsNone(move(b'# gem "good-gem", "1.0"'))
 
     def test_single_and_batch_test_only_public_direct_pins_on_the_scanned_commit(self):
         config = self.repo / ".git" / "force-color"
@@ -546,8 +547,8 @@ BUNDLED WITH
         self.assertEqual(failed["status"], "tests_failed")
         self.assertNotIn("patch", failed)
         self.assertIn("Remove or replace", self.single("unfixed")["mitigation"])
-        for name in ("local", "vcs", "private", "range", "helper"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "exact direct public RubyGems pin"):
+        for name in ("local", "vcs", "private"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "no such package from the public registry"):
                 self.single(name)
         base = self.git("rev-parse", "HEAD")
 
@@ -561,7 +562,7 @@ BUNDLED WITH
             batch = news.rubygems_repair_all(self.root)
         self.assertNotEqual(self.git("rev-parse", "HEAD"), base)
         self.assertEqual(batch["base"], base)
-        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 4, 1))
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (5, 2, 1))
         repairs = {row["package"]: row for row in batch["repairs"]}
         self.assertEqual({name: row["reached"] for name, row in repairs.items()},
                          {"good-gem": "imported", "broken": "not imported", "unfixed": "not imported"})
@@ -582,8 +583,17 @@ BUNDLED WITH
         self.assertEqual((result["status"], result["from"]), ("tested", "1.0.0"))
         self.assertIn("+    good-gem (1.1.0-x86_64-linux)", result["patch"])
         self.assertIn("+  good-gem (= 1.1)", result["patch"])
-        pins, _ = news.rubygems_pins(b'gem "good-gem", "1.0.pre"', *news.gem_lock_sections(self.lock.encode()))
-        self.assertNotIn("good-gem", pins)
+
+    def test_reads_requirements_as_rubygems_does(self):
+        for asked, takes, refuses in (
+            ("", "1.0", None), ("1.0", "1.0.0", "1.0.pre"), ("= 1.0", "1.0", "1.0.1"), ("!= 1.1", "1.0", "1.1.0"),
+            ("~> 1", "1.9", "2.0"), ("~> 1.2", "1.10", "1.1"), ("~> 1.2.3", "1.2.10", "1.3"),
+            ("~> 1.2, >= 1.2.3", "1.3", "1.2.2"), (">= 1, < 2", "1.9", "2.0"), ("> 1, <= 2", "2.0", "1.0"),
+            ("~> 2.0.0.rc1", "2.0.1", "2.1"), ("~> 5.0", "5.1", "6.0.0.rc1"),
+        ):
+            with self.subTest(asked=asked):
+                self.assertTrue(news.gem_allows(asked, takes))
+                self.assertFalse(refuses and news.gem_allows(asked, refuses))
 
     def test_rejects_lock_or_source_drift_and_requires_a_passing_test(self):
         for self.drift, message in (("other_gem", "selected locked gem"), ("other_checksum", "selected locked gem"),
@@ -592,6 +602,192 @@ BUNDLED WITH
                                     ("skipped", "passing Minitest")):
             with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
                 self.single()
+
+
+class StandInBundler:
+    """A Bundler that knows the gems of a test and nothing else. As the real one, it keeps what is
+    locked where it can and takes the newest version otherwise."""
+
+    @staticmethod
+    def fits(asked, version):
+        number = lambda text: [int(part) for part in (text + ".0.0.0").split(".")[:4]]
+        for part in filter(None, asked.replace('"', "").replace("'", "").replace(" ", "").split(",")):
+            sign, wanted = re.fullmatch("([=~><]*)(.+)", part).groups()
+            have, low = number(version), number(wanted)
+            line = wanted.split(".")[:-1] or wanted.split(".")
+            if not {"": have == low, "=": have == low, ">=": have >= low, "<": have < low,
+                    "~>": have >= low and version.split(".")[:len(line)] == line}[sign]:
+                return False
+        return True
+
+    def bundle_lock(self, root, gems):
+        """Gemfile.lock for the Gemfile, or a word on why there is none."""
+        text = (root / "Gemfile").read_text(encoding="utf-8")
+        own = re.findall(r"""(?m)^gem[ (]+["']([\w-]+)["']((?:,\s*["'][^"']+["'])*)""", text)
+        asked = {name: ", ".join(re.findall("""["']([^"']+)["']""", rest)) for name, rest in own}
+        if len(asked) != len(own):
+            return "You cannot specify the same gem twice"
+        lock = root / "Gemfile.lock"
+        locked = dict(re.findall(r"(?m)^    ([\w-]+) \(([\d.]+)\)$", lock.read_text(encoding="utf-8")))
+
+        def solve(rows, chosen):
+            if any(not self.fits(want, chosen[name]) for name, want in rows if name in chosen):
+                return None
+            name = next((name for name, _ in rows if name not in chosen), None)
+            if name is None:
+                return chosen
+            newest = sorted(self.gems[name], key=lambda version: [int(part) for part in version.split(".")])[::-1]
+            for version in [locked[name], *newest] if name in locked else newest:
+                if found := solve([*rows, *self.gems[name][version].items()], {**chosen, name: version}):
+                    return found
+            return None
+
+        chosen = solve(list(asked.items()), {})
+        if chosen is None:
+            return "Could not find compatible versions"
+        self.write_lock(lock, chosen, asked)
+        return None
+
+    def write_lock(self, lock, chosen, asked):
+        row = lambda name, want: f"{name} ({want if want[0] in '~><=' else '= ' + want})" if want else name
+        text = "GEM\n  remote: https://rubygems.org/\n  specs:\n"
+        for name, version in sorted(chosen.items()):
+            text += f"    {name} ({version})\n"
+            text += "".join(f"      {row(*need)}\n" for need in sorted(self.gems[name][version].items()))
+        text += "\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n" + "".join(f"  {row(*need)}\n" for need in sorted(asked.items()))
+        text += "\nCHECKSUMS\n" + "".join(f"  {name} ({version}) sha256={hashlib.sha256((name + version).encode()).hexdigest()}\n"
+                                          for name, version in sorted(chosen.items()))
+        lock.write_text(text + "\nBUNDLED WITH\n   2.6.0\n", encoding="utf-8")
+
+
+class RubygemsRangeRepairTests(StandInBundler, unittest.TestCase):
+    """Projects as `bundle add` writes them."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.command = news.repair_command
+        self.gems = {
+            "direct": {"1.0.0": {}, "1.0.1": {}, "1.4.0": {}, "2.0.1": {"helper": ">= 1"}, "2.5.0": {}},
+            "helper": {"1.0.0": {}},
+            "middle": {"1.0.0": {"deep": "~> 1.0"}},
+            "strict": {"1.0.0": {"deep": "= 1.0.0"}},
+            "deep": {"1.0.0": {}, "1.0.1": {}, "1.9.0": {}, "2.0.0": {}},
+            # As Rails does, one gem holds its parts at its own version.
+            "whole": {version: {"part": f"= {version}", "other": f"= {version}"} for version in ("7.0.4", "7.0.5", "7.1.0")},
+            "part": {version: {} for version in ("7.0.4", "7.0.5", "7.1.0")},
+            "other": {version: {} for version in ("7.0.4", "7.0.5", "7.1.0")},
+        }
+        self.fixes = {"direct": ["1.0.1"], "deep": ["1.0.1"], "part": ["7.0.5"]}
+        self.affected = {("direct", "1.0.0"), ("deep", "1.0.0"), ("part", "7.0.4")}
+        self.ran, self.output = [], {"rake": b"1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n",
+                                     "rspec": b"Finished in 0.1 seconds\n3 examples, 0 failures, 1 pending\n"}
+        for mock in (
+            patch.object(news, "repair_command", side_effect=self.bundle),
+            patch.object(news, "osv_matches", side_effect=lambda pins, _: [
+                {"GHSA-fixture"} if pin in self.affected else set() for pin in pins]),
+            patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def project(self, gemfile, **locked):
+        (self.root / "Gemfile").write_text(gemfile, encoding="utf-8")
+        self.write_lock(self.root / "Gemfile.lock", locked, {})
+        self.assertIsNone(self.bundle_lock(self.root, self.gems))
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                    "commit", "-qm", "Fixture"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+
+    def bundle(self, root, args, **options):
+        if args[0] != "bundle":
+            return self.command(root, args, **options)
+        if args[1:] == ["lock"]:
+            return subprocess.CompletedProcess(args, 6 if self.bundle_lock(root, self.gems) else 0)
+        if args[1] == "exec":
+            self.ran.append(args[2])
+        return subprocess.CompletedProcess(args, 0, self.output.get(args[2]) if args[1] == "exec" else b"")
+
+    def repairs(self):
+        return news.rubygems_repair_all(self.root)["repairs"]
+
+    def changed(self, repair):
+        return [line for line in repair["patch"].splitlines() if re.match(r"[-+](?![-+])", line) and "sha256" not in line]
+
+    def test_only_the_lock_changes_where_the_range_allows_the_fix(self):
+        self.project('gem "direct", "~> 1.0"\ngem "helper"\n', direct="1.0.0", helper="1.0.0")
+        result = news.rubygems_repair_all(self.root)
+        self.assertEqual((result["checked"], result["skipped"], result["tested_repairs"]), (2, 0, 1))
+        # The nearest fix, and not the newest version that Bundler would take.
+        self.assertEqual(self.changed(result["repairs"][0]), ["-    direct (1.0.0)", "+    direct (1.0.1)"])
+        self.assertNotIn("brought_by", result["repairs"][0])
+
+    def test_a_range_without_the_fix_moves_in_its_own_form_and_nothing_else_does(self):
+        self.fixes["direct"] = ["2.0.1"]
+        text = """gem 'middle', '1.0.0' # keep\ngem("direct", "~> %s",\n  ">= 1.0", require: false,\n  group: :test)\n"""
+        self.project(text % "1.0.0", direct="1.0.0", middle="1.0.0", deep="1.0.1")
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", "2.0.1"))
+        # What the new version needs comes with it.
+        self.assertIn("+    helper (1.0.0)", self.changed(repair))
+        subprocess.run(["git", "apply"], cwd=self.root, input=repair["patch"].encode(), check=True)
+        self.assertEqual((self.root / "Gemfile").read_text(encoding="utf-8"), text % "2.0.1")
+
+    def test_a_limit_of_the_project_stays(self):
+        self.fixes["direct"] = ["2.0.1"]
+        self.project('gem "direct", ">= 1.0", "< 2"\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"], "the Gemfile leaves the fixed version out: < 2")
+
+    def test_what_another_gem_brings_is_locked_anew_without_a_word_in_the_gemfile(self):
+        self.project('gem "middle"\n', middle="1.0.0", deep="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual((repair["package"], repair["fixed"], repair["brought_by"]), ("deep", "1.0.1", ["middle@1.0.0"]))
+        self.assertEqual(self.changed(repair), ["-    deep (1.0.0)", "+    deep (1.0.1)"])
+
+    def test_who_asks_for_the_vulnerable_version_alone_is_named(self):
+        self.project('gem "strict"\n', strict="1.0.0", deep="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"],
+                         "the fixed version is outside of a range: strict@1.0.0 asks for = 1.0.0")
+
+    def test_a_gem_that_holds_the_vulnerable_one_moves_with_it_where_the_gemfile_allows(self):
+        self.project('gem "whole", "~> 7.0.4"\ngem "deep"\n', whole="7.0.4", part="7.0.4", other="7.0.4", deep="1.0.1")
+        repair, = self.repairs()
+        self.assertEqual((repair["package"], repair["fixed"], repair["status"]), ("part", "7.0.5", "tested"))
+        self.assertEqual([line for line in self.changed(repair) if line[0] == "+"],
+                         ["+    other (7.0.5)", "+    part (7.0.5)", "+    whole (7.0.5)",
+                          "+      other (= 7.0.5)", "+      part (= 7.0.5)"])
+
+    def test_the_specs_of_a_project_with_rspec_are_its_tests(self):
+        self.gems["rspec-core"] = {"3.13.0": {}}
+        (self.root / "spec" / "models").mkdir(parents=True)
+        (self.root / "spec" / "models" / "one_spec.rb").write_text("RSpec.describe('one') {}\n", encoding="utf-8")
+        self.project('gem "direct"\ngem "rspec-core"\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"], self.ran), ("tested", "bundle exec rspec", ["rspec"]))
+        # Specs that are all pending say nothing.
+        self.output["rspec"] = b"3 examples, 0 failures, 3 pending\n"
+        repair, = self.repairs()
+        self.assertIn("at least one passing", repair["attempts"][0]["reason"])
+        # Who has both kinds of tests gets both.
+        self.output["rspec"] = b"1 example, 0 failures\n"
+        (self.root / "test").mkdir()
+        (self.root / "test" / "one_test.rb").write_text("require 'minitest/autorun'\n", encoding="utf-8")
+        for args in (["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Test"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+        self.ran.clear()
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"], self.ran),
+                         ("tested", "bundle exec rake test && bundle exec rspec", ["rake", "rspec"]))
+
+    def test_a_fix_that_needs_another_vulnerable_gem_is_none(self):
+        self.fixes["direct"] = ["2.0.1"]
+        self.affected.add(("helper", "1.0.0"))
+        self.project('gem "direct", ">= 1.0"\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"], "the fixed version needs another vulnerable gem")
 
 
 class CargoRepairTests(unittest.TestCase):

@@ -2017,6 +2017,30 @@ fn what_waits_is_told_once_together_and_only_to_who_turned_it_on() {
 }
 
 #[test]
+fn a_pool_file_that_waits_for_a_yes_is_told_once_for_each_version() {
+    let f = Factory::new(&["codex"]);
+    let next =
+        |pool: &str| f.json(&["inbox", "tell", "--next", "--pool-waits", pool])["notice"].take();
+    // Also for somebody who only wants to hear what jobs wait for, since no agent goes on.
+    f.json(&["inbox", "tell", "--app", "on", "--about", "stops"]);
+    for version in ["one", "two"] {
+        assert_eq!(next(version), Value::Null);
+        later(&f, 601);
+        let notice = next(version);
+        assert_eq!(
+            (&notice["title"], &notice["body"], &notice["ids"]),
+            (
+                &json!("Something needs you"),
+                &json!("A new pool file."),
+                &json!(format!("pool-{version}"))
+            )
+        );
+        later(&f, 601);
+        assert_eq!(next(version), Value::Null);
+    }
+}
+
+#[test]
 fn a_job_that_breaks_off_again_is_told_again() {
     let f = Factory::new(&["codex"]);
     let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();

@@ -2,7 +2,7 @@
 //! `restart.json` says where that was. The page takes it away once it stands
 //! there again. While the file is there, the engine does not take the new
 //! version for one that works.
-use super::Bridge;
+use super::{Bridge, inbox::Goes};
 use crate::{engine::read_limited, session::keep};
 use anyhow::{Result, ensure};
 use serde_json::Value;
@@ -34,8 +34,11 @@ impl Bridge {
             &self.maintenance,
             &self.compute,
         ];
+        let answers = self.answers.lock().unwrap();
+        let mut answers = answers.values();
         ensure!(
-            turns.iter().all(|turn| turn.try_lock().is_ok()),
+            turns.iter().all(|turn| turn.try_lock().is_ok())
+                && answers.all(|goes| matches!(goes, Goes::Failed(_))),
             "Spool restarts once it has done what it is doing"
         );
         keep(&self.data, NOTE, stands)?;
@@ -87,6 +90,13 @@ mod tests {
         let _shift = app.worker.lock();
         restart()?;
         assert!(app.leaving.load(Ordering::Relaxed));
+        // It holds what somebody has written and not sent.
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(app.note())?.permissions())
+                & 0o777,
+            0o600
+        );
 
         let next = bridge(root.path());
         assert_eq!(next.stood().unwrap()["page"]["kept"], page["kept"]);
