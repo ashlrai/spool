@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Plan a cloud checkout without reading the environment or contacting Stripe.
 
-Read one JSON object from stdin. The server supplies pricing (site/pricing.json),
-the signed-in user_id and subscription (null or an object with status "none",
-"active", "past_due" or "canceled"). Both IDs are nonblank strings. For example,
-with the pricing object omitted for brevity:
+Read one JSON object from stdin. This example uses a subset of site/pricing.json.
 
-    {"user_id": "u1", "client_request_id": "r1", "subscription": null,
+    {"pricing": {"plans": [
+        {"id": "team", "checkout": true, "per_seat": true, "min_seats": 2,
+         "stripe_price_monthly_env": "STRIPE_PRICE_TEAM_MONTHLY",
+         "stripe_price_annual_env": "STRIPE_PRICE_TEAM_ANNUAL"}],
+        "credit_packs_usd": [20, 50]},
+     "user_id": "u1", "subscription": null, "client_request_id": "r1",
      "purchase": {"kind": "plan", "plan": "team", "interval": "year", "seats": 2}}
+
+The server supplies pricing, the signed-in user_id and subscription (null or an
+object with status "none", "active", "past_due" or "canceled"). The client
+supplies client_request_id and purchase. Both IDs must be nonblank strings.
 
 Use "month" or "year" and an integer seat count. Per-seat plans use min_seats
 and optional max_seats. Other plans require exactly one seat. For a prepaid
@@ -27,9 +33,11 @@ one price_env per meter in payg_usd, without fixed quantities. A credit
 request has only mode "payment", client_reference_id and amount_usd. The
 catalog lists pack amounts without price environment names.
 
-A refused purchase returns {"ok": false, "error": "use_plan_change"} or
-another refusal reason. Malformed input writes an error to stderr, exits 2
-and leaves stdout empty.
+A plan request with an active subscription returns
+{"ok": false, "error": "use_plan_change"}. Other refusals use the same shape
+with unexpected_purchase_field, checkout_unsupported, invalid_interval,
+invalid_seats, plan_unpriced or invalid_credit_pack. Malformed input writes
+an error to stderr, exits 2 and leaves stdout empty.
 """
 
 import hashlib
@@ -146,8 +154,11 @@ def checkout(data):
 
     request["client_reference_id"] = user
     identity = json.dumps([user, request_id], separators=(",", ":")).encode()
-    return {"ok": True, "request": request,
-            "idempotency_key": "checkout:" + hashlib.sha256(identity).hexdigest()}
+    return {
+        "ok": True,
+        "request": request,
+        "idempotency_key": "checkout:" + hashlib.sha256(identity).hexdigest(),
+    }
 
 
 def reject_constant(value):

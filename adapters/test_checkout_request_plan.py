@@ -141,6 +141,8 @@ class CheckoutRequestPlanTests(unittest.TestCase):
         key = self.checkout(payload())["idempotency_key"]
         self.assertTrue(key)
         self.assertEqual(self.checkout(payload())["idempotency_key"], key)
+        changed = payload(purchase={"kind": "credit", "amount_usd": 20})
+        self.assertEqual(self.checkout(changed)["idempotency_key"], key)
         self.assertNotEqual(self.checkout(payload(user_id="u2"))["idempotency_key"], key)
         self.assertNotEqual(self.checkout(payload(client_request_id="r2"))["idempotency_key"], key)
 
@@ -154,10 +156,15 @@ class CheckoutRequestPlanTests(unittest.TestCase):
         for raw in (b"{", b"[]", b"{}"):
             self.assert_malformed(raw)
         self.assert_malformed(b'{"user_id":"u2",' + json.dumps(payload()).encode()[1:])
-        for fields in ({"user_id": ""}, {"client_request_id": " "}, {"subscription": {}},
-                       {"purchase": {"kind": "plan"}}, {"purchase": {"kind": "other"}},
-                       {"pricing": {"plans": {}}}, {"purchase": {"kind": "credit"}},
-                       {"purchase": {"kind": "credit", "amount_usd": float("nan")}}):
+        for fields in (
+            {"user_id": ""}, {"client_request_id": " "}, {"subscription": {}},
+            {"subscription": {"status": "unknown"}}, {"purchase": {"kind": "plan"}},
+            {"purchase": {"kind": "other"}}, {"pricing": {"plans": {}}},
+            {"purchase": {"kind": "credit"}},
+            {"purchase": {"kind": "credit", "amount_usd": float("nan")}},
+            {"pricing": {"credit_packs_usd": [True, 20]},
+             "purchase": {"kind": "credit", "amount_usd": 20}},
+        ):
             with self.subTest(fields=fields):
                 self.assert_malformed(json.dumps(payload(**fields)).encode())
 
