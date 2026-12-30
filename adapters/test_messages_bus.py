@@ -681,6 +681,18 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(len(calls), 3)
                 self.assertTrue(all("preview" in argv for argv in calls))
 
+    def test_unknown_action_cannot_claim_a_reviewed_message(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="status", confirm="instinct", spool=engine, pool=engine)
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus.subprocess, "run", return_value=output) as runner:
+                with self.assertRaisesRegex(bus.Hold, "review_required"):
+                    bus.bridge(self.args)
+            runner.assert_not_called()
+
     def test_unconfirmed_review_says_nothing_was_sent_and_how_to_submit(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
