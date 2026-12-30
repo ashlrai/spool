@@ -2,52 +2,58 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "3fa9fe3c6b0ed3a6c87828691dee67703a59ee07",
- "read_at": "2026-12-30T11:21:03Z",
+ "commit": "125f236ec06bd5a9430aa11cd17f26ac76ad70f7",
+ "read_at": "2026-12-30T16:13:13Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 9,
- "changes": 6264,
- "verified": 6098,
+ "changes": 6781,
+ "verified": 6613,
  "verified_since": "2026-12-22T08:44:16Z",
- "written_by_loop": 3792,
+ "written_by_loop": 3966,
  "last_7_days": {
-  "changes": 3909,
-  "verified": 3863
+  "changes": 4337,
+  "verified": 4293
  },
- "merges": 1224,
- "verified_merges": 1208,
+ "merges": 1432,
+ "verified_merges": 1416,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 52,
- "minutes_to_release": 281,
- "changes_not_released": 376,
- "releases": 47,
- "stars": 54,
+ "minutes_to_land": 46,
+ "minutes_to_release": 257,
+ "changes_not_released": 523,
+ "releases": 48,
+ "stars": 75,
  "agents": [
   {
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 1843
+   "changes": 2036
   },
   {
    "id": "agy",
    "name": "Antigravity",
    "mark": "antigravity",
-   "changes": 1594
+   "changes": 1599
   },
   {
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 1350
+   "changes": 1390
+  },
+  {
+   "id": "codex",
+   "name": "Codex",
+   "mark": "codex",
+   "changes": 235
   },
   {
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
-   "changes": 193
+   "changes": 201
   },
   {
    "id": "anthropic",
@@ -59,19 +65,13 @@
    "id": "grok",
    "name": "Grok Build",
    "mark": "grok",
-   "changes": 91
+   "changes": 92
   },
   {
    "id": "glm",
    "name": "Z.ai",
    "mark": "zai",
    "changes": 70
-  },
-  {
-   "id": "codex",
-   "name": "Codex",
-   "mark": "codex",
-   "changes": 69
   },
   {
    "id": "instinct",
@@ -93,9 +93,10 @@
   }
  ],
  "people": [
-  "masonwyatt23"
+  "masonwyatt23",
+  "codex"
  ],
- "people_without_account": 4,
+ "people_without_account": 6,
  "lent": [],
  "history": {
   "step": "day",
@@ -161,17 +162,17 @@
     null
    ],
    [
-    "2026-12-30T11:21:03Z",
-    6264,
-    6098,
+    "2026-12-30T16:13:13Z",
+    6781,
+    6613,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-30T11:21:03Z",
-  "count": 54,
+  "observed_at": "2026-12-30T16:13:13Z",
+  "count": 75,
   "rows": [
    [
     "2026-12-23T21:22:51Z",
@@ -202,8 +203,8 @@
     22
    ],
    [
-    "2026-12-30T11:21:03Z",
-    54
+    "2026-12-30T16:13:13Z",
+    75
    ]
   ]
  },
@@ -2397,8 +2398,103 @@
    ],
    [
     1798629300,
-    1,
-    1
+    32,
+    30
+   ],
+   [
+    1798630200,
+    27,
+    27
+   ],
+   [
+    1798631100,
+    27,
+    27
+   ],
+   [
+    1798632000,
+    28,
+    28
+   ],
+   [
+    1798632900,
+    24,
+    24
+   ],
+   [
+    1798633800,
+    29,
+    29
+   ],
+   [
+    1798634700,
+    13,
+    13
+   ],
+   [
+    1798635600,
+    47,
+    47
+   ],
+   [
+    1798636500,
+    22,
+    22
+   ],
+   [
+    1798637400,
+    29,
+    29
+   ],
+   [
+    1798638300,
+    20,
+    20
+   ],
+   [
+    1798639200,
+    5,
+    5
+   ],
+   [
+    1798640100,
+    5,
+    5
+   ],
+   [
+    1798641000,
+    15,
+    15
+   ],
+   [
+    1798641900,
+    17,
+    17
+   ],
+   [
+    1798642800,
+    14,
+    14
+   ],
+   [
+    1798643700,
+    65,
+    65
+   ],
+   [
+    1798644600,
+    2,
+    2
+   ],
+   [
+    1798645500,
+    12,
+    12
+   ],
+   [
+    1798646400,
+    85,
+    85
    ]
   ]
  },
@@ -2579,6 +2675,26 @@
     "number": 1641,
     "created_at": "2026-12-30T11:06:18Z",
     "closed_at": "2026-12-30T11:11:27Z"
+   },
+   {
+    "number": 1687,
+    "created_at": "2026-12-30T11:24:36Z",
+    "closed_at": "2026-12-30T11:31:27Z"
+   },
+   {
+    "number": 1730,
+    "created_at": "2026-12-30T11:43:51Z",
+    "closed_at": "2026-12-30T11:49:33Z"
+   },
+   {
+    "number": 1764,
+    "created_at": "2026-12-30T12:17:14Z",
+    "closed_at": "2026-12-30T13:21:05Z"
+   },
+   {
+    "number": 1959,
+    "created_at": "2026-12-30T15:24:24Z",
+    "closed_at": "2026-12-30T15:52:39Z"
    }
   ],
   "days": [
@@ -2620,26 +2736,26 @@
    ],
    [
     "2026-12-30",
-    7486
+    13765
    ]
   ]
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2026-12-30T11:21:35Z",
-  "total": 14435,
+  "observed_at": "2026-12-30T16:13:43Z",
+  "total": 14558,
   "platforms": {
    "macOS": {
-    "app": 493,
-    "cli": 4517
+    "app": 523,
+    "cli": 4538
    },
    "Linux": {
-    "app": 498,
-    "cli": 5696
+    "app": 509,
+    "cli": 5726
    },
    "Windows": {
-    "app": 407,
-    "cli": 2824
+    "app": 428,
+    "cli": 2834
    }
   }
  },

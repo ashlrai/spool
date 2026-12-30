@@ -1,20 +1,20 @@
 {
  "repository": "ashlrai/spool",
  "kind": "github_release_assets",
- "observed_at": "2026-12-30T11:21:35Z",
- "total": 14435,
+ "observed_at": "2026-12-30T16:13:43Z",
+ "total": 14558,
  "platforms": {
   "macOS": {
-   "app": 493,
-   "cli": 4517
+   "app": 523,
+   "cli": 4538
   },
   "Linux": {
-   "app": 498,
-   "cli": 5696
+   "app": 509,
+   "cli": 5726
   },
   "Windows": {
-   "app": 407,
-   "cli": 2824
+   "app": 428,
+   "cli": 2834
   }
  },
  "assets": [
@@ -4240,7 +4240,7 @@
    "release_id": 503514697,
    "id": 969851769,
    "name": "Spool-v0.1.57-aarch64-apple-darwin.app.zip",
-   "download_count": 5
+   "download_count": 6
   },
   {
    "release_id": 503514697,
@@ -4270,7 +4270,7 @@
    "release_id": 503514697,
    "id": 969852083,
    "name": "spool-v0.1.57-aarch64-apple-darwin",
-   "download_count": 251
+   "download_count": 252
   },
   {
    "release_id": 503514697,
@@ -4336,7 +4336,7 @@
    "release_id": 503613185,
    "id": 970338108,
    "name": "Spool-v0.1.58-aarch64-apple-darwin.dmg",
-   "download_count": 5
+   "download_count": 6
   },
   {
    "release_id": 503613185,
@@ -4354,7 +4354,7 @@
    "release_id": 503613185,
    "id": 970338306,
    "name": "Spool-v0.1.58-x86_64-pc-windows-msvc-setup.exe",
-   "download_count": 5
+   "download_count": 6
   },
   {
    "release_id": 503613185,
@@ -4409,6 +4409,102 @@
    "id": 970339134,
    "name": "spool-v0.1.58-x86_64-unknown-linux-gnu.gz",
    "download_count": 10
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258007,
+   "name": "Spool-v0.1.59-aarch64-pc-windows-msvc-setup.exe",
+   "download_count": 4
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258010,
+   "name": "Spool-v0.1.59-aarch64-apple-darwin.app.zip",
+   "download_count": 7
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258014,
+   "name": "Spool-v0.1.59-aarch64-apple-darwin.dmg",
+   "download_count": 15
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258015,
+   "name": "Spool-v0.1.59-aarch64-unknown-linux-gnu.deb",
+   "download_count": 5
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258253,
+   "name": "Spool-v0.1.59-x86_64-apple-darwin.app.zip",
+   "download_count": 3
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258262,
+   "name": "Spool-v0.1.59-x86_64-apple-darwin.dmg",
+   "download_count": 3
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258439,
+   "name": "Spool-v0.1.59-x86_64-pc-windows-msvc-setup.exe",
+   "download_count": 16
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258554,
+   "name": "Spool-v0.1.59-x86_64-unknown-linux-gnu.deb",
+   "download_count": 6
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258720,
+   "name": "spool-v0.1.59-aarch64-apple-darwin",
+   "download_count": 16
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258857,
+   "name": "spool-v0.1.59-aarch64-pc-windows-msvc.exe",
+   "download_count": 4
+  },
+  {
+   "release_id": 503825509,
+   "id": 971258881,
+   "name": "spool-v0.1.59-aarch64-unknown-linux-gnu",
+   "download_count": 2
+  },
+  {
+   "release_id": 503825509,
+   "id": 971259085,
+   "name": "spool-v0.1.59-aarch64-unknown-linux-gnu.gz",
+   "download_count": 9
+  },
+  {
+   "release_id": 503825509,
+   "id": 971259222,
+   "name": "spool-v0.1.59-x86_64-apple-darwin",
+   "download_count": 4
+  },
+  {
+   "release_id": 503825509,
+   "id": 971259337,
+   "name": "spool-v0.1.59-x86_64-pc-windows-msvc.exe",
+   "download_count": 6
+  },
+  {
+   "release_id": 503825509,
+   "id": 971259457,
+   "name": "spool-v0.1.59-x86_64-unknown-linux-gnu",
+   "download_count": 5
+  },
+  {
+   "release_id": 503825509,
+   "id": 971259571,
+   "name": "spool-v0.1.59-x86_64-unknown-linux-gnu.gz",
+   "download_count": 14
   }
  ]
 }
