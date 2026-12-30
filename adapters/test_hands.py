@@ -586,7 +586,9 @@ print()
 print("  " + json.dumps(messages))
 sys.exit()
 """
-        self.assertEqual(self.work(do, role="reader"), (0, dict(brief="Last", edits={})))
+        for prefix in ("", "sys.stdout.write(chr(0xfeff))"):
+            with self.subTest(prefix):
+                self.assertEqual(self.work(prefix + do, role="reader"), (0, dict(brief="Last", edits={})))
 
     def test_claude_can_finish_without_a_result_field(self):
         def finish(failed):
