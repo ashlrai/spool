@@ -1,12 +1,12 @@
 {
  "repository": "ashlrai/spool",
  "kind": "github_release_assets",
- "observed_at": "2026-12-30T21:09:51Z",
- "total": 14614,
+ "observed_at": "2026-12-30T23:35:36Z",
+ "total": 14621,
  "platforms": {
   "macOS": {
-   "app": 531,
-   "cli": 4545
+   "app": 535,
+   "cli": 4548
   },
   "Linux": {
    "app": 515,
@@ -4426,7 +4426,7 @@
    "release_id": 503825509,
    "id": 971258014,
    "name": "Spool-v0.1.59-aarch64-apple-darwin.dmg",
-   "download_count": 17
+   "download_count": 21
   },
   {
    "release_id": 503825509,
@@ -4462,7 +4462,7 @@
    "release_id": 503825509,
    "id": 971258720,
    "name": "spool-v0.1.59-aarch64-apple-darwin",
-   "download_count": 22
+   "download_count": 24
   },
   {
    "release_id": 503825509,
@@ -4486,7 +4486,7 @@
    "release_id": 503825509,
    "id": 971259222,
    "name": "spool-v0.1.59-x86_64-apple-darwin",
-   "download_count": 5
+   "download_count": 6
   },
   {
    "release_id": 503825509,
