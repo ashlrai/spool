@@ -34,6 +34,8 @@ const FAR: u64 = 1 << 40;
 /// How many ended periods are kept of each limit, and how many a report shows.
 const PERIODS: usize = 30;
 const SHOWN: usize = 5;
+/// What was left at a reset is kept this long, for the four-week leftover number.
+const FOUR_WEEKS: u64 = 28 * DAY;
 
 /// What was left of a limit at some time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,6 +102,15 @@ pub(crate) fn load(state: &Path) -> History {
             && level.makes_sense()
         {
             all.entry(window).or_default().push(level);
+        }
+    }
+    // Older files have no ended_at. The next reading still shows that a period ended.
+    for levels in all.values_mut() {
+        let ends: Vec<_> = (0..levels.len()).map(|i| ended_at(levels, i)).collect();
+        for (level, end) in levels.iter_mut().zip(ends) {
+            if level.ended_at.is_none() {
+                level.ended_at = end;
+            }
         }
     }
     all
@@ -686,6 +697,66 @@ pub(crate) fn unused_from(
     View::new(pool, history, &data, at).unused()
 }
 
+/// When a period ended, from the mark Spool writes or from the reading that followed.
+fn ended_at(levels: &[Level], i: usize) -> Option<u64> {
+    let level = &levels[i];
+    level.ended_at.or_else(|| {
+        let next = levels.get(i + 1)?;
+        level.over(next).filter(|_| begun(&levels[..=i]))
+    })
+}
+
+/// What was left when each period of the last four weeks started over, latest first.
+/// A period with no reading is unknown, and is not counted as zero.
+fn left_at_resets(levels: &[Level], length: Option<u64>, at: u64) -> Vec<Value> {
+    let since = at.saturating_sub(FOUR_WEEKS);
+    let mut known = vec![];
+    for (i, level) in levels.iter().enumerate() {
+        if let Some(ended_at) = ended_at(levels, i) {
+            known.push((ended_at, level.left_bps));
+        }
+    }
+    let mut rows: Vec<(u64, Option<u64>)> = vec![];
+    let mut prev = None;
+    let step = length.filter(|&length| length > 0);
+    let gap = |rows: &mut Vec<(u64, Option<u64>)>, from: u64, until: u64| {
+        let Some(length) = step else { return };
+        let mut missing = from.saturating_add(length);
+        while missing.saturating_add(length / 2) < until && missing <= at {
+            if missing >= since {
+                rows.push((missing, None));
+            }
+            missing = missing.saturating_add(length);
+        }
+    };
+    for (ended_at, left) in known {
+        if let Some(prev) = prev {
+            gap(&mut rows, prev, ended_at);
+        }
+        if ended_at >= since && ended_at <= at {
+            rows.push((ended_at, Some(left)));
+        }
+        prev = Some(ended_at);
+    }
+    if let Some(prev) = prev {
+        let until = levels
+            .last()
+            .filter(|level| {
+                level.ended_at.is_none() && ended_at(levels, levels.len() - 1).is_none()
+            })
+            .map(|level| level.ends_at)
+            .unwrap_or(at.saturating_add(1));
+        gap(&mut rows, prev, until);
+    }
+    rows.sort_by_key(|(ended_at, _)| Reverse(*ended_at));
+    rows.into_iter()
+        .map(|(ended_at, left)| match left {
+            Some(left_bps) => json!({"ended_at":ended_at,"left_bps":left_bps,"unknown":false}),
+            None => json!({"ended_at":ended_at,"left_bps":null,"unknown":true}),
+        })
+        .collect()
+}
+
 /// Adds to a usage report what will be left of each window and how its last periods
 /// ended: as numbers for agents, and as sentences for people.
 pub(crate) fn add_report(pool: &Pool, state: &Path, data: &mut Value) {
@@ -802,6 +873,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         });
         let past = |l: &&Level| json!({"ended_at":l.ended_at,"left_bps":l.left_bps,"read_at":l.at,"early":early(l)});
         row["past"] = ended.iter().map(past).collect();
+        row["resets"] = json!(left_at_resets(levels, holdings::length(pool, id), at));
         row["summary"] = json!((!text.is_empty()).then(|| text.join(" ")));
     }
     if view.now.is_empty() {

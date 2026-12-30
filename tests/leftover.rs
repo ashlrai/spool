@@ -551,6 +551,89 @@ fn an_account_that_refuses_more_calls_gets_no_more() {
     assert_eq!((most, &account["places"]), (2, &json!(1)));
 }
 
+/// Weeks of a plan, oldest first, each ending with this much left. `None` is a week nobody read.
+/// The latest of them ended a minute ago, so the week that is running now has not started over.
+fn weeks(plan: &Plan, left: &[Option<u64>]) {
+    fs::create_dir(plan.0.path().join(".spool")).unwrap();
+    let mut lines = String::new();
+    let weeks = left.len() as u64;
+    for (i, left) in left.iter().copied().enumerate() {
+        let Some(left) = left else { continue };
+        let end = now() - 60 - (weeks - 1 - i as u64) * 7 * DAY;
+        let line = json!({"window":"claude-week","at":end - 60,"left_bps":left,"ends_at":end,
+            "ended_at":end});
+        lines += &format!("{line}\n");
+    }
+    plan.write(".spool/usage.jsonl", &lines);
+    plan.read(8000, now() - 60 + 7 * DAY, true);
+}
+
+#[test]
+fn what_each_plan_had_left_when_it_started_over_is_kept_for_four_weeks() {
+    let plan = Plan::new();
+    // Five weeks ago is outside the four weeks that are kept.
+    weeks(
+        &plan,
+        &[Some(9000), Some(4000), Some(2500), Some(1000), Some(500)],
+    );
+    let resets = plan.cli(&["usage"])["windows"]["claude-week"]["resets"].clone();
+    let left: Vec<_> = resets
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["left_bps"].clone())
+        .collect();
+    assert_eq!(
+        left,
+        [json!(500), json!(1000), json!(2500), json!(4000)],
+        "{resets}"
+    );
+    assert!(!left.contains(&json!(9000)), "{resets}");
+}
+
+#[test]
+fn a_reset_without_a_reading_is_unknown_and_not_zero() {
+    let plan = Plan::new();
+    weeks(&plan, &[Some(4000), None, Some(1000)]);
+    let resets = plan.cli(&["usage"])["windows"]["claude-week"]["resets"].clone();
+    let rows = resets.as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{resets}");
+    assert_eq!(rows[0]["left_bps"], 1000);
+    assert!(rows[1]["left_bps"].is_null(), "{resets}");
+    assert_eq!(rows[1]["unknown"], true);
+    assert_eq!(rows[2]["left_bps"], 4000);
+}
+
+#[test]
+fn records_written_by_an_older_spool_still_load() {
+    let plan = Plan::new();
+    fs::create_dir(plan.0.path().join(".spool")).unwrap();
+    let mut lines = String::new();
+    let mut prev = None;
+    for (n, left) in [(3, 4000), (2, 2500), (1, 1000)] {
+        let end = now() - 60 - (n - 1) * 7 * DAY;
+        // Older files have no ended_at. The next reading is what shows the reset.
+        if let Some(prev) = prev {
+            let first = json!({"window":"claude-week","at":prev + 60,"left_bps":10_000,
+                "ends_at":end});
+            lines += &format!("{first}\n");
+        }
+        let last = json!({"window":"claude-week","at":end - 60,"left_bps":left,"ends_at":end});
+        lines += &format!("{last}\n");
+        prev = Some(end);
+    }
+    plan.write(".spool/usage.jsonl", &lines);
+    plan.read(8000, now() - 60 + 7 * DAY, true);
+    let week = &plan.cli(&["usage"])["windows"]["claude-week"];
+    let left: Vec<_> = week["resets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["left_bps"].clone())
+        .collect();
+    assert_eq!(left, [json!(1000), json!(2500), json!(4000)], "{week}");
+}
+
 #[test]
 fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_first() {
     let plan = Plan::new();
