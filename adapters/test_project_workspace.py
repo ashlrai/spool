@@ -5,10 +5,12 @@ No network, no account, nothing outside a temporary folder."""
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import project_workspace
 
@@ -254,6 +256,21 @@ class Workspace(unittest.TestCase):
         (self.repo / "fixtures/deep.json").write_text("{}\n")
         head = self.recommit(dict(copy=["fixtures/deep", "fixtures/deep.json"]))
         self.assertEqual(self.submitted(self.argv(head=head))["status"], "ready")
+
+    def test_a_setup_may_leave_a_server_running(self):
+        serve = ("import pathlib, subprocess, sys; print('x' * 9000); print('served', flush=True); "
+                 "s = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                 "pathlib.Path('server').write_text(str(s.pid))")
+        head = self.recommit(dict(setup=[sys.executable, "-c", serve], copy=[]))
+        argv = self.argv(head=head, name="two")
+        seen = project_workspace.run(argv)
+        with patch.object(project_workspace, "SETUP_TIMEOUT", 20):
+            said = project_workspace.run([*argv, "--submit", "--expect", seen["preview_sha256"]])
+        os.kill(int((self.dir / "server").read_text()), signal.SIGTERM)
+        self.assertEqual((said["status"], said["setup_code"]), ("ready", 0))
+        # Only the end of what it said, as before.
+        self.assertEqual(len(said["setup_output"]), project_workspace.OUTPUT_TAIL)
+        self.assertEqual(said["setup_output"].split()[-1], "served")
 
     def test_setup_is_never_run_through_a_shell(self):
         head = self.recommit(dict(setup=["echo", "hi", ";", "touch", "shell-ran"], copy=[]))

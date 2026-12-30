@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import unicodedata
 import zipfile
@@ -43,7 +44,7 @@ SENSITIVE = re.compile(
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
     r"|//[^\s/]*:[^\s/]+@"
-    r"|(?:authorization|set.cookie|cookie|password|passwd|passphrase|credentials?|private[ _-]?key|"
+    r"|(?:authorization|set.cookie|cookie|password|passwd|passphrase|pass[ _-]?code|credentials?|private[ _-]?key|"
     r"api[ _-]?key|access[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
     r"signing[ _-]?key|client[ _-]?secret|recovery[ _-]?codes?|seed[ _-]?phrase)"
     r"""[\s"'*_\x60]*(?:[:=]|\bis\b)"""
@@ -52,11 +53,11 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?(?P<heading>#{1,6}[ \t]+)?[*_]{0,2}"
+    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_]{0,3}"
     r"(?:user|assistant|system|developer|human|tool|"
     r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
-    r"(?:[*_]{1,2})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
+    r"(?:[*_]{1,3})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -123,15 +124,18 @@ def safe_text(text):
     if ascii_only:
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
-        seen = set()
+        seen = {}
         # Skip printable ASCII and allowed whitespace in mixed notes.
         for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
             for c in run[0]:
-                if c not in seen:
+                extra = seen.get(c)
+                if extra is None:
                     require(unicodedata.category(c) not in ("Cc", "Cf", "Cs") or JOINERS.match(c),
                             "control_characters")
-                    seen.add(c)
-                size += 1 if ord(c) < 2048 else 2 if ord(c) < 65536 else 3
+                    code = ord(c)
+                    extra = 1 if code < 2048 else 2 if code < 65536 else 3
+                    seen[c] = extra
+                size += extra
     require(JOINERS.sub("", text).strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
@@ -140,8 +144,10 @@ def safe_text(text):
         # Nobody sees them, so they must not hide a key either.
         normalized = JOINERS.sub("", normalized)
         require(not SENSITIVE.search(normalized), "sensitive_content")
-    speakers = SPEAKER.finditer(normalized)
-    require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
+    # A second speaker can only match after a newline.
+    if "\n" in normalized:
+        speakers = SPEAKER.finditer(normalized)
+        require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
     for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
         for value in match[0].split("/") if path_like(match[0]) else [match[0]]:
             require(not (len(value) >= 36 and re.search(r"[0-9]", value) and len(set(value)) >= 16),
@@ -151,7 +157,7 @@ def safe_text(text):
 def resolve_exact(path, reason):
     try:
         require(path.is_absolute() and path.resolve(strict=True) == path, reason)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         raise Refused(reason)
 
 
@@ -192,14 +198,11 @@ def archive_entries(stream):
         if pos < 0:
             break
         if pos + 22 <= len(tail):
-            directory = int.from_bytes(tail[pos + 12:pos + 16], "little")
-            offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
-            comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
+            directory, offset, comment = struct.unpack_from("<IIH", tail, pos + 12)
             if pos + 22 + comment == len(tail) and offset + directory == base + pos:
                 # The current disk and the disk where the directory starts must both be zero.
                 require(tail[pos + 4:pos + 8] == b"\x00" * 4)
-                disk_entries = int.from_bytes(tail[pos + 8:pos + 10], "little")
-                entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
+                disk_entries, entries = struct.unpack_from("<HH", tail, pos + 8)
                 require(disk_entries == entries)
                 if offset >= base:
                     require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
@@ -238,7 +241,7 @@ def archive_member(stream, name, limit):
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")
         matches = [entry for entry in members if entry.filename == name]
-        item = only(matches, "member_not_found_check_full_path_in_zip", "select_one_member")
+        item = only(matches, "member_not_found_check_full_path_in_zip", "duplicate_member_path_use_zip_with_one_match")
         require(item.volume == 0)
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
@@ -288,7 +291,7 @@ def chatgpt(raw, args):
         require(isinstance(r, dict))
         if args.conversation in (r.get("id"), r.get("conversation_id")):
             matches.append(r)
-    row = only(matches, "conversation_not_found_check_id_and_file", "select_one_conversation")
+    row = only(matches, "conversation_not_found_check_id_and_file", "duplicate_conversation_id_use_file_with_one_match")
     require(all(row.get(key) in (None, args.conversation) for key in ("id", "conversation_id")),
             "ambiguous_conversation")
     project = row.get("project_id")
@@ -349,7 +352,7 @@ def section(lines, title):
                 # Backticks closed on the same line are inline code, not a fence.
                 if mark[0] == "~" or "`" not in marker[2]:
                     fence = mark
-            elif not marker[2].strip():
+            elif not marker[2].strip(" \t"):
                 fence = None
             continue
         if fence is not None:

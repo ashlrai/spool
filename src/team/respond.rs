@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     Permissions, lead,
-    store::{Ledger, lock, run_dir, save, sync_directory},
+    store::{BUSY, Ledger, lock, run_dir, save, sync_directory},
 };
 use std::{collections::BTreeSet, fs, sync::Mutex};
 
@@ -120,6 +120,15 @@ fn marker(scope: &str, run: &str, msg: &Message) -> Result<Value> {
     )
 }
 
+/// What helps after an answer that failed, since its name is used up.
+const AGAIN: &str = "Nobody is asked twice for one request. To ask again, send it under a new --id";
+
+/// Whether this turn is over without an answer. To resume it would only say so again.
+pub(super) fn failed(turn: &Path) -> bool {
+    let record: Option<Value> = crate::spec::read(&turn.join("record.json")).ok();
+    record.is_some_and(|record| record["status"] == "failed")
+}
+
 pub(super) fn claimed(dir: &Path, run: &str) -> PathBuf {
     dir.join(format!("{run}.claim.json"))
 }
@@ -158,7 +167,12 @@ pub(super) fn dispatch(
     let dir = state::directory(state, pool, false)?;
     let lockfile = dir.join(format!("{run}.lock"));
     exists(&lockfile)?;
-    let _lock = lock(&lockfile).context("team response already in progress")?;
+    // After an edit of the pool there is no team yet, so nothing is in progress either.
+    get(pool, state)?;
+    let _lock = lock(&lockfile).map_err(|err| match err.to_string() == BUSY {
+        true => err.context("team response already in progress"),
+        false => err,
+    })?;
     let team = get(pool, state)?;
     let msg = team.messages.get(&opts.id).context("unknown handoff")?;
     ensure!(
@@ -212,6 +226,10 @@ pub(super) fn dispatch(
     let checkpoint = run_dir(state, &run)?;
     exists(checkpoint.parent().unwrap())?;
     let has_turn = turn_exists(&checkpoint)?;
+    ensure!(
+        !(has_turn && failed(&checkpoint)),
+        "the answer to this request failed. `spool trace {run}` says why. {AGAIN}"
+    );
     if verify_claim(&path, &scope, &run, msg)? {
         ensure!(
             (opts.resume && has_turn) || matches!(mode, Some(Mode::Restore(_))),
@@ -293,10 +311,12 @@ pub(super) fn dispatch(
     let output = output?;
     if output["status"] != "verified" {
         // Only its log says what went wrong.
-        let more = (output["status"] == "failed").then(|| format!("spool trace {run}"));
+        let failed = output["status"] == "failed";
+        let more = failed.then(|| format!("spool trace {run}"));
         return Ok(
             json!({"version":1,"id":run,"status":output["status"],"writer":output["writer"],
-            "units":output["units"],"handoffs":output["handoffs"],"more":more}),
+            "units":output["units"],"handoffs":output["handoffs"],"more":more,
+            "why":failed.then_some(AGAIN)}),
         );
     }
     match deliver(pool, state, &opts.id, msg, run, reply, &output) {

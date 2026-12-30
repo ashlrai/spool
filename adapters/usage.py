@@ -5,7 +5,7 @@ Use Claude Code or Antigravity status-line JSON, a Codex app-server
 account/rateLimits/read result, agy usage --json output, or the usage/refresh
 result of muse serve. Feed fresh events directly. These formats do not establish when a saved copy was
 captured. Every mapping is required. By default read stdin only. With
---fetch use a trusted, already signed-in Codex, Antigravity or Muse Code.
+--fetch use a trusted, already signed-in Codex, agy or Muse Code.
 
 Reset times must be in the future. Claude Code (resets_at) and Codex
 (resetsAt) use Unix seconds. Muse Code (resetsAtMs) uses Unix milliseconds.
@@ -118,7 +118,7 @@ def remaining_bps(value, *, fraction=False):
 
 _STAMP = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}:[0-9]{2}:[0-9]{2})"
-    r"(?:\.([0-9]{1,9}))?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+    r"(?:\.[0-9]+)?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
 
 
@@ -128,9 +128,7 @@ def reset_seconds(text):
     # would incorrectly extend the window if added to the current time.
     match = _STAMP.fullmatch(text)
     require(match)
-    date, clock, fraction, offset = match.groups()
-    if fraction is not None:
-        clock += "." + (fraction + "000000")[:6]
+    date, clock, offset = match.groups()
     if offset[0] in "Zz":
         offset = "+00:00"
     return int(datetime.fromisoformat(date + "T" + clock + offset).timestamp())
@@ -154,14 +152,15 @@ def codex_out(record):
 def require_codex_reason(data, views, readings):
     """A plan that is used up has to show the window with nothing left. Only
     that one tells when it comes back."""
-    out = [codex_out(view) for view in (data.get("result", data), *views) if view is not None]
+    out = [codex_out(view) for view in (data, data.get("result"), *views) if view is not None]
     require(not any(out) or any(reading["remaining_bps"] == 0 for reading in readings))
 
 
 def codex_limits(data, limit_id):
-    require("error" not in data)
+    require_codex_access(data)
     result = data.get("result", data)
-    require_codex_access(result)
+    if result is not data:
+        require_codex_access(result)
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
     require(buckets is None or isinstance(buckets, dict))
@@ -214,9 +213,7 @@ def codex_reading(limits, alias, source, now):
         other, deadline, minutes = codex_window(alias[source], now)
         require(duration is None or minutes is None or duration == minutes)
         # Tolerate minor drift without granting extra time or capacity.
-        remaining, reset = min(remaining, other), min(reset, deadline)
-        if duration is None:
-            duration = minutes
+        return min(remaining, other), min(reset, deadline), duration or minutes
     return remaining, reset, duration
 
 
@@ -406,8 +403,9 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         else:
             # remaining_amount alone gives no denominator for a percentage.
             require(window.get("disabled", False) is False)
-            remaining = remaining_bps(window["remaining_fraction"], fraction=True)
-            exhausted = exhausted or window["remaining_fraction"] == 0
+            fraction = window["remaining_fraction"]
+            remaining = remaining_bps(fraction, fraction=True)
+            exhausted = exhausted or (provider == "agy" and fraction == 0)
             reset = reset_seconds(window["reset_time"])
         require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
@@ -497,14 +495,16 @@ def read_codex(child, *, want_models=True):
                 seen = set(skip)
                 for item in row.get("supportedReasoningEfforts") or ():
                     level = item["reasoningEffort"]
-                    require(isinstance(level, str))
+                    require(isinstance(level, str) and "error" not in item)
                     if level not in seen:
                         seen.add(level)
                         efforts.append(level)
                         if level != effort:
                             require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
-                uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
+                tiers = row.get("serviceTiers") or ()
+                require(all("error" not in tier for tier in tiers))
+                uses["faster"] = not fast and any(tier["id"] == "priority" for tier in tiers)
                 found[model] = uses
                 if default:
                     require("default" not in found)
@@ -703,6 +703,11 @@ def fetch(provider, timeout, *, want_models=True):
                 raise TimeoutError()
 
 
+class AddMapping(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.map.append(values)
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # Never echo unrecognized arguments, which may contain private data.
@@ -713,7 +718,8 @@ def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy", "muse"))
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append",
+    # Each invocation gets a fresh list. argparse's append copies all earlier mappings.
+    mode.add_argument("--map", metavar="SOURCE=WINDOW", action=AddMapping, default=[],
                       help="map a provider limit to a Spool window. To map both Codex "
                            "limits, use --map primary=short --map secondary=week")
     mode.add_argument("--inventory", action="store_true", help="show Codex profile or agy group quotas")
@@ -745,7 +751,7 @@ def main():
     if args.fetch:
         data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
-        raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        raw = b"" if sys.stdin is None else sys.stdin.buffer.read(MAX_BYTES + 1)
         if not raw or raw.isspace():
             raise Reason("No snapshot arrived on standard input. Pipe a fresh provider snapshot "
                          "into this command.")

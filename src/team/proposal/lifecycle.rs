@@ -412,19 +412,22 @@ impl Hub<'_> {
             let team = get(self.pool, self.state)?;
             require_claim(team.proposals.get(id).context("unknown proposal")?)
         });
-        let finished = self.update(|t| {
+        let mut finished = self.update(|t| {
             let p = t.proposals.get_mut(id).context("unknown proposal")?;
             require_claim(p)?;
-            p.status = if matches!(result, Ok(true)) {
+            p.status = if matches!(result, Ok(None)) {
                 Status::Verified
             } else {
                 Status::Failed
             };
             Ok((true, p.row(id)?))
         })?;
-        result.context(
+        let fault = result.context(
             "verification failed; check the mission and verifier before creating a new offer",
         )?;
+        if let Some(fault) = fault {
+            fault.tell(&mut finished);
+        }
         Ok(finished)
     }
 

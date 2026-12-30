@@ -161,6 +161,17 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
         self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
 
+    def test_duplicate_conversation_id_suggests_a_file_with_one_match(self):
+        other = self.root / "conversations-002.json"
+        row = conversation()
+        other.write_bytes(converter.encode([row, dict(row, current_node="branch")]))
+        args = self.args("chatgpt", other, *SCOPE)
+        reason = "duplicate_conversation_id_use_file_with_one_match"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
@@ -206,6 +217,18 @@ class Import(unittest.TestCase):
         self.assertEqual(note["text"], ANS)
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
+
+    def test_duplicate_zip_path_requires_one_matching_entry(self):
+        bundle = self.root / "export.zip"
+        name = "Work/summary.md"
+        args = self.args("claude-memory", bundle, "--member", name)
+        bundle.write_bytes(archive([(name, "PRIVATE_OTHER"), (name, ANS)]))
+        reason = "duplicate_member_path_use_zip_with_one_match"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        bundle.write_bytes(archive([("Other/summary.md", "PRIVATE_OTHER"), (name, ANS)]))
+        self.assertEqual(self.write(args)["text"], ANS)
 
     def test_large_archive_directory_reuses_the_tail(self):
         marker = b"PK\x01\x02"
@@ -372,6 +395,13 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
         self.assertFalse(self.output.exists())
+
+    def test_nonbreaking_space_does_not_close_a_fence(self):
+        for mark in ("```", "~~~"):
+            chosen = ["# Summary", mark, mark + "\u00a0", mark + " \t", ANS]
+            lines = chosen + ["# Other", "PRIVATE_OTHER"]
+            with self.subTest(mark=mark):
+                self.assertEqual(converter.section(lines, "Summary"), chosen)
 
     def test_inline_code_line_does_not_extend_selected_section(self):
         chosen = "# Summary\n```sh\n# Other\n```\n```spool status``` shows it.\n" + ANS
@@ -615,6 +645,15 @@ class Import(unittest.TestCase):
             converter.safe_text("é" * 64 + "\n" + ANS)
         self.assertEqual(scan.call_count, 1)
 
+    def test_repeated_characters_reuse_utf8_widths(self):
+        note = "Café ☕ + 🍰" * 256
+        self.assertEqual(len(note.encode()), converter.NOTE_LIMIT)
+        with mock.patch.object(converter, "ord", wraps=ord, create=True) as lookup:
+            converter.safe_text(note)
+        self.assertEqual(lookup.call_count, 3)
+        with self.assertRaisesRegex(converter.Refused, "select_shorter_note"):
+            converter.safe_text(note + "x")
+
     def test_preview_entry_encodes_the_selected_note_once(self):
         class Text(str):
             encodings = 0
@@ -749,6 +788,18 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
 
+    def test_single_line_selection_skips_speaker_scans(self):
+        answer = "Assistant: " + " ".join([ANS] * 80)
+        self.note.write_text("User: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+        args = self.args("markdown", self.note)
+        with mock.patch.object(converter, "SPEAKER", wraps=converter.SPEAKER) as speaker:
+            chosen = self.convert(*args, "--lines", "2-2")
+            self.assertEqual(chosen["memories"][0]["sha256"], converter.digest(answer.encode()))
+            self.assertEqual(speaker.finditer.call_count, 0)
+            with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(speaker.finditer.call_count, 1)
+
     def test_speaker_scan_stops_at_the_second_match(self):
         class Counted:
             def __init__(self, pattern):
@@ -877,7 +928,8 @@ class Import(unittest.TestCase):
 
     def test_list_transcript_requires_a_single_selected_answer(self):
         args = self.args("markdown", self.note)
-        for first, second in (("-", "-"), ("+", "+"), ("*", "*"), ("1.", "2."), ("1)", "2)")):
+        for first, second in (("-", "-"), ("+", "+"), ("*", "*"), ("1.", "2."), ("1)", "2)"),
+                              ("- >", "- >"), ("1. -", "2. -")):
             answer = second + " Assistant: " + ANS
             self.note.write_text(first + " User: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
             with self.subTest(first=first), self.assertRaisesRegex(converter.Refused, "select_one_note"):
@@ -891,6 +943,15 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
             self.convert(*args)
         self.assertEqual(self.write([*args, "--lines", "4-4"])["text"], ANS)
+
+    def test_bold_italic_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        answer = "***Assistant***: " + ANS
+        self.note.write_text("***User***: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
     def test_speaker_headings_with_closing_marks_require_one_answer(self):
         args = self.args("markdown", self.note)
@@ -948,6 +1009,7 @@ class Import(unittest.TestCase):
 
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
+                       "Meeting passcode: 482913", "PASS_CODE=PRIVATE", "pass-code: PRIVATE", "pass code: PRIVATE",
                        "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
                        "_api_key_ = PRIVATE", "__password__: PRIVATE", "_glrt-PRIVATE0abcdefghj0123_", 
                        "https://user:PRIVATE@example.invalid", "GITHUB_TOKEN='PRIVATE'"):
@@ -1359,6 +1421,16 @@ class Import(unittest.TestCase):
                 with self.assertRaisesRegex(converter.Refused, "source_path"):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
+
+    def test_symlink_loops_report_the_affected_path(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        # Python 3.9 raises RuntimeError for a symlink loop in Path.resolve.
+        with mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop")):
+            with self.assertRaisesRegex(converter.Refused, "source_path"):
+                self.convert(*args)
+            with self.assertRaisesRegex(converter.Refused, "output_path"):
+                self.convert(*args, "--expect", key, "--out", str(self.output))
 
     def test_nul_byte_in_source_or_output_path_is_refused(self):
         with self.assertRaisesRegex(converter.Refused, "source_path"):

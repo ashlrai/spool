@@ -162,6 +162,10 @@ pub(crate) fn next(state: &str) -> &'static str {
         }
         "rate_limited" | "ratelimited" => "Slack takes no more requests right now. Wait a minute.",
         "service_unavailable" => "Slack did not answer.",
+        "service_declined" => "Slack refused this and gave no reason that Spool knows.",
+        "local_hold" => {
+            "Spool has no such message left to send. If you sent it before, look in the channel. If it is not there, write it again as a new one."
+        }
         "page_changed" => "Another reader took these answers in meanwhile. Run it again.",
         "mailbox_full" => "The mailbox of your team has no room for these answers.",
         "reconcile_required" => {
@@ -194,6 +198,16 @@ struct Hold {
     state: String,
     check_local_receipt: bool,
     id: Option<String>,
+    // What the adapter knows besides. None of it goes any further, because the state has its
+    // own words.
+    #[serde(rename = "retry_after_seconds")]
+    _retry: Option<u64>,
+    #[serde(rename = "service_time_skew_seconds")]
+    _skew: Option<i64>,
+    #[serde(rename = "cause")]
+    _cause: Option<String>,
+    #[serde(rename = "next")]
+    _next: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
