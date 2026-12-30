@@ -94,18 +94,33 @@ spool news repair path/to/project --all
 ```
 
 Pick a package, advisory and exact fixed version from `advisories --fixes`, or
-use `--all` to find and try repairs for every eligible direct pin.
+use `--all` to find and try repairs for every package in the lockfile that comes
+from the public registry, also for those that only another package brings.
 This opt-in step needs Git and npm on Linux or macOS. It uses the project's
 committed files, without touching its checkout. The npm project may be inside
-a larger Git repository. It supports exact direct public npm dependencies
-and dev dependencies in a standalone project with a version
-3 lockfile. It checks both versions with OSV and rejects a pin that would
-change another dependency. Installation scripts are disabled; run this only
-on a project whose own `npm test` command you trust.
+a larger Git repository. It must be a standalone project with a version 2 or 3
+lockfile. Both versions are checked with OSV. Installation scripts are disabled;
+run this only on a project whose own `npm test` command you trust.
 
-`--all` groups advisories by vulnerable pin. Each candidate is checked against
+A repair changes as little as it can:
+
+- If the ranges in place allow the fixed version, only `package-lock.json`
+  changes.
+- If the range in `package.json` leaves it out, that range moves and keeps its
+  form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact.
+- If only another package asks for the vulnerable version, the report names it
+  in `brought_by`. If the range of that package leaves the fix out, there is no
+  repair, and the reason says who asks for which version. Update that package.
+
+What the fixed version itself needs may change with it. A repair that would
+change anything else, take a package from another registry or bring in another
+vulnerable one is refused.
+
+`--all` groups advisories by vulnerable version. Each candidate is checked against
 OSV and tested on the same committed baseline, independently of other fixes.
-The report includes at most one passing patch per pin and counts those patches
+The packages that `package.json` names come first. After 25 minutes no other
+repair starts, and what is left says `not_tried`.
+The report includes at most one passing patch per version and counts those patches
 as `tested_repairs`. If OSV lists no fixed version, it reports that and suggests
 removing or replacing the dependency; unavailable fix evidence and failed
 attempts are reported separately. A patch that passes alone is not proof that
@@ -123,7 +138,7 @@ This is evidence about a package import, not whether vulnerable functions run.
 
 Go, Cargo, PyPI and RubyGems use the same report fields. Their methods look
 for Go import paths under the selected module, Rust `use` or `extern crate`
-declarations (hyphens become underscores), Python `import` or `from`
+declarations and paths such as `regex::Regex` (hyphens become underscores), Python `import` or `from`
 declarations, and literal Ruby `require` calls. The Python scan uses
 `top_level.txt` only when the name is recorded in the lock entry. Otherwise
 it marks the normalized distribution name as a guess. Ruby compares the first
@@ -166,17 +181,24 @@ spool news repair path/to/crate --ecosystem cargo --all
 ```
 
 Use Git and Cargo on Linux or macOS. Start with a standalone package with
-committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool repairs exact
-direct crates.io requirements written as strings, such as
-`example-crate = "=1.2.2"`, or simple renamed dependencies, such as
-`alias = { package = "example-crate", version = "=1.2.2" }`.
-It skips path and Git pins and does not repair
+committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool checks every
+crate in the lockfile that comes from crates.io, also those that only another
+crate brings. It skips crates from a path or from Git and does not repair
 vendored projects or projects with Cargo source configuration.
+
+Where the requirements in place allow the fixed version, only `Cargo.lock`
+changes. Where your own requirement leaves it out, that one moves and keeps its
+form: `"~1.0.0"` becomes `"~2.0.0"`, and every other byte of `Cargo.toml` stays.
+If only another crate asks for the vulnerable version, the report names it in
+`brought_by`. If the requirement of that crate leaves the fix out, there is no
+repair, and the reason says who asks for which version.
 
 Each candidate gets its own checkout of the scanned commit, Cargo home,
 and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
-Cargo makes one. It rejects patches if another locked package changes or if
-`cargo test --locked` fails or runs no passing tests. Run this only if
+Cargo makes one. It rejects patches if anything changes that the repaired crate
+does not need, if they bring in another vulnerable crate, or if
+`cargo test --locked` fails or runs no passing tests. After 25 minutes no other
+repair starts, and what is left says `not_tried`. Run this only if
 you trust the project's tests. The report suggests removing or replacing the
 crate when OSV lists no fix. To propose or
 publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).

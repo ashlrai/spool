@@ -1289,6 +1289,40 @@ impl Server {
         }
     }
 
+    /// Which of these agents do nothing, because this server was started with fewer
+    /// permissions than they need. Nothing if all of them may work.
+    fn left_out(&self, ids: &[String]) -> String {
+        let Ok(pool) = spec::read::<Pool>(&self.pool) else {
+            return String::new();
+        };
+        let all = Permissions {
+            all_in: true,
+            live: true,
+            ..Default::default()
+        };
+        let may = |id: &&String, p| {
+            pool.resources.contains_key(*id) && crate::health::authorize(&pool, p, id).is_ok()
+        };
+        let out = |id: &&String| may(id, &all) && !may(id, &self.options.permissions);
+        let out: Vec<_> = match ids.is_empty() {
+            true => pool.resources.keys().filter(out).collect(),
+            false => ids.iter().filter(out).collect(),
+        };
+        let names: Vec<_> = out.iter().take(3).map(|id| id.as_str()).collect();
+        let names = match (&names[..], out.len()) {
+            ([], _) => return String::new(),
+            ([one], _) => (*one).to_owned(),
+            ([.., last], n) if n <= 3 => {
+                format!("{} and {last}", names[..names.len() - 1].join(", "))
+            }
+            (_, n) => format!("{} and {} more", names.join(", "), n - names.len()),
+        };
+        format!(
+            "\n\nWithout {names}. For that, add --all-in --live to `spool remote serve` on your \
+             computer."
+        )
+    }
+
     fn start(&self, hours: u8, device: &Device) -> Result<Value> {
         ensure!(
             self.options.start,

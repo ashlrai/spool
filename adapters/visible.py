@@ -87,10 +87,12 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
-        const el = node.parentElement, line = node.data.trim();
-        if (!el || !line) continue;
+        const el = node.parentElement;
+        if (!el || (!previous && excluded.get(el))) continue;
+        const line = node.data.trim();
+        if (!line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        let name = match ? match[1] : line.replace(/:$/, '');
+        let name = match ? match[1] : line.replace(/\s*:$/, '');
         const usable = (!match || match[2].length <= 40) &&
             (name === undefined ? !!previous : namePattern.test(name));
         const skip = !usable || line.length > 160 || isExcluded(el);
@@ -176,17 +178,17 @@ _TABLE = r"""
     if (columns !== null && columns !== String(expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
-    const bodies = Array.from(table.tBodies);
-    const count = bodies.reduce((n, body) => n + body.rows.length, 0);
-    if (count > 32) return '';
+    const bodies = Array.from(table.tBodies, body => body.rows);
+    const count = bodies.reduce((n, body) => n + body.length, 0);
+    if (!count || count > 32) return '';
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && total !== String(count + 1)) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
-        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length) return '';
+        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[rel~="previous" i]').length) return '';
     for (const body of bodies) {
-        for (const tr of Array.from(body.rows)) {
+        for (const tr of Array.from(body)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
             if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
@@ -198,12 +200,12 @@ _TABLE = r"""
 """
 
 _BUTTONS = r"""
-    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]'));
+    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[rel~="previous" i]'));
     for (const b of accountControls) {
         const label = b.getAttribute('aria-label') || '';
         if (/pagination/i.test(label) ||
             ((b.tagName || '').toUpperCase() === 'A' &&
-             /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
+             /(?:^|\s)(?:next|prev|previous)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
         const paging = [name, label.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
@@ -221,21 +223,23 @@ _BUTTONS = r"""
 
 _METERS = r"""
     const labels = ALLOWED_LABELS;
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d =>
+    const dialogSelector = 'dialog,[role="dialog"]';
+    const dialogs = Array.from(document.querySelectorAll(dialogSelector)).filter(d =>
         Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
-            .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
+            .some(h => text(h) === 'Usage' && h.closest(dialogSelector) === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
     if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
     const shared = new Set();
-    for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
-        if (meter.closest('form,[role="dialog"]') !== dialog || !visible(meter)) continue;
+    const meterSelector = 'meter,[role="meter"]';
+    for (const meter of Array.from(dialog.querySelectorAll(meterSelector))) {
+        if (meter.closest('form,' + dialogSelector) !== dialog || !visible(meter)) continue;
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
             if (!p || p === dialog || shared.has(p)) break;
-            if (p.querySelectorAll('meter,[role="meter"]').length !== 1) {
+            if (p.querySelectorAll(meterSelector).length !== 1) {
                 shared.add(p);
                 break;
             }
@@ -377,7 +381,6 @@ def _read(browser, script, url, limit, *extra):
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
             data = b""
-            errors = []
             stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
 
@@ -386,8 +389,8 @@ def _read(browser, script, url, limit, *extra):
                 try:
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                         data += chunk
-                except OSError as error:
-                    errors.append(error)
+                except OSError:
+                    data = None
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
@@ -401,12 +404,11 @@ def _read(browser, script, url, limit, *extra):
             if expired is not None:
                 raise expired
             reader.join()
-            if errors:
-                raise errors[0]
-            if status != 0:
-                raise _ReadFailed()
     except OSError:
-        raise _ReadFailed() from None
+        # A failed kill can retain the original timeout and its command.
+        status = None
+    if status != 0 or data is None:
+        raise _ReadFailed()
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
     try:
         result = data[:-1].decode("utf-8")
@@ -424,7 +426,9 @@ def read_visible(browser, url, label):
     if url not in PAGES:
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
-        raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
+        raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces, "
+                         "parentheses, slashes, dots, underscores or hyphens, start with "
+                         "a letter or digit, and use no leading or trailing whitespace.")
     return _read(browser, _SCRIPT, url, 64, label)
 
 
@@ -461,6 +465,9 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
                 # The page shows a credit in dollars, such as "$3.48 / $15 USD used".
                 money = re.fullmatch(f"{_DOLLARS} / {_DOLLARS} USD used", row[1])
                 require(money or match and Fraction(match[1] + (match[2] or "")) <= 100)
+            elif not row[2 if source == "openai" else 1].strip():
+                raise _Problem("A grant balance is blank. Wait for the usage dashboard "
+                               "to finish loading and retry.")
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
@@ -515,7 +522,10 @@ def observe(argv):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
-    require_option(_valid_label(args.label))
+    if not _valid_label(args.label):
+        raise _Problem("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
+                       "parentheses, slashes, dots, underscores or hyphens, start with "
+                       "a letter or digit, and use no leading or trailing whitespace.")
     if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
         raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
                        "(1 to 100000000000000) and retry.")

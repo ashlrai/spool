@@ -178,6 +178,7 @@ PRIVATE = re.compile(
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
     r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
+    r"\b(?:user|owner)\s*[:=]|(?:\b|_)api[ _-]?key\s*[:=]|"
     r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
@@ -313,6 +314,7 @@ def running():
     command = ["ps", "-A", "-ww", "-o", "rss=", "-o", "time=", "-o", "args="]
     # Every command line of the computer can be long. Never hold them all.
     timer = None
+    previous, seconds = None, 0
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
@@ -327,12 +329,14 @@ def running():
                     continue
                 try:
                     memory_bytes = int(memory) * 1024
-                    days, sep, clock = clock.rpartition("-")
-                    seconds = 0
-                    for part in clock.split(":"):
-                        seconds = seconds * 60 + float(part)
-                    if sep:
-                        seconds += int(days) * 86400
+                    if clock != previous:
+                        days, sep, rest = clock.rpartition("-")
+                        value = 0
+                        for part in rest.split(":"):
+                            value = value * 60 + float(part)
+                        if sep:
+                            value += int(days) * 86400
+                        previous, seconds = clock, value
                 except (ValueError, OverflowError):
                     continue
                 if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
@@ -381,7 +385,7 @@ def linux_cpu(raw, selected=None):
             continue
         parts = line.split()
         numbers = list(map(int, parts[1:9]))
-        if len(numbers) < 4 or min(numbers) < 0:
+        if len(numbers) < 4 or min(numbers) < 0 or max(numbers) >= 2**64:
             return None
         idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
@@ -400,10 +404,14 @@ def linux_counters(raw, names, unit, size):
             continue
         parts = line.split()
         if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
-            values[parts[0]] = int(parts[1])
+            # A 64-bit counter needs at most 20 decimal digits.
+            value = within(pages(int(parts[1]), size), 2**64 - 1) if len(parts[1]) <= 20 else None
+            if value is None:
+                continue
+            values[parts[0]] = value
             if len(values) == len(names):
                 break
-    return [pages(values.get(name), size) for name in names]
+    return [values.get(name) for name in names]
 
 
 def linux_memory(raw):
@@ -462,7 +470,10 @@ class Linux:
         # The battery of a mouse has the scope Device.
         result = False
         for supply in self.supplies.iterdir():
-            if told(supply, "type") != "Battery":
+            kind = told(supply, "type")
+            if kind != "Battery":
+                if kind in (None, "", "Unknown") and told(supply, "scope") != "Device":
+                    result = None
                 continue
             status = told(supply, "status")
             if status in ("Charging", "Full", "Not charging") or told(supply, "scope") == "Device":
@@ -684,6 +695,9 @@ class Windows:
         path, length, memory = c.create_unicode_buffer(1024), UINT(), ProcessMemory()
         memory.cb = c.sizeof(memory)
         made, ended, kernel, user = U64(), U64(), U64(), U64()
+        length_ref, memory_ref = c.byref(length), c.byref(memory)
+        time_refs = tuple(map(c.byref, (made, ended, kernel, user)))
+        previous = match = None
         for pid in ids[:size.value // c.sizeof(UINT)]:
             # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
             program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
@@ -691,12 +705,16 @@ class Windows:
                 continue
             try:
                 length.value = 1024
-                if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
-                    folder, _, name = path.value.rpartition("\\")
-                    command = "/.lmstudio/" if ".lmstudio" in folder.lower().split("\\") else name
-                    if SERVER.match(command) \
-                            and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
-                            and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+                if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, length_ref):
+                    image = path.value
+                    if image != previous:
+                        previous = image
+                        folder, _, name = image.rpartition("\\")
+                        command = "/.lmstudio/" if ".lmstudio" in folder.lower().split("\\") else name
+                        match = SERVER.match(command)
+                    if match \
+                            and self.kernel.K32GetProcessMemoryInfo(program, memory_ref, memory.cb) \
+                            and self.kernel.GetProcessTimes(program, *time_refs):
                         yield memory.used, (kernel.value + user.value) / 1e7, command
             finally:
                 self.kernel.CloseHandle(program)
@@ -852,8 +870,9 @@ def main(argv=()):
         explain("Compute sampling has no standard output. "
                 "Redirect stdout to a writable file or pipe and try again.")
         return 1
-    if getattr(sys.stdout, "closed", False):
-        explain("Compute sampling could not write its report because the output is not writable.")
+    if getattr(sys.stdout, "closed", False) or optional(lambda: sys.stdout.writable()) is False:
+        explain("Compute sampling could not write its report because the output is not writable. "
+                "Redirect stdout to a writable file or pipe and try again.")
         return 1
     try:
         if list(argv) == ["--disk-only"]:
@@ -874,8 +893,7 @@ def main(argv=()):
             explain("Compute sampling failed. Check that system counters are readable and try again.")
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
-        print(payload)
-        sys.stdout.flush()
+        print(payload, flush=True)
     except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
             reason = ("the reader closed the pipe. "

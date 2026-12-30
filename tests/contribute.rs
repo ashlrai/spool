@@ -1466,12 +1466,18 @@ fn a_person_sees_what_came_of_it_and_is_welcomed_once_it_landed() {
     let open = lab.results(json!({"became":"OPEN"}));
     assert_eq!((&open["open"], &open["landed"]), (&json!(1), &json!(0)));
     assert_eq!(open["welcome"], Value::Null);
-    let who = |login: &str, bot: bool| json!({"author":{"login":login,"is_bot":bot}});
+    let who = |number: u64, login: &str, bot: bool| {
+        json!({"author":{"login":login,"is_bot":bot},
+            "url":format!("https://github.example/owner/project/pull/{number}"),
+            "mergedAt":format!("2026-12-{:02}T08:00:00Z", 30 - number)})
+    };
     let merged = json!([
-        who("operator", false),
-        who("first", false),
-        who("first", false),
-        who("a-bot", true)
+        // Meanwhile somebody else came, too.
+        who(0, "third", false),
+        who(1, "operator", false),
+        who(2, "first", false),
+        who(3, "first", false),
+        who(4, "a-bot", true)
     ]);
     let landed = lab.results(json!({"became":"MERGED","merged":merged}));
     let summary = landed["summary"].as_str().unwrap();

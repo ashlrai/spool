@@ -42,7 +42,9 @@ spool team project ../my-project
 spool team project ../my-project --expect PREVIEW_SHA256
 ```
 
-Do the same again after a change. Notes from a deleted file go away then.
+Do the same again after a change. Notes from a deleted file go away then. Each project of a team
+has its own notes. A link such as `CLAUDE.md` to the `AGENTS.md` beside it counts once, and a link to
+any other file is refused.
 
 **Members and notes of your own.** `spool team import members.json` works the same
 way. A member can be a person, an agent somewhere else or a Slack channel. This gives
@@ -229,13 +231,15 @@ This puts finished answers into the inbox and finds jobs whose request does not 
 them. It asks nobody again. A request that began is never started twice by itself. If
 it paused, go on with `spool team respond --id ID --resume --live` and the same
 permissions. If it is `uncertain`, that works once [its agent has
-ended](protocol.md#settle-an-uncertain-call).
+ended](protocol.md#settle-an-uncertain-call). If its answer failed, send it again under a new
+`--id`.
 
 ## Limits
 
 - 512 members, 512 notes, 2,048 messages and 16 MiB for a team. Messages that are
   done count too. `spool team prune` shows those that were done more than a week ago, and
-  with `--revision` and the revision that it prints it removes them.
+  with `--revision` and the revision that it prints it removes them. An ID that an agent
+  has answered cannot be used again after that.
 - `spool team forget --id ID --expect SHA256` takes a note out of later answers.
   Copies that somebody has read are not touched.
 - A team belongs to the pool as it is. After an edit of `pool.json`, `spool team

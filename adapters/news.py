@@ -46,6 +46,9 @@ LIMIT = 2 * 1024 * 1024
 # What an agent reads of the page of an offer, beside the list of all offers.
 PAGE = 16_000
 PYTEST_REPORT_LIMIT = 32 * 1024 * 1024
+# After this time the repairs of a project begin no other one. Their caller waits for an hour.
+REPAIR_TIME = 25 * 60
+NPM_GROUPS = {"dependencies": "--save-prod", "devDependencies": "--save-dev", "optionalDependencies": "--save-optional"}
 REPAIR_DIFF = ("git", "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD", "--")
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
@@ -397,6 +400,21 @@ def advisory_findings(versions, ecosystem):
     return findings
 
 
+def npm_locked(location, entry):
+    """The name and version of a package in the lock, if it comes from the public registry."""
+    _, separator, name = f"/{location}".rpartition("/node_modules/")
+    if not isinstance(entry, dict):
+        raise ValueError("invalid package in the npm lockfile")
+    name = entry.get("name", name)
+    version = entry.get("version")
+    resolved = entry.get("resolved")
+    if (separator and not entry.get("link") and isinstance(name, str) and NPM_NAME.fullmatch(name)
+            and isinstance(version, str) and SEMVER_VERSION.fullmatch(version)
+            and isinstance(resolved, str) and resolved.startswith(f"https://registry.npmjs.org/{name}/-/")):
+        return name, version
+    return None
+
+
 def npm_versions(raw):
     try:
         lock = json.loads(raw)
@@ -412,20 +430,11 @@ def npm_versions(raw):
     for location, entry in packages.items():
         if not location:
             continue
-        _, separator, name = f"/{location}".rpartition("/node_modules/")
-        if not isinstance(entry, dict):
-            raise ValueError("invalid package in the npm lockfile")
-        name = entry.get("name", name)
-        version = entry.get("version")
-        resolved = entry.get("resolved")
-        if (not separator
-                or entry.get("link") or not isinstance(name, str) or not NPM_NAME.fullmatch(name)
-                or not isinstance(version, str) or not SEMVER_VERSION.fullmatch(version)
-                or not isinstance(resolved, str)
-                or not resolved.startswith(f"https://registry.npmjs.org/{name}/-/")):
+        pin = npm_locked(location, entry)
+        if pin:
+            versions.add(pin)
+        else:
             skipped += 1
-            continue
-        versions.add((name, version))
     return versions, skipped
 
 
@@ -645,11 +654,11 @@ def advisories(path, fixes=False):
             "findings": findings}
 
 
-def repair_command(root, args, *, capture=False, check=True, timeout=240, env=None, data=None):
+def repair_command(root, args, *, capture=False, errors=False, check=True, timeout=240, env=None, data=None):
     try:
         with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE if data is not None else None,
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
+                              stderr=subprocess.STDOUT if errors else subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
             try:
                 stdout, _ = child.communicate(input=data, timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -687,38 +696,59 @@ def npm_repair_files(root):
     return files
 
 
-def npm_pin(files, name):
+def npm_project(files):
     manifest, lock = files
-    if "workspaces" in manifest or lock.get("lockfileVersion") != 3:
-        raise ValueError("repair needs a standalone npm project with a version 3 lockfile")
-    groups = [group for group in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
-              if isinstance(manifest.get(group), dict) and name in manifest[group]]
-    if len(groups) != 1 or groups[0] not in ("dependencies", "devDependencies"):
-        raise ValueError("repair needs one direct npm dependency or dev dependency")
-    group = groups[0]
-    version = manifest[group][name]
-    try:
-        locked = lock["packages"][""][group][name]
-        entry = lock["packages"][f"node_modules/{name}"]
-        if (not isinstance(version, str) or not SEMVER_VERSION.fullmatch(version)
-                or locked != version or entry["version"] != version or entry.get("link")
-                or entry.get("name", name) != name
-                or not entry["resolved"].startswith(f"https://registry.npmjs.org/{name}/-/")
-                or not isinstance(entry["integrity"], str) or not entry["integrity"]):
-            raise ValueError("repair needs an exact public registry pin")
-    except (KeyError, TypeError, AttributeError):
-        raise ValueError("repair needs an exact public registry pin") from None
-    return group, version
+    if "workspaces" in manifest or lock.get("lockfileVersion") not in (2, 3) or not isinstance(lock.get("packages"), dict):
+        raise ValueError("repair needs a standalone npm project with a version 2 or 3 lockfile")
+    return manifest, lock["packages"]
 
 
-def npm_without_pin(files, name, group):
-    manifest, lock = files
-    del manifest[group][name]
-    del lock["packages"][""][group][name]
-    entry = lock["packages"][f"node_modules/{name}"]
-    for field in ("version", "resolved", "integrity", "funding", "license", "deprecated"):
-        entry.pop(field, None)
-    return files
+def npm_places(packages, name, version):
+    """Where the lock keeps this version of a package."""
+    return [place for place, entry in packages.items() if place and npm_locked(place, entry) == (name, version)]
+
+
+def npm_needs(packages, place):
+    """What an entry of the lock asks for: the group, the name, the range, and where Node.js finds it,
+    beside it or in a folder above."""
+    for group in ("dependencies", "optionalDependencies", "peerDependencies", "devDependencies"):
+        asked = packages[place].get(group)
+        for name, spec in asked.items() if isinstance(asked, dict) else ():
+            folder = place
+            while f"{folder}/node_modules/{name}".lstrip("/") not in packages and folder:
+                folder = folder.rpartition("/node_modules/")[0]
+            found = f"{folder}/node_modules/{name}".lstrip("/")
+            if found in packages:
+                yield group, name, spec, found
+
+
+def npm_reach(packages, places):
+    """These entries and all that they need."""
+    reach, todo = set(places), list(places)
+    while todo:
+        for *_, found in npm_needs(packages, todo.pop()):
+            if found not in reach:
+                reach.add(found)
+                todo.append(found)
+    return reach
+
+
+def npm_askers(packages, places):
+    """Which packages of the lock ask for these, and with which range. The project itself is not among them."""
+    askers = set()
+    for place in packages:
+        pin = place and npm_locked(place, packages[place])
+        askers |= {("@".join(pin) if pin else "a package from elsewhere", str(spec))
+                   for *_, spec, found in npm_needs(packages, place) if place and found in places}
+    return sorted(askers)
+
+
+def npm_direct(files, name, places):
+    """The groups of package.json that name this package. There are none if only another package brings it."""
+    manifest, _ = files
+    return [group for group in (*NPM_GROUPS, "peerDependencies")
+            if isinstance(manifest.get(group), dict) and name in manifest[group]
+            ] if f"node_modules/{name}" in places else []
 
 
 @contextmanager
@@ -937,18 +967,26 @@ def npm_repair(project, name, advisory, fixed):
         raise ValueError("expected an npm package, advisory ID and exact fixed version")
     with repair_checkout(project) as (clone, relative):
         before = npm_repair_files(clone / relative)
-        _, version = npm_pin(before, name)
+        _, packages = npm_project(before)
         require_npm_test(before)
-        if advisory not in osv_matches([(name, version)], "npm")[0]:
-            raise ValueError("OSV does not match this advisory to the pinned version")
+        locked = {npm_locked(place, entry) for place, entry in packages.items() if place} - {None}
+        version = affected_version([pin for pin in locked if pin[0] == name], advisory, "npm")
         if fixed not in (osv_fixes(advisory, {name}, "npm").get(name) or []):
             raise ValueError("OSV does not list this fixed version for the package")
         if osv_matches([(name, fixed)], "npm")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        evidence = npm_import_evidence(clone / relative, [name])[name]
-        result = npm_test_pin(clone, relative, before, name, fixed)
+        evidence = {**npm_brought_by(before, name, version), **npm_import_evidence(clone / relative, [name])[name]}
+        result = npm_test_fix(clone, relative, before, name, version, fixed)
         return {"version": 1, "package": name, "advisory": advisory, "from": version, "fixed": fixed,
                 "tested_repairs": int(result["status"] == "tested"), **evidence, **result}
+
+
+def npm_brought_by(files, name, version):
+    packages = files[1]["packages"]
+    places = npm_places(packages, name, version)
+    if npm_direct(files, name, places):
+        return {}
+    return {"brought_by": [asker for asker, _ in npm_askers(packages, places)]}
 
 
 def require_npm_test(files):
@@ -958,22 +996,114 @@ def require_npm_test(files):
         raise ValueError("repair needs a package.json test script")
 
 
-def npm_test_pin(clone, relative, before, name, fixed):
-    root = clone / relative
-    group, _ = npm_pin(before, name)
-    save = "--save-dev" if group == "devDependencies" else "--save-prod"
-    repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit",
-                          "--no-fund", "--save-exact", save, "--registry=https://registry.npmjs.org",
-                          "--", f"{name}@{fixed}"])
-    after = npm_repair_files(root)
-    if (npm_pin(after, name) != (group, fixed)
-            or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
+def npm_lock_fix(root, before, name, version, fixed):
+    """Puts the fixed version wherever the vulnerable one is locked. package.json changes only
+    where its own range leaves the fix out, and its range keeps its form."""
+    manifest, packages = npm_project(before)
+    places = npm_places(packages, name, version)
+    group = npm_direct(before, name, places)
+    if len(group) > 1 or group and (group[0] not in NPM_GROUPS or not isinstance(manifest[group[0]][name], str)):
+        raise ValueError("repair needs a package that package.json names once")
+    group = group[0] if group else None
+
+    def npm(*args):
+        repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit",
+                              "--no-fund", *args])
+
+    files = root / "package.json", root / "package-lock.json"
+    own = files[0].read_bytes()
+
+    def ask(for_the_fix):
+        """Lets the lock say that its packages ask for the fixed version alone, and then their own range again.
+        An override in package.json would be simpler, but npm 10 does not follow it where there is a lock."""
+        text = files[1].read_bytes().decode("utf-8")
+        lock = json.loads(text)
+        for place, group, key, spec in askers:
+            asked = lock["packages"].get(place, {}).get(group, {})
+            if key in asked:
+                asked[key] = (f"npm:{name}@{fixed}" if str(spec).startswith("npm:") else fixed) if for_the_fix else spec
+        indent = re.match(r"\{\r?\n([ \t]*)", text)
+        text = json.dumps(lock, ensure_ascii=False, indent=indent and indent[1]) + "\n"
+        files[1].write_bytes(text.replace("\n", "\r\n" if indent and "\r" in indent[0] else "\n").encode("utf-8"))
+
+    if group:
+        spec = manifest[group][name]
+        exact = SEMVER_VERSION.fullmatch(spec)
+        npm("--save-exact" if exact else f"--save-prefix={'~' if spec.startswith('~') else '^'}",
+            NPM_GROUPS[group], "--registry=https://registry.npmjs.org", "--", f"{name}@{fixed}")
+        # npm also sets the rest of the file in its own way. Nobody asked for that.
+        data = json.loads(files[0].read_bytes())
+        asked = re.escape(json.dumps(name)) + r"\s*:\s*" + re.escape(json.dumps(spec))
+        moved = re.sub(asked, lambda found: found[0].removesuffix(json.dumps(spec)) + json.dumps(data[group][name]),
+                       own.decode("utf-8"))
+        if json.loads(moved) == data:
+            files[0].write_bytes(moved.encode("utf-8"))
+        if exact:
+            return
+    else:
+        askers = [(place, group, key, spec) for place in packages if place
+                  for group, key, spec, found in npm_needs(packages, place) if found in places]
+        ask(True)
+        npm("--registry=https://registry.npmjs.org")
+        ask(False)
+    changed = [file.read_bytes() for file in files]
+    # What npm leaves as it is now fits every range that asks for it.
+    files[0].write_bytes(own)
+    npm("--registry=https://registry.npmjs.org")
+    after = npm_repair_files(root)[1]["packages"]
+    if npm_places(after, name, fixed) and not npm_places(after, name, version):
+        return
+    if not group:
+        asked = ", ".join(f"{asker} asks for {spec}" for asker, spec in npm_askers(packages, places)[:3])
+        raise ValueError(f"the fixed version is outside of a range: {asked or 'package.json gives it another name'}")
+    for file, data in zip(files, changed):
+        file.write_bytes(data)
+
+
+def npm_check_fix(before, after, name, version, fixed):
+    """Nothing may change but this package and what it needs."""
+    (manifest, old), (new_manifest, new) = npm_project(before), npm_project(after)
+    places = npm_places(new, name, fixed)
+    if not places or npm_places(new, name, version):
+        raise ValueError("npm kept the vulnerable version, because another package asks for it")
+
+    def without(files):
+        """Both files as the project wrote them, but for its range of this package."""
+        rows = json.loads(json.dumps([files[0], files[1]["packages"].get("", {})]))
+        for row in rows:
+            for group in NPM_GROUPS:
+                if isinstance(row.get(group), dict):
+                    row[group].pop(name, None)
+        return rows
+
+    # Whether something is only needed for tests, or only by a peer, can follow from the change.
+    def entry(packages, place):
+        return {key: value for key, value in packages.get(place, {}).items()
+                if key not in ("dev", "optional", "devOptional", "peer")}
+
+    needed = npm_reach(old, npm_places(old, name, version)) | npm_reach(new, places)
+    changed = {place for place in {*old, *new} - {""} if entry(old, place) != entry(new, place)}
+    if without(before) != without(after) or changed - needed:
         raise ValueError("npm changed more than the selected dependency pin")
+    for place in changed & set(new):
+        integrity = new[place].get("integrity")
+        if not npm_locked(place, new[place]) or not isinstance(integrity, str) or not integrity:
+            raise ValueError("the fixed version needs a package from outside the public registry")
+    pins = [{npm_locked(place, packages[place]) for place in packages if place} - {None} for packages in (old, new)]
+    if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "npm"):
+        raise ValueError("the fixed version needs another vulnerable package")
+
+
+def npm_test_fix(clone, relative, before, name, version, fixed):
+    root = clone / relative
+    npm_lock_fix(root, before, name, version, fixed)
+    npm_check_fix(before, npm_repair_files(root), name, version, fixed)
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    expected = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
-    if set(changed.split(b"\0")) != expected | {b""}:
-        raise ValueError("npm changed files outside the dependency pin")
+    both = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
+    changed = set(changed.split(b"\0")) - {b""}
+    if not os.fsencode((relative / "package-lock.json").as_posix()) in changed <= both:
+        raise ValueError("npm changed files outside the dependency")
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
@@ -991,29 +1121,19 @@ def npm_repair_all(project):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
         before = npm_repair_files(root)
-        manifest, lock = before
-        if "workspaces" in manifest or lock.get("lockfileVersion") != 3:
-            raise ValueError("repair needs a standalone npm project with a version 3 lockfile")
-        names = {name for group in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
-                 if isinstance(manifest.get(group), dict) for name in manifest[group]}
-        versions = []
-        for name in sorted(names):
-            if not NPM_NAME.fullmatch(name):
-                continue
-            try:
-                _, version = npm_pin(before, name)
-            except ValueError:
-                continue
-            versions.append((name, version))
+        npm_project(before)
+        versions, skipped = npm_versions(json.dumps(before[1]))
+        versions = sorted(versions)
         findings = advisory_findings(versions, "npm")
         evidence = npm_import_evidence(root, (finding["package"] for finding in findings))
         for finding in findings:
             del finding["reachability"]
+            finding.update(npm_brought_by(before, finding["package"], finding["version"]))
             finding.update(evidence[finding["package"]])
         add_fix_evidence(findings, "npm")
-        repairs = [npm_repair_cause(root, finding) for finding in findings]
+        repairs = repairs_in_time(findings, lambda finding: npm_repair_cause(root, finding))
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": len(names) - len(versions),
+                "skipped": skipped,
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
@@ -1036,7 +1156,7 @@ RUBY_IMPORT_TOKENS = re.compile(
 )
 IMPORT_SCANS = {
     "Go": ({".go"}, "Static scan of committed Go source for literal import paths under the module"),
-    "crates.io": ({".rs"}, "Static scan of committed Rust use and extern crate declarations"
+    "crates.io": ({".rs"}, "Static scan of committed Rust use and extern crate declarations and paths"
                   " (crate name with hyphens replaced by underscores)"),
     "PyPI": ({".py", ".pyi"}, "Static scan of committed Python import and from declarations"),
     "RubyGems": ({".rb", ".rake", ".gemspec", ".ru"}, "Static scan of committed Ruby source for literal require calls"
@@ -1116,8 +1236,10 @@ def go_literal_imports(source):
 
 def rust_literal_imports(source):
     tokens, complete = import_tokens(source, RUST_IMPORT_TOKENS)
-    found = []
-    for i, (token, _) in enumerate(tokens):
+    found, used = [], 0
+    # A module of the file itself hides a crate of the same name.
+    own = {name for (token, _), (name, _) in zip(tokens, tokens[1:]) if token == "mod"}
+    for i, (token, line) in enumerate(tokens):
         if token in ("libloading", "dlopen", "LoadLibraryA", "LoadLibraryW", "include"):
             complete = False
         if token == "extern" and i + 2 < len(tokens) and tokens[i + 1][0] == "crate":
@@ -1142,6 +1264,13 @@ def rust_literal_imports(source):
                     if not any(levels) and re.fullmatch(SOURCE_WORD, crate):
                         found.append((crate, line))
                     want_root = False
+                used = j
+        elif i > used and tokens[i + 1:i + 2] and tokens[i + 1][0] == "::":
+            # The start of a path, which needs no `use`.
+            crate = token.removeprefix("r#")
+            inside = i > 1 and tokens[i - 1][0] == "::" and re.fullmatch(rf"(?:r#)?{SOURCE_WORD}|>", tokens[i - 2][0])
+            if re.fullmatch(SOURCE_WORD, crate) and crate not in own and not inside:
+                found.append((crate, line))
     return found, complete
 
 
@@ -1305,11 +1434,42 @@ def add_import_evidence(root, findings, ecosystem, **options):
         finding.update(evidence[finding["package"]])
 
 
+def affected_version(locked, advisory, ecosystem):
+    """The locked version of a package that this advisory is about."""
+    if not locked:
+        raise ValueError("the lockfile has no such package from the public registry")
+    locked = sorted(set(locked))
+    affected = [version for (_, version), ids in zip(locked, osv_matches(locked, ecosystem)) if advisory in ids]
+    if not affected:
+        raise ValueError("OSV does not match this advisory to the locked version")
+    if len(affected) > 1:
+        raise ValueError("several locked versions of it are affected; use --all")
+    return affected[0]
+
+
+def newly_vulnerable(before, after, ecosystem):
+    """Whether a repair brings a known hole that was not there. One that stays is another repair."""
+    fresh = sorted(set(after) - set(before))
+    holes = [(name, ids) for (name, _), ids in zip(fresh, osv_matches(fresh, ecosystem) if fresh else []) if ids]
+    old = sorted(pin for pin in set(before) if pin[0] in dict(holes))
+    known = set()
+    for (name, _), ids in zip(old, osv_matches(old, ecosystem) if old else []):
+        known |= {(name, advisory) for advisory in ids}
+    return any((name, advisory) not in known for name, ids in holes for advisory in ids)
+
+
+def repairs_in_time(findings, repair):
+    """What the project itself names comes first. What there is no time for says so."""
+    findings.sort(key=lambda finding: "brought_by" in finding)
+    end = time.monotonic() + REPAIR_TIME
+    return [repair(finding) if time.monotonic() < end else {**finding, "status": "not_tried"} for finding in findings]
+
+
 def npm_repair_cause(project, finding):
     def test(clone, relative, name, fixed):
         before = npm_repair_files(clone / relative)
         require_npm_test(before)
-        return npm_test_pin(clone, relative, before, name, fixed)
+        return npm_test_fix(clone, relative, before, name, finding["version"], fixed)
 
     return repair_cause(project, finding, "npm", test)
 
@@ -1522,7 +1682,7 @@ def go_repair_all(project):
 
 def cargo_repair_command(root, workspace, args, **options):
     env = dict(os.environ, CARGO_HOME=str(workspace / "cargo-home"),
-               CARGO_TARGET_DIR=str(workspace / "cargo-target"), RUSTUP_AUTO_INSTALL="0")
+               CARGO_TARGET_DIR=str(workspace / "cargo-target"), CARGO_TERM_COLOR="never", RUSTUP_AUTO_INSTALL="0")
     return repair_command(root, ["cargo", *args], env=env, **options)
 
 
@@ -1565,92 +1725,186 @@ def cargo_lock_sections(raw):
     return header.strip(), packages
 
 
-def cargo_manifest_pin(manifest, name, version, fixed, rename=None):
-    key = re.escape((rename or name).encode())
+def cargo_graph(packages):
+    """What each package of the lock needs. A package is its name, its version and where it comes from."""
+    rows = []
+    for name, version, _, section in packages:
+        source = re.search(r'(?m)^source = "([^"]*)"', section)
+        needs = [need.split(" ", 2) for need in re.findall(r'(?m)^ "([^"]+)",[ \t]*\r?$', section)]
+        rows.append(((name, version, source and source[1]), needs, re.findall(r"(?m)^checksum = .+", section)))
+    graph = {}
+    for package, needs, checksum in rows:
+        found = {other for other, _, _ in rows for name, *rest in needs
+                 if name == other[0] and rest in ([], [other[1]], [other[1], f"({other[2]})"])}
+        graph[package] = {"needs": found, "checksum": checksum}
+    return graph
+
+
+def cargo_reach(graph, package):
+    """This package and all that it needs."""
+    reach, todo = {package}, [package]
+    while todo:
+        fresh = graph[todo.pop()]["needs"] - reach
+        reach |= fresh
+        todo.extend(fresh)
+    return reach
+
+
+def cargo_public(package):
+    return any(source == f'source = "{package[2]}"' for source in CARGO_SOURCES)
+
+
+def cargo_manifest_move(manifest, key, asked, fixed, form=None):
+    """Cargo.toml with the fixed version where it asks for this package. The requirement keeps its
+    form if none is given, and every other byte stays."""
+    key = re.escape(key.encode())
     key = rb"(?:" + b"|".join((key, b'"' + key + b'"', b"'" + key + b"'")) + rb")"
-    prefix = rb"(?m)^[ \t]*" + key + rb"[ \t]*=[ \t]*"
-    value = rb"""(?P<quote>["'])=(?P<version>""" + re.escape(version.encode()) + rb""")(?P=quote)"""
-    tail = rb"[ \t]*(?:#|\r?$)"
-    if rename:
-        package = re.escape(name.encode())
-        package = rb"package[ \t]*=[ \t]*(?:\"" + package + rb"\"|'" + package + rb"')"
-        field = rb"version[ \t]*=[ \t]*" + value
-        comma = rb"[ \t]*,[ \t]*"
-        pins = [re.compile(prefix + rb"\{[ \t]*" + fields + rb"[ \t]*\}" + tail)
-                for fields in (package + comma + field, field + comma + package)]
-    else:
-        pins = [re.compile(prefix + value + tail)]
+    text = rb"""(?P<quote>["'])(?P<text>[^"'\r\n]*)(?P=quote)"""
+    group = rb"^[ \t]*\[(?:target\.[^\r\n]+\.)?(?:dev-|build-)?dependencies"
+    entry = re.compile(rb"(?m)^[ \t]*" + key + rb"[ \t]*=[ \t]*(?:\{[^{}]*?\bversion[ \t]*=[ \t]*)?" + text)
+    field = re.compile(rb"(?m)^[ \t]*version[ \t]*=[ \t]*" + text)
+
+    def move(match):
+        own = b"".join(match["text"].split()).decode("utf-8")
+        if asked.replace(" ", "") not in (own, f"^{own}"):
+            return match[0]
+        kept = own[:1] if own[:1] in ("=", "~", "^") and "," not in own else ""
+        start, text = match.start(), f"{kept if form is None else form}{fixed}".encode()
+        return match[0][:match.start("text") - start] + text + match[0][match.end("text") - start:]
+
     sections = re.split(rb"(?m)^(?=[ \t]*\[)", manifest)
-    found = 0
     for i, section in enumerate(sections):
-        if not re.match(rb"^[ \t]*\[(?:dependencies|dev-dependencies|build-dependencies)\][ \t]*(?:#[^\n]*)?\r?\n",
-                        section):
-            continue
-        for pin in pins:
-            sections[i], count = pin.subn(
-                lambda match: (match[0][:match.start("version") - match.start()]
-                               + fixed.encode() + match[0][match.end("version") - match.start():]),
-                sections[i],
-            )
-            found += count
-    return b"".join(sections) if found == 1 else None
+        if re.match(group + rb"\]", section):
+            sections[i] = entry.sub(move, section)
+        elif re.match(group + rb"\." + key + rb"\]", section):
+            sections[i] = field.sub(move, section)
+    return b"".join(sections)
 
 
-def cargo_direct(clone, relative):
+def cargo_package(clone, relative):
+    """What Cargo reads in Cargo.toml."""
     root = clone / relative
-    manifest, lock = cargo_repair_files(clone, relative)
+    before = cargo_repair_files(clone, relative)
     args = ["metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"]
     meta = json.loads(cargo_repair_command(root, clone.parent, args, capture=True).stdout)
     if (Path(meta["workspace_root"]) != root or len(meta["packages"]) != 1
             or Path(meta["packages"][0]["manifest_path"]) != root / "Cargo.toml"):
         raise ValueError("Cargo repair needs a standalone package")
-    if cargo_repair_files(clone, relative) != [manifest, lock]:
+    if cargo_repair_files(clone, relative) != before:
         raise ValueError("Cargo repair needs a baseline that does not change on metadata inspection")
-    dependencies = meta["packages"][0]["dependencies"]
-    _, packages = cargo_lock_sections(lock)
-    direct, renames = {}, {}
-    for dep in dependencies:
-        name, req = dep["name"], dep["req"]
-        rename = dep.get("rename")
-        if (dep.get("source") not in {source.split('"')[1] for source in CARGO_SOURCES}
-                or any(dep.get(field) for field in ("path", "target", "registry"))
-                or not re.fullmatch(r"[A-Za-z0-9_-]+", name)
-                or rename and not re.fullmatch(r"[A-Za-z0-9_-]+", rename)
-                or not req.startswith("=") or not SEMVER_VERSION.fullmatch(req[1:])):
-            continue
-        version = req[1:]
-        locked = [(v, public) for package, v, public, _ in packages if package == name]
-        if (locked == [(version, True)] and sum(item["name"] == name for item in dependencies) == 1
-                and cargo_manifest_pin(manifest, name, version, version, rename) == manifest):
-            direct[name] = version
-            if rename:
-                renames[name] = rename
-    return direct, len({dep["name"] for dep in dependencies}), renames
+    return meta["packages"][0]
 
 
-def cargo_test_pin(clone, relative, name, fixed, rename=None):
+def cargo_project(clone, relative):
+    """The package itself, what its lock holds, and the names that it gives to other packages."""
+    package = cargo_package(clone, relative)
+    graph = cargo_graph(cargo_lock_sections(cargo_repair_files(clone, relative)[1])[1])
+    renames = {dep["name"]: dep["rename"] for dep in package["dependencies"] if dep.get("rename")}
+    return package, graph, renames
+
+
+def cargo_askers(package, graph, name, version):
+    """Which packages of the lock ask for this one, unless the project itself does."""
+    askers = [asker for asker, row in graph.items()
+              if any(need[:2] == (name, version) and cargo_public(need) for need in row["needs"])]
+    own = package.get("name"), package.get("version"), None
+    return [] if own in askers else sorted(f"{asker[0]}@{asker[1]}" for asker in askers)
+
+
+def cargo_brought_by(package, graph, name, version):
+    askers = cargo_askers(package, graph, name, version)
+    return {"brought_by": askers} if askers else {}
+
+
+def cargo_lock_fix(clone, relative, name, version, fixed):
+    """Locks the fixed version. Cargo.toml changes only where its own requirement leaves the fix out."""
     root = clone / relative
-    manifest, lock = cargo_repair_files(clone, relative)
-    header, packages = cargo_lock_sections(lock)
-    old, = [version for package, version, public, _ in packages if package == name and public]
-    expected = cargo_manifest_pin(manifest, name, old, fixed, rename)
-    if expected is None or expected == manifest:
-        raise ValueError("Cargo repair needs one editable exact direct dependency")
-    (root / "Cargo.toml").write_bytes(expected)
-    cargo_repair_command(root, clone.parent, ["update", "--package", name, "--precise", fixed])
-    after, updated = cargo_repair_files(clone, relative)
-    new_header, new_packages = cargo_lock_sections(updated)
+    package, graph, _ = cargo_project(clone, relative)
+    locked = [row for row in graph if row[0] == name]
+    update = ["update", "--package", name if len(locked) == 1 else f"{name}@{version}", "--precise", fixed]
+    named = [dep for dep in package["dependencies"]
+             if dep["name"] == name and not dep.get("path") and cargo_public((name, version, dep.get("source")))]
+    if cargo_askers(package, graph, name, version):
+        named = []
+
+    def refused():
+        result = cargo_repair_command(root, clone.parent, update, capture=True, errors=True, check=False)
+        if not result.returncode:
+            return None
+        text = (result.stdout or b"").decode("utf-8", "replace")
+        asked = re.search(r'for the requirement `[^`"]*"([^"`]+)"`', text)
+        asker = re.search(r"required by package `(\S+) v([^\s`]+)", text)
+        if not asked or not asker:
+            raise ValueError(f"cargo update exited {result.returncode}")
+        return asker[1], asker[2], asked[1]
+
+    exact = named and all(dep["req"].startswith("=") for dep in named)
+    asker = not exact and refused()
+    if named and (exact or asker and asker[:2] == (package.get("name"), package.get("version"))):
+        path = root / "Cargo.toml"
+        own = path.read_bytes()
+
+        def write(form=None):
+            manifest = own
+            for key, asked in {(dep.get("rename") or name, dep["req"]) for dep in named}:
+                manifest = cargo_manifest_move(manifest, key, asked, fixed, form)
+            path.write_bytes(manifest)
+
+        # Cargo would lock the newest version that a new range allows, and not the one that was tried.
+        write("=")
+        asker = refused()
+        write()
+
+        def without(package):
+            return {**package, "dependencies": [
+                {key: value for key, value in dep.items() if key != "req" or dep["name"] != name}
+                for dep in package["dependencies"]]}
+
+        if without(cargo_package(clone, relative)) != without(package):
+            raise ValueError("Cargo.toml asks for this crate in a way that the repair cannot change")
+    if asker:
+        raise ValueError("the fixed version is outside of a range: {}@{} asks for {}".format(*asker))
+
+
+def cargo_check_fix(before, after, name, version, fixed):
+    """Nothing may change but this package and what it needs. Says whether the lockfile has a newer format."""
+    (header, old), (new_header, new) = cargo_lock_sections(before), cargo_lock_sections(after)
     upgraded = header != new_header and new_header == re.sub(
         r"(?m)^([ \t]*version = )3(?=[ \t]*\r?$)", r"\g<1>4", header)
-    unchanged = lambda rows: sorted(row for row in rows if row[0] != name)
-    if (after != expected or (header != new_header and not upgraded) or unchanged(packages) != unchanged(new_packages)
-            or [(version, public) for package, version, public, _ in new_packages if package == name]
-            != [(fixed, True)]):
+    old, new = cargo_graph(old), cargo_graph(new)
+    target, = [package for package in old if package[:2] == (name, version) and cargo_public(package)]
+    repaired = [package for package in new if package[:2] == (name, fixed) and cargo_public(package)]
+    if target in new or len(repaired) != 1:
+        raise ValueError("Cargo kept the vulnerable version, because another package asks for it")
+    needed = cargo_reach(old, target) | cargo_reach(new, repaired[0])
+
+    def same(package):
+        if package not in old or package not in new or old[package]["checksum"] != new[package]["checksum"]:
+            return False
+        was, now = old[package]["needs"], new[package]["needs"]
+        return was ^ now <= needed and {row[0] for row in was} == {row[0] for row in now}
+
+    if header != new_header and not upgraded or not all(map(same, {*old, *new} - needed)):
         raise ValueError("Cargo changed more than the selected locked crate")
+    fresh = set(new) - set(old)
+    if not all(cargo_public(package) and new[package]["checksum"] for package in fresh):
+        raise ValueError("the fixed version needs a crate from outside crates.io")
+    pins = [{package[:2] for package in graph if cargo_public(package)} for graph in (old, new)]
+    if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "crates.io"):
+        raise ValueError("the fixed version needs another vulnerable crate")
+    return upgraded
+
+
+def cargo_test_fix(clone, relative, name, version, fixed):
+    root = clone / relative
+    _, lock = cargo_repair_files(clone, relative)
+    cargo_lock_fix(clone, relative, name, version, fixed)
+    upgraded = cargo_check_fix(lock, cargo_repair_files(clone, relative)[1], name, version, fixed)
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    allowed = {os.fsencode((relative / file).as_posix()) for file in ("Cargo.toml", "Cargo.lock")}
-    if set(changed.split(b"\0")) != allowed | {b""}:
+    both = {os.fsencode((relative / file).as_posix()) for file in ("Cargo.toml", "Cargo.lock")}
+    changed = set(changed.split(b"\0")) - {b""}
+    if not os.fsencode((relative / "Cargo.lock").as_posix()) in changed <= both:
         raise ValueError("Cargo changed files outside Cargo.toml and Cargo.lock")
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
@@ -1674,15 +1928,13 @@ def cargo_repair(project, name, advisory, fixed):
             or not SEMVER_VERSION.fullmatch(fixed)):
         raise ValueError("expected a Cargo crate, advisory ID and exact fixed version")
     with repair_checkout(project) as (clone, relative):
-        versions, _, renames = cargo_direct(clone, relative)
-        version = versions.get(name)
-        if version is None:
-            raise ValueError("Cargo repair needs an exact direct crates.io pin")
-        if advisory not in osv_matches([(name, version)], "crates.io")[0]:
-            raise ValueError("OSV does not match the advisory to the current version")
+        package, graph, renames = cargo_project(clone, relative)
+        version = affected_version([row[:2] for row in graph if row[0] == name and cargo_public(row)],
+                                   advisory, "crates.io")
         fixes = osv_fixes(advisory, {name}, "crates.io").get(name)
         evidence = pinned_import_evidence(clone / relative, [name], "crates.io", cargo_renames=renames)[name]
-        report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version,
+                  **cargo_brought_by(package, graph, name, version), **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
@@ -1690,23 +1942,31 @@ def cargo_repair(project, name, advisory, fixed):
             raise ValueError("OSV does not list this fixed version for the crate")
         if osv_matches([(name, fixed)], "crates.io")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        result = cargo_test_pin(clone, relative, name, fixed, renames.get(name))
+        result = cargo_test_fix(clone, relative, name, version, fixed)
         return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
 
 
 def cargo_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
-        versions, total, renames = cargo_direct(clone, relative)
-        findings = advisory_findings(sorted(versions.items()), "crates.io")
+        package, graph, renames = cargo_project(clone, relative)
+        versions = sorted({row[:2] for row in graph if cargo_public(row)})
+        own = package.get("name"), package.get("version"), None
+        findings = advisory_findings(versions, "crates.io")
         add_import_evidence(clone / relative, findings, "crates.io", cargo_renames=renames)
+        for finding in findings:
+            finding.update(cargo_brought_by(package, graph, finding["package"], finding["version"]))
         add_fix_evidence(findings, "crates.io")
-        def test(candidate, path, name, fixed):
-            return cargo_test_pin(candidate, path, name, fixed, renames.get(name))
 
-        repairs = [repair_cause(clone / relative, finding, "crates.io", test) for finding in findings]
+        def repair(finding):
+            def test(candidate, path, name, fixed):
+                return cargo_test_fix(candidate, path, name, finding["version"], fixed)
+
+            return repair_cause(clone / relative, finding, "crates.io", test)
+
+        repairs = repairs_in_time(findings, repair)
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": total - len(versions),
+                "skipped": sum(not cargo_public(row) for row in graph if row != own),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
@@ -2209,7 +2469,8 @@ def feed(url, text):
     # LM Studio has no feed. Its page has an <article> for each release, with the date last.
     kind = "entry|item" if url.endswith((".atom", ".xml")) else "article"
     # Stop at the next entry when a close tag is missing, so one gap cannot swallow it.
-    for row in re.findall(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+    for match in re.finditer(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+        row = match[0]
         if kind == "article":
             yield tag(row, "h2"), when(row[-60:]), row.split("</h2>", 1)[-1], None
             continue
@@ -2230,14 +2491,16 @@ def releases(url, text):
         except ValueError:
             return
         at = text.find("{", end)
-        title = row.get("name") or row.get("tag_name")
+        tag = row.get("tag_name")
+        title = row.get("name") or tag
         if not isinstance(title, str) or not title:
             continue
         # Its site shows a pull request as #123. A reader's answer may not hold a link.
         body = re.sub(r"https://github\.com/\S+/", "#", row["body"]) if isinstance(row.get("body"), str) else ""
         published, link = row.get("published_at"), row.get("html_url")
         # A preview may not say so in its name. It proves that the page has not moved.
-        title = "" if row.get("prerelease") is True else title
+        if row.get("prerelease") is True or (isinstance(tag, str) and EARLY.search(tag)):
+            title = ""
         yield title, when(published) if isinstance(published, str) else None, body, link if isinstance(link, str) else None
 
 
@@ -2245,9 +2508,10 @@ def sections(url, text):
     """A heading or a line in bold opens an entry when it starts with a version
     or a date, or has a date beside it. Below the name of a month, each one does."""
     if tab := urlsplit(url).query.partition("=")[2]:
-        text = "".join(re.findall(rf"(?ims)^## [\w ]*\b{tab}$(.*?)(?=^## |\Z)", text))
+        text = "".join(re.findall(rf"(?ims)^## [\w ]*\b{tab}\r?$(.*?)(?=^## |\Z)", text))
     text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
-    heads, month, dated = [], None, False
+    previous, published, start = "", None, 0
+    month, dated = None, False
     for head in HEAD.finditer(text):
         title, at = head["under"] or head["title"] or head["bold"], when(head[0])
         if name := re.fullmatch(rf"({'|'.join(MONTHS)}),?(?: (20\d\d))?", title):
@@ -2266,10 +2530,11 @@ def sections(url, text):
             # Part of the notes. That goes for a bare version too where entries have dates.
             continue
         dated = dated or bool(at)
-        heads.append((head.start(), head.end(), title, at))
-    for (_, start, title, at), end in zip(heads, [h[0] for h in heads[1:]] + [len(text)]):
-        if title:
-            yield title, at, text[start:end], None
+        if previous:
+            yield previous, published, text[start:head.start()], None
+        previous, published, start = title, at, head.end()
+    if previous:
+        yield previous, published, text[start:], None
 
 
 def shown_at(url):
@@ -2291,11 +2556,13 @@ def read(source, since=None):
     for title, at, body, link in parser(url, fetch(url)):
         found = True
         # Eight is enough of what is older. Never keep more than 64.
-        enough = len(rows) >= 64 or len(rows) >= ENTRIES and at is not None and at < start
+        enough = len(rows) >= ENTRIES and at is not None and at < start
         if enough or EARLY.search(title + " " + (link or "").partition("/releases/tag/")[2]):
             continue
         if row := entry(source, page, title, at, body, link):
             rows.setdefault(row["id"], row)
+            if len(rows) == 64:
+                break
     # A list can hold only early versions. A page with no entries has moved.
     if not found:
         raise ValueError("the page has no entries")
@@ -2306,7 +2573,10 @@ def shown(url):
     if not url.startswith("https://"):
         raise ValueError("not a web page")
     # Without the space, a word would stick to the one in the next tag.
-    return " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    if not text:
+        raise ValueError("the page has no visible text")
+    return text
 
 
 def excerpt(text):
@@ -2353,8 +2623,13 @@ def main(names):
                "--cargo-repair": (5, cargo_repair), "--cargo-repair-all": (2, cargo_repair_all),
                "--pypi-repair": (5, pypi_repair), "--pypi-repair-all": (2, pypi_repair_all),
                "--rubygems-repair": (5, rubygems_repair), "--rubygems-repair-all": (2, rubygems_repair_all)}
-    if names and names[0] in repairs and len(names) == repairs[names[0]][0]:
-        _, repair = repairs[names[0]]
+    if names and names[0] in repairs:
+        count, repair = repairs[names[0]]
+        if len(names) != count:
+            problem = "Too few" if len(names) < count else "Too many"
+            usage = "PROJECT_DIR" if count == 2 else "PROJECT_DIR DEPENDENCY ADVISORY_ID FIXED_VERSION"
+            print(f"{problem} arguments. Use {names[0]} {usage}", file=sys.stderr)
+            return 2
         try:
             report = repair(*names[1:])
         except (ValueError, RecursionError) as error:
