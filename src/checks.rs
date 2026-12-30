@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
-    io::Write,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Instant, SystemTime},
@@ -148,6 +148,14 @@ pub struct Plan {
     groups: Vec<Group>,
 }
 
+#[derive(Clone, Copy, schemars::JsonSchema, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum System {
+    Linux,
+    Macos,
+    Windows,
+}
+
 #[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Group {
@@ -169,10 +177,9 @@ struct Group {
     /// Files the check can use. `*` matches inside a folder, `**` through
     /// folders, and a leading `!` leaves files out again.
     needs: Vec<String>,
-    /// Systems the group is for: `linux`, `macos` or `windows`. The default is
-    /// all of them.
+    /// Systems the group is for. The default is all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    on: Vec<String>,
+    on: Vec<System>,
     /// A build the whole group shares. It runs once, before the checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first: Vec<String>,
@@ -188,7 +195,9 @@ struct Group {
     /// and `needs` lists only the files that these checks read themselves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<String>,
-    /// Environment variables to pass on. Everything but the path is withheld.
+    /// Environment variables to pass on. Everything but the path is withheld. With
+    /// another value a pass is earned again, unless that is the path of something or a
+    /// proxy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     env: Vec<String>,
     /// Processor cores one of these checks keeps busy.
@@ -251,7 +260,12 @@ fn varying<'a>(each: &str, path: &'a str) -> Option<&'a str> {
 
 impl Group {
     fn here(&self) -> bool {
-        self.on.is_empty() || self.on.iter().any(|os| os == std::env::consts::OS)
+        let here = |on: &System| match on {
+            System::Linux => cfg!(target_os = "linux"),
+            System::Macos => cfg!(target_os = "macos"),
+            System::Windows => cfg!(windows),
+        };
+        self.on.is_empty() || self.on.iter().any(here)
     }
     /// Its checks share one folder that outlives them.
     fn built(&self) -> bool {
@@ -888,10 +902,12 @@ impl Room<'_> {
         } else {
             own
         };
-        match (check.build, &check.base) {
-            (Some(build), Some(base)) => hash(&(own, &build.first, base)),
-            _ => Ok(own),
-        }
+        let own = match (check.build, &check.base) {
+            (Some(build), Some(base)) => hash(&(own, &build.first, base))?,
+            _ => own,
+        };
+        let built = check.build.map_or(&[][..], |build| &build.env);
+        with_values(own, group.env.iter().chain(built))
     }
 
     /// Take away what a commit has just like this, and say how many that were.
@@ -932,6 +948,23 @@ impl Room<'_> {
 
     fn pass(&self, key: &str) -> PathBuf {
         self.memory.join("passed").join(key)
+    }
+
+    /// It failed, so an earlier pass on the same files says nothing more, wherever it
+    /// was earned.
+    fn unlearn(&self, check: &Check, elsewhere: &[Vec<String>]) -> Result<()> {
+        for files in [Some(&check.files), check.all.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let there = elsewhere
+                .iter()
+                .map(|tools| self.key_of(tools, check, files));
+            for key in there.chain([self.key(check, files)]) {
+                let _ = fs::remove_file(self.pass(&key?));
+            }
+        }
+        Ok(())
     }
 
     fn command(
@@ -1101,6 +1134,25 @@ impl Room<'_> {
     }
 }
 
+/// A name that also depends on the values of these variables. It is a digest, so none of
+/// them is written down. Where this computer has a tool, a cache or a home, and how it
+/// reaches the network, would make a pass worth nothing for anybody else, and rarely
+/// decides one.
+fn with_values<'a>(name: String, env: impl Iterator<Item = &'a String>) -> Result<String> {
+    let mut values = BTreeMap::new();
+    for key in env.filter(|key| !key.to_ascii_uppercase().ends_with("_PROXY")) {
+        if let Some(value) = std::env::var_os(key) {
+            let place = Path::new(&value).is_absolute();
+            let value = (!place).then(|| value.as_encoded_bytes().to_vec());
+            values.insert(key, value);
+        }
+    }
+    match values.is_empty() {
+        true => Ok(name),
+        false => hash(&(name, values)),
+    }
+}
+
 fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Option<String>> {
     let from = select(files, &group.first_needs);
     if from.is_empty() {
@@ -1118,7 +1170,8 @@ fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Opti
             .collect();
         return hash(&("first-package-v2", place, tools, how, from, env)).map(Some);
     }
-    hash(&("first-v1", place, tools, how, from)).map(Some)
+    let name = hash(&("first-v1", place, tools, how, from))?;
+    with_values(name, group.env.iter()).map(Some)
 }
 
 fn package_setting(group: &Group, key: &std::ffi::OsStr) -> bool {
@@ -1553,6 +1606,12 @@ fn plan_checks<'a>(
         // Tests of the same kind need each other only where one names another.
         let shared = group.common(files);
         let Some(each) = &group.each else {
+            // What looks at nothing would pass.
+            ensure!(
+                !shared.is_empty() || base.as_ref().is_some_and(|base| !base.is_empty()),
+                "no file matches `needs` in {}",
+                group.id
+            );
             add(group.id.clone(), group.run.clone(), shared, None)?;
             continue;
         };
@@ -1625,7 +1684,16 @@ impl Task<'_, '_> {
 
 /// What a tool says about its version, if it works here.
 fn version(tool: &[String], at: &Path) -> Option<String> {
-    let out = transport::invoke(tool, at, &[], 30_000, 1 << 16, &[]).ok()?;
+    let mut out = transport::invoke(tool, at, &[], 30_000, 1 << 16, &[]).ok()?;
+    if out.success && out.stdout.trim_ascii().is_empty() {
+        // Java, for one, says it where others put their errors. From those it does not
+        // count, because a warning can be new each time.
+        let mut log = tempfile::tempfile().ok()?;
+        let command = transport::command(tool, at, &[]).ok()?;
+        out.success = transport::run_logged(command, 30_000, log.try_clone().ok()?).ok()?;
+        log.rewind().ok()?;
+        log.take(1 << 16).read_to_end(&mut out.stdout).ok()?;
+    }
     (out.success).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -1844,6 +1912,10 @@ fn run_on(
             check.known |= room.pass(&key).exists();
         }
     }
+    let elsewhere: Vec<_> = peers
+        .iter()
+        .filter_map(|p| Some(p.tools()?.to_vec()))
+        .collect();
     if choice.confirm {
         // Two names can share a key. Only the check that earned the pass counts.
         checks.retain(|c| {
@@ -1932,6 +2004,9 @@ fn run_on(
             wide = passed;
         }
         let seconds = began.elapsed().as_secs_f64();
+        if !passed && !(light && late) {
+            room.unlearn(check, &elsewhere)?;
+        }
         if passed {
             // A half-written pass must not count on the next run.
             let pass = room.pass(&key);

@@ -97,7 +97,8 @@ names every program that is missing and, for common ones, how to install it.
 **`needs` decides what it is worth.** With too many files, everything runs every
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list
-starts from every file, `**`, and only takes away. What is new counts by itself.
+starts from every file, `**`, and only takes away. What is new counts by itself. Where
+`needs` fits no file at all, `spool check` stops and names the group.
 Take away more where you are sure. If a check then fails and names a file of the
 project that it does not get, the last line of what it said tells you.
 
@@ -108,11 +109,23 @@ told to with `noatime`. Then every check gets every file, and the result says so
 
 ## How a pass is remembered
 
-A pass belongs to the command, the versions in `tools` and the content of the files the
-check could use. As long as these stay the same, it counts: in every branch and
-worktree, and after you go back to an older version. It is kept for 30 days. A failure
-is never remembered. In a terminal the end of what it said comes last. A check that
-failed first and passed alone is reported as unsteady and has to pass again.
+A pass belongs to the command, the versions in `tools`, the values of the variables in
+`env` and the content of the files the check could use. As long as these stay the same,
+it counts: in every branch and worktree, and after you go back to an older version. It is
+kept for 30 days. A failure is never remembered, and takes back an earlier pass on the
+same files. In a terminal the end of what it said comes last. A check that failed first
+and passed alone is reported as unsteady and has to pass again.
+
+Nothing else counts, so tell Spool where something else decides:
+
+- **A package of Python, or a program that a test starts.** Name a command in `tools` that
+  lists it, such as `["python3", "-m", "pip", "freeze"]`.
+- **What lies behind a path in a variable**, such as `JAVA_HOME`. The path is another one on
+  each computer, so only counts that there is one. Again a command in `tools` says more.
+- **A proxy, or a key from the [vault](vault.md).** Use `spool check --all` after you
+  changed it.
+
+No value of a variable is written down, only one digest of all that a pass belongs to.
 
 ## Install packages once
 
@@ -125,8 +138,8 @@ that decide which ones these are, and Spool installs them once:
   "keep": ["node_modules"] }
 ```
 
-`first` runs again when one of these files changes, or the version of Node or of the
-command itself, if `tools` names it. It also runs again after a check failed, because
+`first` runs again when one of these files changes, the value of a variable in `env`, or
+the version of Node or of the command itself, if `tools` names it. It also runs again after a check failed, because
 the packages can be the reason. On macOS and Linux, groups that install the same way get
 a copy of the same packages, which takes about a second. On most Linux disks each copy
 takes its full room. On Windows each group installs them once for itself.

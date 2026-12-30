@@ -49,10 +49,14 @@ impl Repo {
         String::from_utf8(out.stdout).unwrap()
     }
     fn check_in(&self, dir: &Path, args: &[&str]) -> (bool, Value) {
+        self.check_with(&[], dir, args)
+    }
+    fn check_with(&self, set: &[(&str, &str)], dir: &Path, args: &[&str]) -> (bool, Value) {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .arg("check")
             .args(args)
             .current_dir(dir)
+            .envs(set.iter().copied())
             .env("PATH", self.path())
             .env("XDG_CACHE_HOME", self.0.path().join("cache"))
             .output()
@@ -335,6 +339,123 @@ fn a_failure_is_shown_and_never_remembered_and_nothing_is_left_behind() {
 }
 
 #[test]
+fn a_failure_takes_back_what_passed_before() {
+    let repo = Repo::new(
+        json!([{"id":"one","run":["sh","one.sh"],"needs":["*.sh"]}]),
+        &[],
+    );
+    // What can change without a new file or tool, such as a package of Python.
+    let outside = repo.0.path().join("outside");
+    fs::write(&outside, "good").unwrap();
+    repo.write(
+        "one.sh",
+        &format!(
+            "at='{}'\ncase $(cat \"$at\") in good) ;; soon) echo good > \"$at\"; false ;; *) false ;; esac\n",
+            outside.display()
+        ),
+    );
+    assert!(repo.check(&[]).0);
+    assert_eq!(repo.check(&[]).1["known"], 1);
+    fs::write(&outside, "bad").unwrap();
+    assert!(!repo.check(&["--all"]).0);
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+
+    // One that passed only the second time has to be earned again too.
+    fs::write(&outside, "good").unwrap();
+    assert!(repo.check(&[]).0);
+    fs::write(&outside, "soon").unwrap();
+    let (ok, said) = repo.check(&["--all"]);
+    assert!(ok && said["unsteady"][0]["id"] == "one", "{said}");
+    assert_eq!(repo.check(&[]).1["known"], 0);
+}
+
+#[test]
+fn a_pass_counts_for_the_values_it_had_and_none_is_written_down() {
+    let repo = Repo::new(
+        json!([{"id":"one","run":["sh","-c","test \"$MODE\" != fast-1234"],"needs":["a"],
+            "env":["MODE","CACHE","https_proxy"]}]),
+        &[("a", "")],
+    );
+    let with = |set: &[(&str, &str)]| repo.check_with(set, &repo.root(), &[]);
+    let known = |set: &[(&str, &str)]| with(set).1["known"] == 1;
+    assert!(with(&[("MODE", "slow-1234")]).0);
+    assert!(known(&[("MODE", "slow-1234")]));
+    assert!(!with(&[("MODE", "fast-1234")]).0);
+    assert!(!known(&[]));
+    // Where this computer keeps something, and how it reaches the network, differ
+    // everywhere.
+    assert!(!known(&[("CACHE", "/one/cache")]));
+    let other = [
+        ("CACHE", "/two/cache"),
+        ("https_proxy", "http://localhost:1"),
+    ];
+    assert!(known(&other));
+    let held = Command::new("grep")
+        .args(["-r", "-e", "slow-1234", "-e", "/cache"])
+        .arg(repo.memory())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&held.stdout), "");
+}
+
+#[test]
+fn a_build_that_stays_is_made_again_for_another_value() {
+    let build = "mkdir -p out && echo $MODE > out/mode";
+    let repo = Repo::new(
+        json!([{"id":"one","run":["sh","-c","test $(cat out/mode) = \"$MODE\""],"needs":["a"],
+            "first":["sh","-c",build],"first_needs":["a"],"keep":["out"],"env":["MODE"]}]),
+        &[("a", "")],
+    );
+    for mode in ["one", "two"] {
+        let (ok, said) = repo.check_with(&[("MODE", mode)], &repo.root(), &["--all"]);
+        assert!(ok && said["unsteady"] == json!([]), "{said}");
+    }
+}
+
+#[test]
+fn a_tool_can_say_its_version_beside_its_output() {
+    let repo = Repo::new(
+        json!([{"id":"one","run":["true"],"needs":["checks.json"]}]),
+        &[],
+    );
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    let plan = plan.replacen('{', r#"{"tools":[["compiler","-version"]],"#, 1);
+    repo.write("checks.json", &plan);
+    let install =
+        |n: u8| repo.program("compiler", &format!("#!/bin/sh\necho 'compiler {n}' >&2\n"));
+    install(1);
+    assert!(repo.check(&[]).0);
+    assert_eq!(repo.check(&[]).1["known"], 1);
+    install(2);
+    assert_eq!(repo.check(&[]).1["known"], 0);
+}
+
+#[test]
+fn a_check_that_would_look_at_nothing_is_named() {
+    for (needs, on, why) in [
+        // There are no such braces.
+        (
+            "src/*.{py,pyi}",
+            json!([]),
+            "no file matches `needs` in lint",
+        ),
+        ("src/*.py", json!(["Linux"]), "`linux`, `macos`, `windows`"),
+    ] {
+        let group = json!({"id":"lint","run":["true"],"needs":[needs],"on":on});
+        let repo = Repo::new(json!([group]), &[("src/a.py", "")]);
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .arg("check")
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(why), "{said}");
+    }
+}
+
+#[test]
 fn a_check_cannot_pass_on_files_nobody_said_it_uses() {
     let mut groups = each();
     let repo = Repo::new(
@@ -586,7 +707,7 @@ fn groups_can_be_picked_and_kept_to_one_system() {
     let plan = json!([
         group("one", here),
         group("two", here),
-        group("other", "nowhere")
+        group("other", "windows")
     ]);
     let repo = Repo::new(plan, &[("a", "")]);
     let ran = |args: &[&str]| {
