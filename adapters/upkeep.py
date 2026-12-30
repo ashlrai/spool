@@ -1138,10 +1138,8 @@ def npm_load(argv, cwd):
 
 
 def validate_npm_plan(plan, root, package, current, target):
-    require(
-        set(plan) <= {"add", "added", "change", "changed", "remove", "removed", "audited", "funding"},
-        "unsupported_plan",
-    )
+    counts = {"add": "added", "remove": "removed", "change": "changed"}
+    require(set(plan) <= {*counts, *counts.values(), "audited", "funding"}, "unsupported_plan")
 
     def location(row):
         path = Path(row["path"])
@@ -1152,9 +1150,8 @@ def validate_npm_plan(plan, root, package, current, target):
         return path
 
     matched = 0
-    for label in ("add", "remove", "change"):
-        rows = plan.get(label)
-        count = plan.get({"add": "added", "remove": "removed", "change": "changed"}[label])
+    for label, count_key in counts.items():
+        rows, count = plan.get(label), plan.get(count_key)
         require(isinstance(rows, list) and type(count) is int and len(rows) == count, "unsupported_plan")
         for item in rows:
             if label == "change":
