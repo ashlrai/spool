@@ -342,6 +342,26 @@ pub fn restart(state: &Path, pool: &Pool, allowed: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What each computer of the pool had when somebody last looked.
+pub type Seen = Vec<(String, Report)>;
+
+/// The hash of a pool takes a while with many agents, so all of them share one.
+pub fn seen(state: &Path, pool: &Pool) -> Seen {
+    let Ok(pool_sha256) = hash(pool) else {
+        return vec![];
+    };
+    let read = |host: String| {
+        let report = Report::open(&Report::place(state, &pool_sha256, &host));
+        Some((host, report.ok()??))
+    };
+    fleet::machines(pool).into_iter().filter_map(read).collect()
+}
+
+fn here(seen: &Seen) -> impl Iterator<Item = (&String, &Tool)> {
+    let local = seen.iter().filter(|(host, _)| host == "local");
+    local.flat_map(|(_, report)| &report.tools)
+}
+
 /// An app that a person has to restart: its update waits for a day, or Spool tried it
 /// without success.
 pub struct Stuck {
@@ -351,12 +371,11 @@ pub struct Stuck {
     pub tried: bool,
 }
 
-pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
-    let report = Report::cached(state, pool, "local").ok().flatten();
-    let rows = report.into_iter().flat_map(|report| report.tools);
-    rows.filter(|(_, row)| row.restarts())
+pub fn stuck(state: &Path, seen: &Seen) -> Vec<Stuck> {
+    here(seen)
+        .filter(|(_, row)| row.restarts())
         .filter_map(|(tool, row)| {
-            let last: Option<Receipt> = receipt(state, "local", &tool)
+            let last: Option<Receipt> = receipt(state, "local", tool)
                 .ok()
                 .and_then(|p| read(&p).ok());
             let tried =
@@ -365,9 +384,9 @@ pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
                 .since
                 .is_some_and(|since| now().saturating_sub(since) >= 86400);
             (tried || old).then_some(Stuck {
-                from: row.current?,
-                to: row.available?,
-                tool,
+                from: row.current.clone()?,
+                to: row.available.clone()?,
+                tool: tool.clone(),
                 tried,
             })
         })
@@ -382,25 +401,25 @@ pub struct Broken {
     pub to: String,
 }
 
-pub fn broken(state: &Path, pool: &Pool) -> Vec<Broken> {
-    let of = |host: String| {
-        let report = Report::cached(state, pool, &host).ok().flatten();
-        let rows = report.into_iter().flat_map(|report| report.tools);
-        // An app asks for its restart in its own words.
-        let rows = rows.filter(|(_, row)| row.state == "available" && !row.restarts());
-        let held = |(tool, row): (String, Tool)| {
-            let last: Receipt = read(&receipt(state, &host, &tool).ok()?).ok()?;
-            (last.held() && Some(&last.to) == row.available.as_ref()).then_some(Broken {
-                host: host.clone(),
-                from: row.current?,
-                to: last.to,
-                tool,
-            })
-        };
-        rows.filter_map(held).collect::<Vec<_>>()
+pub fn broken(state: &Path, seen: &Seen) -> Vec<Broken> {
+    let rows = seen.iter().flat_map(|(host, report)| {
+        report
+            .tools
+            .iter()
+            .map(move |(tool, row)| (host, tool, row))
+    });
+    // An app asks for its restart in its own words.
+    let rows = rows.filter(|(_, _, row)| row.state == "available" && !row.restarts());
+    let held = |(host, tool, row): (&String, &String, &Tool)| {
+        let last: Receipt = read(&receipt(state, host, tool).ok()?).ok()?;
+        (last.held() && Some(&last.to) == row.available.as_ref()).then_some(Broken {
+            host: host.clone(),
+            tool: tool.clone(),
+            from: row.current.clone()?,
+            to: last.to,
+        })
     };
-    let hosts = fleet::machines(pool).into_iter();
-    hosts.flat_map(of).collect()
+    rows.filter_map(held).collect()
 }
 
 /// An app that has been behind for a day, and whose own updater fetched nothing.
@@ -410,22 +429,17 @@ pub struct Stalled {
     pub to: String,
 }
 
-pub fn stalled(state: &Path, pool: &Pool) -> Vec<Stalled> {
-    stalled_at(state, pool, now())
-}
-
-fn stalled_at(state: &Path, pool: &Pool, at: u64) -> Vec<Stalled> {
-    let report = Report::cached(state, pool, "local").ok().flatten();
-    let rows = report.into_iter().flat_map(|report| report.tools);
-    rows.filter(|(_, row)| row.stalled())
+pub fn stalled(seen: &Seen) -> Vec<Stalled> {
+    here(seen)
+        .filter(|(_, row)| row.stalled())
         .filter_map(|(tool, row)| {
             let old = row
                 .since
-                .is_some_and(|since| at.saturating_sub(since) >= 86400);
+                .is_some_and(|since| now().saturating_sub(since) >= 86400);
             old.then_some(Stalled {
-                from: row.current?,
-                to: row.available?,
-                tool,
+                from: row.current.clone()?,
+                to: row.available.clone()?,
+                tool: tool.clone(),
             })
         })
         .collect()

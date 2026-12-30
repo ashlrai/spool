@@ -1462,7 +1462,8 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for app in upkeep::stalled(self.state, self.pool) {
+        let seen = upkeep::seen(self.state, self.pool);
+        for app in upkeep::stalled(&seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             out.push(Entry {
                 answers: vec![
@@ -1480,7 +1481,7 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for tool in upkeep::broken(self.state, self.pool) {
+        for tool in upkeep::broken(self.state, &seen) {
             let (name, to) = (crate::topology::title(&tool.tool), &tool.to);
             let (id, at) = match tool.host.as_str() {
                 "local" => (format!("{}-{to}", tool.tool), String::new()),
@@ -1502,7 +1503,7 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for app in upkeep::stuck(self.state, self.pool) {
+        for app in upkeep::stuck(self.state, &seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             let run = [
                 "upkeep",
