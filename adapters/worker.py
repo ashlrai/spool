@@ -2263,9 +2263,9 @@ def hands_request(args, request, tmp):
     what it left in the writable files into an ordinary proposal."""
     room, scratch, prompt = tmp / "project", tmp / "scratch", tmp / "input.md"
     scratch.mkdir()
-    # What the operator's pool passed on, except keys. One of those could turn
-    # a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k)}
+    # What the operator's pool passed on, except SSH details and keys. A key
+    # could turn a call on the plan into a paid one.
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_")}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":

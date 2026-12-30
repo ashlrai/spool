@@ -164,6 +164,16 @@ exec {shutil.which("git")} "$@"
             # Grok's windows can share a background service, which goes on after the call.
             self.assertEqual(self.seen["env"].get("GROK_SHARED_DAEMON"), "0" if agent == "grok" else None)
 
+    def test_the_agent_gets_no_details_of_the_ssh_session(self):
+        # Over SSH the worker looks here first.
+        (self.home / ".local").mkdir()
+        (self.home / ".local/bin").symlink_to(self.bin)
+        ssh = {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22", "SSH_CLIENT": "192.0.2.1 1234 22",
+               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock"}
+        self.assertEqual(self.work("pathlib.Path('new.py').write_text('x')", env=ssh)[0], 0)
+        self.assertFalse(ssh.keys() & self.seen["env"].keys())
+        self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
+
     def test_an_effort_for_one_call_counts_more_than_the_one_around_it(self):
         do, around = "pathlib.Path('new.py').write_text('x')", {"CLAUDE_CODE_EFFORT_LEVEL": "low"}
         for options, level in ([], "low"), (["--effort", "max"], None):
