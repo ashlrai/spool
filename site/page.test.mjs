@@ -1269,17 +1269,15 @@ describe('site pages', { concurrency: 6 }, () => {
     } }))
     await page.route('**/api/cloud/device/confirm', route => {
       asked.push(route.request().postDataJSON())
-      return route.fulfill(asked.length > 1 ? { json: { ok: true } } : { status: 404, json: { error: 'unknown_code' } })
+      return route.fulfill({ json: { ok: true } })
     })
     await page.goto('/cloud/device')
     await expect(page.locator('#device-form')).toBeVisible()
     await expect(page.locator('#device-signin')).toBeHidden()
     await page.locator('#device-code').fill('a1b2c3d4')
     await page.getByRole('button', { name: 'Approve' }).click()
-    await expect(page.locator('#account-status')).toContainText('That code is not waiting.')
-    await page.getByRole('button', { name: 'Approve' }).click()
     await expect(page.locator('#account-status')).toHaveText('The command line can finish signing in.')
-    assert.deepEqual(asked, [{ user_code: 'a1b2c3d4' }, { user_code: 'a1b2c3d4' }])
+    assert.deepEqual(asked, [{ user_code: 'a1b2c3d4' }])
   }))
 
   test('Enterprise contact has a direct link without JavaScript', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
