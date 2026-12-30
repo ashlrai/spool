@@ -11,6 +11,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 from urllib.parse import quote
@@ -19,13 +20,13 @@ from urllib.parse import quote
 EPOCH = 978_307_200
 MOST = 100
 LONG = 4000
+URL = re.compile(r"https?://[^\s\x00\"'<>]+")
 QUERY = """
-SELECT m.guid, m.text, m.attributedBody,
+SELECT m.guid, m.text, m.attributedBody, {payload},
        CASE WHEN m.date > 100000000000 THEN m.date / 1000000000 ELSE m.date END + ? AS at
-  FROM chat c
-  JOIN chat_message_join j ON j.chat_id = c.ROWID
+  FROM chat_message_join j
   JOIN message m ON m.ROWID = j.message_id
- WHERE c.style = 45 AND lower(c.chat_identifier) = lower(?)
+ WHERE j.chat_id IN ({chats})
    AND m.is_from_me = 0 AND coalesce(m.item_type, 0) = 0
    AND coalesce(m.associated_message_type, 0) = 0 AND at >= ?
  ORDER BY CASE WHEN m.date > 100000000000 THEN m.date ELSE m.date * 1000000000 END DESC,
@@ -53,6 +54,67 @@ def body(blob):
     return text.decode("utf-8", "replace") if len(text) == size else ""
 
 
+def columns(db, table):
+    return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+
+
+def tables(db):
+    return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def digits(text):
+    return "".join(c for c in text if c.isdigit())
+
+
+def same(address, value):
+    """Whether this chat, guid or handle is the configured address.
+
+    Chat guids look like `any;-;+15550100000` or `iMessage;-;name@example.com`.
+    The service prefix is not part of the address.
+    """
+    if not value:
+        return False
+    want, got = address.lower(), value.lower()
+    if got == want:
+        return True
+    tail = got.split(";-;")[-1]
+    if tail == want:
+        return True
+    if address.startswith("+") and digits(address) and digits(tail) == digits(address):
+        return True
+    return False
+
+
+def chats(db, address):
+    """One-to-one talks with this address, by identifier, guid or handle."""
+    cols = columns(db, "chat")
+    guid = "guid" if "guid" in cols else "NULL"
+    found = []
+    handles = {}
+    names = tables(db)
+    if "handle" in names and "chat_handle_join" in names:
+        for chat_id, ident in db.execute(
+            "SELECT j.chat_id, h.id FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id"
+        ):
+            handles.setdefault(chat_id, []).append(ident)
+    for rowid, ident, chat_guid in db.execute(
+        f"SELECT ROWID, chat_identifier, {guid} FROM chat WHERE style = 45"
+    ):
+        marks = [ident, chat_guid, *handles.get(rowid, [])]
+        if any(same(address, mark) for mark in marks):
+            found.append(rowid)
+    return found
+
+
+def link(blob):
+    """A bare URL from a rich-link preview, when the message has no other text."""
+    if not blob:
+        return ""
+    raw = blob if isinstance(blob, (bytes, bytearray)) else str(blob).encode()
+    found = URL.search(raw.decode("utf-8", "ignore"))
+    return found.group(0).rstrip(".,);]'\"") if found else ""
+
+
 def connect(path):
     """Open it so that not even a lock file appears beside it."""
     # What was written last may still be in the log beside it. That needs the index of
@@ -75,11 +137,17 @@ def read(path, talks):
     lines = []
     db = connect(path)
     try:
+        payload = "m.payload_data" if "payload_data" in columns(db, "message") else "NULL"
         for place, talk in enumerate(talks):
-            rows = db.execute(QUERY, (EPOCH, talk["address"], talk["since"], MOST)).fetchall()
-            for guid, text, blob, at in reversed(rows):
+            ids = chats(db, talk["address"])
+            if not ids:
+                continue
+            marks = ",".join("?" * len(ids))
+            sql = QUERY.format(payload=payload, chats=marks)
+            rows = db.execute(sql, (EPOCH, *ids, talk["since"], MOST)).fetchall()
+            for guid, text, blob, data, at in reversed(rows):
                 # One with only a picture has a letter that stands for it.
-                text = (text or body(blob or b"")).replace("\ufffc", "").strip()
+                text = (text or body(blob or b"") or link(data)).replace("\ufffc", "").strip()
                 if text:
                     lines.append({"talk": place, "guid": guid, "at": at, "text": text[:LONG]})
     finally:

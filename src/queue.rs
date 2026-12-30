@@ -1383,10 +1383,17 @@ impl Queue<'_> {
         let mut e = self.get(id)?;
         if retry {
             let back = e.status == Status::Cancelled && can_return(self.state, id);
+            let size_blocked = e.status == Status::Blocked
+                && e.reason.as_deref() == Some("no_eligible_route")
+                && e.why
+                    .as_deref()
+                    .and_then(crate::engine::compact_input_size)
+                    .is_some();
             ensure!(
-                e.status == Status::Held || back,
-                "only a held job can be tried again, or a cancelled one that had not begun. One \
-                 that waits goes on with spool queue work, one that has ended needs a new ID"
+                e.status == Status::Held || back || size_blocked,
+                "only a held job can be tried again, a cancelled one that had not begun, or one \
+                 blocked because it is too large. One that waits goes on with spool queue work, \
+                 one that has ended needs a new ID"
             );
         } else {
             ensure!(e.open(), "only a job that has not ended can be cancelled");
@@ -1646,6 +1653,48 @@ fn latest(mut ended: Vec<u64>, most: usize) -> (u64, usize) {
 /// backlog. List jobs only when explicitly requested, and of those that are over
 /// only what changed since then. Beside the report are the others that somebody
 /// may have to look at.
+/// Files that a job still in line or at work may change.
+pub(crate) fn busy_files(state: &Path) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    let dir = state.join("queue").join("jobs");
+    let Ok(items) = fs::read_dir(&dir) else {
+        return files;
+    };
+    for item in items.flatten() {
+        let path = item.path();
+        if !item.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let receipt = path.join("receipt.json");
+        let mission = path.join("mission.json");
+        if !receipt.symlink_metadata().is_ok_and(|m| m.is_file())
+            || !mission.symlink_metadata().is_ok_and(|m| m.is_file())
+        {
+            continue;
+        }
+        let Ok(receipt) = read::<Value>(&receipt) else {
+            continue;
+        };
+        let open = matches!(
+            receipt["status"].as_str(),
+            Some("queued" | "running" | "paused" | "blocked" | "held" | "uncertain")
+        );
+        if !open {
+            continue;
+        }
+        if let Ok(mission) = read::<Value>(&mission)
+            && let Some(writable) = mission["writable"].as_array()
+        {
+            files.extend(
+                writable
+                    .iter()
+                    .filter_map(|f| f.as_str().map(str::to_owned)),
+            );
+        }
+    }
+    files
+}
+
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,

@@ -125,7 +125,8 @@ work can be seen:
 "teammates": {
   "dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO"},
   "bots": {"kind": "grok-bot", "project": "OWNER/REPO", "branches": ["cursor", "ci"]},
-  "duet": {"kind": "claude-duet", "file": "/full/path/of/a/file/only/it/writes"}
+  "duet": {"kind": "claude-duet", "file": "/full/path/of/a/file/only/it/writes"},
+  "instinct": {"kind": "instinct", "project": "OWNER/REPO", "unlimited": true, "channel": "messages", "messages": "+15550100000"}
 }
 ```
 
