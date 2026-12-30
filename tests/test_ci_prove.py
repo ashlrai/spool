@@ -115,7 +115,8 @@ class ProveTests(unittest.TestCase):
             "adapters/test_news.py": "adapters/news",
             "adapters/browser/page.test.js": "browser",
             "release/test_keep.py": "installer/keep",
-            "desktop/tests/home.spec.ts": "ui/home",
+            "desktop/tests/inbox.spec.ts": "ui/inbox",
+            "desktop/tests/look.spec.ts": "screens/look",
             "desktop/src/markdown.test.mjs": "markdown",
             "desktop/src/other.test.mjs": None,
             "bench/test_first_change.py": "bench",
@@ -124,7 +125,7 @@ class ProveTests(unittest.TestCase):
             "src/map/tests.rs": "unit",
         }.items():
             with self.subTest(path):
-                self.assertEqual(ci_prove.check_of(path, GROUPS), check)
+                self.assertEqual(ci_prove.check_of(path, GROUPS, TESTS_DIR.parent), check)
 
     def test_a_test_that_names_a_helper_can_be_the_check_of_another_group(self):
         groups = [dict(id=name, each="t/{name}.spec.ts", naming=naming, run=["true"])
