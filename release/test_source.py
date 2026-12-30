@@ -195,6 +195,7 @@ class SourceTests(unittest.TestCase):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
                     "desktop/src/../../private.ts", "src/Lead.rs", "desktop/.npmrc",
+                    "src/lead.rs/nested.rs", "src/Lead.rs/nested.rs",
                     "adapters/.spool/probe.py", "desktop/src-tauri/binaries/spool"]
         for name in excluded:
             with self.subTest(name=name), self.assertRaises(Stop):

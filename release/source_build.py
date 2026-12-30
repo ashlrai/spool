@@ -93,9 +93,10 @@ class SourceBuild:
         cls.check(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and len(tag) <= 64
                   and re.fullmatch("[0-9a-f]{40}", sha))
         cls.check(cls.REQUIRED <= files.keys() and len(files) <= cls.FILES
-                  and len({p.casefold() for p in files}) == len(files)
                   and all(cls.allowed(p) and len(b) <= cls.MAX // 8 for p, b in files.items())
                   and sum(map(len, files.values())) <= cls.MAX // 2)
+        paths = {Path(p.casefold()) for p in files}
+        cls.check(len(paths) == len(files) and all(paths.isdisjoint(p.parents) for p in paths))
         hashes = {p: hashlib.sha256(b).hexdigest() for p, b in files.items()}
         receipt = {"version": 1, "tag": tag, "sha": sha, "files": hashes}
         metadata = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii")
