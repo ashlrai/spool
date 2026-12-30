@@ -2624,6 +2624,19 @@ class NewsTests(unittest.TestCase):
                 ("Grok 4", (2027, 1, 11)), ("Ends on November 2", (2026, 12, 31)), ("Older", (2025, 11, 30))])
         self.assertEqual(days(NOW, page)[0], ("Grok 4", (2026, 1, 31)))
 
+    def test_offer_links_to_the_same_page_share_one_fetch(self):
+        plans, teams = "https://maker.example/plans", "https://maker.example/teams"
+        pages, expected = {}, {}
+        for page, missing in ((plans, "$9"), (teams, "$7")):
+            for n in range(20):
+                url, label = f"{page}#plan-{n}", f"Plan {n}"
+                pages[url] = [label, "$7", "$9", label]
+                expected[url] = [label, missing, label]
+        pages[plans + "#bad"] = [None]
+        with patch.object(news, "fetch", side_effect=lambda url: "$7" if url.startswith(plans) else "$9") as fetch:
+            self.assertEqual(news.offers(pages), expected)
+        self.assertEqual(fetch.call_count, 2)
+
     def test_offers_skip_malformed_lists_before_fetching(self):
         url = "https://maker.example/offer"
         pages = {url: ["$7", "$9"], url + "/string": "$7", url + "/mixed": ["$7", None]}
