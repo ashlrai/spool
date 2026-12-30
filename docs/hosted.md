@@ -18,12 +18,7 @@ For ordinary jobs, use a [local agent](providers.md) or a worker on a
 [Mac or Linux computer you supply](three-macs.md). For the improvement loop you can
 also [set up a hosted worker](#sessions-in-the-cloud) for each account you authorize.
 
-| Cloud worker | What Spool starts | Billing in the pool |
-| --- | --- | --- |
-| [Claude Cloud](#claude) | A Claude Code task with an API trigger | `subscription` |
-| [Codex Cloud](#codex) | A CLI task in a published cloud environment | `subscription` |
-| [Grok Cloud](#grok) | A Grok Build Cloud Agents API run | `credit` |
-| [Devin Cloud](#devin) | An organization API session with a per-session limit | `credit` |
+[Compare setup and support for all six providers below](#sessions-in-the-cloud).
 
 When [your computers are busy](three-macs.md#see-how-busy-each-one-is), Spool can
 favor another computer with room. The improvement loop can also send more work to
@@ -92,7 +87,24 @@ about a fork. It all needs Git 2.38 or newer.
 ## Sessions in the cloud
 
 A session gets one job and the repository on GitHub, and nothing else from you. It needs a
-worker in [your pool](protocol.md#the-pool), in a group of its own. This is one for Claude:
+worker in [your pool](protocol.md#the-pool), in a group of its own.
+
+| Provider | Hosted setup or alternative | Billing in the pool | Evidence |
+| --- | --- | --- | --- |
+| [Codex](#codex) | Published cloud environment, local Codex sign-in, `HOME` and `--environment`. | `subscription` | Adapter; setup not followed here. |
+| [Claude](#claude) | Repository-linked API-triggered scheduled task, `CLAUDE_ROUTINE_TOKEN` and `--routine`. | `subscription` | Adapter; setup not followed here. |
+| [Devin](#devin) | Repository access, service-user key `DEVIN_API_KEY`, `--organization` and `--most-acus`. | `credit` | Adapter; setup not followed here. |
+| [Grok](#grok) | Repository integration and Cloud Agents API key `GROK_BUILD_API_KEY`. | `credit` | Adapter; setup not followed here. |
+| [Antigravity](providers.md#antigravity) | No hosted start in Spool; use the connected Antigravity CLI on a computer you supply. | No hosted route | Not implemented. |
+| [Gemini](providers.md#use-any-other-agent) | No hosted start in Spool; connect Gemini CLI on a computer you supply. | No hosted route | Not implemented. |
+
+The table describes the shipped `hosted.py` adapter and the local alternatives,
+not a live qualification of any provider account. The setup steps below have
+not been followed in this documentation check. A probe checks configuration;
+it does not prove that the provider will accept a session or that it is included
+in your allowance.
+
+This is one for Claude:
 
 ```json
 {

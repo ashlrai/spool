@@ -674,6 +674,80 @@ fn the_report_tells_how_the_last_periods_ended() {
 }
 
 #[test]
+fn a_plan_tells_four_weeks_of_resets_and_which_of_them_nobody_saw() {
+    let pool = pool();
+    let end = NOW + DAY;
+    let week = |ago: u64, left| {
+        let end = end - ago * 7 * DAY;
+        Level::new(end - HOUR, left, end)
+    };
+    let read = |levels: &mut Vec<Level>, level: Level| {
+        let at = level.at;
+        note(levels, level);
+        thin(levels, at);
+    };
+    let past = |data: &Value, id: &str| -> Vec<(u64, Option<u64>)> {
+        let rows = data["windows"][id]["past"].as_array().unwrap();
+        let row = |row: &Value| (row["ended_at"].as_u64().unwrap(), row["left_bps"].as_u64());
+        rows.iter().map(row).collect()
+    };
+    let back = |ago: u64| end - ago * 7 * DAY;
+    // Nobody looked at the week that ended two weeks ago.
+    let mut levels = vec![];
+    for (ago, left) in [(5, 7000), (4, 1200), (3, 800), (1, 300)] {
+        read(&mut levels, week(ago, left));
+    }
+    let silent = levels.clone();
+    read(&mut levels, Level::new(NOW, 9000, end));
+    let data = told(&pool, history(vec![("claude-week", levels)]));
+    let four = [
+        (back(1), Some(300)),
+        (back(2), None),
+        (back(3), Some(800)),
+        (back(4), Some(1200)),
+    ];
+    assert_eq!(past(&data, "claude-week")[..4], four);
+    let row = &data["windows"]["claude-week"]["past"][1];
+    assert_eq!(
+        *row,
+        json!({"ended_at":back(2),"left_bps":null,"read_at":null,"early":false})
+    );
+    let says = summary(&data, "claude-week");
+    let ends = "Its last periods ended with 3%, unknown, 8%, 12%, 70% left, the latest first.";
+    assert!(says.ends_with(ends), "{says}");
+    // Nor at any since then: nine days later one more has ended.
+    let mut later = json!({"as_of":NOW + 9 * DAY,"windows":{}});
+    for id in pool.windows.keys() {
+        later["windows"][id] = json!({"error":"missing observation"});
+    }
+    report(
+        &pool,
+        history(vec![("claude-week", silent)]),
+        &mut later,
+        |at| at,
+    );
+    let latest = [(end + 7 * DAY, None), (end, None), (back(1), Some(300))];
+    assert_eq!(past(&later, "claude-week")[..3], latest);
+    // A week that begins with the first use did not begin while somebody saw it untouched.
+    let mut levels = vec![];
+    read(&mut levels, Level::new(NOW - 20 * DAY, 400, NOW - 19 * DAY));
+    for hours in (6 * 24..19 * 24).rev() {
+        let at = NOW - hours * HOUR;
+        read(&mut levels, Level::new(at, FULL, at + 7 * DAY));
+    }
+    read(&mut levels, Level::new(NOW, 5000, NOW + DAY));
+    let data = told(&pool, history(vec![("google-week", levels)]));
+    assert_eq!(past(&data, "google-week"), [(NOW - 19 * DAY, Some(400))]);
+    // Where a longer limit decides what is lost, a night without a reading says nothing.
+    let mut levels = vec![];
+    let night = NOW - 14 * HOUR;
+    read(&mut levels, Level::new(night - 60, 2000, night));
+    read(&mut levels, Level::new(NOW, 9000, NOW + 4 * HOUR));
+    let data = told(&pool, history(vec![("google-short", levels)]));
+    assert_eq!(past(&data, "google-short"), [(night, Some(2000))]);
+}
+
+#[test]
 fn only_what_counts_now_has_a_forecast() {
     let mut pool = pool();
     let end = NOW + 40 * HOUR;
