@@ -1405,9 +1405,15 @@ pub fn said(pool: &Pool, state: &Path, name: &String) -> Result<Value> {
     Ok(json!({"with":name,"lines":lines}))
 }
 
-/// The words for a person who copies them.
+/// The words for a person who copies them, or what was said so far.
 pub fn text(out: &Value) -> String {
     let said = |key: &str| out[key].as_str().unwrap_or_default();
+    if let Some(lines) = out["lines"].as_array() {
+        return match lines.is_empty() {
+            true => format!("Nothing was said with {} yet.", said("with")),
+            false => crate::show::text(out),
+        };
+    }
     if out["sent"] == true {
         return format!("Sent to {}:\n\n{}", said("to"), said("text"));
     }
@@ -1426,6 +1432,14 @@ pub fn text(out: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_talk_in_which_nothing_was_said_yet_says_so() {
+        let empty = json!({"with":"dot","lines":[]});
+        assert_eq!(text(&empty), "Nothing was said with dot yet.");
+        let begun = json!({"with":"dot","lines":[{"by":"dot","text":"Go on."}]});
+        assert!(text(&begun).contains("Go on."), "{}", text(&begun));
+    }
 
     #[test]
     fn it_hears_where_spool_looks_for_its_answer() {

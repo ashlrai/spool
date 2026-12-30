@@ -100,6 +100,9 @@ pub(crate) fn text(pool: &Value) -> String {
     out
 }
 
+/// Nobody was asked to start one, so this is all that Spool can say.
+const CAN_START: &str = "It can start one, as far as Spool knows.";
+
 /// Who can take work now, and what keeps each other one from it.
 pub(crate) fn doctor(seen: &Value) -> String {
     let none = Map::new();
@@ -140,6 +143,15 @@ pub(crate) fn doctor(seen: &Value) -> String {
     for (title, rows) in [("Ready", ready), ("Not now", held)] {
         if !rows.is_empty() {
             out += &format!("\n{title}\n{rows}");
+        }
+    }
+    let sessions = seen["sessions"].as_object().unwrap_or(&none);
+    if !sessions.is_empty() {
+        let wide = sessions.keys().map(|id| self::seen(id)).max().unwrap_or(0);
+        out += "\nSessions in the cloud\n";
+        for (id, session) in sessions {
+            let why = session["why"].as_str().unwrap_or(CAN_START);
+            out += &format!("  {id:wide$}  {why}\n");
         }
     }
     let checks = &seen["checks"];
@@ -216,6 +228,15 @@ Checks
         seen["checks"] = json!({"blocked":"bwrap is missing","note":null});
         assert!(doctor(&seen).contains("can take work now.\n"));
         assert!(doctor(&seen).ends_with("Checks\n  Blocked  bwrap is missing"));
+        seen["sessions"] = json!({"far":{"why":null},"farther":{"why":"`KEY` is not set here."}});
+        let cloud = "
+Sessions in the cloud
+  far      It can start one, as far as Spool knows.
+  farther  `KEY` is not set here.
+
+Checks
+";
+        assert!(doctor(&seen).contains(cloud), "{}", doctor(&seen));
         seen["resources"] = json!({});
         assert!(doctor(&seen).starts_with("No agent is on."));
     }

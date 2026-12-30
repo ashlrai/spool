@@ -17,6 +17,10 @@ if any("/pulls/" in word and word.endswith("/files") for word in sys.argv):
 if any(word.startswith("repos/") for word in sys.argv):
     print((root/"state").read_text())
     sys.exit()
+if (root/"refused").exists():
+    code, said = json.loads((root/"refused").read_text())
+    print(json.dumps(said))
+    sys.exit(code)
 labeled = any(word.startswith("label=") for word in sys.argv)
 if not (root/"answer").exists():
     sys.exit(1)
@@ -182,6 +186,48 @@ fn each_is_what_it_left_on_github() {
         (&json!("working"), &json!("Pushed to #5"))
     );
     assert!(later["failed"].as_str().unwrap().contains("gh auth status"));
+}
+
+#[test]
+fn it_says_what_a_person_can_do_when_github_refuses() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/ap"}}));
+    let why = |place: &Place| {
+        let all = place.run(&["teammates", "--refresh"]).unwrap();
+        all["teammates"]["dot"]["failed"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let refused = |code: u8, said: Value| {
+        fs::write(
+            place.root().join("refused"),
+            json!([code, said]).to_string(),
+        )
+        .unwrap();
+        why(&place)
+    };
+    // As `gh` answers for a name with a slip, and with nobody signed in.
+    let missing = json!({"type":"NOT_FOUND","path":["repository"]});
+    let slip = refused(1, json!({"data":{"repository":null},"errors":[missing]}));
+    assert!(slip.contains("no acme/ap that you may see"), "{slip}");
+    let nobody = refused(4, json!(null));
+    assert!(nobody.contains("Run `gh auth login`"), "{nobody}");
+    let other = refused(1, json!({"message":"Bad credentials"}));
+    assert!(other.contains("gh auth status"), "{other}");
+
+    // Only what is in this folder, so that no other `gh` can answer.
+    let bin = place.root().join("bin");
+    fs::remove_file(bin.join("gh")).unwrap();
+    let mut ask = Command::new(env!("CARGO_BIN_EXE_spool"));
+    ask.args(["teammates", "--refresh"])
+        .current_dir(place.root());
+    let out = ask
+        .env("HOME", place.root())
+        .env("PATH", bin)
+        .output()
+        .unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(out.contains("https://cli.github.com"), "{out}");
 }
 
 #[test]
