@@ -576,12 +576,12 @@ class Parts(unittest.TestCase):
         at = numbers.seconds("2026-01-01T09:00:00Z")
         landed = [at, at + 899, at + 900, at + 1800, at + 1800, at + 7200]
         checked = [at + 899, at + 1800, at + 7200]
-        found = numbers.pace(landed, checked)
+        found = numbers.pace(landed, checked, at + 7200)
         self.assertEqual(found, {"bucket_seconds": 900, "rows": [
             [at, 2, 1], [at + 900, 1, 0], [at + 1800, 2, 1], [at + 7200, 1, 1]]})
         self.assertEqual(sum(row[1] for row in found["rows"]), len(landed))
         self.assertEqual(sum(row[2] for row in found["rows"]), len(checked))
-        self.assertEqual(numbers.pace([], []), {"bucket_seconds": 900, "rows": []})
+        self.assertEqual(numbers.pace([], [], at), {"bucket_seconds": 900, "rows": []})
         report = {"read_at": numbers.stamp(at + 7200), "pace": found}
         bins = numbers.recent_pace(report)
         self.assertEqual(len(bins), 48)
@@ -589,6 +589,20 @@ class Parts(unittest.TestCase):
         self.assertEqual(bins[-4], [2, 1])
         self.assertEqual(bins[-5], [3, 1])
         self.assertEqual(bins[-3:-1], [[0, 0], [0, 0]])
+
+    def test_a_day_of_more_than_a_month_ago_is_one_row_so_that_the_website_can_read_it_for_years(self):
+        now, day = numbers.seconds("2026-03-01T12:00:00Z"), numbers.DAY
+        month = numbers.seconds("2026-01-30T00:00:00Z")
+        landed = [month - day + 900, month - 900, month - 1, month, month + 900, now]
+        found = numbers.pace(landed, [month - 1, month + 900], now)["rows"]
+        # The row stands at the first quarter-hour of that day in which something landed.
+        self.assertEqual(found, [[month - day + 900, 3, 1], [month, 1, 0], [month + 900, 1, 1], [now, 1, 0]])
+        years = range(now - 3650 * day, now, 900)
+        found = numbers.pace(years, years, now)["rows"]
+        self.assertLess(len(found), 7000)
+        self.assertEqual(sum(row[1] for row in found), len(years))
+        # The website shows quarter-hours, half-hours and hours for 30 days at most.
+        self.assertEqual([at for at, _, _ in found if at >= now - 30 * day], list(range(now - 30 * day, now, 900)))
 
     def test_the_picture_says_the_number_in_both_themes(self):
         def shown(**more):
