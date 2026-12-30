@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fs;
+use std::{collections::BTreeMap, fs};
 
 const PATCH: &str = "repair.diff";
 const TITLE: &str = "Repair delivery checks";
@@ -80,14 +80,30 @@ impl Request {
         let mut files = Map::from([(PATCH.into(), String::new())]);
         let range = format!("{}...{}", self.base, self.head);
         let cap = limit.min(256 << 10);
-        let mut logs = String::new();
+        // Compare complete logs before dividing the budget. Keep the first
+        // copy for display, including its original spacing and timings.
+        let mut groups: Vec<(Vec<&str>, String)> = Vec::new();
+        let mut seen = BTreeMap::new();
         for check in &self.checks {
-            let mut log = check_lines(&hub.log(check)).join("\n");
-            if log.is_empty() {
+            let name = super::named(check);
+            let log = check_lines(&hub.log(check)).join("\n");
+            if let Some(key) = failure_key(name, &log) {
+                let index = *seen.entry(key).or_insert(groups.len());
+                if let Some((names, _)) = groups.get_mut(index) {
+                    names.push(name);
+                    continue;
+                }
+            }
+            groups.push((vec![name], log));
+        }
+        let room = cap / groups.len().max(1);
+        let mut logs = String::new();
+        for (names, mut log) in groups {
+            if log.trim().is_empty() {
                 log = "No log was available.".into();
             }
-            bound(&mut log, cap / self.checks.len().max(1));
-            logs.push_str(&format!("\n## {}\n\n{log}\n", super::named(check)));
+            bound(&mut log, room);
+            logs.push_str(&format!("\n## {}\n\n{log}\n", names.join(", ")));
         }
         let mut diff = delivery_diff(hub.tree, &range, &logs, cap)?;
         bound(&mut diff, cap);
@@ -109,6 +125,49 @@ impl Request {
         files.insert("checks.txt".into(), logs);
         Ok(Some(files))
     }
+}
+
+fn failure_key<'a>(name: &'a str, log: &str) -> Option<(&'a str, String)> {
+    let (base, matrix) = name.strip_suffix(')')?.rsplit_once(" (")?;
+    if base.is_empty() || matrix.trim().is_empty() || matrix.contains(['(', ')']) {
+        return None;
+    }
+    let mut key = String::new();
+    for line in log.lines() {
+        let clean = without_durations(line);
+        let clean = clean.trim();
+        if !clean.is_empty() {
+            key.push_str(clean);
+            key.push('\n');
+        }
+    }
+    (!key.is_empty()).then_some((base, key))
+}
+
+// Match adapters/ci_failure_grouping.py. A duration can be next to
+// punctuation, but must never consume part of a name such as file1.2s.
+fn without_durations(line: &str) -> String {
+    let digit = |c: char| c.is_ascii_digit();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut clean = String::new();
+    let mut from = 0;
+    for (at, _) in line.match_indices(digit) {
+        if line[..at].ends_with(|c| word(c) || c == '.') {
+            continue;
+        }
+        let mut unit = line[at..].trim_start_matches(digit);
+        if let Some(fraction) = unit.strip_prefix('.').filter(|s| s.starts_with(digit)) {
+            unit = fraction.trim_start_matches(digit);
+        }
+        if let Some(rest) = unit.strip_prefix("ms").or_else(|| unit.strip_prefix('s'))
+            && !rest.starts_with(word)
+        {
+            clean.push_str(&line[from..at]);
+            from = line.len() - rest.trim_start().len();
+        }
+    }
+    clean.push_str(&line[from..]);
+    clean
 }
 
 /// When the whole diff cannot fit in the command transport, its file statistics
