@@ -978,6 +978,14 @@ impl<'a> Keeper<'a> {
         }
         self.cloud_beat = Some(Instant::now());
         let _ = crate::cloud::post_lease(json!({"op": "beat", "host": "laptop"}));
+        if let Ok(mut checkpoint) = crate::peer::checkpoint_export(self.state)
+            && let Some(map) = checkpoint.as_object_mut()
+        {
+            map.remove("vault");
+            let _ = crate::cloud::post_lease(
+                json!({"op": "save_checkpoint", "checkpoint": checkpoint}),
+            );
+        }
     }
     fn log(&self, row: Value) {
         log(self.state, row);
