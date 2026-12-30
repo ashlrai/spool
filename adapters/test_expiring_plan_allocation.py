@@ -1,5 +1,6 @@
 """Exercise the proposal command with made-up plans and jobs."""
 
+from decimal import Decimal
 import json
 from pathlib import Path
 import subprocess
@@ -31,7 +32,7 @@ class ExpiringPlanAllocation(unittest.TestCase):
         result = self.invoke(raw)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        return json.loads(result.stdout)
+        return json.loads(result.stdout, parse_float=Decimal)
 
     def test_priority_then_input_order_spends_the_earliest_balance_that_fits(self):
         plans = [plan("later"), plan("soon", remaining=3, resets_at=110, free_slots=2)]
@@ -93,10 +94,53 @@ class ExpiringPlanAllocation(unittest.TestCase):
             "unassigned": [{"job": "extra", "reason": "insufficient allowance"}],
         })
 
+    def test_reporting_a_large_balance_keeps_the_fraction(self):
+        result = self.propose([plan("p", remaining=9007199254740993)], [job("j", cost=0.5)])
+        self.assertEqual(result["plans"][0]["remaining"], Decimal("9007199254740992.5"))
+
     def test_no_jobs_or_plans(self):
         self.assertEqual(self.propose([], []), {"assignments": [], "plans": [], "unassigned": []})
         self.assertEqual(self.propose([], [job("j", requires=[])])["unassigned"],
                          [{"job": "j", "reason": "no eligible subscription"}])
+
+    def assert_invalid(self, raw, field=""):
+        result = self.invoke(raw)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertTrue(result.stderr.startswith(b"Invalid input: "), result.stderr)
+        self.assertIn(field.encode(), result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_malformed_json_and_bad_input_shapes(self):
+        for raw in (b"", b"{", b"\xff", b"[]", b"{}", b'{"now":true,"plans":[],"jobs":[]}',
+                    b'{"now":1,"plans":{},"jobs":[]}', b'{"now":1,"plans":[],"jobs":[null]}',
+                    b'{"now":1,"now":2,"plans":[],"jobs":[]}',
+                    b'{"now":1,"plans":[],"jobs":[],"extra":NaN}'):
+            with self.subTest(raw=raw):
+                self.assert_invalid(raw)
+
+    def test_even_ineligible_plans_and_later_jobs_must_be_valid(self):
+        missing = plan("p", billing="paid")
+        del missing["remaining"]
+        for field, bad in [
+            ("remaining", missing), ("remaining", plan("p", remaining=-1)),
+            ("id", plan("same")), ("id", plan("  ")), ("allowed", plan("p", allowed=1)),
+            ("resets_at", plan("p", resets_at=None)), ("billing", plan("p", billing="other")),
+            ("free_slots", plan("p", free_slots=-1)), ("free_slots", plan("p", free_slots=0.5)),
+            ("capabilities", plan("p", capabilities=["test", 1])),
+        ]:
+            with self.subTest(plan=bad):
+                data = {"now": 100, "plans": [plan("same"), bad], "jobs": [job("j")]}
+                self.assert_invalid(json.dumps(data).encode(), field)
+
+        for field, bad in [
+            ("id", job("same")), ("cost", job("j", cost=True)), ("cost", job("j", cost=-1)),
+            ("duration", job("j", duration=-1)), ("requires", job("j", requires="test")),
+            ("priority", job("j", priority=1.5)), ("priority", job("j", priority=False)),
+        ]:
+            with self.subTest(job=bad):
+                data = {"now": 100, "plans": [plan("p")], "jobs": [job("same"), bad]}
+                self.assert_invalid(json.dumps(data).encode(), field)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,10 @@ def unique(pairs):
     return obj
 
 
+def invalid_constant(value):
+    raise ValueError(f"{value} is not a JSON number")
+
+
 def name(value):
     return isinstance(value, str) and value.strip()
 
@@ -127,16 +131,33 @@ def allocate(data):
     return {"assignments": assignments, "plans": balances, "unassigned": unassigned}
 
 
+def encode(value):
+    # json.dumps cannot write Decimal as a number. Converting it to float
+    # can give a plan back more than it has left.
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ",".join(map(encode, value)) + "]"
+    if isinstance(value, dict):
+        fields = (json.dumps(k) + ":" + encode(v) for k, v in value.items())
+        return "{" + ",".join(fields) + "}"
+    return json.dumps(value, allow_nan=False)
+
+
 def main():
     try:
         raw = sys.stdin.buffer.read().decode("utf-8")
-        data = json.loads(raw, parse_float=Decimal, object_pairs_hook=unique)
+        data = json.loads(raw, parse_float=Decimal, parse_constant=invalid_constant,
+                          object_pairs_hook=unique)
         # A rounded subtraction could fund another job with a spent balance.
         with localcontext() as context:
+            context.prec = max(context.prec, len(raw))
             context.traps[Inexact] = True
             result = allocate(data)
-        output = json.dumps(result, default=float, allow_nan=False)
-    except (ValueError, RecursionError, DecimalException) as error:
+        output = encode(result)
+    except DecimalException:
+        sys.exit("Invalid input: numbers exceed the supported precision")
+    except (ValueError, RecursionError) as error:
         sys.exit(f"Invalid input: {error}")
     print(output)
 
