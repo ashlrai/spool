@@ -80,6 +80,16 @@ class JobDependencyCycles(unittest.TestCase):
         ])
         self.assertEqual(result["ready"], [])
 
+    def test_closing_a_long_chain_makes_one_component(self):
+        # Start at the prerequisite so one walk must visit the entire chain.
+        chain = [job(i, i - 1) for i in range(1, 10000)]
+        self.assertEqual(self.report([job(0)] + chain), {
+            "cycles": [], "affected": [], "missing": [], "ready": [0],
+        })
+        self.assertEqual(self.report([job(0, 9999)] + chain), {
+            "cycles": [list(range(10000))], "affected": [], "missing": [], "ready": [],
+        })
+
     def test_malformed_input_exits_two_without_a_report(self):
         invalid = [
             "{", "[]", "{}", '{"jobs": {}, "jobs": []}', '{"jobs": [], "other": NaN}',
