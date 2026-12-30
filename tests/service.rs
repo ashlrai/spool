@@ -318,10 +318,19 @@ impl Place {
         fs::read_to_string(self.0.path().join("ended")).unwrap_or_default()
     }
     fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(300);
+        // A check has 300 seconds. One that is cut off then does not say what it waited for.
+        let end = Instant::now() + Duration::from_secs(120);
         while !done() {
             let log = || fs::read_to_string(self.at(".spool/service.log"));
-            assert!(Instant::now() < end, "no {what}: {:?}", log());
+            let said = || fs::read_to_string(self.0.path().join("said"));
+            assert!(
+                Instant::now() < end,
+                "no {what}: {:?}, ended {:?}, entries {:?}, said {:?}",
+                log(),
+                self.ended(),
+                self.entries(),
+                said()
+            );
             thread::sleep(Duration::from_millis(50));
         }
     }
