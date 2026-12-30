@@ -9,7 +9,7 @@
 //! that took an earlier one, only what changed on the other side since.
 use super::common::{self, Common};
 use crate::{
-    queue::Queue,
+    queue::{ELSEWHERE, Queue},
     spec::digest,
     store::{self, Ledger},
 };
@@ -299,10 +299,18 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
             "a shift works here and could be at the same jobs. End it with `spool queue stop`"
         );
     }
-    let choice = common::choose(&ours, &checkpoint, &known)?;
+    let elsewhere = dir.join(ELSEWHERE);
+    let mut guests: BTreeSet<String> = match inspect(&root, &elsewhere)? {
+        Some(_) => serde_json::from_value(read_json(&root, &elsewhere)?)?,
+        None => BTreeSet::new(),
+    };
+    let choice = common::choose(&ours, &checkpoint, &known, &guests)?;
     marks.follow(&known);
     let taken = |job: &&Job| choice.taken.contains(&format!("jobs/{}", job.id));
-    let mine = |id: &str| ours.jobs.iter().any(|job| job.id == id);
+    let own: BTreeSet<&str> = ours.jobs.iter().map(|job| &*job.id).collect();
+    let mine = |id: &str| own.contains(id);
+    let new = checkpoint.jobs.iter().filter(|job| !mine(&job.id));
+    guests.extend(new.map(|job| job.id.clone()));
 
     let stage = tempfile::tempdir_in(&dir)?;
     let staged = stage.path().join("jobs");
@@ -405,6 +413,7 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
         spent: marks.spent.clone(),
         usage: marks.usage.clone(),
     };
+    store::save(&elsewhere, &guests)?;
     store::save(&dir.join(COMMON), &halfway)?;
     // A shift that waits here looks only at the lists of what is open. Whatever stands there
     // and has no job or plan yet keeps it waiting until this ends. The lists in the checkpoint

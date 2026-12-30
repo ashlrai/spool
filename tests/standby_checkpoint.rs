@@ -1053,6 +1053,103 @@ fn a_switch_that_an_older_program_said_nothing_about_stays_as_it_was_before() {
     assert_eq!(switches(standby), (true, json!(["cpu"])));
 }
 
+/// Two jobs of a laptop whose checks need a file and a program that only it has.
+fn needy(laptop: &Path, [file_id, program_id]: [&str; 2]) -> PathBuf {
+    let tools = laptop.join("tools");
+    let script =
+        "import sys\nraise SystemExit(any(open(name).read() != 'ok\\n' for name in 'ab'))\n";
+    write(&tools.join("check.py"), script);
+    let program = tools.join("mycheck");
+    write(&program, &format!("#!/usr/bin/env {PYTHON}\n{script}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let file = tools.join("check.py");
+    for (id, verify, needs) in [
+        (file_id, json!([PYTHON, file]), json!([file])),
+        (program_id, json!([program]), json!([])),
+    ] {
+        let dir = laptop.join(id);
+        fs::create_dir(&dir).unwrap();
+        for name in ["a", "b"] {
+            fs::write(dir.join(name), "not yet\n").unwrap();
+        }
+        let mission = json!({"version":1,"family":"repair","goal":"Make both files ok.","root":".",
+            "files":["a","b"],"writable":["a","b"],"budget":2,"timeout_ms":20000,
+            "verify":verify,"verify_files":needs});
+        fs::write(dir.join("mission.json"), mission.to_string()).unwrap();
+        let add = ["add", &*format!("{id}/mission.json"), "--id", id];
+        assert!(control(laptop, &add));
+    }
+    tools
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_that_only_the_other_computer_can_check_waits_for_it() {
+    let (laptop, standby) = (working(), working());
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let tools = needy(laptop, ["file", "program"]);
+    add(laptop, "plain", 10);
+    hand_over(laptop, standby);
+    let before = kept(laptop);
+    // Both computers are one here, so what only the laptop has is moved aside.
+    let away = laptop.join("away");
+    fs::rename(&tools, &away).unwrap();
+    let report = work(standby);
+    assert_eq!(report["counts"], json!({"verified":1,"blocked":2}));
+    assert_eq!(
+        report["skipped"],
+        json!({"file":"other_computer","program":"other_computer"})
+    );
+    for (id, what) in [("file", "check.py"), ("program", "mycheck")] {
+        let out = queue(standby, &["--json", "status", id]).output().unwrap();
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(row["reason"], "other_computer", "{row}");
+        assert!(row["why"].as_str().unwrap().contains(what), "{row}");
+        assert!(!state(standby).join("runs").join(format!("q-{id}")).exists());
+    }
+    assert_eq!(
+        (calls(standby), &work(standby)["counts"]["blocked"]),
+        (1, &json!(2))
+    );
+
+    // At the laptop they wait as they did, and it can do them.
+    assert_eq!(hand_over(standby, laptop)["jobs"], 1);
+    let after = kept(laptop);
+    for id in ["file", "program"] {
+        assert_eq!(job(&after, id), job(&before, id));
+    }
+    fs::rename(&away, &tools).unwrap();
+    assert_eq!(work(laptop)["counts"], json!({"verified":3}));
+    assert_eq!(calls(laptop), 2);
+    hand_over(laptop, standby);
+    assert_eq!(work(standby)["counts"], json!({"verified":3}));
+
+    // One of its own that breaks is still held for a person.
+    let more = needy(standby, ["own-file", "own-program"]);
+    fs::remove_dir_all(more).unwrap();
+    assert_eq!(work(standby)["counts"], json!({"verified":3,"held":2}));
+}
+
+/// An older program holds such a job, and nobody at the laptop has to try it again for that.
+#[test]
+fn a_job_that_was_only_held_there_goes_on_here() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let mut back = export(standby);
+    let jobs = back["jobs"].as_array_mut().unwrap();
+    let next = jobs.iter_mut().find(|job| job["id"] == "next").unwrap();
+    let mut receipt: Value =
+        serde_json::from_str(next["files"]["receipt.json"].as_str().unwrap()).unwrap();
+    (receipt["status"], receipt["reason"]) = (json!("held"), json!("execution_error"));
+    next["files"]["receipt.json"] = json!(receipt.to_string());
+    assert!(restore(laptop, &back).status.success());
+    assert_eq!(work(laptop)["counts"], json!({"verified":2}));
+}
+
 #[test]
 fn two_jobs_with_one_name_are_never_mixed_up() {
     let (laptop, standby) = both();

@@ -103,7 +103,13 @@ thread_local! {
 }
 
 /// `known` are the marks that both once had. What changed on one side only is taken from there.
-pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Result<Choice> {
+/// `guests` are the jobs here that were added there.
+pub fn choose(
+    ours: &Checkpoint,
+    theirs: &Checkpoint,
+    known: &[&Common],
+    guests: &BTreeSet<String>,
+) -> Result<Choice> {
     let (here, there) = (Common::of(ours)?, Common::of(theirs)?);
     let mut marks = HashSet::new();
     for pair in known.iter().flat_map(|c| &c.marks) {
@@ -117,6 +123,7 @@ pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Resu
         marks.contains(&(key, mark))
     };
     let mut jobs = None;
+    let index = || (by_id(&ours.jobs), by_id(&theirs.jobs));
     let mut taken = BTreeSet::new();
     let mut both = Vec::new();
     for (key, new) in &there.marks {
@@ -125,13 +132,18 @@ pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Resu
             Some(own) if own == new => false,
             // Its jobs were approved for what it says, on either side.
             Some(_) if key.starts_with(CAMPAIGNS) => bail!("{key} is another campaign here"),
-            Some(own) if old(key, own) => true,
+            Some(own) if old(key, own) => match key.strip_prefix("jobs/") {
+                Some(id) if !guests.contains(id) => {
+                    let (ours, theirs) = jobs.get_or_insert_with(index);
+                    !left_alone(id, ours, theirs)?
+                }
+                _ => true,
+            },
             Some(_) => match key.strip_prefix("jobs/") {
                 // Only a job can be better there after it changed here.
                 Some(id) if !old(key, new) => {
                     both.push(id.to_owned());
-                    let (ours, theirs) =
-                        jobs.get_or_insert_with(|| (by_id(&ours.jobs), by_id(&theirs.jobs)));
+                    let (ours, theirs) = jobs.get_or_insert_with(index);
                     further(id, ours, theirs)?
                 }
                 _ => false,
@@ -194,6 +206,18 @@ fn by_id(jobs: &[Job]) -> Jobs<'_> {
     index
 }
 
+/// Whether a job from here could only not begin there, where its files or programs are missing.
+/// Then it goes on here as it was.
+fn left_alone(id: &str, ours: &Jobs<'_>, theirs: &Jobs<'_>) -> Result<bool> {
+    let job = |from: &Jobs<'_>| receipt(from.get(id).context("missing job")?);
+    let (own, new) = (job(ours)?, job(theirs)?);
+    let reason = new.reason.as_deref();
+    let stuck = reason == Some("other_computer")
+        || new.status == Status::Held
+            && matches!(reason, Some("input_changed" | "execution_error"));
+    Ok(stuck && own.open() && new.units == own.units)
+}
+
 /// Whether a job that both worked on has the better end there.
 fn further(id: &str, ours: &Jobs<'_>, theirs: &Jobs<'_>) -> Result<bool> {
     let job = |from: &Jobs<'_>| receipt(from.get(id).context("missing job")?);
@@ -242,7 +266,7 @@ mod tests {
         let known: Vec<_> = history.iter().collect();
 
         MARK_CHECKS.set(0);
-        let choice = choose(&ours, &theirs, &known)?;
+        let choice = choose(&ours, &theirs, &known, &BTreeSet::new())?;
         let expected = (0..100).map(|id| format!("plans/{id}")).collect();
         assert_eq!(choice.taken, expected);
         let checks = MARK_CHECKS.get();
