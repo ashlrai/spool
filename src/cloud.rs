@@ -282,7 +282,7 @@ fn https(method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> 
     let script = r#"
 import json, sys, urllib.error, urllib.request
 req = json.load(sys.stdin)
-data = None if req["body"] is None else json.dumps(req["body"]).encode()
+data = None if req["body"] is None else json.dumps(req["body"], ensure_ascii=False).encode()
 call = urllib.request.Request(req["url"], data=data, method=req["method"])
 call.add_header("Content-Type", "application/json")
 if req["token"]:
@@ -732,7 +732,7 @@ def ask(asked):
         old = line is not None
         line = line or http.client.HTTPSConnection(url.netloc, timeout=20)
         try:
-            line.request("POST", url.path, json.dumps(asked["body"]).encode(), head)
+            line.request("POST", url.path, json.dumps(asked["body"], ensure_ascii=False).encode(), head)
             return line.getresponse().read().decode()
         except (OSError, http.client.HTTPException):
             line.close()
@@ -783,5 +783,43 @@ mod tests {
             asked.contains(&"Authorization: Bearer abc".into()),
             "{asked:?}"
         );
+    }
+
+    /// The site takes 4.5 MB at once. With an escape for each letter that is not in English, 2 MB
+    /// of a job in Russian were more than that.
+    #[test]
+    fn letters_of_every_language_go_as_they_are() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/any", listener.local_addr().unwrap());
+        let service = thread::spawn(move || {
+            let mut heard = vec![];
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut asked = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut long) = (String::new(), 0);
+                while asked.read_line(&mut line).unwrap() > 2 {
+                    let line = std::mem::take(&mut line).to_ascii_lowercase();
+                    if let Some(size) = line.strip_prefix("content-length: ") {
+                        long = size.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; long];
+                asked.read_exact(&mut body).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{{}}").unwrap();
+                heard.push(String::from_utf8(body).unwrap());
+            }
+            heard
+        });
+        let body = json!({"part": "Проверить отчёт. 帳票の日付"});
+        https("POST", &url, None, Some(&body)).unwrap();
+        // The one that stays open is the same program, but for the certificate.
+        let script = LINE.replace("HTTPSConnection", "HTTPConnection");
+        let asked = json!({"url": url, "token": "made-up", "body": body}).to_string() + "\n";
+        let child = transport::isolated_python(&script).unwrap();
+        let out = transport::run(child, asked.as_bytes(), 10_000, 1000).unwrap();
+        assert!(out.success);
+        for heard in service.join().unwrap() {
+            assert!(heard.contains("Проверить отчёт. 帳票の日付"), "{heard}");
+        }
     }
 }
