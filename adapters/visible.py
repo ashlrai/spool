@@ -510,7 +510,9 @@ def observe(argv):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
     require_option(_valid_label(args.label))
-    require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
+        raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
+                       "(1 to 100000000000000) and retry.")
     def check_reset(at):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "
