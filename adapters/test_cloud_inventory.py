@@ -939,6 +939,15 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec", "cloud"})
         self.assertEqual(match.call_count, 2)
 
+    def test_command_matching_skips_wrapped_descriptions(self):
+        text = ("Usage: codex [OPTIONS]\nCommands:\n    exec   Run\n"
+                + "     cloud   Details\n\t    agents   Details\n" * 15
+                + "\thelp   Show help\n     \n  login   Outside the table\n")
+        with patch.object(cloud.re, "match", wraps=cloud.re.match) as match:
+            _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec", "help"})
+        self.assertEqual(match.call_count, 2)
+
     def test_qualified_commands_headings_are_command_tables(self):
         for heading in ("Available Commands:", "Additional Commands:"):
             _, commands = cloud.help_fields(f"Usage:\n  codex [command]\n\n{heading}\n  exec   Run\n", "codex")
