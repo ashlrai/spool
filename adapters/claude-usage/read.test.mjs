@@ -1038,7 +1038,8 @@ test("a person reads why their plan has no reading and what to do", async () => 
   // Signed out, with a token and with an API key the answer is only text.
   const none = await why((e) => delete e.usage_report);
   const steps = ["claude auth login", "no token or key from your terminal", "claude update"];
-  for (const step of [...steps, "docs/usage.md#limits-of-your-own"]) {
+  const own = "--limit claude=CALLS/TIME in place of its --track";
+  for (const step of [...steps, own, "docs/usage.md#limits-of-your-own"]) {
     assert.ok(none.includes(step), none);
   }
   assert.equal(await why((e) => (e.usage_report.rate_limits = null)), none);

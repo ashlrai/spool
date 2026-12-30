@@ -1,9 +1,10 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
 use crate::kit;
+use crate::quota::Window;
 use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
 use crate::store::save;
 use crate::transport::PYTHON;
-use crate::{agents, factories};
+use crate::{agents, factories, map, meter};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -16,6 +17,7 @@ use std::{
 pub(crate) const CONSOLE: &str = "claude-console";
 
 #[derive(clap::Args, Default)]
+#[command(group(clap::ArgGroup::new("limits").args(["track", "limit"]).multiple(true)))]
 pub struct Options {
     #[arg(default_value = "spool-home")]
     dir: PathBuf,
@@ -37,9 +39,12 @@ pub struct Options {
     #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","grok-cli","glm","muse","devin-pro","devin-max","devin-max-cli","openai","anthropic"])]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
-    #[arg(long, requires = "track")]
+    #[arg(long, requires = "limits")]
     all_in: bool,
-    /// Enable agents by name. Some need --track and --all-in, all others --project. Verify the account, credit scope and spending controls first.
+    /// Your own limit for an account whose sign-in shows none, such as claude=12/5h for 12 calls in any five hours. Takes the place of its --track.
+    #[arg(long, requires = "connect", value_delimiter = ',', value_name = "ACCOUNT=CALLS/TIME", value_parser = own_limit)]
+    limit: Vec<(String, Window)>,
+    /// Enable agents by name. Some need --all-in with --track or --limit, all others --project. Verify the account, credit scope and spending controls first.
     #[arg(long, value_delimiter = ',', value_parser = agents::names())]
     connect: Vec<String>,
     /// Git repository that connected agents without --track work in, in a copy of it.
@@ -119,6 +124,15 @@ except OSError:
     raise SystemExit(2)
 raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)
 "#;
+
+fn own_limit(text: &str) -> Result<(String, Window), String> {
+    let (id, rest) = text.split_once('=').unwrap_or_default();
+    let (calls, time) = rest.split_once('/').unwrap_or_default();
+    let limit = calls.parse();
+    let limit = limit.map_err(|_| "use ACCOUNT=CALLS/TIME, such as claude=12/5h")?;
+    let seconds = map::seconds(time)?;
+    Ok((id.into(), Window::Rolling { limit, seconds }))
+}
 
 struct Peer<'a> {
     host: &'a str,
@@ -693,7 +707,8 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             vec![],
         );
     }
-    if !pool.groups["devin"].windows.is_empty() && !pool.collectors.contains_key("devin") {
+    let read = |id: &String| meter::is_observed(pool, id);
+    if pool.groups["devin"].windows.iter().any(read) && !pool.collectors.contains_key("devin") {
         let plan = if pool.windows.contains_key("devin-pro-day") {
             "pro"
         } else {
@@ -783,6 +798,7 @@ pub fn init(options: Options) -> Result<Value> {
         peers,
         track,
         all_in,
+        limit,
         connect,
         project,
         may_cost_money,
@@ -977,16 +993,33 @@ pub fn init(options: Options) -> Result<Value> {
         glm_model.as_deref(),
         devin_workspace.as_deref(),
     );
-    crate::meter::configure(&mut pool, &root.join("usage.py"), &track)?;
+    meter::configure(&mut pool, &root.join("usage.py"), &track)?;
+    for (id, window) in limit {
+        let group = pool.groups.get_mut(&id);
+        let group = group.filter(|group| group.billing == "subscription");
+        let group = group.with_context(|| {
+            format!("--limit is for the account of a plan, such as claude or codex, not for {id}")
+        })?;
+        // With both it would still wait for the reading.
+        ensure!(
+            group.windows.is_empty(),
+            "choose one --track or one --limit for {id}"
+        );
+        let name = format!("{id}-your-limit");
+        group.windows.push(name.clone());
+        pool.windows.insert(name, window);
+    }
     let claude_cli = pool.collectors.contains_key("claude");
+    let limited = pool.windows.contains_key("claude-your-limit");
     let fable = pool.windows.contains_key("fable");
+    let asked = |name: &str| connect.iter().any(|id| id == name);
     for (id, wanted) in [
-        ("opus", connect.iter().any(|id| id == "opus")),
-        ("fable", fable),
+        ("opus", asked("opus")),
+        ("fable", fable || limited && asked("fable")),
     ] {
-        if claude_cli && wanted {
+        if (claude_cli || limited) && wanted {
             let mut worker = pool.resources["claude"].clone();
-            if id == "fable" {
+            if fable && id == "fable" {
                 worker.windows.push(id.into());
             }
             worker.command.extend(["--model".into(), id.into()]);
@@ -1044,21 +1077,24 @@ pub fn init(options: Options) -> Result<Value> {
         .filter(|id| *id != CONSOLE && !described.iter().any(|agent| agent.id == **id))
         .collect();
     for &id in &own {
-        let need = match id.as_str() {
-            "opus" => "claude-cli or claude-cli-dual",
-            "fable" => "claude-cli or claude-cli-dual with fable",
-            "devin" => "devin-pro, devin-max or devin-max-cli",
-            "grok" => "grok or grok-cli",
-            _ => id.as_str(),
+        let (account, need) = match id.as_str() {
+            "opus" => ("claude", "claude-cli or claude-cli-dual"),
+            "fable" => ("claude", "claude-cli or claude-cli-dual with fable"),
+            "devin" => ("devin", "devin-pro, devin-max or devin-max-cli"),
+            "grok" => ("grok", "grok or grok-cli"),
+            id => (id, id),
         };
-        let r = pool
-            .resources
-            .get_mut(id)
-            .with_context(|| format!("--connect {id} requires --track {need} and --all-in"))?;
-        ensure!(
-            all_in && !pool.groups[&r.group].windows.is_empty(),
-            "--connect {id} requires --track {need} and --all-in"
-        );
+        let group = &pool.groups[account];
+        let ready = all_in && !group.windows.is_empty();
+        let r = pool.resources.get_mut(id).filter(|_| ready);
+        let r = r.with_context(|| {
+            let missing = format!("--connect {id} requires --track {need} and --all-in");
+            if group.billing != "subscription" {
+                return missing;
+            }
+            let own = format!("name --limit {account}=CALLS/TIME in place of --track");
+            format!("{missing}. If its sign-in shows no limits, {own}.")
+        })?;
         ensure!(r.disabled, "duplicate connected account: {id}");
         r.disabled = false;
     }
@@ -1097,7 +1133,11 @@ pub fn init(options: Options) -> Result<Value> {
             }
             r.group = "devin-included".into();
             let mut group = pool.groups["devin"].clone();
-            group.windows.clear();
+            // A limit of your own holds for every call.
+            let windows = &pool.windows;
+            group
+                .windows
+                .retain(|id| !matches!(windows[id], Window::Observed { .. }));
             pool.groups.insert(r.group.clone(), group);
         }
     }

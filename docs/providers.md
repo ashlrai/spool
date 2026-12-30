@@ -42,7 +42,8 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | Another local server, such as LM Studio | | | `--model NAME --port 8000` |
 | More computers | | | `--model NAME --peer ALIAS=MODEL`, see [several computers](three-macs.md) |
 
-A worker whose limits cannot be read gets no work, unless [you allow it](usage.md#work-without-a-reading).
+A worker whose limits cannot be read gets no work, unless you [choose a limit](usage.md#limits-of-your-own)
+with `--limit` in place of `--track`, or [allow it](usage.md#work-without-a-reading).
 `spool usage --refresh` says why and what to do. On Windows, Grok and Devin Max need the
 profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`.
 
