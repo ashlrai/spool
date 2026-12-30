@@ -26,15 +26,18 @@ class ExpiringPlanAllocation(unittest.TestCase):
             return subprocess.run([sys.executable, "-I", "-S", "-B", str(COMMAND)],
                                   input=raw, capture_output=True, cwd=folder, timeout=10)
 
-    def test_priority_then_input_order_spends_the_earliest_balance_that_fits(self):
-        plans = [plan("later"), plan("soon", remaining=3, resets_at=110, free_slots=2)]
-        jobs = [job("low"), job("z", priority=5, cost=2), job("a", priority=5, cost=2),
-                job("medium", priority=1)]
+    def propose(self, plans, jobs):
         raw = json.dumps({"now": 100, "plans": plans, "jobs": jobs}).encode()
         result = self.invoke(raw)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        self.assertEqual(json.loads(result.stdout), {
+        return json.loads(result.stdout)
+
+    def test_priority_then_input_order_spends_the_earliest_balance_that_fits(self):
+        plans = [plan("later"), plan("soon", remaining=3, resets_at=110, free_slots=2)]
+        jobs = [job("low"), job("z", priority=5, cost=2), job("a", priority=5, cost=2),
+                job("medium", priority=1)]
+        self.assertEqual(self.propose(plans, jobs), {
             "assignments": [{"job": "z", "plan": "soon"},
                             {"job": "a", "plan": "later"},
                             {"job": "medium", "plan": "soon"}],
@@ -42,7 +45,58 @@ class ExpiringPlanAllocation(unittest.TestCase):
                       {"id": "soon", "remaining": 0, "free_slots": 0}],
             "unassigned": [{"job": "low", "reason": "no free slots"}],
         })
-        self.assertEqual(self.invoke(raw).stdout, result.stdout)
+
+    def test_equal_resets_use_input_order_and_give_identical_output(self):
+        plans = [plan("z"), plan("a")]
+        jobs = [job("first"), job("second")]
+        raw = json.dumps({"now": 100, "plans": plans, "jobs": jobs}).encode()
+        first = self.invoke(raw)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(json.loads(first.stdout)["assignments"],
+                         [{"job": "first", "plan": "z"}, {"job": "second", "plan": "a"}])
+        self.assertEqual(self.invoke(raw).stdout, first.stdout)
+
+    def test_only_allowed_subscriptions_with_current_readings_can_fund_jobs(self):
+        plans = [plan("paid", billing="paid"), plan("off", allowed=False),
+                 plan("unknown", remaining=None), plan("past", resets_at=99),
+                 plan("now", resets_at=100)]
+        self.assertEqual(self.propose(plans, [job("j")]), {
+            "assignments": [],
+            "plans": [{"id": "paid", "remaining": 5, "free_slots": 1},
+                      {"id": "off", "remaining": 5, "free_slots": 1},
+                      {"id": "unknown", "remaining": None, "free_slots": 1},
+                      {"id": "past", "remaining": None, "free_slots": 1},
+                      {"id": "now", "remaining": None, "free_slots": 1}],
+            "unassigned": [{"job": "j", "reason": "no eligible subscription"}],
+        })
+
+    def test_all_capabilities_and_a_strict_deadline_must_fit_one_plan(self):
+        both = ["build", "test"]
+        plans = [plan("partial", resets_at=106),
+                 plan("tight", resets_at=107, capabilities=both),
+                 plan("later", capabilities=both + ["lint"])]
+        jobs = [job("late", duration=101, priority=-1), job("exact", duration=7, requires=both),
+                job("short", duration=6.9, requires=both), job("missing", requires=["test", "run"])]
+        result = self.propose(plans, jobs)
+        self.assertEqual(result["assignments"], [{"job": "exact", "plan": "later"},
+                                                {"job": "short", "plan": "tight"}])
+        self.assertEqual(result["unassigned"],
+                         [{"job": "missing", "reason": "missing capabilities"},
+                          {"job": "late", "reason": "cannot finish before reset"}])
+
+    def test_fractional_costs_use_the_exact_balance_once(self):
+        plans = [plan("p", remaining=0.3, free_slots=3)]
+        jobs = [job("one", cost=0.1), job("two", cost=0.2), job("extra", cost=0.001)]
+        self.assertEqual(self.propose(plans, jobs), {
+            "assignments": [{"job": "one", "plan": "p"}, {"job": "two", "plan": "p"}],
+            "plans": [{"id": "p", "remaining": 0, "free_slots": 1}],
+            "unassigned": [{"job": "extra", "reason": "insufficient allowance"}],
+        })
+
+    def test_no_jobs_or_plans(self):
+        self.assertEqual(self.propose([], []), {"assignments": [], "plans": [], "unassigned": []})
+        self.assertEqual(self.propose([], [job("j", requires=[])])["unassigned"],
+                         [{"job": "j", "reason": "no eligible subscription"}])
 
 
 if __name__ == "__main__":
