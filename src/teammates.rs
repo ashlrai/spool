@@ -301,8 +301,13 @@ fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
     ];
     let mut argv = vec!["gh", "api", "graphql"];
     argv.extend(fields.iter().flat_map(|field| ["-f", field]));
-    let out = Hub::call(dir, &argv, &[]).ok().filter(|out| out.success);
-    let mut said: Value = serde_json::from_slice(&out.context(FAILED)?.stdout).context(FAILED)?;
+    let out = Hub::gh(dir, &argv, FAILED)?;
+    let mut said: Value = serde_json::from_slice(&out.stdout).context(FAILED)?;
+    ensure!(
+        said["errors"][0]["type"] != "NOT_FOUND",
+        "GitHub has no {project} that you may see. Is the name in the pool file right?"
+    );
+    ensure!(out.success, FAILED);
     let mut found = said["data"]["repository"].take();
     let pulls = found["pullRequests"]["nodes"].as_array_mut();
     let own = (0..branches.len()).map(|n| &said["data"][format!("p{n}")]);
@@ -673,7 +678,7 @@ pub struct Options {
     go_on: bool,
     /// Read all that was said with this one.
     #[arg(long, value_name = "NAME", conflicts_with = "refresh")]
-    talk: Option<String>,
+    pub talk: Option<String>,
     /// Go on with these after you took away what stopped it. What Messages refused goes
     /// out now, and one that gave no answer gets work again.
     #[arg(long, value_name = "NAME", value_delimiter = ',', conflicts_with_all = ["hand", "talk", "refresh", "go_on"])]
