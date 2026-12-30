@@ -179,6 +179,17 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_plan_rejects_non_affirmative_colon_sign_in_lines(self):
+        self.assertEqual(devin.parse_plan("Signed in: yes\nPlan: Max\n"), "max")
+        self.assertEqual(devin.parse_plan("Logged in: true\nPlan: Pro\n"), "pro")
+        for text in (
+            "Signed in: unknown\nPlan: Max",
+            "Logged in: failed\nPlan: Max",
+            "Signed in: pending\nPlan: Max",
+            "Logged in:\nPlan: Max",
+        ):
+            self.assertEqual(devin.parse_plan(text), "unknown", text)
+
     def test_plan_rejects_unprintable_characters_that_hide_signout_evidence(self):
         for text in (
             "Logged in\nPlan: Max\nNot\tsigned in",

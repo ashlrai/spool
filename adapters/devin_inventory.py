@@ -80,7 +80,7 @@ def parse_plan(text):
             continue
         match = re.match(
             r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))|"
-            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b)",
+            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b(?![ \t]*:(?![ \t]*(?:yes|true)\b)))",
             line,
             re.I,
         )
