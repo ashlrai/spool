@@ -1353,6 +1353,16 @@ sys.stdin.read()"""
         self.assertEqual(self.freed("--free", "all"), set())
         self.assertTrue(kept.exists())
 
+    def test_a_cache_root_at_or_inside_a_model_leaves_its_files_alone(self):
+        model = self.home / ".lmstudio/models/maker/Chat-4bit"
+        kept = self.file(model / "parts/one/model.safetensors")
+        self.file(kept.parent / storage.TAG, SIGNED)
+        self.given["CACHES"] = [str(model), str(model / "parts")]
+        report = self.sweep("--free", "all")
+        self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
+        self.assertTrue(kept.exists())
+        self.assertNotIn("caches", report["kinds"])
+
     def test_a_cache_scan_does_not_read_a_model_tree(self):
         model = self.root / "cache/huggingface/hub/models--org--name"
         for n in range(20):

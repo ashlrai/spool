@@ -632,6 +632,9 @@ class Storage:
         for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
             if marker not in unseen:
                 continue
+            # A root may lie inside a model. The last separator checks the root itself.
+            if any(marker[:end] in model_paths for end, char in enumerate(marker + os.sep) if char == os.sep):
+                continue
             try:
                 parent = os.path.dirname(root)
                 inside = False
