@@ -312,6 +312,37 @@ fn a_file_that_goes_away_while_git_looks_stops_no_check() {
 }
 
 #[test]
+fn what_git_cannot_take_is_named() {
+    let repo = Repo::new(each(), FILES);
+    let refused = |args: &[&str]| {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.arg("check").args(args).current_dir(repo.root());
+        spool.env("XDG_CACHE_HOME", repo.0.path().join("cache"));
+        let out = spool.output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(refused(&["--since", "no-such-branch"]).contains("no-such-branch"));
+    // Somebody began something there and committed nothing.
+    fs::create_dir(repo.root().join("scratch")).unwrap();
+    repo.git(&["-C", "scratch", "init", "-q"]);
+    let said = refused(&[]);
+    assert!(
+        said.contains("git add failed: 'scratch/' does not"),
+        "{said}"
+    );
+    fs::remove_dir_all(repo.root().join("scratch")).unwrap();
+    // A Mac has no such names.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.zip");
+        fs::write(repo.root().join(name), "").unwrap();
+        assert!(refused(&[]).contains("the name of the file caf\u{fffd}.zip is not UTF-8"));
+    }
+}
+
+#[test]
 fn agents_in_several_worktrees_can_begin_at_the_same_moment() {
     let repo = Repo::new(each(), FILES);
     let other = repo.0.path().join("other");

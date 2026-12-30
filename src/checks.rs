@@ -461,6 +461,26 @@ fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
     Ok(config.map(|at| at.join("git").join("ignore")))
 }
 
+/// What Git says when this fails, to put behind a sentence.
+fn complaint(command: std::process::Command) -> Option<String> {
+    let mut log = tempfile::tempfile().ok()?;
+    if transport::run_logged(command, 300_000, log.try_clone().ok()?).ok()? {
+        return None;
+    }
+    let mut said = vec![];
+    log.rewind().ok()?;
+    log.take(1 << 16).read_to_end(&mut said).ok()?;
+    let said = String::from_utf8_lossy(&said).into_owned();
+    // With an error of a file, the last word only says that it stopped.
+    let lines = |begin: &str| {
+        let lines = said.lines().filter_map(|line| line.strip_prefix(begin));
+        lines.take(3).collect::<Vec<_>>().join(". ")
+    };
+    let [error, fatal] = [lines("error: "), lines("fatal: ")];
+    let why = if error.is_empty() { fatal } else { error };
+    (!why.is_empty()).then(|| format!(": {why}"))
+}
+
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
         self.git_on(&self.memory.join("index"), &[], args, input, limit)
@@ -475,17 +495,28 @@ impl Source<'_> {
         input: &[u8],
         limit: usize,
     ) -> Result<Vec<u8>> {
-        let mut cmd = transport::project_command(&self.repo, &[set, args].concat())?;
-        cmd.env("GIT_INDEX_FILE", transport::for_git(index)).env(
-            "GIT_OBJECT_DIRECTORY",
-            transport::for_git(&self.memory.join("objects")),
-        );
-        cmd.env(
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            transport::for_git(&self.objects),
-        );
-        let out = transport::run(cmd, input, 300_000, limit)?;
-        ensure!(out.success, "git {} failed", args[0]);
+        let command = || {
+            let mut cmd = transport::project_command(&self.repo, &[set, args].concat())?;
+            cmd.env("GIT_INDEX_FILE", transport::for_git(index)).env(
+                "GIT_OBJECT_DIRECTORY",
+                transport::for_git(&self.memory.join("objects")),
+            );
+            cmd.env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                transport::for_git(&self.objects),
+            );
+            Ok::<_, anyhow::Error>(cmd)
+        };
+        let out = transport::run(command()?, input, 300_000, limit)?;
+        if !out.success {
+            // Its reason names the file, and is only read when there is one.
+            let why = if input.is_empty() {
+                complaint(command()?)
+            } else {
+                None
+            };
+            anyhow::bail!("git {} failed{}", args[0], why.unwrap_or_default());
+        }
         Ok(out.stdout)
     }
 
@@ -543,7 +574,11 @@ impl Source<'_> {
         )?;
         let mut files = Files::new();
         for row in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-            let row = std::str::from_utf8(row).context("a file name is not UTF-8")?;
+            let row = std::str::from_utf8(row).with_context(|| {
+                let name = String::from_utf8_lossy(row);
+                let name = name.split('\t').next_back().unwrap_or_default();
+                format!("the name of the file {name} is not UTF-8")
+            })?;
             let (about, path) = row.split_once('\t').context("unexpected Git output")?;
             let mut about = about.split(' ');
             let (mode, kind, id) = (about.next(), about.next(), about.next());
