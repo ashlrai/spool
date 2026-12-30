@@ -1145,8 +1145,12 @@ class Integrations(unittest.TestCase):
 
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
-            (["--refresh"], "Retry without --refresh"),
-            ([], "Check local environment and retry."),
+            (["--refresh"], "Retry without --refresh to check local SDKs only."),
+            (
+                [],
+                "From the adapters directory, run python3 -I -S integrations.py "
+                "to retry the local SDK check in isolated mode.",
+            ),
         ]:
             out, err = io.StringIO(), io.StringIO()
             with (
@@ -1156,8 +1160,7 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.main(args), 1)
             self.assertNotIn(PRIVATE, err.getvalue())
-            self.assertIn("Integration inventory unavailable.", err.getvalue())
-            self.assertIn(expected, err.getvalue())
+            self.assertEqual(err.getvalue(), f"Integration inventory unavailable. {expected}\n")
             self.assertEqual(out.getvalue(), "")
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})

@@ -611,7 +611,8 @@ def main(args):
         hint = (
             "Retry without --refresh to check local SDKs only."
             if args
-            else "Check local environment and retry."
+            else "From the adapters directory, run python3 -I -S integrations.py "
+            "to retry the local SDK check in isolated mode."
         )
         print("Integration inventory unavailable. " + hint, file=sys.stderr)
         return 1
