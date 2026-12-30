@@ -594,7 +594,9 @@ def stop(child):
                 return
             time.sleep(min(delay, remaining))
             delay *= 4
-    child.wait()
+    # A child stuck in kernel I/O may not exit promptly after SIGKILL.
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=1)
 
 
 def fetch(provider, timeout, *, want_models=True):

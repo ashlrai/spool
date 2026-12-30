@@ -633,6 +633,17 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
             child.stdout.close.assert_called_once_with()
             child.wait.assert_called_once_with(timeout=0.5)
 
+    def test_stop_on_posix_bounds_the_wait_after_sigkill(self):
+        child = Mock(pid=1234)
+        child.wait.side_effect = subprocess.TimeoutExpired("cli", 1)
+        killpg = Mock()
+        # Both grace periods pass with the group still present.
+        clock = Mock(monotonic=Mock(side_effect=range(4)))
+        with _DIRECT, patch.multiple(usage, WINDOWS=False, os=Mock(killpg=killpg), time=clock):
+            usage.stop(child)
+        killpg.assert_any_call(child.pid, usage.signal.SIGKILL)
+        child.wait.assert_called_with(timeout=1)
+
     def test_stop_on_windows_tolerates_exited_kill_and_stuck_wait(self):
         child = Mock(pid=1234)
         child.wait.side_effect = [subprocess.TimeoutExpired("cli", 0.5), 0]
