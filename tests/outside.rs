@@ -402,6 +402,91 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
     assert_eq!(f.status(41), "Open for others.");
 }
 
+/// A change that came to nothing.
+fn failed(n: u64, area: &str, why: &str) -> Value {
+    json!({"job":format!("improve-main-{area}-9{n}"),"area":area,"angle":"defect","at":n,
+        "state":"nothing","why":why})
+}
+
+#[test]
+fn changes_that_come_to_nothing_twice_for_one_reason_become_one_issue() {
+    const FAILS: &str = "Find out why changes come to nothing";
+    let areas = json!([
+        area("mean", "code_.py", "check.py"),
+        area("top", "top.py", "check_top.py")
+    ]);
+    // What stands on record, and the issues about it then.
+    let after = |f: &Outside, log: &[Value]| {
+        let name = ".spool/improve/main/progress.json";
+        let mut all = f.read(name);
+        if all.is_array() {
+            fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+            all = json!({"serial":0,"granted":0,"areas":{}});
+        }
+        all["log"] = json!(log);
+        f.write(name, &all);
+        f.later(120);
+        f.pass();
+        let mut issues = f.read("issues").as_array().unwrap().clone();
+        issues.retain(|issue| issue["title"].as_str().unwrap().ends_with(FAILS));
+        issues
+    };
+    let own = "No attempt passed its own test.";
+    let other = "It made no new change. See #12 in /home/ann/app";
+    // One failure for each of two reasons, and two that say nothing about the area.
+    let off = "Its calls broke off before an answer came.";
+    let mut log = vec![
+        failed(1, "mean", own),
+        failed(2, "mean", off),
+        failed(3, "mean", off),
+        failed(4, "mean", other),
+    ];
+    let f = Outside::new(json!({"offer":4,"areas":areas}));
+    assert_eq!(after(&f, &log), [] as [Value; 0]);
+    log.push(failed(5, "mean", own));
+    let none = Outside::new(json!({"offer":0,"areas":areas}));
+    assert_eq!(after(&none, &log), [] as [Value; 0]);
+    let f = Outside::new(json!({"offer":4,"areas":areas}));
+    let issues = after(&f, &log);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0]["title"], format!("mean: {FAILS}"));
+    assert_eq!(
+        issues[0]["labels"]["nodes"],
+        json!([{"name":"agent ready"}])
+    );
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    for part in [
+        "for this reason: No attempt passed its own test.\n",
+        "Only these files may change:\n\n- `code_.py`\n- `check.py`\n",
+    ] {
+        assert!(text.contains(part), "{part} is missing in {text}");
+    }
+    // The same once more opens none, and another reason in another area does.
+    log.push(failed(6, "mean", own));
+    log.extend([failed(7, "top", other), failed(8, "top", other)]);
+    let issues = after(&f, &log);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_eq!(issues[1]["title"], format!("top: {FAILS}"));
+    let text = issues[1]["bodyText"].as_str().unwrap();
+    assert!(text.contains("See # 12 in …\n"), "{text}");
+    // Another reason in the same area waits until nobody works there any more.
+    log.push(failed(9, "mean", other));
+    assert_eq!(after(&f, &log).len(), 2);
+    let mut all = f.read("issues");
+    all.as_array_mut()
+        .unwrap()
+        .retain(|issue| issue["number"] != 41);
+    f.write("issues", &all);
+    let issues = after(&f, &log);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    let text = issues[1]["bodyText"].as_str().unwrap();
+    assert!(
+        text.contains("for this reason: It made no new change."),
+        "{text}"
+    );
+    assert_eq!(after(&f, &log).len(), 2);
+}
+
 #[test]
 fn a_job_that_github_opened_without_an_answer_is_not_opened_twice() {
     let f = Outside::new(json!({}));
