@@ -1,11 +1,11 @@
 import type { Page } from '@playwright/test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, home, soon } from './app'
 import { calm, demo } from './demo'
-import { answer, createFleet, nativeBridge, test } from './native'
+import { answer, createFleet, engine, nativeBridge, neighbour, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
-import type { Account, Entry, Inbox, Job, Snapshot } from '../src/types'
+import type { Account, Entry, Inbox, Job, Snapshot, Workspace } from '../src/types'
 
 type Native=ReturnType<typeof nativeBridge>
 async function shots(page:Page,name:string){
@@ -34,6 +34,20 @@ async function show(page:Page,native:Native,entries:Entry[],more?:Partial<Inbox>
   await native.load(page,async(request,said)=>request.op==='snapshot'?{...busy(said as Snapshot,list.entries,list.more),...list.accounts&&{accounts:list.accounts}}:said)
   await expect(home(page)).toBeVisible()
   return list
+}
+
+/** Lets it be so many seconds later for what the app of this factory knows. */
+function later(root:string,seconds:number){
+  const book=join(root,'.spool','inbox.json'),data=JSON.parse(readFileSync(book,'utf8')),app=data.tell.places.app
+  app.last=Math.max(0,app.last-seconds)
+  for(const known of Object.values<number[]>(app.known))known[0]-=seconds
+  writeFileSync(book,JSON.stringify(data))
+}
+/** The one look of the app for its notification, and what is on the screen then. No page asks anything here. */
+async function noticed(native:Native,app=native){
+  await app.invoke({token:'',request:{op:'notify'} as never})
+  const shown=join(native.root,'macos','shown')
+  return existsSync(shown)?JSON.parse(readFileSync(shown,'utf8')):undefined
 }
 
 const main=(page:Page)=>page.getByRole('main')
@@ -348,21 +362,13 @@ test('the question is the largest thing on the page, and only its answers look l
 
 test('a person who looks elsewhere is told once, for all of it, and only after they turned it on',async({page,native})=>{
   createFleet(native.root)
-  const {token}=await native.trust(true),mac=join(native.root,'macos'),book=join(native.root,'.spool','inbox.json')
+  const {token}=await native.trust(true),mac=join(native.root,'macos')
   const says=(state:string)=>writeFileSync(join(mac,'state'),state)
   mkdirSync(mac);says('unsigned')
   // The app looks every few seconds. What it shows then is in this file.
   const shown=async(app=native,pass=token)=>{
     await app.invoke({token:pass,request:{op:'snapshot',refresh:false}})
-    await app.invoke({token:'',request:{op:'notify'} as never})
-    return existsSync(join(mac,'shown'))?JSON.parse(readFileSync(join(mac,'shown'),'utf8')):undefined
-  }
-  /** Lets it be so many seconds later for what the app knows. */
-  const later=(seconds:number)=>{
-    const data=JSON.parse(readFileSync(book,'utf8')),app=data.tell.places.app
-    app.last=Math.max(0,app.last-seconds)
-    for(const known of Object.values<number[]>(app.known))known[0]-=seconds
-    writeFileSync(book,JSON.stringify(data))
+    return noticed(native,app)
   }
   // The answer to the first hours stays on its way while the person already types others.
   let first=()=>{}
@@ -401,7 +407,7 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
   ask(native,'Is the launch on Tuesday?')
   native.cli('ask','Which port is free?','--from','claude')
   expect(await shown()).toBeUndefined()
-  later(700)
+  later(native.root,700)
   const notice=await shown()
   expect(notice).toMatchObject({title:'3 things need you',body:'3 questions.',answer:{id:'yourself',label:'You decide, all 3'}})
   expect(JSON.stringify(notice)).not.toMatch(/launch|port/)
@@ -423,11 +429,73 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
     await expect(page.getByText('macOS does not let Spool show it.')).toBeVisible({timeout:1000})
   }).toPass()
   ask(native,'Or on Friday?')
-  await shown();later(700)
+  await shown();later(native.root,700)
   expect(await shown()).toBeNull()
   says('allowed')
-  await shown();later(700)
+  await shown();later(native.root,700)
   expect(await shown()).toMatchObject({title:'An agent asks something'})
+})
+
+test('a notification comes while the window is hidden, also without the item in the menu bar',async({native})=>{
+  createFleet(native.root)
+  mkdirSync(join(native.root,'macos'));writeFileSync(join(native.root,'macos','state'),'allowed')
+  const {token}=await native.trust(true)
+  await native.invoke({token,request:{op:'snapshot',refresh:false}})
+  await native.invoke({token,request:{op:'tell',about:'everything',app:true}})
+  await native.invoke({token:'',request:{op:'menuBar',on:false}})
+  ask(native,'Is the launch on Monday?')
+  // The window has just asked, so the first look comes after some seconds.
+  const known=()=>Object.keys(JSON.parse(readFileSync(join(native.root,'.spool','inbox.json'),'utf8')).tell.places.app?.known??{}).length
+  await expect.poll(async()=>{await noticed(native);return known()},{timeout:20_000}).toBe(1)
+  later(native.root,700)
+  await expect.poll(()=>noticed(native),{timeout:20_000}).toMatchObject({title:'An agent asks something'})
+})
+
+test('the button of a notification never answers for another factory',async({native})=>{
+  test.skip(process.platform==='win32','The engine that takes its time is a shell script.')
+  createFleet(native.root)
+  neighbour(native,'build')
+  mkdirSync(join(native.root,'macos'));writeFileSync(join(native.root,'macos','state'),'allowed')
+  const pools=[native.root,join(native.root,'..','build')].map(root=>join(root,'pool.json'))
+  // While the file `hold` is there, the words of a notification take until it is gone.
+  const own=join(native.root,'..','spool'),hold=join(native.root,'hold'),held=join(native.root,'held')
+  writeFileSync(own,`#!/bin/sh
+case "$*" in *"inbox tell --next"*) if [ -e "${hold}" ]; then touch "${held}"; while [ -e "${hold}" ]; do sleep 0.02; done; fi;; esac
+exec "${engine}" "$@"
+`,{mode:0o700})
+  const app=nativeBridge(native.root,{SPOOL_TEST_ENGINE:own})
+  try {
+    let {token}=await app.trust(true)
+    const factories=await app.invoke<{id:string;name:string}[]>({token:'',request:{op:'factories'}})
+    const go=async(name:string)=>{
+      const {id}=factories.find(row=>row.name===name)!
+      const ws=await app.invoke<Workspace>({token:'',request:{op:'openFactory',id}})
+      token=(await app.invoke<Workspace>({token:ws.token,request:{op:'settings',access:{trusted:true,allIn:true,autoRefresh:false}}})).token
+    }
+    const look=()=>app.invoke({token,request:{op:'snapshot',refresh:false}})
+    /** The engine knows of it, and its minute for more to come is over. */
+    const due=async()=>{await look();await noticed(native,app);later(native.root,700);await look()}
+    await app.invoke({token,request:{op:'tell',about:'everything',app:true}})
+    // The same question has the same ID in both.
+    for(const pool of pools)native.cli('--pool',pool,'ask','May I go on?')
+    await due()
+    expect(await noticed(native,app)).toMatchObject({title:'An agent asks something',answer:{id:'yourself'}})
+    await go('build')
+    expect(await noticed(native,app)).toBeNull()
+    await look()
+    expect(await noticed(native,app)).toBeNull()
+
+    // Nor one whose words came only after the other factory was open.
+    await go('Atlas')
+    native.cli('--pool',pools[0],'ask','May I start over?')
+    await due()
+    writeFileSync(hold,'')
+    const late=noticed(native,app)
+    await expect.poll(()=>existsSync(held)).toBe(true)
+    await go('build')
+    rmSync(hold)
+    expect(await late).toBeNull()
+  } finally {rmSync(hold,{force:true});await app.close()}
 })
 
 test('when nothing waits, Home says so, shows what came out, and Undo asks the question again',async({page})=>{

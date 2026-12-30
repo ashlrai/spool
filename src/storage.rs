@@ -128,7 +128,7 @@ struct Kind {
 struct Look {
     version: u8,
     observed_at: u64,
-    /// It saw all it knows.
+    /// It had the time to look at all it knows. What it could not read is in `refused`.
     complete: bool,
     /// Another cleaning was at work, so this one took nothing.
     busy: bool,
@@ -184,6 +184,10 @@ impl Look {
     /// A shift looks every few minutes, and what grew in so short a time tells
     /// nothing. So an earlier look stays the one to compare with, for a day.
     fn compare(&mut self, old: Self) {
+        // What lies in a folder that was not searched before did not grow.
+        if old.roots != self.roots || !old.refused.keys().eq(self.refused.keys()) {
+            return;
+        }
         let observed = self.observed_at;
         let Some(since) = observed.checked_sub(old.observed_at) else {
             return;
@@ -256,10 +260,7 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
     let models = std::mem::take(&mut look.models);
     let models = models::remember(pool, state, host, look.observed_at, models)?;
     if look.complete && !look.busy {
-        // What lies in a folder that was not searched before did not grow.
-        if let Ok(Some(old)) = Look::cached(state, pool, host)
-            && old.roots == look.roots
-        {
+        if let Ok(Some(old)) = Look::cached(state, pool, host) {
             look.compare(old);
         }
         let _ = look.store(state, pool, host);
@@ -518,7 +519,7 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     // Something is there, and none of it goes.
     let caches = look.kinds.get("caches").filter(|k| k.bytes >= 1_000_000);
     if caches.is_some_and(|k| k.removable + k.freed == 0) {
-        text += "\n  A tagged cache can go once nobody used it for 3 hours";
+        text += "\n  A tagged cache can go 3 hours after the last use that was noted";
     }
     let left = look.kinds.get("leftovers").map_or(0, |kind| kind.bytes);
     if left > 0 && row["leftovers"] == false {
@@ -689,6 +690,12 @@ mod tests {
             assert!(next.before.as_ref().unwrap().0 + 86_400 + 1800 > minute * 60);
             last = next;
         }
+        // What could not be read before did not grow.
+        let mut wider = look(3010, 500);
+        wider.compare(serde_json::from_value(json!({"version":1,"observed_at":3000 * 60,
+            "complete":true,"busy":false,"refused":{"/tmp/old":"was not measured in full"},"kinds":{}}))
+        .unwrap());
+        assert!(wider.before.is_none());
         // A clock that stepped back does not compare with a later look.
         let mut earlier = look(100, 100);
         earlier.compare(last);

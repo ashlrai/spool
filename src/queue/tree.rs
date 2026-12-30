@@ -50,6 +50,21 @@ fn elsewhere(repo: &Path, full: &str) -> Option<String> {
     Some(block.lines().next()?.strip_prefix("worktree ")?.into())
 }
 
+/// A branch of the project that leaves no room for this one. Git keeps branches like files
+/// in folders, so `spool` and `spool/ready` cannot both be there.
+fn in_the_way(repo: &Path, full: &str) -> Option<String> {
+    let below = format!("{full}/");
+    let above = full.match_indices('/').skip(2).map(|(at, _)| &full[..at]);
+    let names: Vec<_> = above.chain([&*below]).collect();
+    let args = [&["for-each-ref", "--format=%(refname)"], &*names].concat();
+    let out = transport::project_git(repo, &args, &[], None).ok()?.stdout;
+    let out = String::from_utf8(out).ok()?;
+    let mut found = out
+        .lines()
+        .filter(|name| names.contains(name) || name.starts_with(&below));
+    Some(found.next()?.strip_prefix("refs/heads/")?.into())
+}
+
 impl Tree {
     pub(super) fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
         transport::project_git(&self.dir, args, input, None)
@@ -133,7 +148,12 @@ impl Tree {
                     Some(other) => bail!(
                         "`{branch}` is in use in {other}, such as by another factory. Go on there, or name another `branch` in improve.json"
                     ),
-                    None => bail!("cannot create `{branch}`. Commit your project first"),
+                    None => match in_the_way(repo, &full) {
+                        Some(other) => bail!(
+                            "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
+                        ),
+                        None => bail!("cannot create `{branch}`. Commit your project first"),
+                    },
                 }
             }
         }
@@ -497,6 +517,31 @@ impl Tree {
         }
     }
 
+    /// What a job changed, as a patch for this branch. It is empty if only line ends differ.
+    /// A job can start from a draft that nobody committed. Git needs that file to know
+    /// where a change belongs. Otherwise it takes lines that look the same, which can be
+    /// those of another function.
+    pub(super) fn change(&self, before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
+        let (mut before, mut after) = (before.clone(), after.clone());
+        after.retain(|name, text| before.get(name) != Some(&*text));
+        before.retain(|name, _| after.contains_key(name));
+        for (name, was) in &mut before {
+            let now = after.get_mut(name).context("missing file")?;
+            let there = self.git(&["cat-file", "blob", &format!("HEAD:{name}")], &[]);
+            let there = there.map_or(vec![], |out| out.stdout);
+            (*was, *now) = as_kept(&there, was, now);
+            if there != was.as_bytes() {
+                let args = ["hash-object", "-w", "--no-filters", "--stdin"];
+                let kept = self.git(&args, was.as_bytes())?;
+                ensure!(kept.success, "cannot keep what {name} was before");
+            }
+        }
+        if before == after {
+            return Ok(vec![]);
+        }
+        patch::diff(&before, &after)
+    }
+
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
         let args = ["apply", "--3way", "--index", "--whitespace=nowarn", "-"];
         Ok(self.git(&args, patch)?.success)
@@ -720,7 +765,7 @@ impl Tree {
             let alone = own.clone().count() == 1;
             let failed = self.look(tip, until)?;
             for (id, said) in failed {
-                let (commit, why) = match self.pointed(&said, tip, own.clone())? {
+                let (commit, why) = match self.pointed(&said, tip, base, own.clone())? {
                     Some(commit) => (commit, "failed with it"),
                     // A regression can name only the older test that caught it.
                     // An ordering commit can break the check on its own.
@@ -878,33 +923,72 @@ impl Tree {
         Ok(tree.git(&args, &[])?.stdout)
     }
 
+    /// The newest first-parent ancestor of `tip` whose tree is already `base`.
+    /// After a landing that rewrote commit ids, that is the last delivered work.
+    fn batch_base(&self, base: &str, tip: &str) -> Result<String> {
+        let Ok(want) = self.text(&["rev-parse", &format!("{base}^{{tree}}")]) else {
+            return Ok(base.to_owned());
+        };
+        let log = self.text(&["log", "--first-parent", "--format=%H %T", tip])?;
+        for line in log.lines() {
+            let Some((commit, tree)) = line.split_once(' ') else {
+                continue;
+            };
+            if tree == want {
+                return Ok(commit.to_owned());
+            }
+        }
+        Ok(base.to_owned())
+    }
+
     /// Which of these commits a log about the last one points at. It names a file
     /// of the change and shows words that this file did not have before, such as
     /// the name of its new test. Or it names a line that the change wrote, as a
-    /// compiler does.
+    /// compiler does. Only the batch after `base` is read, and only a short log
+    /// and a few files, so a long factory history cannot stall delivery.
     pub(super) fn pointed<'a>(
         &self,
         said: &str,
         tip: &str,
+        base: &str,
         made: impl Iterator<Item = &'a String>,
     ) -> Result<Option<&'a String>> {
+        const SAID: usize = 1400;
+        const FILES: usize = 32;
+        let mut said = said.to_owned();
+        if said.len() > SAID {
+            let mut end = SAID;
+            while !said.is_char_boundary(end) {
+                end -= 1;
+            }
+            said.truncate(end);
+        }
+        let base = self.batch_base(base, tip)?;
+        let range = format!("{base}..{tip}");
+        let batch: BTreeSet<_> = self
+            .text(&["rev-list", &range])?
+            .lines()
+            .map(str::to_owned)
+            .collect();
         let show = |commit: &str, file: &str| {
             let text = self.text(&["show", &format!("{commit}:{file}")]);
             text.unwrap_or_default()
         };
-        let shown = words(said);
-        let made: Vec<_> = made.collect();
+        let shown = words(&said);
+        let made: Vec<_> = made.filter(|change| batch.contains(*change)).collect();
         let (mut best, mut named) = ((0, None), BTreeSet::new());
         for &change in &made {
             let mut new = 0;
             let files = self.files(change)?.into_iter();
-            for file in files.filter(|file| mentions(said, file)) {
-                let file = &file;
-                let (old, now) = (show(&format!("{change}^"), file), show(change, file));
+            for file in files.filter(|file| mentions(&said, file)) {
+                if named.len() >= FILES && !named.contains(&file) {
+                    continue;
+                }
+                let (old, now) = (show(&format!("{change}^"), &file), show(change, &file));
                 let (old, now) = (words(&old), words(&now));
                 let own = shown.intersection(&now).filter(|w| !old.contains(*w));
                 new += own.count();
-                named.insert(file.clone());
+                named.insert(file);
             }
             if new > best.0 {
                 best = (new, Some(change));
@@ -914,6 +998,7 @@ impl Tree {
             return Ok(best.1);
         }
         let said = said.replace('\\', "/");
+        let since = format!("{base}..{tip}");
         for file in named {
             for (at, _) in said.match_indices(&file) {
                 let after = said[at + file.len()..].strip_prefix(':').unwrap_or("");
@@ -922,7 +1007,7 @@ impl Tree {
                     continue;
                 };
                 let line = format!("-L{line},{line}");
-                let args = ["blame", "--porcelain", &line, tip, "--", &file];
+                let args = ["blame", "--porcelain", &line, &since, "--", &file];
                 // It can count the lines of another state, and have too few.
                 let by = self.text(&args).unwrap_or_default();
                 if let Some(change) = made.iter().find(|c| by.starts_with(c.as_str())) {
@@ -1043,6 +1128,16 @@ impl Tree {
         self.text(&["reset", "--hard", "HEAD"])?;
         landing
     }
+}
+
+/// A file before and after a change, with the line ends it has in the repository. Git can
+/// give a checkout others, and does so by itself on Windows.
+pub(super) fn as_kept(there: &[u8], before: &str, after: &str) -> (String, String) {
+    let crlf = |text: &[u8]| text.windows(2).any(|two| two == b"\r\n");
+    if !crlf(before.as_bytes()) || crlf(there) {
+        return (before.into(), after.into());
+    }
+    (before.replace("\r\n", "\n"), after.replace("\r\n", "\n"))
 }
 
 /// The commit of each change that fits, and why some were taken out.

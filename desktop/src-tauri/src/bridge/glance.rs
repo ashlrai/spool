@@ -15,6 +15,8 @@ use std::{
 
 /// A little longer than the window takes, so that its reports come first.
 pub const EVERY: Duration = Duration::from_secs(5);
+/// The window asks more often than this, however long its reports are.
+pub const SILENT: Duration = Duration::from_secs(45);
 const MOST: usize = 5;
 
 type Names = HashMap<String, HashMap<String, String>>;
@@ -351,7 +353,7 @@ impl Bridge {
     }
 
     /// What was read last, or now if that is too long ago.
-    fn looked(&self) -> MutexGuard<'_, Look> {
+    pub(super) fn looked(&self) -> MutexGuard<'_, Look> {
         let mut look = self.look.lock().unwrap();
         if look.asked.elapsed() >= EVERY {
             look.asked = Instant::now();
@@ -433,8 +435,11 @@ impl Bridge {
     /// visible window does, and so does a shift.
     #[allow(dead_code)] // The desktop_test harness has no supervisor.
     pub fn unattended(&self) -> bool {
-        let alone = self.look.lock().unwrap().alone;
-        alone && self.menu_bar() && self.worker.try_lock().is_ok()
+        let look = self.look.lock().unwrap();
+        // Only the item notices at once that the window is silent, and it can be off.
+        let alone = look.alone || look.asked.elapsed() >= SILENT;
+        drop(look);
+        alone && self.worker.try_lock().is_ok()
     }
 
     /// Whether the person wants the item. A file of its own keeps the choice,

@@ -423,14 +423,17 @@ class SourceBuild:
                 cls.run(root, env, [*python, "tests/platform_smoke.py", engine],
                         "source_smoke_failed", 300)
             package = checked / "Spool.app.zip"
-            cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
-                      and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
-            with package.open("rb") as stream:
-                checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-            sums = checked / "SHA256SUMS"
-            cls.check(sums.is_file() and not sums.is_symlink()
-                      and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
-                      "digest_mismatch")
+            try:
+                cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
+                          and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
+                with package.open("rb") as stream:
+                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                sums = checked / "SHA256SUMS"
+                cls.check(sums.is_file() and not sums.is_symlink()
+                          and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
+                          "digest_mismatch")
+            except OSError as error:
+                raise SourceError("source_build_failed") from error
             staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
             try:
                 shutil.copyfile(package, staged)

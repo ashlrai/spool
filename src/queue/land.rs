@@ -3,7 +3,7 @@
 //! the others is left out, and the answer says why.
 use super::{
     improve::{line, title, unlinked},
-    tree::{Landing, Tree},
+    tree::{Landing, Tree, as_kept},
     *,
 };
 use crate::{Permissions, checks, engine::Engine, init::cd, transport};
@@ -20,7 +20,7 @@ pub struct Options {
     /// Build on this branch or commit instead of the one you have checked out.
     #[arg(long, value_name = "COMMIT")]
     onto: Option<String>,
-    /// Only say which jobs change the same files.
+    /// Show which jobs share files and how their changes compare with the base.
     #[arg(long)]
     plan: bool,
 }
@@ -64,6 +64,11 @@ impl Queue<'_> {
 
 impl Job {
     fn load(queue: &Queue, entry: Entry) -> Result<Self> {
+        if let Some(whole) = entry.piece_of() {
+            bail!(
+                "it is one piece of {whole}, and only the checks of {whole} say whether it is right. Land {whole}"
+            );
+        }
         let (before, after, brief) = queue.verified(&entry)?;
         let Snapshot { mission, root, .. } = queue.frozen(&entry)?;
         let root = find(&root)?;
@@ -75,6 +80,18 @@ impl Job {
         );
         let prefix = String::from_utf8(prefix.stdout)?;
         let prefix = prefix.trim_end_matches('\n').to_owned();
+        // Git makes only an empty folder of it in a worktree.
+        let other = |name: &&String| {
+            let above = Path::new(name).ancestors().skip(1);
+            let mut above = above.filter(|dir| *dir != Path::new(""));
+            above.any(|dir| root.join(dir).join(".git").exists())
+        };
+        if let Some(name) = after.keys().find(other) {
+            bail!(
+                "{name} is in a submodule or another Git repository, so it cannot land here. `spool queue patch {}` gives you the change",
+                entry.id
+            );
+        }
         let changed = |files: &Map<String>| {
             let new = files
                 .iter()
@@ -94,14 +111,47 @@ impl Job {
         })
     }
 
-    fn message(&self) -> String {
+    fn base_check(&self, base: &BTreeMap<&str, Vec<u8>>) -> Value {
+        let (mut present, mut review) = (vec![], vec![]);
+        for (name, after) in &self.after {
+            let content = base.get(name.as_str()).map(Vec::as_slice);
+            let there = content.unwrap_or_default();
+            let (before, after) = as_kept(there, &self.before[name], after);
+            if content == Some(after.as_bytes()) {
+                present.push(name);
+            } else if content != Some(before.as_bytes()) {
+                review.push(name);
+            }
+        }
+        let id = &self.entry.id;
+        if present.len() == self.after.len() {
+            return json!({"id":id,"status":"already_present"});
+        }
+        if present.is_empty() && review.is_empty() {
+            return json!({"id":id,"status":"matches_base"});
+        }
+        // When only part of the job is already there, name that part.
+        let files = if review.is_empty() { present } else { review };
+        json!({"id":id,"status":"review","files":files})
+    }
+
+    /// Tells it from a job of the same name in another queue.
+    fn mark(&self) -> Result<String> {
+        let entry = &self.entry;
+        let mark = hash(&(entry.submitted_ns, &entry.candidate_sha256))?;
+        Ok(mark[..16].into())
+    }
+
+    fn message(&self) -> Result<String> {
         let (id, writer) = (&self.entry.id, self.entry.writer.as_deref());
         let said = match line(&self.brief, 1200) {
             brief if brief.is_empty() => format!("Land {id}"),
             brief => unlinked(&format!("{}\n\n{brief}", title(&self.brief))),
         };
-        let writer = writer.unwrap_or("unknown");
-        format!("{said}\n\nSpool-Job: {id}\nWritten-By: {writer}\n")
+        let (writer, mark) = (writer.unwrap_or("unknown"), self.mark()?);
+        Ok(format!(
+            "{said}\n\nSpool-Job: {id}\nSpool-Change: {mark}\nWritten-By: {writer}\n"
+        ))
     }
 
     /// The job's own check, on its files as they are in the worktree now.
@@ -150,8 +200,11 @@ impl Job {
             ensure!(there, "{name} is not committed");
         }
         let (mut there, mut tried) = (false, String::new());
-        let patch = patch::diff(&self.before, &self.after)?;
-        let landing = tree.land((patch.clone(), self.message()), |commit| {
+        let patch = tree.change(&self.before, &self.after)?;
+        if patch.is_empty() {
+            return Ok(("already_there", json!(id)));
+        }
+        let landing = tree.land((patch.clone(), self.message()?), |commit| {
             tried = commit.to_owned();
             // The same change can have come another way. An empty commit would
             // only claim that it landed twice.
@@ -176,14 +229,14 @@ impl Job {
                 let mut files = vec![];
                 for name in self.after.keys() {
                     let one = |all: &Map<String>| Map::from([(name.clone(), all[name].clone())]);
-                    let part = patch::diff(&one(&self.before), &one(&self.after))?;
-                    if !tree.fits(&part, "HEAD")? {
+                    let part = tree.change(&one(&self.before), &one(&self.after))?;
+                    if !part.is_empty() && !tree.fits(&part, "HEAD")? {
                         files.push(name);
                     }
                 }
                 // It fits before the job that is in its way, and not after.
                 let mut with = None;
-                for (commit, job) in landed(tree, &format!("{base}..HEAD"))? {
+                for (commit, job, _) in landed(tree, &format!("{base}..HEAD"))? {
                     if !gone.contains(&commit)
                         && tree.fits(&patch, &format!("{commit}^"))?
                         && !tree.fits(&patch, &commit)?
@@ -199,24 +252,37 @@ impl Job {
     }
 }
 
-/// The commits of this range that came from jobs, oldest first, with their job.
-fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String)>> {
-    let who = "--format=%H %(trailers:key=Spool-Job,valueonly,separator=%x20)";
+/// The commits of this range that came from jobs, oldest first, with their job and its
+/// mark. Those of an older version have none.
+fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String, String)>> {
+    let who = "--format=%H %(trailers:key=Spool-Job,valueonly,separator=%x2C) \
+               %(trailers:key=Spool-Change,valueonly,separator=%x2C)";
     let log = tree.text(&["log", "--reverse", "--grep=^Spool-Job: ", who, range])?;
-    let rows = log.lines().filter_map(|row| row.split_once(' '));
-    Ok(rows
-        .map(|(commit, id)| (commit.to_owned(), id.to_owned()))
-        .collect())
+    let rows = log.lines().filter_map(|row| {
+        let (commit, rest) = row.split_once(' ')?;
+        let (id, mark) = rest.split_once(' ').unwrap_or((rest, ""));
+        Some((commit.to_owned(), id.to_owned(), mark.to_owned()))
+    });
+    Ok(rows.collect())
 }
 
-/// Which jobs change the same files. No others can be in conflict.
-fn plan(jobs: &[Job], left_out: Vec<Value>) -> Value {
+fn plan(repo: &Path, base: &str, jobs: &[Job], left_out: Vec<Value>) -> Result<Value> {
     let mut files = BTreeMap::<_, Vec<_>>::new();
     for job in jobs {
         for name in job.after.keys() {
             files.entry(name).or_default().push(&job.entry.id);
         }
     }
+    // Read shared files once. A missing blob differs from an empty file.
+    let mut contents = BTreeMap::new();
+    for name in files.keys() {
+        let args = ["cat-file", "blob", &format!("{base}:{name}")];
+        let blob = transport::project_git(repo, &args, &[], None)?;
+        if blob.success {
+            contents.insert(name.as_str(), blob.stdout);
+        }
+    }
+    let base_check: Vec<_> = jobs.iter().map(|job| job.base_check(&contents)).collect();
     files.retain(|_, ids| ids.len() > 1);
     let alone = jobs.iter().map(|job| &job.entry.id);
     let alone: Vec<_> = alone
@@ -226,7 +292,10 @@ fn plan(jobs: &[Job], left_out: Vec<Value>) -> Value {
         .iter()
         .map(|(file, jobs)| json!({"file":file,"jobs":jobs}))
         .collect();
-    json!({"version":1,"status":"plan","alone":alone,"shared":shared,"left_out":left_out})
+    Ok(json!({
+        "version":1, "status":"plan", "base":base, "base_check":base_check,
+        "alone":alone, "shared":shared, "left_out":left_out
+    }))
 }
 
 pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
@@ -247,9 +316,6 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
             other.entry.id
         );
     }
-    if opts.plan {
-        return Ok(plan(&jobs, left_out));
-    }
     // What is checked out here counts, also for a job from another worktree.
     // Outside of the repository it is what the first job came from.
     let here = Path::new(".");
@@ -260,6 +326,9 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
     let base = transport::project_git(repo, &args, &[], None)?;
     ensure!(base.success, "there is no commit called {name}");
     let base = String::from_utf8(base.stdout)?.trim().to_owned();
+    if opts.plan {
+        return plan(repo, &base, &jobs, left_out);
+    }
 
     let place = hash(&(&first.home, &opts.branch))?;
     let dir = queue.state.join("land").join(&place[..16]);
@@ -295,9 +364,12 @@ fn land(
 ) -> Result<Value> {
     let lost = tree.take(base)?;
     let gone = tree.left_out("HEAD")?;
-    let mut known = BTreeMap::from_iter(landed(tree, "HEAD")?);
+    let known = landed(tree, "HEAD")?.into_iter();
+    let mut known: BTreeMap<_, _> = known
+        .map(|(commit, id, mark)| (commit, (id, mark)))
+        .collect();
     for commit in lost {
-        let id = known.remove(&commit).unwrap_or(commit);
+        let id = known.remove(&commit).map_or(commit, |(id, _)| id);
         if jobs.iter().all(|job| job.entry.id != id) {
             left_out.push(json!({"id":id,"reason":"does not fit your newest commits any more"}));
         }
@@ -307,7 +379,9 @@ fn land(
         "already_there":[],"left_out":left_out,"left_out_by_checks":[],"left_out_by_conflict":[]});
     for (n, job) in jobs.iter().enumerate() {
         let id = &job.entry.id;
-        let (list, row) = if known.values().any(|there| there == id) {
+        // Without a mark only a try can tell whether it was this job.
+        let this = (id.clone(), job.mark()?);
+        let (list, row) = if known.values().any(|there| *there == this) {
             ("already_there", json!(id))
         } else {
             eprintln!("Landing {id}, {} of {}", n + 1, jobs.len());

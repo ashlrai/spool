@@ -40,12 +40,12 @@ spool queue patch empty-mean > empty-mean.patch
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
 
-If the project keeps `.spool-workspace.json`, `--workspace DIR` shows the working
-copy it describes. `--expect-workspace HASH` makes that copy, on a branch
-`spool/ID`, in a folder outside the checkout:
+If the project keeps `.spool-workspace.json`, `--workspace DIR` only shows the working
+copy it describes. The same command with the hash that it printed makes that copy, on a
+branch `spool/ID`, in a folder outside the checkout, and adds the job:
 
 ```sh
-spool queue add ../my-project/mission.json --id empty-mean --workspace ../try
+spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy
 spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy --expect-workspace HASH
 ```
 
@@ -66,7 +66,9 @@ In the app a press on a job shows the same:
 </picture>
 
 If the program of a check crashes, the check runs once more. A second crash counts as
-not passed. The trace says so with `crashed`, also when the second run was fine.
+not passed. So does a check that does not end in time twice, or prints more than 2 MiB
+twice, if it works without the answer. The trace says so with `crashed`, also when the second
+run was fine.
 
 The queue keeps a copy of the files as they were when you added the job. Adding
 the same job again changes nothing. A changed job needs a new ID.
@@ -91,7 +93,8 @@ awake](#keep-computers-awake) and [frees disk space](storage.md). After the time
 up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
 
-A shift ends with the terminal that you started it in. With `--background` it does not. The
+A shift ends with the terminal that you started it in, and so does a check that it runs. The
+next shift checks that answer again. With `--background` it does not end then. The
 command returns once the shift works, and `spool queue stop` ends it. `spool improve run`
 can do that too. The app and your phone always start a shift this way, so it goes on when
 you quit the app.
@@ -145,7 +148,10 @@ finish first, and if they pass, the job is done after all.
 A job that was too large for every worker can have been split into smaller ones, such as
 `ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
 as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
-that nothing counts twice.
+that nothing counts twice. Together they stay within the budget of the job: each may spend an
+equal share, and the last one, which runs your checks, what they leave. A job whose budget does
+not pay for one call each is not split, and says so. The check of a smaller one only says that
+it changed something, so `spool queue land` takes the whole job, never one of these.
 
 ### Take over a local queue
 
@@ -174,8 +180,9 @@ spool service status
 
 Spool starts each of them again when it ends, after a crash and when you sign in. That
 works for every command that can run for long, `remote serve` too. A command goes by its
-first word. To keep two of a kind, name one: `spool service start --name nights` and then
-the command. The same name again replaces what it stood for.
+first word, and `queue schedule` by `schedule`. To keep two of a kind, name one: `spool
+service start --name nights` and then the command. The same name again replaces what it
+stood for.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
 of a round each agent finishes the call it is at, and the next round goes on with its job.
@@ -213,6 +220,53 @@ and the app stop for good too. They end every kept `queue` and `improve`.
   crashes, it is back only after the next sign-in.
 
 `.spool/service.log` tells when each command started and how it ended.
+
+## Add missions at set times
+
+Some work comes back: tidy up every night, look at the oldest issue every Monday. Write down
+the mission once, and Spool adds it each time it is due and there is something to do.
+Put this in `schedules.json` next to your `pool.json`:
+
+```json
+{
+  "version": 1,
+  "schedules": [
+    {
+      "name": "tidy",
+      "enabled": true,
+      "mission": "missions/tidy.json",
+      "mission_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "schedule": {"kind": "daily", "at": "02:30", "offset": "+02:00"},
+      "precheck": ["./something-to-tidy"],
+      "daily_limit": 1
+    }
+  ]
+}
+```
+
+```sh
+spool queue schedule schedules.json
+spool service start queue schedule schedules.json
+```
+
+The first line looks once. It says for each schedule what it did, or why it added nothing. The
+second [keeps it running](#keep-it-running) beside your shift and looks every minute.
+
+- **You approve each mission.** `mission_sha256` is the SHA-256 of its file. With another one
+  nothing is added, and the answer names the right one. Read the mission, then put that in.
+  After every change of the file you approve it again. A schedule is off until `enabled` is
+  `true`.
+- **When.** `kind` is `hourly` with a `minute`, `daily` or `weekdays` with `at`, or `weekly`
+  with a `weekday` and `at`. `offset` is how far your clock is from UTC. It does not
+  follow summer time.
+- **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
+  your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
+  something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
+- **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
+  day. If the computer slept at that time, the job is added late, but no later than an
+  hour, or as long as `grace_seconds` says.
+
+`spool queue stop` ends this for good too, like every kept `queue`.
 
 ## Steer a job with a note
 
@@ -310,6 +364,10 @@ skips what is there. `--onto` names another branch or commit to start from. A jo
 that an older Spool added does not know its folder, so run the command there and
 name the pool with `--pool`.
 
+A change in a submodule cannot land, but `spool queue patch` gives it to you. If you have a
+branch named `spool`, choose another one than `spool/ready` with `--branch`. Git has no room
+for both.
+
 ## When a job does not get done
 
 What only you can change is also in [your inbox](inbox.md), with a button for each answer.
@@ -323,7 +381,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
-| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID` |
+| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
@@ -345,8 +403,8 @@ at once.
 If the third call ends within five seconds, nobody
 else has to show that the job can be done, because the agent has not even read it. Such a
 rest stays at about ten minutes until somebody else answers, as this computer may be offline.
-`spool status` says until when an agent rests. For a worker without probe support, use
-`spool pool --on ID` to end the rest after checking the worker yourself.
+`spool status` says until when an agent rests. For a worker without probe support, the next
+job after that time tries it, and `spool pool --on ID` ends the rest at once.
 
 ## When everything stands still
 
@@ -536,6 +594,7 @@ With `--resume` it goes on after an interruption. The report is in
 - [Failing checks](discovery.md) of your project, once or all night, and [files that
   change](discovery.md#whenever-a-file-changes).
 - [A plan](advance.md) of several changes that build on each other.
+- [Missions at set times](#add-missions-at-set-times) that you approved once.
 - [Spool's own search](improve.md) for what to improve next.
 - [A change in a tool](news.md) that you use.
 - [What people ask for](requests.md) on GitHub, or in Linear, Jira or Slack.

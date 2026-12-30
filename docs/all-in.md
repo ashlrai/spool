@@ -133,10 +133,13 @@ is waited for only in the last attempt.
   hints of the failed check, as far as they fit into the next agent's input. A job
   that began with readers goes to a team with the same ones, or to a writer alone.
 - **It leaves behind** sign-ins, sessions and anything else the first agent knew.
-- The budget of the job stays what it was. Give a job enough for one more writer
+- The budget of the job stays what it was. A call that the provider refused takes
+  nothing of it. One that broke off does, so give a job enough for one more writer
   than it needs, or it ends when the first one stops.
 - An account whose plan is used up rests until its limit starts over. If nobody
-  knows when that is, Spool asks again after five minutes.
+  knows when that is, or its last reading says that something is left, Spool asks
+  again after five minutes. If only one model has reached a limit of its own,
+  the other models of that plan go on.
 - In a job without readers, once an agent has failed twice with the same result, a fresh
   writer goes first, if one is as cheap. With `--learn`, what failed its check goes to
   [whoever does best](queue.md#learn-from-results) at such jobs.

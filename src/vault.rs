@@ -125,6 +125,13 @@ const KNOWN: &[(&str, &str, Base)] = &[
 /// Left in a cleaned .env file. Values already in the environment win over it.
 const CLEANED: &str = "kept-in-spool-vault";
 
+/// Whether a variable of the environment holds something. An empty value, and the
+/// words that a cleaned .env file has in place of a key, count as not set. Whoever
+/// wants to know whether a key is there has to ask this, or they would not agree.
+pub(crate) fn real(value: &std::ffi::OsStr) -> bool {
+    !value.is_empty() && value != CLEANED
+}
+
 /// The account, if any, and the variable a key is kept under.
 fn split(name: &str) -> Result<(Option<&str>, &str)> {
     let (account, name) = match name.split_once('/') {
@@ -885,17 +892,11 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
 /// Whether a variable is named like a credential.
 pub(crate) fn secretive(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
-    [
-        "TOKEN",
-        "KEY",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "CREDENTIALS",
-        "PAT",
-    ]
-    .iter()
-    .any(|end| name == *end || name.strip_suffix(end).is_some_and(|n| n.ends_with('_')))
+    // Other words end like these by chance, as MONKEY does. PGPASSWORD does not.
+    ["PASSWORD", "PASSWD"].iter().any(|end| name.ends_with(end))
+        || ["TOKEN", "KEY", "SECRET", "CREDENTIALS", "PAT"]
+            .iter()
+            .any(|end| name == *end || name.strip_suffix(end).is_some_and(|n| n.ends_with('_')))
 }
 
 fn send(name: &str, to: &str) -> Result<Value> {
@@ -1048,5 +1049,6 @@ mod tests {
         assert_eq!(dotenv("C=abc#1 # note"), Some(("C", "abc#1")));
         assert_eq!(dotenv("# D"), None);
         assert!(secretive("DATABASE_PASSWORD") && secretive("X_PAT") && !secretive("MONKEY"));
+        assert!(secretive("PGPASSWORD") && !secretive("SSH_ASKPASS"));
     }
 }

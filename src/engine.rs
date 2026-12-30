@@ -10,7 +10,10 @@ use crate::{
     },
     outcomes::Costs,
     pace,
-    queue::{Queue, notes::Note},
+    queue::{
+        Queue,
+        notes::{MAX_NOTES, Note},
+    },
     rests, sandbox, sign_ins,
     spec::*,
     store::*,
@@ -40,6 +43,15 @@ struct Receipt {
     /// When the limit that stopped it starts over.
     #[serde(default)]
     resets_at: Option<u64>,
+    /// Whether only its model is at that limit, and not its account.
+    #[serde(default)]
+    of: Option<Of>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Of {
+    Model,
 }
 
 enum Dispatch<'a> {
@@ -48,6 +60,7 @@ enum Dispatch<'a> {
         checked: &'a mut Map<health::Observation>,
     },
     Writer {
+        action: &'a str,
         handoff: Option<serde_json::Value>,
     },
 }
@@ -69,6 +82,13 @@ impl Attempt<'_> {
             check()?;
         }
         Ok(())
+    }
+
+    /// Whether the last tenth of a plan is not for this job.
+    fn leaves_last(&self, rec: &Record) -> bool {
+        let job = self.queue.zip(rec.id.strip_prefix("q-"));
+        rec.units == 0
+            && job.is_some_and(|(queue, id)| queue.get(id).is_ok_and(|job| job.leaves_last()))
     }
 
     /// Read these right before building a request, so a note written during
@@ -198,8 +218,8 @@ enum Outcome {
     Reply(Reply, Option<(Question, String)>),
     /// It did nothing yet, because it needs a person first.
     Asked(Question),
-    /// Its limit is reached, and maybe until when.
-    QuotaPaused(Option<u64>),
+    /// Its limit is reached, and maybe until when, or only the one of its model.
+    QuotaPaused(Option<u64>, Option<Of>),
     /// It ended without an answer, and how. Another agent can go on.
     Rejected(&'static str, Option<(&'static str, String)>),
     /// Its agent may still work, and where it got stuck.
@@ -213,7 +233,7 @@ impl Outcome {
         match self {
             Self::Reply(..)
             | Self::Asked(_)
-            | Self::QuotaPaused(_)
+            | Self::QuotaPaused(..)
             | Self::Rejected("edit_rejected", _) => Some(true),
             Self::Rejected(_, Some(("stage", stage))) if stage == "signed_out" => Some(false),
             _ => None,
@@ -265,7 +285,8 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
 fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
     let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
     let known = said.stage.as_deref().is_none_or(valid_stage);
-    let known = known && (said.resets_at.is_none() || status == "quota_paused");
+    let paused = status == "quota_paused";
+    let known = known && (paused || said.resets_at.is_none() && said.of.is_none());
     (said.version == 1 && said.status == status && known).then_some(said)
 }
 
@@ -759,6 +780,20 @@ impl Engine<'_> {
             .min()
     }
 
+    /// When something that a paid API was given is lost. Its other limits only keep down
+    /// what it costs: nothing is lost when one of them starts over.
+    fn grant_ends(&self, action: &Action, at: u64) -> Option<u64> {
+        let resource = &self.pool.resources[&action.writer];
+        let grants = self.pool.limits(resource).filter_map(|id| {
+            let crate::quota::Window::Expires { expires_at, .. } = self.pool.windows[id] else {
+                return None;
+            };
+            Some(expires_at)
+        });
+        let account = self.pool.groups[&resource.group].expires_at;
+        grants.chain(account).filter(|end| *end > at).min()
+    }
+
     pub(crate) fn update_choice(
         &self,
         choice: &mut Choice,
@@ -784,6 +819,10 @@ impl Engine<'_> {
             route.pace(self.pool, action).spend_by
         } else {
             self.deadline(action, route.ledger, route.at)
+        };
+        let deadline = match billing(self.pool, &action.writer) {
+            "api" => self.grant_ends(action, route.at),
+            _ => deadline,
         };
         let included = self.included(action);
         let all_in = self.permissions.all_in;
@@ -814,6 +853,7 @@ impl Engine<'_> {
         if self.permissions.all_in {
             let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
             (ledger.early, ledger.given) = (standing.early, standing.given);
+            (ledger.last, ledger.unbegun) = (standing.last, standing.unbegun);
         }
         Ok(ledger)
     }
@@ -1271,8 +1311,8 @@ impl Engine<'_> {
                 }
                 excluded.insert(name.clone(), err.to_string());
             } else if !recover
-                && let Some(key) =
-                    workers(&pool.actions[name]).find(|id| rests::needs_probe(ledger, id))
+                && let Some(key) = workers(&pool.actions[name])
+                    .find(|id| rests::needs_probe(self.pool, ledger, id))
             {
                 excluded.insert(name.clone(), format!("{key} needs a recovery probe"));
             }
@@ -1344,7 +1384,7 @@ impl Engine<'_> {
             .filter_map(|id| cache.get(id).map(|value| (id.clone(), value.clone())))
             .collect();
         for (id, a) in candidates {
-            let ready = health::require_recovery(&observations, ledger, workers(a))
+            let ready = health::require_recovery(self.pool, &observations, ledger, workers(a))
                 .and_then(|_| health::require(&observations, self.permissions, workers(a)));
             if let Err(err) = ready {
                 excluded.insert(id.clone(), err.to_string());
@@ -1461,7 +1501,7 @@ impl Engine<'_> {
     fn outcome(&self, id: &str, role: &str, out: &crate::transport::Output) -> Result<Outcome> {
         let r = &self.pool.resources[id];
         if let Some(said) = confirmed_pause(out.code, &out.stdout) {
-            return Ok(Outcome::QuotaPaused(said.resets_at));
+            return Ok(Outcome::QuotaPaused(said.resets_at, said.of));
         }
         let rejection = match out.code {
             Some(65) => Some("edit_rejected"),
@@ -1553,9 +1593,13 @@ impl Engine<'_> {
             dir, step, queue, ..
         } = attempt;
         let mut fresh = Map::new();
-        let (role, projected_writer, transfer, checked) = match dispatch {
-            Dispatch::Readers { writer, checked } => ("reader", Some(writer), None, checked),
-            Dispatch::Writer { handoff } => ("writer", None, handoff, &mut fresh),
+        let (role, projected_writer, (action, transfer), checked) = match dispatch {
+            Dispatch::Readers { writer, checked } => {
+                ("reader", Some(writer), (None, None), checked)
+            }
+            Dispatch::Writer { action, handoff } => {
+                ("writer", None, (Some(action), handoff), &mut fresh)
+            }
         };
         if keys.is_empty() {
             return Ok(Some(vec![]));
@@ -1579,7 +1623,7 @@ impl Engine<'_> {
             units += u64::from(r.units);
         }
         ensure!(
-            rec.units + units <= u64::from(self.mission.budget),
+            rec.counted() + units <= u64::from(self.mission.budget),
             "mission budget exhausted"
         );
         // Recheck the writer before paying for readers and again at handoff.
@@ -1591,7 +1635,9 @@ impl Engine<'_> {
         // In a queue, somebody else can take the place right before this.
         let waits = self.permissions.all_in || queue.is_some();
         let ledger = self.books()?;
-        if self.permissions.live || required().any(|key| rests::needs_probe(&ledger, key)) {
+        if self.permissions.live
+            || required().any(|key| rests::needs_probe(self.pool, &ledger, key))
+        {
             attempt.recheck()?;
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
@@ -1635,7 +1681,10 @@ impl Engine<'_> {
             let admission = health::require(checked, self.permissions, required())
                 .and_then(|_| {
                     for key in required() {
-                        ensure!(!rests::needs_probe(l, key), "{key} needs a recovery probe");
+                        ensure!(
+                            !rests::needs_probe(self.pool, l, key),
+                            "{key} needs a recovery probe"
+                        );
                     }
                     Ok(())
                 })
@@ -1683,6 +1732,10 @@ impl Engine<'_> {
         }
         rec.units += units;
         let mut detail = json!({"step":step,"role":role,"workers":keys,"units":units,"input_bytes":input.len(),"request_sha256":digest(input)});
+        // A job that comes back to its first agent hands nothing over, so say whose turn it is.
+        if let Some(action) = action {
+            detail["action"] = json!(action);
+        }
         // Keep attribution intact when a later pool changes a worker's account or cost.
         detail["family"] = json!(self.mission.family);
         detail["groups"] = json!(
@@ -1776,10 +1829,17 @@ impl Engine<'_> {
                 crate::trace::note_used(&mut detail, dir, event, key);
                 detail
             };
+            // What one took that still works stays taken.
+            let over = !matches!(result, Outcome::Unknown(..));
             match result {
                 Outcome::Asked(question) => {
-                    // Waiting makes no sense if nothing is left for the next call.
-                    let left = rec.units + units <= u64::from(self.mission.budget);
+                    // Waiting makes no sense if nothing is left for the next call, or no
+                    // place for the answer.
+                    let full = |(queue, job): (&Queue, &str)| {
+                        queue.notes(job).is_ok_and(|all| all.len() >= MAX_NOTES)
+                    };
+                    let left = rec.counted() + units <= u64::from(self.mission.budget)
+                        && !queue.zip(job.as_deref()).is_some_and(full);
                     let put = job
                         .as_deref()
                         .filter(|_| !self.mission.background_answer())
@@ -1811,10 +1871,14 @@ impl Engine<'_> {
                     }
                     rec.event(dir, kind, used(detail))?;
                 }
-                Outcome::QuotaPaused(until) => {
+                Outcome::QuotaPaused(until, of) => {
                     // Keep the reservation charged. Record the group pause
                     // before joining so a crash can only leave a held call.
                     change(self.state, |l| {
+                        if of.is_some() {
+                            l.pause_worker(key, until, now());
+                            return Ok(());
+                        }
                         let group = &self.pool.resources[key].group;
                         crate::extra::refused(l, self.pool, group, until, now());
                         l.pause_group(self.pool, key, until, now());
@@ -1851,7 +1915,9 @@ impl Engine<'_> {
                     rec.event(dir, "unknown", used(detail))?;
                 }
             }
-            costs.push((key, rec.events.last().and_then(credit::spent)));
+            if over {
+                costs.push((key, rec.events.last().and_then(credit::spent)));
+            }
         }
         let with = rec.pool_sha256.clone();
         let hear = |l: &mut Ledger| {
@@ -1865,6 +1931,12 @@ impl Engine<'_> {
                     l.calls.first_step(key, worker, first_ms);
                 }
             }
+        };
+        let settle = |l: &mut Ledger| {
+            for (key, cost) in costs {
+                l.usage.settle(self.pool, key, sent, cost, now())?;
+            }
+            anyhow::Ok(())
         };
         if let Some(why) = lost {
             rec.status = "uncertain".into();
@@ -1880,7 +1952,7 @@ impl Engine<'_> {
                 if soon && let Some(call) = l.pending.get_mut(&rec.id) {
                     call.until = call.until.map(|until| until.min(now() + LAST_WORDS));
                 }
-                Ok(())
+                settle(l)
             })?;
             let call = Ledger::load(self.state)?.pending.remove(&rec.id);
             return Err(why.context(call.context("lost reservation")?.wait(rec)));
@@ -1897,10 +1969,7 @@ impl Engine<'_> {
             // This also asks how many calls ran at once, and this one is among them.
             hear(l);
             l.pending.remove(&rec.id);
-            for (key, cost) in costs {
-                l.usage.settle(self.pool, key, sent, cost, now())?;
-            }
-            Ok(())
+            settle(l)
         })?;
         sign_ins::look(self.pool, self.state, unexplained.into_iter());
         if asked {
@@ -2006,6 +2075,40 @@ impl Engine<'_> {
         Ok(verdict)
     }
 
+    /// What the check says about an answer, also when the answer is why it says nothing.
+    /// Otherwise the same answer would be checked again each time somebody tries again.
+    /// `broke` is what broke this check before that. The computer can be the reason once.
+    fn judge(&self, files: &Map<String>, broke: Option<&str>) -> Result<Verdict> {
+        // Nobody has to repair anything before these are tried again.
+        let endless = |said: &Result<Verdict>| {
+            let why = said.as_ref().err()?.root_cause().to_string();
+            match why.as_str() {
+                "command timed out" => Some("did not end in time"),
+                "command output exceeds limit" => Some("printed too much"),
+                _ => None,
+            }
+        };
+        let mut said = self.assess(files);
+        if let Some(how) = endless(&said) {
+            said = self.assess(files).map(|verdict| Verdict {
+                crash: verdict.crash.or(Some(how)),
+                ..verdict
+            });
+        }
+        let how = match (&said, endless(&said)) {
+            (Err(_), Some(how)) => how,
+            (Err(why), None) if broke == Some(&*format!("{why:#}")) => "broke its check again",
+            _ => return said,
+        };
+        // It is not the answer if a check does not work without it either. No guard has
+        // run before there was an answer.
+        self.assess(&self.files)?;
+        for guard in &self.mission.guards {
+            self.test_command(&self.files, &guard.verify, guard.timeout_ms, &|| Ok(()))?;
+        }
+        Ok(Verdict::new(false, Some(how)))
+    }
+
     /// Whether this is Spool's own command, and whether it proves a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
         let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
@@ -2070,7 +2173,7 @@ impl Engine<'_> {
         };
         let once = || {
             let dir = crate::storage::Folder::new()?;
-            materialize(dir.path(), files)?;
+            self.mission.place(dir.path(), files)?;
             admitted()?;
             let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
@@ -2410,14 +2513,25 @@ impl Engine<'_> {
             let revision = self.mission.revision.as_ref();
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
-            let check = || self.assess(&files);
+            let broke = rec
+                .events
+                .iter()
+                .rev()
+                .find(|e| e["event"] == "check_broke" && e["detail"]["step"] == step);
+            let broke = broke.and_then(|e| e["detail"]["why"].as_str());
+            let check = || self.judge(&files, broke);
             let Verdict {
                 passed,
                 hints,
                 crash,
                 computer,
             } = if changed {
-                queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
+                let said = queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check));
+                if let Err(why) = &said {
+                    let detail = json!({"step":step,"why":format!("{why:#}")});
+                    rec.event(dir, "check_broke", detail)?;
+                }
+                said?
             } else {
                 // Exact original bytes already failed the frozen baseline.
                 let known = rec.hint_ids.get(&0).filter(|_| !same);
@@ -2432,7 +2546,7 @@ impl Engine<'_> {
             }
             if passed {
                 let staged = tempfile::tempdir_in(dir)?;
-                materialize(staged.path(), &files)?;
+                self.mission.place(staged.path(), &files)?;
                 let dest = dir.join("candidate");
                 if dest.try_exists()? {
                     ensure!(tree_hash(&dest)? == sha, "candidate drift");

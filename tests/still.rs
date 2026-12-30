@@ -146,6 +146,31 @@ fn a_place_that_is_idle_while_an_issue_is_open_does_not_count_as_out_of_work() {
 }
 
 #[test]
+fn status_carries_open_issue_when_labeled_issues_wait_and_no_job_is_waiting() {
+    let factory = Factory::new();
+    let issue = |status: &str| json!({"title":"","text":"","status":status});
+    let why = |statuses: &[&str]| {
+        let issues = statuses.iter().enumerate();
+        let issues = issues.map(|(n, status)| (n.to_string(), issue(status)));
+        let issues: serde_json::Map<_, _> = issues.collect();
+        factory.loop_is(&[], json!({"tracker":{"why":null,"issues":issues}}));
+        factory.status(&["status"])["idle_why"].clone()
+    };
+    let open = why(&["In line for a.", "A worker has to find its area first."]);
+    assert!(
+        open.as_object()
+            .unwrap()
+            .values()
+            .any(|reason| reason == "open_issue"),
+        "{open}"
+    );
+    let none = why(&["It is taken."]);
+    let reasons = none.as_object().unwrap();
+    assert!(!reasons.is_empty(), "{none}");
+    assert!(reasons.values().all(|reason| reason == "no_job"), "{none}");
+}
+
+#[test]
 fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
     let factory = Factory::new();
     // Something landed every other minute. Then one change failed a check, and 43
@@ -344,11 +369,17 @@ fn a_request_that_stays_open_and_a_release_that_fails_say_so() {
     since("release", "main", 45);
     let failed = json!({"then":"abc","why":"the follow-up failed: see /home/somebody/shipped.log"});
     factory.loop_is(&[], delivery("idle", failed));
-    assert_eq!(
-        says(&factory.finds()[0]),
-        "What follows a merge did not work for 45 minutes: the command in `then` failed. Spool \
-         runs it again every five minutes."
-    );
+    let fails = "What follows a merge did not work for 45 minutes: the command in `then` failed. \
+                 Spool runs it again every five minutes.";
+    assert_eq!(says(&factory.finds()[0]), fails);
+    // The next request is open by now, and the record says how that one goes.
+    let next = json!({"then":"abc","fails":true,"why":"In GitHub's merge queue"});
+    factory.loop_is(&[], delivery("checking", next));
+    assert_eq!(says(&factory.finds()[0]), fails);
+    // And while a release waits or runs, a request can still stand still.
+    since("request", "main-162", 100);
+    factory.loop_is(&[], delivery("checking", json!({"then":"abc"})));
+    assert!(says(&factory.finds()[0]).starts_with("A pull request of the loop is open for 100"));
 }
 
 #[test]
@@ -480,6 +511,30 @@ fn a_shift_that_hangs_itself_is_noticed_by_whoever_asks() {
     shift.lock().unwrap();
     assert!(says(&look(12)[0]).starts_with("The queue stood still for 12 minutes: "));
     assert_eq!(look(1), Value::Null);
+}
+
+#[test]
+fn a_shift_that_has_just_begun_is_not_blamed_for_the_night_before() {
+    let factory = Factory::new();
+    fs::create_dir_all(factory.state().join("queue")).unwrap();
+    let shift = File::create(factory.state().join("queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let row = json!({"kind":"landing","key":"main","since":now() - 1300 * MINUTE,"places":3,
+        "why":"a check fails","does":"Spool set it aside."});
+    let at = now() - 1200 * MINUTE;
+    let look = json!({"as_of":at,"began":at,"events":[row]});
+    fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+    // It runs all checks before its first look.
+    let begun = |minutes: u64| {
+        let file = File::create(factory.state().join("queue/worker.json")).unwrap();
+        let ago = Duration::from_secs(minutes * MINUTE);
+        file.set_modified(SystemTime::now() - ago).unwrap();
+        factory.status(&["queue", "status"])["still"].clone()
+    };
+    assert_eq!(begun(0), Value::Null);
+    let found = begun(12);
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert!(says(&found[0]).starts_with("The queue stood still for 12 minutes: "));
 }
 
 #[test]

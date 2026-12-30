@@ -830,6 +830,44 @@ fn a_rollback_stays_until_the_next_version() {
 }
 
 #[test]
+fn the_status_takes_what_a_person_did_since_the_last_look_for_done() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    let gone = computer.path("prefix/Cellar/spool/1/bin/spool");
+    let waits = |reason: &str| json!({"kind":"cli","version":OLD,"state":"manual","reason":reason,"to":newer()});
+    let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let at = at.unwrap().as_secs();
+    let record = json!({"version":1,"checked_at":at,"next_at":at + 3600,
+        "places":{gone.to_str().unwrap():waits("homebrew"),
+            tool.to_str().unwrap():waits("not_writable")}});
+    fs::create_dir_all(computer.record().parent().unwrap()).unwrap();
+    fs::write(computer.record(), record.to_string()).unwrap();
+    let status =
+        || computer.json(&tool, &["--pool", "pool.json", "upkeep", "status"])["spool"].take();
+    let said = status();
+    let answer = said["answer"].as_str().unwrap();
+    // Homebrew deleted that one when it brought the next.
+    assert!(!answer.contains("brew"), "{said}");
+    assert!(
+        answer.contains(&format!("needs you for {}", newer())),
+        "{said}"
+    );
+
+    fs::remove_file(&tool).unwrap();
+    // As for the first one, no other test may inherit a file that is still written.
+    let copied = Command::new("cp").arg(next_engine()).arg(&tool).status();
+    assert!(copied.unwrap().success());
+    let said = status();
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.starts_with("Everything is current"), "{said}");
+    assert_eq!(
+        said["computers"][0]["has"],
+        format!("Command line {}", newer())
+    );
+}
+
+#[test]
 fn what_waits_on_each_computer_is_known_without_anybody_asking() {
     let computer = Computer::new();
     let tool = computer.tool("home");

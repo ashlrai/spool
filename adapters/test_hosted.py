@@ -240,6 +240,17 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
+    def test_codex_says_why_a_session_failed_each_time_it_is_asked(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        end = dict(type="turn.failed", error=dict(message="The environment is not published."))
+        for error, why in [(end["error"], "The session failed: The environment is not published."),
+                           ({}, "The session failed."), ("odd", "The session failed.")]:
+            path.write_text('{"type":"thread.started"}\n' + json.dumps({**end, "error": error}) + "\n")
+            hosted.codex_mark(path).unlink(missing_ok=True)
+            for _ in range(2):
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended", failed=True, why=why))
+
     def test_codex_look_waits_for_a_completion_line_to_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -724,9 +735,28 @@ class ServiceTests(unittest.TestCase):
         ]:
             self.replies = [(200, dict(status=status, status_detail=detail, pull_requests=[dict(pr_url=PULL)]))]
             self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state=state, pull_request=PULL))
-        self.replies = [(200, {}), (500, {})]
-        self.assertEqual([self.say(*self.DEVIN, "stop")["state"] for _ in range(2)], ["stopped", "by_hand"])
-        self.assertEqual(self.asked[-1], ("DELETE", self.PLACE + "/devin-1?archive=true", None))
+        self.replies = [(200, {}), (500, {}), (500, {})]
+        self.assertEqual([self.say(*self.DEVIN, "stop")["state"] for _ in range(2)], ["stopped", "unknown"])
+        self.assertEqual(self.asked[-2], ("DELETE", self.PLACE + "/devin-1?archive=true", None))
+
+    def test_a_stop_that_was_refused_is_no_trouble_once_the_session_is_over(self):
+        for status, state in [("exit", "stopped"), ("running", "unknown"), ("odd", "unknown")]:
+            self.replies = [(404, {}), (200, dict(status=status))]
+            self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state=state))
+        self.replies = [(200, dict(latestRunId="run-1")), (400, {}),
+                        (200, dict(latestRunId="run-1")), (200, dict(status="FINISHED"))]
+        self.assertEqual(self.say("grok", "stop"), dict(version=1, state="stopped"))
+
+    def test_a_session_failed_only_where_its_maker_says_so(self):
+        why = "The session failed."
+        for status, detail, more in [
+            ("error", None, dict(failed=True, why=why)),
+            ("error", "setup_failed\x1b[2K", dict(failed=True, why=f"{why[:-1]}: setup_failed[2K.")),
+            ("exit", None, {}), ("suspended", "inactivity", {}), ("running", "finished", {}),
+        ]:
+            self.replies = [(200, dict(status=status, status_detail=detail))]
+            self.assertEqual(self.say(*self.DEVIN, "look"),
+                             dict(version=1, state="ended", pull_request=None, **more))
 
     def test_grok_refuses_a_commit_that_is_not_a_hash(self):
         self.replies = [(200, dict(agent=dict(id="bc-1")))]
@@ -867,7 +897,8 @@ class ServiceTests(unittest.TestCase):
 
     def test_a_failed_grok_run_has_ended(self):
         self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="FAILED"))]
-        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None,
+                                                        failed=True, why="The session failed."))
 
     def test_an_unrecognized_grok_status_is_not_called_ended(self):
         self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="UNRECOGNIZED"))]
@@ -914,9 +945,9 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("status 403", said["why"])
 
     def test_a_malformed_look_or_stop_remains_unconfirmed(self):
-        self.replies = [(200, b"not json"), (200, b"not json")]
+        self.replies = [(200, b"not json")] * 3
         self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
-        self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="by_hand"))
+        self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="unknown"))
 
     def test_stop_accepts_a_whitespace_only_reply(self):
         self.replies = [(204, b" \n")]

@@ -30,6 +30,9 @@ impl Factory {
             .arg(self.0.path().join("pool.json"))
             .args(["--json", "lease", "--at", &at.to_string()])
             .args(args)
+            .env("XDG_CONFIG_HOME", self.0.path())
+            .env_remove("SPOOL_LEASE_URL")
+            .env_remove("SPOOL_LEASE_TOKEN")
             .current_dir(self.0.path())
             .output()
             .unwrap();
@@ -46,6 +49,9 @@ impl Factory {
             .arg(self.0.path().join("pool.json"))
             .args(["--json", "lease", "--at", &at.to_string()])
             .args(args)
+            .env("XDG_CONFIG_HOME", self.0.path())
+            .env_remove("SPOOL_LEASE_URL")
+            .env_remove("SPOOL_LEASE_TOKEN")
             .current_dir(self.0.path())
             .output()
             .unwrap();
@@ -125,6 +131,9 @@ fn at_once(factory: &Factory, jobs: &[String]) -> usize {
             .arg(factory.0.path().join("pool.json"))
             .args(["--json", "lease", "--at", "1001", "dispatch"])
             .args(["--host", "laptop", "--epoch", "1", "--job", job])
+            .env("XDG_CONFIG_HOME", factory.0.path())
+            .env_remove("SPOOL_LEASE_URL")
+            .env_remove("SPOOL_LEASE_TOKEN")
             .current_dir(factory.0.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -155,6 +164,39 @@ fn a_look_at_the_lease_writes_nothing() {
     let factory = Factory::new();
     factory.lease(1_000, &["status"]);
     assert!(!factory.0.path().join(".spool/lease.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unchanged_lease_is_not_written_again() {
+    let factory = Factory::new();
+    let path = factory.0.path().join(".spool/lease.json");
+    let old = std::time::UNIX_EPOCH;
+    // Backdate each time so even two writes in the same clock tick are distinguishable.
+    let backdate = || fs::File::open(&path).unwrap().set_modified(old).unwrap();
+    let modified = || path.metadata().unwrap().modified().unwrap();
+
+    let held = factory.lease(1_000, &["beat", "--host", "laptop"]);
+    backdate();
+    assert_eq!(factory.lease(1_001, &["beat", "--host", "standby"]), held);
+    assert_eq!(modified(), old);
+
+    let renewed = factory.lease(1_002, &["beat", "--host", "laptop"]);
+    assert_eq!(renewed["last_beat"], 1_002);
+    assert_ne!(modified(), old);
+
+    factory.lease(1_030, &["claim", "--host", "standby"]);
+    backdate();
+    let confirmed = factory.lease(1_031, &["checkpoint"]);
+    assert_eq!(confirmed["checkpoint"], true);
+    assert_ne!(modified(), old);
+
+    backdate();
+    assert_eq!(factory.lease(1_032, &["checkpoint"]), confirmed);
+    assert_eq!(modified(), old);
+    let back = factory.lease(1_033, &["handback", "--host", "laptop"]);
+    assert_eq!(back["holder"], "laptop");
+    assert_eq!(back["epoch"], 3);
 }
 
 /// A stand-in for the lease in the cloud. It hears one request for each answer.

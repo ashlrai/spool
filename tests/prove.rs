@@ -341,7 +341,7 @@ fn a_held_proof_keeps_only_a_recognized_stage_in_the_receipt() {
         untrusted.dir.path(),
         "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"status\":\"held\",\"stage\":\"source\"}'\nexit 2\n",
     );
-    untrusted.verify(json!(["sh", "check"]));
+    untrusted.verify(json!(["sh", untrusted.dir.path().join("check")]));
     held_receipt(&untrusted.finish(), None);
 
     let malformed = Job::new(json!(["true"]), shorter);
@@ -349,7 +349,7 @@ fn a_held_proof_keeps_only_a_recognized_stage_in_the_receipt() {
         malformed.dir.path(),
         "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"status\":\"held\",\"stage\":\"source\",\"error\":\"secret-token\"}'\nexit 2\n",
     );
-    malformed.verify(json!(["sh", "check"]));
+    malformed.verify(json!(["sh", malformed.dir.path().join("check")]));
     let malformed = malformed.finish();
     held_receipt(&malformed, None);
     assert!(

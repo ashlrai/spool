@@ -245,7 +245,7 @@ def message(row, actor):
 
 def project(result, op, actor, scope, offset):
     # Project known fields only and fail the whole page on a binding mismatch.
-    require(number(result["version"], 1, 1) and result["pool_sha256"] == scope)
+    require(isinstance(result, dict) and number(result.get("version"), 1, 1) and result.get("pool_sha256") == scope)
     revision = result["revision"]
     require(number(revision, 1))
     if op not in READS:

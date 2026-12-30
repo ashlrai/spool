@@ -252,7 +252,7 @@ impl Task {
     }
 
     fn meter_keys(&self, pool: &Pool, permissions: &Permissions) -> Result<BTreeSet<String>> {
-        let left = u64::from(self.mission.budget).saturating_sub(self.entry.units);
+        let left = u64::from(self.mission.budget).saturating_sub(self.entry.counted());
         Ok(self
             .candidates(pool, permissions)?
             .into_iter()
@@ -387,8 +387,12 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         Status::Verified | Status::Failed | Status::Unanswered
     ) {
         // A result that cannot be kept neither voids a repair nor repeats it.
-        let _ = outcomes::keep(engine, &e.id, rec);
-        e.evidence_recorded = options.learn && outcomes::proof(engine.pool, engine, rec).is_some();
+        // One whose check proves nothing says nothing about its agent either.
+        if e.proves() {
+            let _ = outcomes::keep(engine, &e.id, rec);
+            let proof = || outcomes::proof(engine.pool, engine, rec);
+            e.evidence_recorded = options.learn && proof().is_some();
+        }
     }
     Ok(())
 }
@@ -590,6 +594,12 @@ fn prepare(
         }
     };
     if e.binding.is_none() {
+        let job = (&task.mission, &task.files);
+        if super::split::goes_on(queue, e)?
+            || super::split::unpaid(queue, pool, &opts.permissions, job, e)?
+        {
+            return Ok(None);
+        }
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
             queue.defer(e, Status::Held, "run_conflict", None)?;
@@ -662,7 +672,19 @@ fn prepare(
                     // Time changes nothing about that, only a person.
                     NOBODY
                 };
-                let why = nobody.to_string();
+                let mut why = nobody.to_string();
+                if reason == "no_eligible_route"
+                    && crate::engine::compact_input_size(&why).is_some()
+                    && let Some(more) = super::split::too_poor(
+                        pool,
+                        &opts.permissions,
+                        queue,
+                        (&task.mission, &engine.files),
+                        e,
+                    )?
+                {
+                    why = format!("{why}\n{more}");
+                }
                 let blocked = queue.defer(e, Status::Blocked, reason, Some(why.clone()))?;
                 if reason == "no_eligible_route" {
                     super::split::begin(
@@ -844,9 +866,7 @@ impl Blocked {
             if engine.allowed(key).is_err() {
                 continue;
             }
-            if resource.probe
-                && let Some(rest) = crate::rests::until(ledger, key, at)
-            {
+            if let Some(rest) = crate::rests::until(ledger, key, at) {
                 latest = latest.min(rest.until);
             }
             let id = &resource.group;
@@ -1716,7 +1736,12 @@ fn consume(
                         }
                     }
                     while producers.len() < MAX_PRODUCERS {
-                        let Some(id) = queue.unrouted().pop_first() else {
+                        let next = {
+                            let mut left = queue.unrouted();
+                            left.retain(|id| producers.iter().all(|(name, _)| name != id));
+                            left.pop_first()
+                        };
+                        let Some(id) = next else {
                             break;
                         };
                         let last = id.clone();
@@ -1875,6 +1900,7 @@ fn consume(
                         ledger.early = standing.early.clone();
                         ledger.given = standing.given.clone();
                         ledger.last = standing.last.clone();
+                        ledger.unbegun = standing.unbegun.clone();
                         if no_more {
                             extra::only_fewer(&mut ledger);
                         }
@@ -1977,10 +2003,7 @@ fn consume(
                             entries: jobs.as_slice(),
                             slots: room(&active),
                         };
-                        ledger.leaves_last = e.ordinary()
-                            && e.units == 0
-                            && e.binding.is_none()
-                            && e.identity.revises.is_none();
+                        ledger.leaves_last = e.leaves_last() && e.binding.is_none();
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.

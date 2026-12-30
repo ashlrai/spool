@@ -165,6 +165,20 @@ impl Bridge {
         }
     }
 
+    /// Its server can end while the app is open, or find its port taken as the app
+    /// starts. Nobody opens the page about phones only for that.
+    #[allow(dead_code)] // The desktop_test harness has no supervisor.
+    pub fn phone_again(&self) {
+        // Whoever opens a factory starts its server, so never bring back the last one.
+        let Ok(_active) = self.session.try_read() else {
+            return;
+        };
+        let _turn = self.known.turn.lock().unwrap();
+        if let Ok(Some(ws)) = self.selected() {
+            self.phone_sync(&ws);
+        }
+    }
+
     pub(super) fn phone_status(&self, ws: &Workspace) -> Result<Value> {
         self.phone_sync(ws);
         let mut report = self

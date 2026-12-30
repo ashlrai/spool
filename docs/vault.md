@@ -66,9 +66,9 @@ there. It has no way to show you a value.
 ## One vault for everything
 
 Keys are per person, not per project. A worker in your pool that lists
-`OPENAI_API_KEY` under `env` finds it in the vault when it isn't set. It gets
-the key itself, not a stand-in. To put a key into the vault of another of your
-computers that has Spool:
+`OPENAI_API_KEY` under `env` finds it in the vault when it isn't set. An empty value and
+the `kept-in-spool-vault` of a cleaned file count as not set. It gets the key itself, not
+a stand-in. To put a key into the vault of another of your computers that has Spool:
 
 ```sh
 spool vault send OPENAI_API_KEY --to studio
@@ -132,6 +132,11 @@ It works for MCP servers as well. Put `spool` in front of the server's command:
   account has its own: `--ssh-key ~/.ssh/work`. If the server refuses that key,
   an `IdentityFile` for the same host in `~/.ssh/config` is tried next. Git over
   HTTPS has a password for github.com only, from the account's `gh`.
+- With an account, Git takes no sign-in from your own files and settings: not from
+  `~/.netrc`, `http.extraHeader`, `http.cookieFile` or another credential helper. Of an
+  address in `url.*.insteadOf`, it uses all but the name and password. You can give one
+  command something else: `spool as -- git -c http.extraHeader=...`. A password in the
+  address of the repository's own remote and a certificate in `http.sslCert` still count.
 - `gh` keeps its tokens in the keychain of the whole computer, by user name.
   Before the first `gh auth login` in an account, `gh auth token` answers with
   the sign-in from outside it.

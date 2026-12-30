@@ -76,6 +76,25 @@ pub fn plain(text: &str) -> String {
     text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
 }
 
+/// The same as part of one line, such as a name that somebody else gave.
+pub fn line(text: &str) -> String {
+    plain(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The words of a command, for a person to judge. It stays on one line, and what is no plain
+/// word stands in quotes with every break written out.
+pub fn command<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let word = |word: &str| {
+        let bare = |c: char| c.is_ascii_alphanumeric() || "_-./=:,@+%".contains(c);
+        if !word.is_empty() && word.chars().all(bare) {
+            word.to_owned()
+        } else {
+            plain(&serde_json::Value::from(word).to_string())
+        }
+    };
+    words.into_iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
 /// Breaks lines at spaces where the terminal would cut a word. What follows
 /// lines up below the last column.
 pub fn wrap(text: &str) -> String {

@@ -523,6 +523,20 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
 }
 
 #[test]
+fn a_change_lands_also_where_a_checkout_has_other_line_ends() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/.gitattributes"), "*.py eol=crlf\n").unwrap();
+    f.commit("Say how lines end");
+    let done = f.round();
+    assert_eq!(
+        f.asked(false)[0]["files"]["code_.py"],
+        CODE.replace('\n', "\r\n")
+    );
+    assert_eq!(done["landed"], 1, "{done}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+}
+
+#[test]
 fn the_next_request_carries_what_was_measured_on_the_same_files() {
     let f = Factory::new();
     let area = |id: &str, file: &str, all: bool| json!({"id":id,"files":[file],"tests":["whole.py"],"test":[PYTHON,"-B","whole.py"],"all_runs":all});
@@ -1279,6 +1293,20 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
             .contains("Skip rows that are None.")
     );
     assert_eq!(lost().len(), 1);
+}
+
+#[test]
+fn a_repair_needs_no_reason_to_change_what_it_repairs() {
+    let f = faulty();
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    let counted =
+        "def mean(rows):\n    rows = list(rows)\n    return sum(rows) / max(len(rows), 1)\n";
+    f.changes(counted, test, "Take the mean of a generator.");
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let done = f.pass();
+    assert_eq!(done["faults"], json!({"found":1,"repaired":1,"open":0}));
+    assert_eq!(done["landed"], 2, "{done}");
 }
 
 /// Two workers try to repair it, and neither passes its own test.
@@ -2786,6 +2814,10 @@ fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Facto
     saved["groups"]["cloud"]["limit"] = json!(limit);
     saved["resources"]["cloud"]["disabled"] = json!(setting == "disabled");
     saved["resources"]["peer"] = saved["resources"]["cloud"].clone();
+    let worker = root.join("hosted-fixture.py");
+    for id in ["cloud", "peer"] {
+        saved["resources"][id]["command"] = json!([PYTHON, "-I", "-S", "-B", worker, id]);
+    }
     fs::write(pool, saved.to_string()).unwrap();
     let mut sessions = serde_json::Map::new();
     for n in 1..=active {
@@ -2803,22 +2835,27 @@ fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Facto
     )
     .unwrap();
     fs::write(
-        root.join("hosted-fixture.py"),
+        worker,
         r#"
 import json, sys
 from pathlib import Path
-if sys.argv[-1] == "--probe":
-    root = Path(__file__).parent
+root, name, action = Path(__file__).parent, sys.argv[1], sys.argv[-1]
+with (root / "hosted-calls").open("a") as log:
+    print(name, action, file=log)
+if action == "--probe":
     with (root / "hosted-probes").open("a") as log:
         print("probe", file=log)
-    if (root / "probe-fails").exists():
+    if (root / "probe-fails").exists() or (root / f"{name}.offline").exists():
         sys.exit(1)
+    pool = json.loads((root / "pool.json").read_text())
+    group = pool["resources"][name]["group"]
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready",
-        billing_class="credit", target=dict(kind="hosted_session", provider="devin"))))
+        billing_class=pool["groups"][group]["billing"], target=dict(kind="hosted_session", provider="devin"))))
 else:
     job = json.load(sys.stdin)
-    assert sys.argv[-1] == "start" and job["remote"] == "https://github.com/acme/app.git"
-    with Path(__file__).with_name("hosted-starts").open("a") as log:
+    assert action == "start" and job["remote"] == "https://github.com/acme/app.git"
+    assert Path(job["folder"]).name == name
+    with (root / "hosted-starts").open("a") as log:
         print(job["job"], file=log)
     print(json.dumps(dict(version=1, state="started", id="synthetic-session")))
 "#,
@@ -2847,6 +2884,46 @@ if argv[:2] == ["issue", "comment"]:
     )
     .unwrap();
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_jobs_prefer_included_compute_before_paid_credit() {
+    for (cloud, peer, offline, expected) in [
+        ("credit", "subscription", false, "peer"),
+        ("credit", "subscription", true, "cloud"),
+        ("subscription", "subscription", false, "cloud"),
+        ("api", "credit", false, "cloud"),
+    ] {
+        // One occupied place makes the loop probe for room before opening another offer.
+        let f = hosted_admission(1, 2, 2, "");
+        let root = f.root();
+        let file = root.join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        pool["groups"]["cloud"]["billing"] = json!(cloud);
+        pool["groups"]["peer"] = json!({"billing":peer,"slots":1,"limit":1});
+        pool["resources"]["peer"]["group"] = json!("peer");
+        fs::write(file, pool.to_string()).unwrap();
+        if offline {
+            fs::write(root.join("peer.offline"), "").unwrap();
+        }
+
+        f.hosted_pass();
+        let starts = fs::read_to_string(root.join("hosted-starts")).unwrap();
+        let ledger: Value =
+            serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
+        assert_eq!(
+            ledger["sessions"][starts.trim()][0],
+            expected,
+            "{cloud}/{peer}"
+        );
+        let failed = if offline { "peer --probe\n" } else { "" };
+        assert_eq!(
+            fs::read_to_string(root.join("hosted-calls")).unwrap(),
+            format!("{failed}{expected} --probe\n{expected} start\n"),
+            "{cloud}/{peer}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -3584,6 +3661,198 @@ fn hosted_stops_stay_serial_while_other_sessions_are_polled() {
     assert_eq!(fs::read_to_string(calls).unwrap(), "stop 2\n");
 }
 
+/// Here GitHub takes a word about an issue while `online` is there.
+#[cfg(unix)]
+fn with_words_on_issues(f: &Factory) {
+    let gh = f.root().join("bin/gh");
+    let words = r#"verb = argv[1]
+if argv[:2] in (["issue", "comment"], ["issue", "close"]):
+    sys.exit(0 if (root / "online").exists() else "HTTP 502")"#;
+    let script = fs::read_to_string(&gh).unwrap();
+    fs::write(gh, script.replace("verb = argv[1]", words)).unwrap();
+    fs::write(f.root().join("online"), "").unwrap();
+}
+
+/// What the maker was asked in one pass of the loop.
+#[cfg(unix)]
+fn hosted_asks(f: &Factory) -> Vec<String> {
+    let calls = f.root().join("hosted-calls");
+    fs::write(&calls, "").unwrap();
+    f.hosted_pass();
+    let calls = fs::read_to_string(calls).unwrap();
+    let action = |line: &str| {
+        line.split(['"', ' '])
+            .find(|w| w.len() > 1)
+            .unwrap()
+            .to_owned()
+    };
+    calls.lines().map(action).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hosted_session_that_failed_does_not_use_up_the_other_jobs() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["cloud"]["limit"] = json!(100);
+    fs::write(file, pool.to_string()).unwrap();
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":3,"cloud":["cloud"]}),
+    );
+    f.issues(&[12, 13, 14].map(|n| issue(n, "Hosted work", &[])));
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        for n in ["13", "14"] {
+            jobs[n] = jobs["12"].clone();
+            jobs[n]["job"] = json!(format!("offer-{n}"));
+        }
+    });
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    let again = |f: &Factory| {
+        f.remember(|old| old["tracker"]["offers"]["jobs"]["12"]["session"]["looked"] = json!(0));
+        hosted_asks(f)
+    };
+    // Without a word of its maker it did not fail.
+    fs::write(f.root().join("hosted-reply"), "{}").unwrap();
+    assert_eq!(again(&f), ["look"]);
+    f.remember(|old| {
+        let offers = &old["tracker"]["offers"];
+        assert_eq!(offers["jobs"]["12"]["session"]["over"], false);
+        assert_eq!(offers["resting"], json!({}));
+    });
+
+    let reply = json!({"status":"error","status_detail":"setup_failed"});
+    fs::write(f.root().join("hosted-reply"), reply.to_string()).unwrap();
+    assert_eq!(again(&f), ["look"]);
+    for _ in 0..2 {
+        assert_eq!(hosted_asks(&f), [""; 0]);
+    }
+    let said = f.json(&["improve", "status"])["issues"]["why"].to_string();
+    assert!(
+        said.contains("cloud: The session failed: setup_failed."),
+        "{said}"
+    );
+    f.remember(|old| {
+        let offers = &mut old["tracker"]["offers"];
+        let session = &offers["jobs"]["12"]["session"];
+        assert_eq!(session["over"], true);
+        assert_eq!(session["worked"], false);
+        for n in ["13", "14"] {
+            assert_eq!(offers["jobs"][n]["session"], Value::Null, "{n}");
+        }
+        offers["resting"]["cloud"][0] = json!(0);
+    });
+    // Later the next one gets its try, and the first one no second.
+    assert_eq!(hosted_asks(&f), ["start"]);
+    f.remember(|old| {
+        let jobs = &old["tracker"]["offers"]["jobs"];
+        assert_eq!(jobs["12"]["session"]["over"], true);
+        assert_eq!(jobs["13"]["session"]["id"], "session-12");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = "https://app.devin.ai/sessions/12";
+    let session = |more: Value| {
+        f.remember(|old| {
+            let offer = &mut old["tracker"]["offers"]["jobs"]["12"];
+            offer["over"] = Value::Null;
+            offer["session"] = json!({"worker":"cloud","units":1,"at":at - 7 * 3600,"looked":at,
+                "id":"session-12","url":page,"waits":false,"over":false,"worked":true,
+                "remote":"https://github.com/acme/app.git"});
+            for (key, value) in more.as_object().unwrap() {
+                offer["session"][key] = value.clone();
+            }
+        });
+    };
+    let over = || {
+        let mut over = Value::Null;
+        f.remember(|old| {
+            over = old["tracker"]["offers"]["jobs"]["12"]["session"]["over"].clone();
+        });
+        over
+    };
+    let status = || f.json(&["improve", "status"])["issues"]["why"].to_string();
+
+    // Its maker answers neither the request to stop nor a look.
+    session(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(over(), false);
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    session(json!({"stops":1,"looked":at - 600}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(over(), false);
+    assert!(!status().contains("session-12"));
+
+    session(json!({"stops":11,"looked":at - 600}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(over(), true);
+    for _ in 0..2 {
+        let said = status();
+        assert!(
+            said.contains("Session session-12 could not be stopped"),
+            "{said}"
+        );
+        assert!(said.contains(page), "{said}");
+        assert_eq!(hosted_asks(&f), [""; 0]);
+    }
+
+    // It had ended by itself, so there was nothing left to stop.
+    let reply =
+        json!({"status":"exit","pull_requests":[{"pr_url":"https://github.com/acme/app/pull/55"}]});
+    fs::write(f.root().join("hosted-reply"), reply.to_string()).unwrap();
+    session(json!({"stops":3,"looked":at - 600}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(over(), true);
+    assert!(!status().contains("session-12"));
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_sessions_are_stopped_when_nothing_goes_to_github_any_more() {
+    let f = due_hosted_offers(2, 0);
+    f.program(json!({"budget":1}));
+    // One after the other, as everywhere.
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    f.remember(|old| assert_eq!(old["tracker"]["offers"]["jobs"], json!({})));
+}
+
+#[cfg(unix)]
+#[test]
+fn who_has_a_job_is_said_on_github_once_that_answers_again() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    fs::remove_file(f.root().join("online")).unwrap();
+    let said = || f.called("\"issue\", \"comment\", \"12\", \"--body\", \"Taking this. Spool\"");
+    let later = || {
+        f.remember(|old| old["tracker"]["offers"]["jobs"]["12"]["session"]["looked"] = json!(0));
+        hosted_asks(&f)
+    };
+    assert_eq!(hosted_asks(&f), ["start"]);
+    assert_eq!(said(), 1);
+    // Not at once, and not in the way of anything else.
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert_eq!(said(), 1);
+    assert_eq!(later(), ["look"]);
+    assert_eq!(said(), 2);
+    fs::write(f.root().join("online"), "").unwrap();
+    for _ in 0..2 {
+        assert_eq!(later(), ["look"]);
+        assert_eq!(said(), 3);
+    }
+}
+
 #[cfg(unix)]
 fn measure_hosted_looks(count: u64, delay_ms: u64) {
     let f = due_hosted_offers(count, delay_ms);
@@ -3798,6 +4067,41 @@ fn an_issue_whose_job_nobody_began_goes_again() {
 
 #[cfg(unix)]
 #[test]
+fn a_change_that_was_left_out_before_many_other_merges_has_not_landed() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.ci("");
+    f.round();
+    f.json(&["improve", "pause"]);
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(0))
+    );
+
+    // It was sent without this change and merged, and then many others were merged. All of
+    // that comes back at once.
+    let change = done["recent"][0]["commit"].as_str().unwrap();
+    let own = f.git(&["rev-parse", "spool/improve"]);
+    let main = f.git(&["rev-parse", "origin/main"]);
+    let tree = format!("{main}^{{tree}}");
+    let merge =
+        |on: &str, text: &str| f.git(&["commit-tree", &tree, "-p", on, "-p", &main, "-m", text]);
+    let mut newest = merge(&own, &format!("Leave it out\n\nLeft-out: {change}"));
+    for _ in 0..12 {
+        newest = merge(&newest, "Merge what somebody else did");
+    }
+    f.git(&["push", "-q", "origin", &format!("{newest}:main")]);
+    f.ci("SUCCESS");
+    f.pass();
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(0), &json!(1))
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_waits_when_its_area_is_gone() {
     let f = with_issues(&[issue(12, "An empty list fails", &[])]);
     f.sorts("mean");
@@ -3962,6 +4266,41 @@ fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
     f.until("merged", json!(1));
     assert_eq!(f.still_open(), [12]);
     assert!(!f.request()["body"].to_string().contains("Closes"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_stays_open_when_its_change_is_taken_back_before_the_merge() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.lands_first();
+    f.ci("");
+    f.turns(1);
+    f.reads(
+        "",
+        json!([[
+            "if rows else 0",
+            "A generator.",
+            "It has no length, so this fails."
+        ]]),
+    );
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.json(&["queue", "work", "--live"]);
+    f.reads("", json!([]));
+
+    // Two workers try to repair it, and neither passes its own test.
+    f.changes(FIXED, "assert mean(iter([1, 3])) == 2\n", "Count the rows.");
+    f.turns(2);
+    f.pass();
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let left = "No change for it landed. Edit it, then set the label again.";
+    assert_eq!(f.waits(12), left);
+
+    // GitHub closes what the text names, and the change is on its way there still.
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.ci("SUCCESS");
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
 }
 
 #[cfg(unix)]
@@ -4410,7 +4749,8 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
     fs::write(original.join("check.py"), "pass\n").unwrap();
     fs::write(
         work.join("check.py"),
-        "import os, time, pathlib\npathlib.Path('sleeper.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n",
+        "import fcntl, os, time, pathlib\nheld = open('sleeper.lock', 'w')\nfcntl.flock(held, fcntl.LOCK_EX)\n\
+         pathlib.Path('sleeper.new').write_text(str(os.getpid()))\nos.rename('sleeper.new', 'sleeper.pid')\ntime.sleep(60)\n",
     )
     .unwrap();
     let mut prove = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -4433,13 +4773,15 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
         .args(["-s", "KILL", "--", group.as_str()])
         .status();
     let _ = prove.wait();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let alive = Command::new("kill")
-        .args(["-0", sleeper.trim()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success();
+    // Its number can stay for a while after its end, in a container for minutes. The lock
+    // that it held does not.
+    let lock = fs::File::open(work.join("sleeper.lock")).unwrap();
+    let ended = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut alive = true;
+    while alive && std::time::Instant::now() < ended {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        alive = lock.try_lock().is_err();
+    }
     if alive {
         let _ = Command::new("kill")
             .args(["-s", "KILL", sleeper.trim()])

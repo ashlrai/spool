@@ -211,7 +211,9 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
             // Its first agent left the pool, so the record names another one.
             "pool_changed" if !d["original_action"].is_null() => return vec![],
             "dispatch" => {
-                if d["step"].as_u64() != step {
+                if let Some(own) = d["action"].as_str() {
+                    (step, action) = (d["step"].as_u64(), own);
+                } else if d["step"].as_u64() != step {
                     (step, action) = (d["step"].as_u64(), &rec.action);
                 }
                 calls = true;
@@ -917,6 +919,18 @@ mod tests {
         // One that is asked only after a failed check had help.
         let other = [to(2, "c"), dispatch(2, "writer"), joined(4000), check(true)];
         assert_eq!(needed(&other), both((7000, false), (5000, false)));
+        // Back at the first one within the same step, which hands nothing over.
+        let back = json!({"step":2,"role":"writer","workers":["x"],"action":"a"});
+        let back = [
+            to(2, "b"),
+            dispatch(2, "writer"),
+            event("quota_paused", 1, json!({"worker":"x"})),
+            joined(300),
+            event("dispatch", 1, back),
+            joined(4000),
+            check(true),
+        ];
+        assert_eq!(needed(&back), both((11_000, true), (5000, false)));
         // A note, or a change that was sent back with a comment.
         for help in [json!({"notes":[1]}), json!({"earlier_patch":false})] {
             let help = event("dispatch", 1, help);

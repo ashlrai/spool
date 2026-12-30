@@ -1972,6 +1972,28 @@ fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
 
 #[cfg(unix)]
 #[test]
+fn a_release_that_fails_is_not_forgotten_while_the_next_request_is_open() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0,"then":["false"]}}));
+    f.ci("SUCCESS");
+    f.round();
+    f.until("merged", json!(1));
+    let done = f.until("fails", json!(true));
+    assert_eq!(done["delivery"]["released"], Value::Null);
+
+    // The next change goes out, and its checks run.
+    f.ci("");
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    f.changes(LISTED, test, "Take the mean of a generator.");
+    f.round();
+    f.until("stage", json!("checking"));
+    let done = f.pass();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+    assert_eq!(done["delivery"]["fails"], true, "{done}");
+}
+
+#[cfg(unix)]
+#[test]
 fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));

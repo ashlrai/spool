@@ -104,7 +104,18 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
         .unwrap()
         .to_owned();
     assert!(!preview_dir.exists());
-    assert_eq!(shown["id"], "try");
+    // To look adds nothing, so the same command goes on with the hash.
+    assert!(!root.join(".spool/jobs/try").exists());
+    let words = shown["summary"].as_str().unwrap();
+    for says in [
+        "try is not in the queue",
+        "\n  branch  spool/try\n",
+        "\n  runs    python3 -c \"from pathlib import Path;",
+        "\n  copies  fixtures, 15 bytes\n",
+        &format!("\n  --expect-workspace {hash}"),
+    ] {
+        assert!(words.contains(says), "{says}\n{words}");
+    }
 
     let work = root.join("work");
     let refused = invoke(
@@ -145,9 +156,66 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
     );
     assert_eq!(made["workspace"]["status"], "ready");
     assert_eq!(made["id"], "copy");
+    let words = made["summary"].as_str().unwrap();
+    assert!(words.starts_with("copy is in the queue."), "{words}");
+    assert!(words.contains("branch spool/copy"), "{words}");
     assert_eq!(fs::read_to_string(work.join("setup.done")).unwrap(), "ok");
     assert_eq!(
         fs::read_to_string(work.join("fixtures/seed.json")).unwrap(),
         "{\"made\": true}\n"
     );
+
+    // A setup that fails says why, and where the working copy is.
+    fs::write(
+        repo.join(".spool-workspace.json"),
+        json!({"setup":["sh","-c","echo first; echo no such package; exit 3"]}).to_string(),
+    )
+    .unwrap();
+    git(&repo, &["commit", "-qam", "Second"]);
+    let broken = root.join("broken");
+    let mut args = vec![
+        "add",
+        "project/mission.json",
+        "--id",
+        "broken",
+        "--workspace",
+    ];
+    args.push(broken.to_str().unwrap());
+    let shown = invoke(root, &args, 0);
+    let hash = shown["workspace"]["preview_sha256"].as_str().unwrap();
+    args.extend(["--expect-workspace", hash]);
+    let refused = invoke(root, &args, 2);
+    let text = refused["error"].as_str().unwrap();
+    assert!(text.contains("ended with 3: no such package"), "{text}");
+    assert!(
+        text.contains("broken, on the branch spool/broken"),
+        "{text}"
+    );
+    assert!(!root.join(".spool/jobs/broken").exists());
+    // What it says to do makes room for another try.
+    let mut away = Command::new("sh");
+    let (_, lines) = text.split_once("take it away first:\n").unwrap();
+    let done = away.args(["-ec", lines]).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert!(!broken.exists());
+    let again = invoke(root, &args, 2);
+    let text = again["error"].as_str().unwrap();
+    assert!(text.contains("ended with 3"), "{text}");
+
+    // A job that Spool refuses leaves no working copy behind, and the look says so already.
+    let unfit = json!({"version":1,"family":"unfit","goal":"No.","root":".","files":["mean.py"],"writable":["other.py"],
+        "verify":["python3","-c","pass"],"budget":1});
+    fs::write(repo.join("unfit.json"), unfit.to_string()).unwrap();
+    for hash in [None, Some(hash)] {
+        let work = root.join("unfit");
+        let mut args = vec!["add", "project/unfit.json", "--id", "unfit"];
+        args.extend(["--workspace", work.to_str().unwrap()]);
+        args.extend(hash.iter().flat_map(|hash| ["--expect-workspace", hash]));
+        let refused = invoke(root, &args, 2);
+        assert!(
+            refused["error"].as_str().unwrap().contains("other.py"),
+            "{refused}"
+        );
+        assert!(!work.exists());
+    }
 }

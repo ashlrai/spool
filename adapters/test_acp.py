@@ -111,8 +111,13 @@ class Desk(unittest.TestCase):
         self.repo.mkdir()
         self.program("agent", AGENT)
         self.program("takes-a-task", COMMAND)
+        # The fence takes no bwrap that an agent could have written.
+        self.path = os.environ["PATH"]
         if not FENCE:
-            self.program("bwrap", NO_FENCE)
+            (self.home / "fence").mkdir()
+            (self.home / "fence/bwrap").write_text(NO_FENCE)
+            (self.home / "fence/bwrap").chmod(0o755)
+            self.path = f"{self.home / 'fence'}:{self.path}"
         for args in ("init", "-q"), ("add", "-A"), ("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "First"):
             (self.repo / "sum.py").write_text("old\n")
             (self.repo / "tool.py").write_text("helper\n")
@@ -123,7 +128,7 @@ class Desk(unittest.TestCase):
         (self.kept / name).chmod(0o755)
 
     def worker(self, *words, do="", program=("agent",), provider="acp", keep=".agent", apps=None, **request):
-        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
                    XAI_API_KEY="paid", GH_TOKEN="paid", DB_PASSWORD="paid", CLIENT_SECRET="paid",
                    **({"SPOOL_APPS": json.dumps(apps)} if apps else {}))
         return subprocess.run(

@@ -228,12 +228,31 @@ class RecurringTests(unittest.TestCase):
         self.mission.write_text('{"version":1,"goal":"PRIVATE edit","budget":1}')
         (event,) = self.tick(epoch(hour=9, minute=20))
         self.assertEqual((event["event"], event["reason"]), ("skipped", "mission_changed"))
+        # What the file would have to say for this mission.
+        self.assertEqual(
+            event["mission_sha256"], hashlib.sha256(self.mission.read_bytes()).hexdigest()
+        )
         self.assertEqual(self.adds(), 0)
         # Approving the changed file again starts the schedule again.
         self.write_schedules()
         (event,) = self.tick(epoch(hour=9, minute=30))
         self.assertEqual(event["event"], "queued")
         self.assertEqual(self.adds(), 1)
+
+    def test_a_mission_nobody_approved_is_named_before_its_time(self):
+        self.write_schedules(schedule=dict(kind="daily", at="02:30", offset="Z"), mission_sha256="0" * 64)
+        (event,) = self.tick(epoch(hour=20, minute=0))
+        self.assertEqual((event["event"], event["reason"]), ("skipped", "mission_changed"))
+        self.write_schedules(schedule=dict(kind="daily", at="02:30", offset="Z"))
+        (event,) = self.tick(epoch(day=31, hour=2, minute=40))
+        self.assertEqual(event["event"], "queued")
+
+    def test_a_wrong_field_is_named_on_standard_error(self):
+        self.write_schedules(daily_limit=0)
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            with self.assertRaises(recurring_missions.Refused):
+                self.tick(epoch(hour=9, minute=20))
+        self.assertEqual(error.getvalue(), 'schedule 1: "daily_limit" is missing or wrong\n')
 
     def test_used_up_daily_limit_adds_nothing(self):
         self.write_schedules(daily_limit=1)
@@ -258,7 +277,7 @@ class RecurringTests(unittest.TestCase):
                 daily_limit=1,
                 precheck=["/bin/true"],
             )
-            return recurring_missions.schedule(data, self.root)
+            return recurring_missions.schedule(data, self.root, 1)
 
         # Daily 09:30 at +02:00 is 07:30 UTC.
         daily = item(dict(kind="daily", at="09:30", offset="+02:00"))

@@ -498,6 +498,10 @@ fn a_leader_looks_up_what_it_does_not_know_before_it_answers() {
     let before = f.calls();
     assert_eq!(f.cli(RESUME, "", 0), result);
     assert_eq!(f.calls(), before);
+    // What it cost counts, and nobody has to move its record away.
+    let report = f.cli(&["analytics"], "", 0);
+    assert_eq!(report["coverage"]["unreadable"], 0, "{report}");
+    assert_eq!(report["lead"]["calls"], 2, "{report}");
 }
 
 #[test]
@@ -973,6 +977,74 @@ fn what_others_wrote_is_never_the_reason_for_a_step() {
     }
 }
 
+#[test]
+fn with_all_in_the_leader_still_asks_the_person_and_not_itself() {
+    let f = Fixture::new();
+    f.cli(&["ask", "Which name?"], "", 0);
+    // As the last shift left it.
+    let mut book = f.read(".spool/inbox.json");
+    book["all_in"] = json!(true);
+    f.write(".spool/inbox.json", &book.to_string());
+    f.write(
+        "answer",
+        "Ask the operator: Should Windows go? I would drop it.",
+    );
+    f.cli(LEAD, TURN, 0);
+    let entries = f.cli(&["inbox"], "", 0)["entries"].take();
+    let asks: Vec<_> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["ask"])
+        .collect();
+    assert_eq!(asks, ["Should Windows go? I would drop it."], "{entries}");
+}
+
+#[test]
+fn more_than_a_round_has_room_for_is_shortened_to_what_is_newest() {
+    // The spoken turn of a shift reads the same way, and nobody would start it again.
+    let (news, earlier) = (roomy(), roomy());
+    news.cli(&["queue", "status"], "", 0);
+    fs::create_dir_all(news.dir.path().join(".spool")).unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let found = (0..8).map(|n| {
+        json!({"id":format!("f{n}"),"source":"ollama","title":format!("Entry {n}."),"at":now,
+            "url":"https://github.com/ollama/ollama/releases","kind":"feature",
+            "summary":"news ".repeat(60),"advice":"do it ".repeat(66),"spool":false,"by":"next",
+            "found_at":now})
+    });
+    let found: Vec<_> = found.collect();
+    let read = json!({"version":1,"checked_at":now,"sources":{},"entries":{},"findings":found});
+    news.write(".spool/news.json", &read.to_string());
+    let turn: Value = serde_json::from_str(TURN).unwrap();
+    let mut before = turn.clone();
+    let said = |n: usize| json!({"role":"assistant","text":format!("Entry {n}. {}", "it is so ".repeat(200)),"quoted":true});
+    before["history"] = json!((0..4).map(said).collect::<Vec<_>>());
+    for (word, f, turn, newest, oldest) in [
+        ("news", news, turn, "Entry 7.", "Entry 0."),
+        ("earlier", earlier, before, "Entry 3.", "Entry 0."),
+    ] {
+        f.write("primary", "ask 1");
+        f.write("questions", &json!([word]).to_string());
+        let result = f.cli(&acting("one"), &turn.to_string(), 0);
+        assert_eq!(result["status"], "verified", "{word}");
+        let told = f.read("primary.input")["feedback"].to_string();
+        assert!(
+            told.contains(newest) && !told.contains(oldest),
+            "{word}: {told}"
+        );
+    }
+    // One that is too long by itself loses its end, not its place.
+    let f = roomy();
+    let mut long = serde_json::from_str::<Value>(TURN).unwrap();
+    long["history"][1] = json!({"role":"assistant","text":format!("It began so. {}", "and so on ".repeat(700)),"quoted":true});
+    f.write("primary", "ask 1");
+    f.write("questions", &json!(["earlier"]).to_string());
+    f.cli(&acting("one"), &long.to_string(), 0);
+    let told = f.read("primary.input")["feedback"].to_string();
+    assert!(told.contains("It began so."), "{told}");
+}
+
 /// With a worker of Devin, and a Python that answers for DeepWiki.
 #[cfg(unix)]
 fn with_deepwiki() -> Fixture {
@@ -1180,11 +1252,20 @@ fn lost_reply_is_held_across_resume_and_never_replayed() {
 #[test]
 fn api_and_budget_limits_apply_before_calling_a_writer() {
     let f = Fixture::new();
-    f.write("primary", "stop");
+    // It looks something up, and there is nothing left for its answer.
+    f.write("primary", "ask 1");
     let result = f.cli(&[LEAD, &["--budget", "1"]].concat(), TURN, 1);
     assert_eq!(result["status"], "failed");
     assert_eq!(result["units"], 1);
     assert!(!f.dir.path().join("next.input").exists());
+    // A provider that only refuses takes nothing of it.
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    let result = f.cli(&[LEAD, &["--budget", "1"]].concat(), TURN, 0);
+    assert_eq!(
+        (&result["writer"], &result["units"]),
+        (&json!("next"), &json!(2))
+    );
     let args: &[&str] = &[
         "lead",
         "--resource",
@@ -1456,6 +1537,28 @@ fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
     assert_eq!(active["status"], "running");
     assert!(active["resume"].is_null());
     drop(lock);
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    let saved = f.cli(TEXT, "", 0);
+    assert_eq!(saved["turns"][0]["status"], "verified");
+    assert_eq!(saved["turns"][0]["answer"], result["answer"]);
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn history_lists_a_finished_turn_whose_completion_proof_is_empty() {
+    let f = Fixture::new();
+    let result = f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    // Crash after the proof file was created and before any byte was written.
+    let proof = f.dir.path().join(".spool/runs/turn/lead-completion.json");
+    fs::write(&proof, "").unwrap();
+    let held = f.cli(TEXT, "", 0);
+    assert_eq!(held["unreadable"], 0);
+    let row = &held["turns"][0];
+    assert_eq!(row["id"], "turn");
+    assert_eq!(row["status"], "interrupted");
+    assert_eq!(row["resume"], json!({"allIn":true,"live":true}));
+    assert!(row["answer"].is_null() && row["action"].is_null());
     assert_eq!(f.cli(RESUME, "", 0), result);
     let saved = f.cli(TEXT, "", 0);
     assert_eq!(saved["turns"][0]["status"], "verified");
