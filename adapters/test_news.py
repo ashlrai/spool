@@ -2315,6 +2315,10 @@ class NewsTests(unittest.TestCase):
                     found = json.loads(shown.call_args[0][0])["sources"]["ollama"]["entries"]
                     self.assertEqual(len(found), count, [e["title"] for e in found])
 
+    def test_a_github_tag_alone_can_mark_a_prerelease(self):
+        row = {"name": "Release", "tag_name": "v1.2.0-rc.1", "prerelease": False}
+        self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
+
     def test_a_release_that_github_marks_as_a_preview_is_not_news(self):
         row = {"name": "v0.20.0", "published_at": "2026-12-20T00:00:00Z", "body": "x", "prerelease": True}
         self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
