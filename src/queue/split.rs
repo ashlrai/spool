@@ -1,0 +1,578 @@
+//! Split a queued job whose request is too large for every allowed route.
+//! Children keep a bounded part of the files. A last job runs the original
+//! checks on the combined result. The parent stays until that result passes.
+use super::*;
+use crate::{
+    Permissions,
+    engine::Engine,
+    health, patch,
+    spec::InputSizes,
+    store::{Record, lock_run, tree_hash},
+};
+const PLAN: &str = "split.json";
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Plan {
+    children: Vec<String>,
+    join: String,
+}
+
+struct Cx<'a> {
+    queue: &'a Queue<'a>,
+    pool: &'a Pool,
+    permissions: &'a Permissions,
+    learn: bool,
+    live: bool,
+}
+
+/// Whether a split parent still has a child or last job that can run.
+pub(super) fn busy(queue: &Queue, id: &str) -> Result<bool> {
+    let path = queue.path(id).join(PLAN);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let plan: Plan = read(&path)?;
+    for child in plan.children.iter().chain(std::iter::once(&plan.join)) {
+        if !queue.has_job(child)? {
+            return Ok(true);
+        }
+        if !queue.get(child)?.status.finished() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Keep a split parent off the dispatch path. Finish it when the last job has
+/// run the original checks.
+pub(super) fn watch(
+    queue: &Queue,
+    pool: &Pool,
+    permissions: &Permissions,
+    learn: bool,
+    entry: &Entry,
+    binding: &str,
+) -> Result<bool> {
+    if !queue.path(&entry.id).join(PLAN).is_file() {
+        return Ok(false);
+    }
+    let cx = Cx {
+        queue,
+        pool,
+        permissions,
+        learn,
+        live: permissions.live,
+    };
+    advance(&cx, entry, binding)?;
+    Ok(true)
+}
+
+/// Split only the typed size block. Indivisible input stays blocked.
+pub(super) fn begin(
+    queue: &Queue,
+    pool: &Pool,
+    permissions: &Permissions,
+    job: (&Mission, &Map<String>, &Entry),
+    why: &str,
+) -> Result<bool> {
+    let (mission, files, entry) = job;
+    let cx = Cx {
+        queue,
+        pool,
+        permissions,
+        learn: false,
+        live: permissions.live,
+    };
+    if crate::engine::compact_input_size(why).is_none() {
+        return Ok(false);
+    }
+    if entry.binding.is_some()
+        || entry.pinned()
+        || mission.revision.is_some()
+        || queue.path(&entry.id).join(PLAN).is_file()
+    {
+        return Ok(queue.path(&entry.id).join(PLAN).is_file());
+    }
+    let Some(parts) = partition(mission, files, cx.pool, cx.permissions, cx.live)? else {
+        return Ok(false);
+    };
+    let plan = Plan {
+        children: (1..=parts.len())
+            .map(|n| name(&entry.id, &format!("s{n}")))
+            .collect(),
+        join: name(&entry.id, "join"),
+    };
+    let root = read::<PathBuf>(&queue.path(&entry.id).join("root.json"))
+        .ok()
+        .filter(|root| root.is_dir())
+        .unwrap_or_else(|| PathBuf::from("."));
+    for (id, part) in plan.children.iter().zip(&parts) {
+        publish_child(&cx, mission, files, entry, id, part, &root)?;
+    }
+    save(&queue.path(&entry.id).join(PLAN), &plan)?;
+    let mut next = entry.clone();
+    next.set(Status::Blocked, Some("no_eligible_route"));
+    next.why = Some(format!(
+        "{why}\nSplit into {} smaller jobs with the same checks.",
+        parts.len()
+    ));
+    queue.replace(entry, &next, None, None)?;
+    Ok(true)
+}
+
+fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
+    let queue = cx.queue;
+    let plan: Plan = read(&queue.path(&parent.id).join(PLAN))?;
+    let mut units = 0;
+    for id in &plan.children {
+        let child = queue.get(id)?;
+        units += child.units;
+        if child.status == Status::Verified || child.status == Status::AlreadyPassing {
+            continue;
+        }
+        if child.status.finished() {
+            fail(queue, parent, "a smaller job did not finish")?;
+        }
+        return Ok(());
+    }
+    if !queue.has_job(&plan.join)? {
+        publish_join(queue, cx.pool, parent, &plan)?;
+        return Ok(());
+    }
+    let join = queue.get(&plan.join)?;
+    units += join.units;
+    match join.status {
+        Status::Verified | Status::AlreadyPassing => finish(cx, parent, &plan, binding, units),
+        status if status.finished() => fail(queue, parent, "the original checks did not pass"),
+        _ => Ok(()),
+    }
+}
+
+fn fail(queue: &Queue, parent: &Entry, why: &str) -> Result<()> {
+    if parent.status.finished() {
+        return Ok(());
+    }
+    queue.defer(parent, Status::Failed, "split_failed", Some(why.into()))?;
+    Ok(())
+}
+
+fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Result<()> {
+    let queue = cx.queue;
+    if parent.status == Status::Verified {
+        return Ok(());
+    }
+    let snapshot = queue.frozen(parent)?;
+    let after = combined(queue, parent, plan)?;
+    ensure!(after != snapshot.files, "split left the original files");
+    let engine = Engine {
+        state: queue.state,
+        pool: cx.pool,
+        permissions: cx.permissions,
+        mission: &snapshot.mission,
+        files: snapshot.files.clone(),
+        verifier: snapshot.mission.verifier(&queue.path(&parent.id))?,
+        plans: Default::default(),
+    };
+    // Believe the original checks on the combined files, never a child's word.
+    ensure!(
+        engine.assess(&after)?.passed,
+        "combined result failed the original checks"
+    );
+    let sha = hash(&after)?;
+    let dir = run_dir(queue.state, &parent.run)?;
+    fs::create_dir_all(&dir)?;
+    let _guard = lock_run(&dir)?;
+    if !dir.join("record.json").is_file() {
+        let mut rec = Record {
+            batch_sha256: Some(binding.into()),
+            id: parent.run.clone(),
+            input_sha256: parent.identity.input_sha256.clone(),
+            pool_sha256: parent.identity.pool_sha256.clone(),
+            policy_sha256: hash(&"split-v1")?,
+            action: "split".into(),
+            live: cx.permissions.live,
+            status: "verified".into(),
+            units,
+            events: vec![],
+            candidate_sha256: Some(sha.clone()),
+            replies: Map::new(),
+            hint_ids: Default::default(),
+            looked: Default::default(),
+        };
+        rec.event(
+            &dir,
+            "plan",
+            json!({"action":"split","why":"smaller jobs with the same checks"}),
+        )?;
+        rec.event(
+            &dir,
+            "baseline",
+            json!({"passed":false,"snapshot_sha256":hash(&snapshot.files)?}),
+        )?;
+        let mut edits = Map::new();
+        for name in &snapshot.mission.writable {
+            if snapshot.files.get(name) != after.get(name) {
+                edits.insert(name.clone(), after[name].clone());
+            }
+        }
+        rec.replies.insert(
+            "1-writer-split".into(),
+            Reply {
+                brief: "combined result of the smaller jobs".into(),
+                edits,
+                tokens: None,
+            },
+        );
+        let staged = tempfile::tempdir_in(&dir)?;
+        materialize(staged.path(), &after)?;
+        let dest = dir.join("candidate");
+        if dest.try_exists()? {
+            ensure!(tree_hash(&dest)? == sha, "candidate drift");
+        } else {
+            rename(staged.path(), &dest)?;
+        }
+        rec.event(
+            &dir,
+            "check",
+            json!({"step":1,"passed":true,"changed":true,"snapshot_sha256":sha}),
+        )?;
+        rec.status = "verified".into();
+        save(&dir.join("record.json"), &rec)?;
+    }
+    let join = queue.get(&plan.join)?;
+    let mut next = parent.clone();
+    next.set(Status::Verified, None);
+    next.binding = Some(binding.into());
+    next.candidate_sha256 = Some(sha);
+    next.units = units;
+    next.action = join.action.or(Some("split".into()));
+    next.writer = join.writer;
+    next.why = None;
+    queue.replace(parent, &next, None, None)?;
+    let _ = cx.learn;
+    Ok(())
+}
+
+fn combined(queue: &Queue, parent: &Entry, plan: &Plan) -> Result<Map<String>> {
+    let mut files = queue.frozen(parent)?.files;
+    for id in &plan.children {
+        let child = queue.get(id)?;
+        if child.status == Status::Verified {
+            let (_, after) = patch::verified(
+                queue.state,
+                &queue.path(id).join("mission.json"),
+                &child.run,
+            )?;
+            files.extend(after);
+        } else {
+            files.extend(queue.frozen(&child)?.files);
+        }
+    }
+    let join = queue.get(&plan.join)?;
+    if join.status == Status::Verified {
+        let (_, after) = patch::verified(
+            queue.state,
+            &queue.path(&plan.join).join("mission.json"),
+            &join.run,
+        )?;
+        Ok(after)
+    } else {
+        Ok(queue.frozen(&join)?.files)
+    }
+}
+
+fn publish_child(
+    cx: &Cx,
+    mission: &Mission,
+    files: &Map<String>,
+    entry: &Entry,
+    id: &str,
+    part: &Part,
+    root: &Path,
+) -> Result<()> {
+    let queue = cx.queue;
+    if queue.has_job(id)? {
+        return Ok(());
+    }
+    let mut child = mission.clone();
+    child.root = ".".into();
+    child.files = part.files.clone();
+    child.writable = part.writable.clone();
+    child.verify = changed_verify(&part.writable, files)?;
+    child.verify_files.clear();
+    child.guards.clear();
+    child.verify_hints.clear();
+    child.verify_failure_line = None;
+    let stage = tempfile::tempdir()?;
+    let mut body = Map::new();
+    for name in &part.files {
+        body.insert(name.clone(), files[name].clone());
+    }
+    materialize(stage.path(), &body)?;
+    let mut snapshot = Snapshot::frozen(child, stage.path(), cx.pool)?;
+    snapshot.root = root.to_path_buf();
+    queue.publish(id.into(), entry.priority, snapshot)?;
+    Ok(())
+}
+
+fn publish_join(queue: &Queue, pool: &Pool, parent: &Entry, plan: &Plan) -> Result<()> {
+    let snapshot = queue.frozen(parent)?;
+    let files = {
+        let mut files = snapshot.files.clone();
+        for id in &plan.children {
+            let child = queue.get(id)?;
+            if child.status == Status::Verified {
+                let (_, after) = patch::verified(
+                    queue.state,
+                    &queue.path(id).join("mission.json"),
+                    &child.run,
+                )?;
+                files.extend(after);
+            }
+        }
+        files
+    };
+    let mut mission = snapshot.mission.clone();
+    mission.root = ".".into();
+    let stage = tempfile::tempdir()?;
+    materialize(stage.path(), &files)?;
+    // Keep the original checks and the original capability requirements.
+    let mut frozen = Snapshot::frozen(mission, stage.path(), pool)?;
+    frozen.root = snapshot.root;
+    queue.publish(plan.join.clone(), parent.priority, frozen)?;
+    Ok(())
+}
+
+fn changed_verify(writable: &[String], files: &Map<String>) -> Result<Vec<String>> {
+    let mut checks = Vec::new();
+    for name in writable {
+        checks.push(format!(
+            "hashlib.sha256(pathlib.Path({}).read_bytes()).hexdigest()!={}",
+            serde_json::to_string(name)?,
+            serde_json::to_string(&digest(files[name].as_bytes()))?
+        ));
+    }
+    Ok(vec![
+        "python3".into(),
+        "-c".into(),
+        format!(
+            "import hashlib,pathlib,sys; sys.exit(0 if ({}) else 1)",
+            checks.join(" or ")
+        ),
+    ])
+}
+
+struct Part {
+    files: Vec<String>,
+    writable: Vec<String>,
+}
+
+fn partition(
+    mission: &Mission,
+    files: &Map<String>,
+    pool: &Pool,
+    permissions: &Permissions,
+    live: bool,
+) -> Result<Option<Vec<Part>>> {
+    if mission.files.len() < 2 || fits(mission, files, pool, permissions, live)? {
+        return Ok(None);
+    }
+    let mut parts = Vec::new();
+    let mut current = Part {
+        files: vec![],
+        writable: vec![],
+    };
+    for name in &mission.files {
+        let mut trial_files = current.files.clone();
+        trial_files.push(name.clone());
+        if current.files.is_empty()
+            || part_fits(mission, files, &trial_files, pool, permissions, live)?
+        {
+            current.files = trial_files;
+            if mission.writable.contains(name) {
+                current.writable.push(name.clone());
+            }
+            continue;
+        }
+        if current.writable.is_empty()
+            || !part_fits(mission, files, &current.files, pool, permissions, live)?
+        {
+            return Ok(None);
+        }
+        parts.push(current);
+        current = Part {
+            files: vec![name.clone()],
+            writable: mission
+                .writable
+                .contains(name)
+                .then(|| name.clone())
+                .into_iter()
+                .collect(),
+        };
+        if !part_fits(mission, files, &current.files, pool, permissions, live)? {
+            return Ok(None);
+        }
+    }
+    if current.writable.is_empty()
+        || !part_fits(mission, files, &current.files, pool, permissions, live)?
+    {
+        return Ok(None);
+    }
+    parts.push(current);
+    if parts.len() < 2 {
+        return Ok(None);
+    }
+    Ok(Some(parts))
+}
+
+fn part_fits(
+    mission: &Mission,
+    files: &Map<String>,
+    names: &[String],
+    pool: &Pool,
+    permissions: &Permissions,
+    live: bool,
+) -> Result<bool> {
+    let mut part = mission.clone();
+    part.files = names.to_vec();
+    part.writable = names
+        .iter()
+        .filter(|name| mission.writable.contains(name))
+        .cloned()
+        .collect();
+    if part.writable.is_empty() {
+        // Size the slice even before a writable file joins it.
+        part.writable = names.to_vec();
+    }
+    let mut body = Map::new();
+    for name in names {
+        body.insert(name.clone(), files[name].clone());
+    }
+    fits(&part, &body, pool, permissions, live)
+}
+
+fn fits(
+    mission: &Mission,
+    files: &Map<String>,
+    pool: &Pool,
+    permissions: &Permissions,
+    live: bool,
+) -> Result<bool> {
+    let sizes = InputSizes::minimum(mission, files)?;
+    let budget = u64::from(mission.budget);
+    for action in pool.actions.values() {
+        if action.units(pool) > budget
+            || !mission.permits(&action.writer, &pool.resources[&action.writer])
+        {
+            continue;
+        }
+        if action
+            .readers
+            .iter()
+            .any(|key| !mission.permits(key, &pool.resources[key]))
+        {
+            continue;
+        }
+        let allowed = |key: &String, bytes| {
+            let r = &pool.resources[key];
+            r.input_limit() >= bytes
+                && health::authorize(pool, permissions, key).is_ok()
+                && (!live || r.probe)
+        };
+        if allowed(&action.writer, sizes.writer)
+            && action.readers.iter().all(|key| allowed(key, sizes.reader))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn name(parent: &str, tag: &str) -> String {
+    let id = format!("{parent}-{tag}");
+    if validate_id(&id).is_ok() {
+        id
+    } else {
+        format!("{}-{tag}", &digest(parent.as_bytes())[..16])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn mission(files: &[&str]) -> Mission {
+        serde_json::from_value(json!({
+            "version":1,"family":"repair","goal":"Fix both files.","root":".",
+            "files":files,"writable":files,"verify":["true"],"budget":2,"timeout_ms":2000
+        }))
+        .unwrap()
+    }
+
+    fn pool(limit: usize) -> Pool {
+        serde_json::from_value(json!({
+            "version":1,"default":"a",
+            "resources":{"a":{"group":"g","command":["unused"],"units":1,"context_bytes":limit}},
+            "groups":{"g":{"slots":1,"limit":10,"billing":"local"}},
+            "actions":{"a":{"writer":"a"}}
+        }))
+        .unwrap()
+    }
+
+    fn pad(mission: &Mission, names: &[&str], target: usize) -> Map<String> {
+        let mut files = Map::new();
+        for name in names {
+            files.insert((*name).into(), "x".into());
+        }
+        let mut n = 0usize;
+        loop {
+            let size = InputSizes::minimum(mission, &files).unwrap().writer;
+            if size == target {
+                return files;
+            }
+            assert!(size < target, "overhead {size} already exceeds {target}");
+            let room = target - size;
+            let key = names[n % names.len()];
+            let add = (room / names.len()).max(1);
+            files.get_mut(key).unwrap().push_str(&"x".repeat(add));
+            n += 1;
+        }
+    }
+
+    #[test]
+    fn oversized_request_of_426911_bytes_splits_under_393216() {
+        let m = mission(&["a", "b"]);
+        let files = pad(&m, &["a", "b"], 426_911);
+        assert_eq!(InputSizes::minimum(&m, &files).unwrap().writer, 426_911);
+        let pool = pool(393_216);
+        let parts = partition(&m, &files, &pool, &Permissions::default(), false)
+            .unwrap()
+            .expect("two files can split");
+        assert!(parts.len() >= 2);
+        for part in &parts {
+            let mut body = Map::new();
+            for name in &part.files {
+                body.insert(name.clone(), files[name].clone());
+            }
+            let mut child = m.clone();
+            child.files = part.files.clone();
+            child.writable = part.writable.clone();
+            let size = InputSizes::minimum(&child, &body).unwrap();
+            assert!(size.writer <= 393_216, "{}", size.writer);
+        }
+        assert_eq!(m.verify, vec!["true".to_string()]);
+    }
+
+    #[test]
+    fn one_indivisible_file_does_not_split() {
+        let m = mission(&["a"]);
+        let files = pad(&m, &["a"], 426_911);
+        let pool = pool(393_216);
+        assert!(
+            partition(&m, &files, &pool, &Permissions::default(), false)
+                .unwrap()
+                .is_none()
+        );
+    }
+}

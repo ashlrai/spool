@@ -398,7 +398,7 @@ impl Queue<'_> {
         self.closed.lock().expect("runs that are not public")
     }
 
-    fn replace(
+    pub(super) fn replace(
         &self,
         old: &Entry,
         new: &Entry,
@@ -447,7 +447,7 @@ impl Queue<'_> {
         Ok(true)
     }
 
-    fn defer(
+    pub(super) fn defer(
         &self,
         old: &Entry,
         status: Status,
@@ -589,6 +589,18 @@ fn prepare(
             return Ok(None);
         }
     };
+    if e.binding.is_none()
+        && super::split::watch(
+            queue,
+            pool,
+            &opts.permissions,
+            opts.learn,
+            &task.entry,
+            &binding,
+        )?
+    {
+        return Ok(None);
+    }
     if e.binding.is_none() {
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
@@ -662,7 +674,17 @@ fn prepare(
                     // Time changes nothing about that, only a person.
                     NOBODY
                 };
-                queue.defer(e, Status::Blocked, reason, Some(nobody.to_string()))?;
+                let why = nobody.to_string();
+                let blocked = queue.defer(e, Status::Blocked, reason, Some(why.clone()))?;
+                if reason == "no_eligible_route" {
+                    super::split::begin(
+                        queue,
+                        pool,
+                        &opts.permissions,
+                        (&task.mission, &engine.files, &blocked),
+                        &why,
+                    )?;
+                }
             } else {
                 // Nothing is wrong. It takes the next place that gets free.
                 let mut next = e.clone();
@@ -2013,10 +2035,14 @@ fn consume(
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.
+            let splitting = queue
+                .active_entries()?
+                .iter()
+                .any(|e| super::split::busy(queue, &e.id).unwrap_or(false));
             let over = if timed {
                 Instant::now() >= end
             } else {
-                !(left && cleaning) && source.current()
+                !(left && cleaning) && source.current() && !splitting
             };
             if active.is_empty() && producers.is_empty() && over && !holding {
                 break;
