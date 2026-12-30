@@ -648,6 +648,19 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(m.linux_cpu("cpu 1 2"))
         self.assertEqual(m.linux_cpu("cpu 1 2 3 4"), (6, 4))
 
+    def test_linux_cpu_splits_only_rows_in_the_affinity_mask(self):
+        splits = []
+
+        class Line(str):
+            def split(self, *args, **kwargs):
+                splits.append(self)
+                return super().split(*args, **kwargs)
+
+        lines = [Line("cpu 2016 0 0 64\n")]
+        lines += [Line(f"  cpu{n}\t{n} 0 0 1\n") for n in range(64)]
+        self.assertEqual(m.linux_cpu(lines, {1, 63}), (64, 2))
+        self.assertEqual(len(splits), 2)
+
     def test_linux_cpu_does_not_scan_stat_for_an_empty_selection(self):
         visited = []
 

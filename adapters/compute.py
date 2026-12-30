@@ -353,6 +353,9 @@ def proc(name):
     return lines()
 
 
+FIRST_FIELD = re.compile(r"\S+")
+
+
 def linux_cpu(raw, selected=None):
     # Linux accounts guest time in user/nice. Include steal time as unavailable
     # capacity. I/O wait is idle CPU time, not additional user/system time.
@@ -362,9 +365,11 @@ def linux_cpu(raw, selected=None):
     work = idle = 0
     lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
     for line in lines:
-        parts = line.split()
-        if not parts or parts[0] not in wanted:
+        # A small affinity mask can leave most CPUs outside the sample.
+        match = FIRST_FIELD.search(line)
+        if not match or match[0] not in wanted:
             continue
+        parts = line.split()
         numbers = list(map(int, parts[1:9]))
         if len(numbers) < 4 or min(numbers) < 0:
             return None
