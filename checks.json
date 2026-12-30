@@ -153,7 +153,7 @@
     },
     {
       "id": "cloud",
-      "run": ["sh", "-c", "node --test site/auth.test.mjs site/connect.test.mjs site/contact.test.mjs site/api/*.test.mjs site/api/*/*.test.mjs site/lib/*.test.mjs site/cloud/*.test.mjs cloudflare/*.test.mjs"],
+      "run": ["sh", "-c", "node --test site/account-annual.test.mjs site/auth.test.mjs site/connect.test.mjs site/contact.test.mjs site/api/*.test.mjs site/api/*/*.test.mjs site/lib/*.test.mjs site/cloud/*.test.mjs cloudflare/*.test.mjs"],
       "needs": ["site/**", "cloudflare/**", "src/peer/checkpoint.rs"]
     },
     {
