@@ -240,15 +240,26 @@ spool news repair path/to/project --ecosystem rubygems --all
 ```
 
 Use Git and Bundler on Linux or macOS, with committed `Gemfile` and
-`Gemfile.lock` files. Spool repairs exact direct requirements declared as
-literal strings on one line, such as `gem "example-gem", "1.2.2", require: false`,
-when the lock identifies RubyGems.org as the gem's only source. It skips
-multi-line declarations and Git, path, and private-source pins.
+`Gemfile.lock` files. Spool checks every gem in the lockfile that comes from
+RubyGems.org alone, also those that only another gem brings. It skips gems from
+Git, a path or a private source.
+
+Where the requirements in place allow the fixed version, only `Gemfile.lock`
+changes. Where your own requirement leaves it out, that one moves and keeps its
+form: `"~> 1.0.0"` becomes `"~> 2.0.0"`, and every other byte of the `Gemfile`
+stays. A limit such as `"< 2"` stays too, and then there is no repair.
+If only another gem asks for the vulnerable version, the report names it in
+`brought_by`. Where that gem holds the old version and your `Gemfile` allows a
+newer one of it, both move, as with the parts of Rails. Otherwise there is no
+repair, and the reason says who asks for which version.
 
 Each candidate clones the scanned checkout and gets its own bundle path and
-gem home. Spool rejects changes to any other locked gem and runs
-`bundle exec rake test` after a frozen install. It returns no patch if the
-command fails or does not report at least one passing Minitest test. Run this
+gem home. Spool rejects a patch if it changes a gem that could have stayed, takes
+one back to an older version or brings in another vulnerable gem. It runs
+`bundle exec rake test` after a frozen install, or `bundle exec rspec` where the
+project has RSpec and its `spec` folder, or both where it has both. It returns no
+patch if one fails or does not report at least one passing test. After 25
+minutes no other repair starts, and what is left says `not_tried`. Run this
 only if you trust the project's Gemfile and tests. The report suggests removing
 or replacing the gem if OSV lists no fix.
 To propose or publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
