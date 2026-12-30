@@ -539,7 +539,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let alive = held(&life);
     // One that cannot be understood has nothing left to keep.
     let (mut book, _) = load_or_empty(state)?;
-    let program = absolute(env::current_exe()?)?;
+    let program = crate::upkeep::lasting(absolute(env::current_exe()?)?);
     let moved = book.program != program;
     book.program = program;
     let old = book.commands.remove(name);
