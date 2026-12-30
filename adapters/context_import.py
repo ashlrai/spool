@@ -246,7 +246,7 @@ def archive_member(stream, name, limit):
         require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
         with archive.open(item) as stream:
             chunks = []
-            remaining = limit + 1
+            remaining = item.file_size + 1
             while remaining:
                 chunk = stream.read(remaining)
                 if not chunk:
