@@ -24,11 +24,18 @@ pub(crate) fn clean_id(id: &str) -> bool {
 /// The command of a worker. What was picked takes the place of all that it says
 /// about the model.
 pub fn command(r: &Resource) -> Vec<String> {
-    let mut argv = r.command.clone();
-    let Some(pick) = &r.pick else { return argv };
-    for (flag, value) in [("--model", 1), ("--effort", 1), ("--fast", 0)] {
-        if let Some(i) = argv.iter().position(|s| s == flag) {
-            argv.drain(i..argv.len().min(i + 1 + value));
+    let Some(pick) = &r.pick else {
+        return r.command.clone();
+    };
+    let mut args = r.command.iter().peekable();
+    let mut argv = Vec::with_capacity(r.command.len());
+    argv.extend(args.next().cloned()); // The program can itself look like a flag.
+    while let Some(arg) = args.next_if(|arg| *arg != "--") {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+        if !matches!(flag, "--model" | "--effort" | "--fast") {
+            argv.push(arg.clone());
+        } else if arg == "--model" || arg == "--effort" {
+            args.next_if(|value| !value.starts_with("--"));
         }
     }
     let (model, effort) = (&pick.uses.model, &pick.uses.effort);
@@ -37,6 +44,7 @@ pub fn command(r: &Resource) -> Vec<String> {
         argv.extend(words.map(str::to_owned));
     }
     argv.extend(pick.uses.fast.map(|_| "--fast".to_owned()));
+    argv.extend(args.cloned());
     argv
 }
 
