@@ -320,6 +320,35 @@ fn time_with_nothing_left_says_nothing_about_the_pace() {
 }
 
 #[test]
+fn hours_before_a_reset_that_nobody_saw_belong_to_the_last_day_too() {
+    let pool = pool();
+    // A busy day, then nobody looked until some hours after it started over.
+    let week = |unseen: u64, since: u64| {
+        let reset = NOW - since;
+        let mut levels = until(reset - unseen, 24, 240, 4000, reset);
+        let left = FULL - since / HOUR * 50;
+        for level in until(NOW, since / HOUR, 50, left, reset + 7 * DAY) {
+            note(&mut levels, level);
+        }
+        let data = told(&pool, history(vec![("claude-week", levels)]));
+        let early = "It is too early to say how much of Claude's week will be left ";
+        let row = &data["windows"]["claude-week"]["forecast"];
+        let told = summary(&data, "claude-week").starts_with(early);
+        assert_eq!(told, row.is_null(), "{data:#}");
+        (row["bps_per_hour"].as_u64(), row["sure"].as_bool())
+    };
+    // What went five days ago says nothing about this week, and two hours say too little.
+    assert_eq!(week(5 * DAY, 2 * HOUR), (None, None));
+    // After a night two of the 24 hours are from today and 14 from yesterday.
+    assert_eq!(
+        week(8 * HOUR, 2 * HOUR),
+        (Some((2 * 50 + 14 * 240) / 16), Some(false))
+    );
+    // How the last hours went is not known before most of them were seen.
+    assert_eq!(week(8 * HOUR, 0), (Some(240), Some(false)));
+}
+
+#[test]
 fn what_went_before_the_first_reading_of_a_period_counts() {
     let pool = pool();
     // It started over ten hours ago. Two percent an hour went, also in the first five of
