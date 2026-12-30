@@ -869,7 +869,8 @@ function project() {
     let checks = 0;
     const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
     const makeTable = headers => ({
-        tHead:{rows:[{cells:headers.map(cell)}]},
+        reads:0, head:{rows:[{cells:headers.map(cell)}]},
+        get tHead() { this.reads++; return this.head; },
         tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
             getAttribute:()=>null, querySelector:()=>null}]}],
         closest:()=>null, querySelector:()=>null, getAttribute:()=>null
@@ -882,6 +883,7 @@ function project() {
     list.push(makeTable(["Received", "State", "Balance", "Expires"]));
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
+    if (list.some(table => table.reads !== 1)) process.exit(3);
     return {checks, count:rows.length};
 }
 const {checks, count} = project();
