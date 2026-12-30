@@ -57,8 +57,7 @@ fn main() -> Result<()> {
             } else if frame.request["op"] == "scene" {
                 Ok(handle.scene())
             } else if frame.request["op"] == "notify" {
-                let selected = handle.selected();
-                selected.map(|ws| json!(ws.map(|ws| handle.notify(&ws))))
+                Ok(json!(handle.watched().map(|ws| handle.notify(&ws))))
             } else {
                 serde_json::from_value(frame.request)
                     .map_err(anyhow::Error::new)

@@ -1765,6 +1765,58 @@ fn a_notification_ends_with_the_factory_that_it_came_from() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_changed_pool_that_waits_for_a_yes_is_told_once_and_with_it_what_else_waits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle(&ws.token, request(json!({"op":"tell","app":true})))?;
+    // As the monitor does it, where macOS would show it.
+    let shown = |later: u64| -> Result<Vec<String>> {
+        let book = root.path().join(".spool/inbox.json");
+        rewrite(&book, |book| {
+            let Some(app) = book["tell"]["places"].get_mut("app") else {
+                return;
+            };
+            let back = |at: &mut Value| *at = json!(at.as_u64().unwrap().saturating_sub(later));
+            back(&mut app["last"]);
+            let known = app["known"].as_object_mut().unwrap();
+            known.values_mut().for_each(|known| back(&mut known[0]));
+        })?;
+        app.handle("", Request::Bootstrap {})?;
+        let ws = app.watched().unwrap();
+        app.handle(&ws.token, request(json!({"op":"snapshot","refresh":false})))?;
+        app.look.lock().unwrap().pool_told = None;
+        app.notified(&ws, true);
+        Ok(app.look.lock().unwrap().shown.clone().unwrap())
+    };
+    assert_eq!(shown(0)?, [""; 0]);
+    rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(9))?;
+    let token = Workspace::open(&ws.file)?.token;
+    let pool = format!("pool-{}", &token[..16]);
+    assert_eq!(shown(0)?, [""; 0]);
+    assert_eq!(shown(700)?, [&*pool]);
+    // Nothing else is quiet because of it.
+    let args = ["ask", "May I go on?", "--from", "claude"];
+    app.engine.json(Some(&ws.file), &args, None)?;
+    assert_eq!(shown(0)?, [&*pool]);
+    assert_eq!(shown(700)?.len(), 2);
+    // With the yes only the question is left, and with its answer nothing.
+    app.handle(&token, Request::Allow {})?;
+    let left = shown(700)?;
+    assert!(left.contains(&pool) && left.len() == 2);
+    let ids = left.iter().find(|id| **id != pool);
+    let answer = json!({"op":"answer","ids":ids,"answer":"yourself"});
+    app.handle(&token, request(answer))?;
+    assert_eq!(shown(0)?, [""; 0]);
+
+    // One that nobody has ever allowed is no news.
+    let (_, other) = neighbour(&app, "other")?;
+    app.handle("", Request::OpenFactory { id: other })?;
+    assert!(app.watched().is_none());
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn phone_access_serves_only_the_pool_that_was_reviewed() -> Result<()> {

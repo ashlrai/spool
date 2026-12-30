@@ -7,6 +7,15 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+/// The engine takes each version of the pool file for something new, and lets a minute
+/// pass before it says so.
+const AGAIN: Duration = Duration::from_secs(30);
+
+/// Stands for a version of the pool file that waits for a yes.
+pub(super) fn version(ws: &Workspace) -> &str {
+    &ws.token[..16]
+}
+
 /// How an answer goes that the engine has not finished, by its factory and entry.
 pub(super) enum Goes {
     /// The page waits for it.
@@ -140,7 +149,13 @@ impl Bridge {
     /// Show what came, and take away what is settled.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn notify(&self, ws: &Workspace) {
-        let allowed = notify::state() == "allowed";
+        self.notified(ws, notify::state() == "allowed");
+    }
+
+    /// `allowed` says whether macOS shows it.
+    pub(super) fn notified(&self, ws: &Workspace, allowed: bool) {
+        // Only the app knows that a new version of the pool file waits.
+        let pool = self.waits(ws).then(|| version(ws));
         let (news, over) = {
             // While the window is hidden and the item in the menu bar is off, nobody
             // else reads what waits.
@@ -160,7 +175,11 @@ impl Bridge {
             if over {
                 shown.clear();
             }
-            (look.news, over)
+            let again = pool.is_some() && look.pool_told.is_none_or(|at| at.elapsed() >= AGAIN);
+            if again && allowed {
+                look.pool_told = Some(Instant::now());
+            }
+            (look.news || again, over)
         };
         if over {
             notify::clear();
@@ -169,7 +188,8 @@ impl Bridge {
         if !news || !allowed {
             return;
         }
-        let args = ["inbox", "tell", "--next"];
+        let mut args = vec!["inbox", "tell", "--next"];
+        args.extend(pool.into_iter().flat_map(|pool| ["--pool-waits", pool]));
         let next = self.engine.json(Some(&ws.file), &args, None);
         if let Some(notice) = next.ok().map(|next| next["notice"].clone())
             && let Some(ids) = notice["ids"].as_str()

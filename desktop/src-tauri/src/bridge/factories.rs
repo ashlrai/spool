@@ -147,6 +147,18 @@ impl Bridge {
         Some(self.allowed(file)?.workspace.token)
     }
 
+    /// Whether a new version of its file waits for this person's yes.
+    pub(super) fn waits(&self, ws: &Workspace) -> bool {
+        !ws.access.trusted && self.allowed_version(&ws.file).is_some()
+    }
+
+    /// The open factory, if anything goes on in it while nobody looks. One that nobody
+    /// has ever allowed is only there to look at.
+    pub fn watched(&self) -> Option<Workspace> {
+        let open = self.selected().ok().flatten();
+        open.filter(|ws| ws.access.trusted || self.waits(ws))
+    }
+
     fn allow_version(&self, workspace: &Workspace, settings: Option<Settings>) -> Result<()> {
         let workspace = workspace.clone();
         let name = id(&workspace.file) + ".json";

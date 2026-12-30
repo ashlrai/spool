@@ -1,6 +1,6 @@
 //! What the item in the menu bar says. It only rewords the engine's status
 //! report, the same one the window shows, and keeps no state of its own.
-use super::Bridge;
+use super::{Bridge, inbox::version};
 pub mod companion;
 use crate::requests::Request;
 use anyhow::Result;
@@ -65,6 +65,8 @@ pub struct Look {
     /// Nobody knows either before the first look.
     pub waits: Option<Vec<String>>,
     pub news: bool,
+    /// When the engine was asked last whether to tell of a pool file that waits.
+    pub pool_told: Option<Instant>,
     pub shown: Option<Vec<String>>,
     /// What the companion shows, and of which pool.
     pub threads: Vec<companion::Thread>,
@@ -81,6 +83,7 @@ impl Default for Look {
             view: only("No factory is open"),
             waits: None,
             news: false,
+            pool_told: None,
             shown: None,
             threads: vec![],
             pool: Value::Null,
@@ -404,7 +407,8 @@ impl Bridge {
                 let inbox = &report["inbox"];
                 let waits = inbox["entries"].as_array().into_iter().flatten();
                 let ids = waits.map(|entry| text(&entry["id"]).to_owned());
-                look.waits = Some(ids.collect());
+                let pool = self.waits(ws).then(|| format!("pool-{}", version(ws)));
+                look.waits = Some(ids.chain(pool).collect());
                 look.news = inbox["tell"]["news"] == true;
             }
             // The queue can still be read when only a live check failed.
