@@ -1267,6 +1267,39 @@ fn upkeep_does_not_take_flags_from_positional_arguments() {
 }
 
 #[test]
+fn what_homebrew_brought_goes_on_after_its_folder_is_gone() {
+    let place = Place::new();
+    // PREFIX/bin/spool is a link into the folder of this version.
+    let prefix = place.0.path();
+    let version = |name: &str| {
+        let bin = prefix.join("Cellar/spool").join(name).join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        bin.join("spool")
+    };
+    let (old, new) = (version("0.1.1"), version("0.1.2"));
+    fs::rename(place.program(), &old).unwrap();
+    let link = prefix.join("bin/spool");
+    symlink("../Cellar/spool/0.1.1/bin/spool", &link).unwrap();
+    let args = ["service", "start", "usage", "--watch", "60"];
+    let out = place.output(place.command(&link, &args));
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(place.record()["program"], json!(link));
+
+    // brew upgrade
+    let old_run = place.pid("usage");
+    support::install_cli(&new);
+    symlink("../Cellar/spool/0.1.2/bin/spool", prefix.join("bin/next")).unwrap();
+    fs::rename(prefix.join("bin/next"), &link).unwrap();
+    fs::remove_dir_all(prefix.join("Cellar/spool/0.1.1")).unwrap();
+    place.until("usage from the new folder", || {
+        place.pid("usage") != old_run
+    });
+    symlink(&link, place.program()).unwrap();
+    place.until_status("usage", "running");
+    place.end();
+}
+
+#[test]
 fn stopping_one_command_does_not_report_another_as_finishing() {
     let place = Place::new();
     place.hold();

@@ -23,7 +23,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
-pub(crate) use keep::{asks, begin, go_on, off, pause, program, text};
+pub(crate) use keep::{asks, begin, go_on, lasting, off, pause, program, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

@@ -451,7 +451,7 @@ fn mend(p: &mut Round) {
 pub fn recent(tree: &Tree, files: &[String]) -> String {
     let mut seen = BTreeMap::new();
     for file in files {
-        for (commit, at) in blamed(tree, file) {
+        for (commit, at) in blamed(tree, file, None) {
             if fresh(at)
                 && let Some(job) = wrote(tree, &commit)
             {
@@ -472,20 +472,46 @@ pub fn recent(tree: &Tree, files: &[String]) -> String {
 }
 
 /// Why this change is not written: it undoes a recent job and does not say why.
-pub fn held(tree: &Tree, before: &Map<String>, after: &Map<String>, brief: &str) -> Option<String> {
+/// A repair may change the lines of the job that it repairs.
+pub fn held(
+    tree: &Tree,
+    before: &Map<String>,
+    after: &Map<String>,
+    brief: &str,
+    repairs: Option<&str>,
+) -> Option<String> {
     if says_why(brief) {
         return None;
     }
-    let title = undone(tree, before, after).into_iter().next()?;
+    let title = undone(tree, before, after, repairs).into_iter().next()?;
     Some(format!(
         "It undoes \"{title}\", which landed in the last {DAYS} days, and does not say why."
     ))
 }
 
 fn says_why(brief: &str) -> bool {
-    brief
-        .split_once(['.', '\n'])
-        .is_some_and(|(_, rest)| rest.trim().chars().count() >= 8)
+    let because = |word: &str| ["because", "so that", "otherwise"].contains(&word);
+    let words: Vec<_> = brief.split_whitespace().map(str::to_lowercase).collect();
+    after_first(brief).is_some_and(|rest| rest.chars().count() >= 8)
+        || words.iter().any(|word| because(word))
+        || words.windows(2).any(|two| because(&two.join(" ")))
+}
+
+/// What follows the first sentence, if anything does. The dot in "0.5" ends none,
+/// and neither does the one in "e.g. a list".
+fn after_first(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let end = text
+        .match_indices(['.', '!', '?', '\n'])
+        .find(|(at, mark)| {
+            let (before, rest) = (&text[..*at], &text[at + 1..]);
+            let short = || {
+                let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
+                word.contains('.') && rest.trim_start().starts_with(char::is_lowercase)
+            };
+            *mark == "\n" || rest.starts_with(char::is_whitespace) && !short()
+        })?;
+    Some(text[end.0 + 1..].trim()).filter(|rest| !rest.is_empty())
 }
 
 fn fresh(at: u64) -> bool {
@@ -505,7 +531,7 @@ fn removed<'a>(
         for line in new.lines() {
             *left.entry(line).or_default() += 1;
         }
-        let blamed = blamed(tree, name);
+        let blamed = blamed(tree, name, Some(old));
         for (index, line) in old.lines().enumerate() {
             if let Some(count) = left.get_mut(line).filter(|count| **count > 0) {
                 *count -= 1;
@@ -519,13 +545,20 @@ fn removed<'a>(
     lines
 }
 
-/// Titles of recent jobs whose lines this change removes.
-fn undone(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<String> {
+/// Titles of recent jobs whose lines this change removes, but not of the one that
+/// it repairs.
+fn undone(
+    tree: &Tree,
+    before: &Map<String>,
+    after: &Map<String>,
+    repairs: Option<&str>,
+) -> Vec<String> {
     let mut titles = Vec::new();
     for (commit, at) in removed(tree, before, after) {
         if fresh(at)
             && let Some((title, _)) = wrote(tree, &commit)
             && !titles.contains(&title)
+            && (repairs.is_none() || job(tree, &commit).as_deref() != repairs)
         {
             titles.push(title);
         }
@@ -558,11 +591,20 @@ fn job(tree: &Tree, commit: &str) -> Option<String> {
     (!job.is_empty()).then(|| job.to_owned())
 }
 
-/// Each line of the file at HEAD, with the commit that wrote it and when.
-fn blamed(tree: &Tree, file: &str) -> Vec<(String, u64)> {
-    let Ok(text) = tree.text(&["blame", "--line-porcelain", "HEAD", "--", file]) else {
+/// Each line of the file, with the commit that wrote it and when. With `text`,
+/// which a job began with, each line of that. HEAD can have moved since, and a line
+/// that is no longer there has a commit that does not exist.
+fn blamed(tree: &Tree, file: &str, text: Option<&str>) -> Vec<(String, u64)> {
+    let from: &[&str] = match text {
+        Some(_) => &["--contents", "-"],
+        None => &["HEAD"],
+    };
+    let args = [&["blame", "--line-porcelain"], from, &["--", file]].concat();
+    let out = tree.git(&args, text.unwrap_or_default().as_bytes());
+    let Some(out) = out.ok().filter(|out| out.success) else {
         return Vec::new();
     };
+    let text = String::from_utf8_lossy(&out.stdout);
     let mut lines = Vec::new();
     let (mut commit, mut at) = (String::new(), 0);
     for line in text.lines() {
@@ -597,13 +639,8 @@ fn wrote(tree: &Tree, commit: &str) -> Option<(String, String)> {
     }
     let brief = parts.next().unwrap_or(title);
     let judged = parts.find_map(|part| part.strip_prefix("Reviewed by ")?.split_once(": "));
-    let reason = judged.map(|(_, why)| why).unwrap_or_else(|| {
-        brief
-            .split_once(['.', '\n'])
-            .map(|(_, rest)| rest.trim())
-            .filter(|rest| !rest.is_empty())
-            .unwrap_or(brief)
-    });
+    let reason = judged.map(|(_, why)| why);
+    let reason = reason.unwrap_or_else(|| after_first(brief).unwrap_or(brief));
     Some((title.to_owned(), line(reason, 300)))
 }
 
@@ -642,6 +679,48 @@ mod tests {
         assert!(says_why(
             "Raise on an empty list. Zero would hide a missing reading."
         ));
+        // In one sentence, or after a number and a short form.
+        assert!(says_why(
+            "Raise on an empty list because zero hides a missing reading."
+        ));
+        assert!(!says_why("Return 0.5 for half of them."));
+        assert!(!says_why("Raise on odd input, e.g. an empty list."));
+        assert_eq!(
+            after_first("Return 0.5 for half. One was wrong."),
+            Some("One was wrong.")
+        );
+    }
+
+    #[test]
+    fn lines_are_those_that_the_job_began_with_also_when_the_file_changed_since() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = Tree {
+            dir: dir.path().into(),
+            branch: "main".into(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        tree.text(&["init", "-q", "-b", "main"])?;
+        let commit = |text: &str, said: &str| {
+            fs::write(dir.path().join("code"), text)?;
+            tree.text(&["add", "code"])?;
+            let who = ["-c", "user.name=a", "-c", "user.email=a@example.invalid"];
+            tree.text(&[&who[..], &["commit", "-qm", said]].concat())
+        };
+        commit("person\n", "Begin")?;
+        commit(
+            "job\nperson\n",
+            "Add a line\n\nIt helps.\n\nSpool-Job: job-1",
+        )?;
+        let files = |text: &str| Map::from([("code".to_owned(), text.to_owned())]);
+        let before = files("job\nperson\n");
+        // Somebody else's change lands while the next job runs.
+        commit("above\njob\nperson\n", "Add another one")?;
+        let undone = |after: &str| undone_jobs(&tree, &before, &files(after));
+        assert!(undone("job\n").is_empty());
+        assert_eq!(undone("person\n"), ["job-1"]);
+        Ok(())
     }
 
     #[test]
