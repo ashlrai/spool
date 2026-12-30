@@ -297,7 +297,7 @@ class Site(unittest.TestCase):
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", "/connect", "/resources", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -376,7 +376,7 @@ class Site(unittest.TestCase):
                     self.assertTrue(not part or part in ids, f"{twin}: {link}")
         self.assertLess(len(lists), 50_000)
         self.assertRegex(lists, r"^# Spool\n\n> ")
-        self.assertIn(f"{round(len(full) / 1000)} KB", lists)
+        self.assertIn(f"{round(len(full.encode()) / 1000)} KB", lists)
         for link in re.findall(r"https://[^\s)>\"'`]+", lists):
             self.leads_somewhere(link.rstrip(".,"), HOME)
 

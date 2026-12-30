@@ -1090,6 +1090,78 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
 }
 
 #[test]
+fn a_job_that_waits_for_its_agent_takes_no_place_and_asks_nobody() {
+    for how in ["--all-in", "--live"] {
+        let f = Fleet::new(&["mine", "other"]);
+        f.change("pool.json", |pool| {
+            for name in ["mine", "other"] {
+                pool["resources"][name]["probe"] = json!(true);
+            }
+        });
+        f.remember(&[("mine", 5, true)]);
+        let add = |id: &str, agent: &str| {
+            f.mission(id);
+            f.change("m.json", |mission| {
+                mission["allow_resources"] = json!([agent]);
+                mission["attempts"] = json!(2);
+            });
+            f.json(&["queue", "add", "m.json", "--id", id]);
+        };
+        let until_called = |calls: &str| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while f.calls() != calls {
+                assert!(Instant::now() < end, "{how} {}", f.calls());
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        for file in ["twice", "hold", "hold-wrong", "probes"] {
+            fs::write(f.root().join(file), "").unwrap();
+        }
+        f.add_slow_check("one", 2);
+        // By default there are as many places as the pool has, so one for each agent.
+        let args = ["queue", "work", "--learn", "--allow", "subscription", how];
+        let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        // Its first answer takes a while, so later it waits that long for its agent.
+        until_called("one mine\n");
+        thread::sleep(Duration::from_secs(4));
+        fs::remove_file(f.root().join("hold")).unwrap();
+        f.wait("saw-wrong");
+        fs::write(f.root().join("hold"), "").unwrap();
+        add("two", "mine");
+        until_called("one mine\ntwo mine\n");
+        fs::remove_file(f.root().join("hold-wrong")).unwrap();
+        let record = f.root().join(".spool/runs/q-one/record.json");
+        let end = Instant::now() + Duration::from_secs(10);
+        while !fs::read_to_string(&record).is_ok_and(|text| text.contains("\"check\"")) {
+            assert!(Instant::now() < end, "{how} {}", f.calls());
+            thread::sleep(Duration::from_millis(20));
+        }
+        add("three", "other");
+        until_called("one mine\ntwo mine\nthree other\n");
+        let waits = || f.json(&["queue", "status", "one"])["status"] == "running";
+        assert!(waits(), "{how}");
+        if cfg!(unix) {
+            // It sees by itself that the place is taken.
+            let asked = || fs::read_to_string(f.root().join("probes")).unwrap();
+            let before = asked();
+            thread::sleep(Duration::from_secs(1));
+            assert_eq!(asked(), before, "{how}");
+            assert!(waits(), "{how}");
+        }
+        fs::remove_file(f.root().join("hold")).unwrap();
+        assert!(work.wait().unwrap().success());
+        for id in ["one", "two", "three"] {
+            let job = f.json(&["queue", "status", id]);
+            assert_eq!(
+                (&job["status"], &job["units"]),
+                (&json!("verified"), &json!(2)),
+                "{how} {job}"
+            );
+        }
+    }
+}
+
+#[test]
 fn what_failed_its_check_goes_to_whoever_does_best() {
     let f = Fleet::new(&["usual", "best"]);
     // The usual one is quick enough to begin.

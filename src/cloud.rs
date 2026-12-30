@@ -114,23 +114,49 @@ fn http(method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> R
     stream.write_all(request.as_bytes())?;
     let mut raw = String::new();
     stream.read_to_string(&mut raw)?;
-    let (_, body) = raw
+    let (head, body) = raw
         .split_once("\r\n\r\n")
         .context("the cloud API gave no reply")?;
+    if head
+        .lines()
+        .any(|line| line.eq_ignore_ascii_case("Transfer-Encoding: chunked"))
+    {
+        return decode_chunked(body);
+    }
     Ok(body.to_owned())
+}
+
+fn decode_chunked(mut body: &str) -> Result<String> {
+    let mut out = String::new();
+    loop {
+        let (size, rest) = body
+            .split_once("\r\n")
+            .context("the cloud API gave a broken reply")?;
+        let size =
+            usize::from_str_radix(size.trim(), 16).context("the cloud API gave a broken reply")?;
+        if size == 0 {
+            return Ok(out);
+        }
+        ensure!(rest.len() >= size, "the cloud API gave a broken reply");
+        out.push_str(&rest[..size]);
+        body = rest[size..].strip_prefix("\r\n").unwrap_or(&rest[size..]);
+    }
 }
 
 fn https(method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<String> {
     let script = r#"
-import json, sys, urllib.request
+import json, sys, urllib.error, urllib.request
 req = json.load(sys.stdin)
 data = None if req["body"] is None else json.dumps(req["body"]).encode()
 call = urllib.request.Request(req["url"], data=data, method=req["method"])
 call.add_header("Content-Type", "application/json")
 if req["token"]:
     call.add_header("Authorization", "Bearer " + req["token"])
-with urllib.request.urlopen(call, timeout=20) as reply:
-    sys.stdout.write(reply.read().decode())
+try:
+    with urllib.request.urlopen(call, timeout=20) as reply:
+        sys.stdout.write(reply.read().decode())
+except urllib.error.HTTPError as error:
+    sys.stdout.write(error.read().decode())
 "#;
     let child = transport::isolated_python(script).context("Python 3 is needed for https")?;
     let input = json!({"method": method, "url": url, "token": token, "body": body});

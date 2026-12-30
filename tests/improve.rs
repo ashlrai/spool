@@ -1205,6 +1205,19 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
     f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
     let done = f.pass();
     assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":1}));
+    let open = done["open_faults"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (&open[0]["job"], &open[0]["area"]),
+        (&json!("improve-main-mean-1"), &json!("mean"))
+    );
+    assert!(open[0]["found_at"].as_u64() >= done["landings"][0]["at"].as_u64());
+    assert!(
+        open[0]["fault"]
+            .as_str()
+            .unwrap()
+            .starts_with("A generator: It has")
+    );
     assert_eq!(done["open"][0]["repairs"], "improve-main-mean-1");
     assert_eq!(
         done["landings"][0]["fault"]
@@ -1232,6 +1245,7 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
 
     let done = f.pass();
     assert_eq!(done["faults"], json!({"found":1,"repaired":1,"open":0}));
+    assert_eq!(done["open_faults"], json!([]));
     assert_eq!(done["landed"], 2);
     assert_eq!(lost(), ["improve-main-mean-1"]);
     let first = f.git(&["rev-parse", "spool/improve^"]);

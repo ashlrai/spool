@@ -19,7 +19,10 @@ use std::{
 /// first. Clap has one heading for all commands.
 const GROUPS: [(&str, &str); 9] = [
     ("Start", "up init docs access doctor"),
-    ("Work", "queue service run plan patch batch resume settle"),
+    (
+        "Work",
+        "queue requests service run plan patch batch resume settle",
+    ),
     (
         "Watch",
         "status map inbox activity outside factories trace analytics numbers remote",
@@ -451,6 +454,7 @@ spool activity --minutes 60
 spool activity --still
 spool factories
 spool factories --name "Night shift"
+spool factories --everywhere
 spool trace first
 spool trace --summary --days 7
 spool analytics
@@ -605,6 +609,11 @@ spool community export first --out replay.json
 spool contribute OWNER/REPO -- python3 -m unittest
 spool receive OWNER/REPO
 spool receive OWNER/REPO --list
+spool requests github OWNER/REPO --mention fix.json
+spool requests linear --team ENG --label spool --mission fix.json
+spool requests slack --workspace T0123 --channel C0123 --person U0123 --missions missions
+spool requests jira --site example.atlassian.net --project APP --email you@example.com --label spool --mission fix.json
+spool requests github OWNER/REPO --pull-request review.json
 spool numbers
 spool numbers --publish
 spool numbers --check "build and test"
