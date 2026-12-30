@@ -2,6 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Stdio},
     thread,
@@ -226,6 +227,58 @@ fn a_schedule_says_why_nothing_was_added() {
     for part in ["schedule 1", "daily_limit"] {
         assert!(error.contains(part), "{error}");
     }
+}
+
+#[test]
+fn a_job_that_never_got_there_keeps_no_later_one_away() {
+    let example = Example::new("");
+    example.approve_what_it_names();
+    // The queue did not answer in time when the last one was due, and never got it.
+    let state = example.root().join(".spool/schedules");
+    example.run(&["schedule", "nightly.json"]);
+    let state = fs::read_dir(state).unwrap().next().unwrap().unwrap().path();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let due = saved["schedules"]["tidy"]["due"].as_u64().unwrap();
+    let never = format!("recurring-{}", "0".repeat(64));
+    saved["schedules"]["tidy"] = json!({"due":due - 3600,"job":never});
+    fs::write(state, saved.to_string()).unwrap();
+    let out = example.run(&["schedule", "nightly.json"]);
+    // The next one was there from before, and it is not added twice.
+    assert_eq!(out["schedules"]["tidy"]["state"], "duplicate", "{out}");
+    assert_eq!(example.jobs(), 1);
+}
+
+#[test]
+fn a_mission_for_a_public_project_finds_out_that_it_is_public() {
+    let example = Example::new("");
+    let root = example.root();
+    let mission = root.join("mission.json");
+    let mut public: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    public["public"] = json!(true);
+    fs::write(mission, public.to_string()).unwrap();
+    let git = |args: &[&str]| {
+        let done = Command::new("git").current_dir(&root).args(args).status();
+        assert!(done.unwrap().success());
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/made/up.git"]);
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    // It knows only whoever is signed in, and that is in the home folder.
+    let gh = "#!/bin/sh\ntest -f \"$HOME/signed-in\" && echo PUBLIC\n";
+    fs::write(bin.join("gh"), gh).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("signed-in"), "").unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let look = || {
+        let mut command = example.command(&["schedule", "nightly.json"]);
+        let out = command.env("PATH", &path).env("HOME", &root).output();
+        serde_json::from_slice::<Value>(&out.unwrap().stdout).unwrap()
+    };
+    let sha = look()["schedules"]["tidy"]["mission_sha256"].take();
+    example.approve(sha.as_str().unwrap(), json!({}));
+    let out = look();
+    assert_eq!(out["schedules"]["tidy"]["state"], "queued", "{out}");
 }
 
 #[test]
