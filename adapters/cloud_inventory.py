@@ -448,6 +448,9 @@ def write_report(data):
         if error.errno == errno.ENOSPC:
             message = ("cloud inventory could not write its report because the disk is full. "
                        "Free space or redirect stdout to another disk and run it again.")
+        elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
+            message = ("cloud inventory could not write its report because the disk quota was exceeded. "
+                       "Free space or redirect stdout to another disk and run it again.")
         elif error.errno == errno.EFBIG:
             message = ("cloud inventory could not write its report because the file size limit "
                        "was reached. Raise the limit or redirect stdout to a new file and run it again.")
