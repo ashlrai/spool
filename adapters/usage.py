@@ -213,9 +213,7 @@ def codex_reading(limits, alias, source, now):
         other, deadline, minutes = codex_window(alias[source], now)
         require(duration is None or minutes is None or duration == minutes)
         # Tolerate minor drift without granting extra time or capacity.
-        remaining, reset = min(remaining, other), min(reset, deadline)
-        if duration is None:
-            duration = minutes
+        return min(remaining, other), min(reset, deadline), duration or minutes
     return remaining, reset, duration
 
 
