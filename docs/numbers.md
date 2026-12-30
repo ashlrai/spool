@@ -59,7 +59,7 @@ does not say that every change is good.
 | `history` | How many changes and verified changes there were at the end of each hour, day or week. The legacy fourth column is null for new counts; older values described the surviving stargazers, not the historical total. | |
 | `star_history` | Latest observed repository star count for each UTC day, at most 256 observed days; unstars may lower it. Missing days are not inferred. | [Published counts](https://github.com/ashlrai/spool/tree/numbers) |
 | `downloads` | Dated app and CLI file requests by system on Spool’s stable releases | [Release downloads](#release-downloads) |
-| `pace` | Sparse UTC quarter-hours of changes landing on main and their recorded verification | |
+| `pace` | Sparse UTC quarter-hours of changes landing on main and their recorded verification. A day of more than a month ago is one row, at its first such quarter-hour | |
 
 The landing pace on [Spool's numbers page](https://spoolsf.com/numbers) can show 15-minute, half-hour, hourly, daily or weekly intervals over a day, seven days, thirty days or the life of the project. Wide periods need wider intervals to keep the chart readable. Empty intervals have zero landings, and the edges may be partial. The totals come from the same public commits and saved checks, not a count of private agent jobs or failed attempts.
 
