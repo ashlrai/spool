@@ -217,7 +217,7 @@ def archive_member(stream, name, limit):
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")
         matches = [entry for entry in members if entry.filename == name]
-        item = only(matches, "member_not_found_check_full_path_in_zip", "select_one_member")
+        item = only(matches, "member_not_found_check_full_path_in_zip", "duplicate_member_path_use_zip_with_one_match")
         require(item.volume == 0)
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)

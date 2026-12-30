@@ -207,6 +207,18 @@ class Import(unittest.TestCase):
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
 
+    def test_duplicate_zip_path_requires_one_matching_entry(self):
+        bundle = self.root / "export.zip"
+        name = "Work/summary.md"
+        args = self.args("claude-memory", bundle, "--member", name)
+        bundle.write_bytes(archive([(name, "PRIVATE_OTHER"), (name, ANS)]))
+        reason = "duplicate_member_path_use_zip_with_one_match"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        bundle.write_bytes(archive([("Other/summary.md", "PRIVATE_OTHER"), (name, ANS)]))
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_large_archive_directory_reuses_the_tail(self):
         marker = b"PK\x01\x02"
         member = zipfile.ZipInfo("summary.md")
