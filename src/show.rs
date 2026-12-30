@@ -250,7 +250,13 @@ fn label(key: &str) -> (String, Option<Unit>) {
         .map(|first| first.to_uppercase().chain(letters).collect());
     let time = matches!(
         key,
-        "at" | "as_of" | "since" | "day_start" | "next_reset" | "recheck_by" | "spend_by"
+        "at" | "as_of"
+            | "since"
+            | "day_start"
+            | "week_start"
+            | "next_reset"
+            | "recheck_by"
+            | "spend_by"
     ) || key.ends_with("until");
     (
         name.unwrap_or_default(),

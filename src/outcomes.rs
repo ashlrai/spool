@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
     time::SystemTime,
 };
@@ -299,6 +300,49 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
 /// The change of this job passed its check and was still no good.
 pub(crate) fn lost(state: &Path, job: &str) -> Result<()> {
     add(state, &[Line::Lost { lost: job.into() }])
+}
+
+/// How many jobs each worker did of each kind in each of the last weeks, and how many of
+/// them went well, the newest week first. A week begins on Monday in UTC. This reads every
+/// line, because a `History` holds only the latest, and it decides nothing.
+pub(crate) fn by_week(state: &Path, weeks: u64, at: u64) -> Result<Vec<Value>> {
+    const WEEK: u64 = 7 * 86_400;
+    // The first day of 1970 was a Thursday.
+    let start = |at: u64| at.saturating_sub((at + WEEK / 7 * 3) % WEEK);
+    let since = start(at).saturating_sub(weeks.saturating_sub(1) * WEEK);
+    let file = match File::open(state.join(FILE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+    // A crash can have a job counted twice, so each has one result for each worker.
+    let mut jobs = Map::<BTreeMap<(String, String), (u64, bool)>>::new();
+    for line in BufReader::new(file).split(b'\n') {
+        let line = line?;
+        crate::io_counts::read(line.len() + 1);
+        // A damaged line costs only what it said.
+        match serde_json::from_slice(&line) {
+            Ok(Line::Try(t)) if t.at >= since => {
+                // Those that did a job together stand together.
+                let workers = t.way.split(", ").map(|one| name::told(one).0);
+                let workers = workers.collect::<Vec<_>>().join(", ");
+                let results = jobs.entry(t.job).or_default();
+                results.insert((t.family, workers), (start(t.at), t.passed));
+            }
+            Ok(Line::Lost { lost }) => {
+                let results = jobs.get_mut(&lost).into_iter().flatten();
+                results.for_each(|(_, (_, passed))| *passed = false);
+            }
+            _ => {}
+        }
+    }
+    let mut sums = BTreeMap::<_, (u64, u64)>::new();
+    for ((kind, worker), (week, passed)) in jobs.into_values().flatten() {
+        let sum = sums.entry((Reverse(week), kind, worker)).or_default();
+        *sum = (sum.0 + 1, sum.1 + u64::from(passed));
+    }
+    let row = |((Reverse(week), kind, worker), (jobs, passed))| json!({"week_start":week, "kind":kind, "worker":worker, "jobs":jobs, "succeeded":passed});
+    Ok(sums.into_iter().map(row).collect())
 }
 
 /// The latest results of each kind of job and way. Only new lines are read again.
@@ -838,6 +882,49 @@ mod tests {
             "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn each_week_counts_what_every_worker_did_of_every_kind() {
+        const DAY: u64 = 86_400;
+        // A Monday, and the moment before the next one.
+        let (monday, now) = (1_798_416_000, 1_798_416_000 + 7 * DAY - 1);
+        let line = |job: &str, kind: &str, way: &str, at: u64, passed: bool| {
+            json!({"job":job,"family":kind,"way":way,"at":at,"ms":1,"passed":passed}).to_string()
+        };
+        let state = tempfile::tempdir().unwrap();
+        assert_eq!(by_week(state.path(), 4, now).unwrap(), [json!(0); 0]);
+        fs::create_dir(state.path().join("queue")).unwrap();
+        let lines = [
+            // Four weeks ago, which is one too many.
+            line("gone", "fix", "ann", monday - 21 * DAY - 1, true),
+            line("a", "fix", "ann opus high", monday - 21 * DAY, true),
+            // Nothing in the two weeks after that but for the last second.
+            line("b", "fix", "ann opus", monday - 1, true),
+            line("c", "fix", "ann opus", monday, false),
+            line("d", "fix", "ann haiku", monday, true),
+            // Another worker went on with this one, and it was still no good.
+            line("e", "fix", "ann opus", monday + 1, false),
+            line("e", "fix", "bob", monday + 2, true),
+            json!({"lost":"e"}).to_string(),
+            // A crash had this told twice.
+            line("f", "docs", "bob", monday + DAY, false),
+            "{\"job\":\"cut o".into(),
+            line("f", "docs", "bob", monday + DAY, true),
+            line("g", "docs", "ann opus, bob", now, true),
+        ];
+        fs::write(state.path().join(FILE), lines.join("\n") + "\n").unwrap();
+        let row = |week: u64, kind: &str, worker: &str, jobs: u64, succeeded: u64| json!({"week_start":week,"kind":kind,"worker":worker,"jobs":jobs,"succeeded":succeeded});
+        let all = [
+            row(monday, "docs", "ann, bob", 1, 1),
+            row(monday, "docs", "bob", 1, 1),
+            row(monday, "fix", "ann", 3, 1),
+            row(monday, "fix", "bob", 1, 0),
+            row(monday - 7 * DAY, "fix", "ann", 1, 1),
+            row(monday - 21 * DAY, "fix", "ann", 1, 1),
+        ];
+        assert_eq!(by_week(state.path(), 4, now).unwrap(), all);
+        assert_eq!(by_week(state.path(), 1, now).unwrap(), all[..4]);
     }
 
     #[test]

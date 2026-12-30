@@ -3,7 +3,7 @@ pub(crate) mod name;
 pub(crate) mod pick;
 
 use crate::{
-    outcomes::History,
+    outcomes::{self, History},
     spec::{Map, Pool, Resource, hash},
     store::{Ledger, now},
 };
@@ -41,14 +41,19 @@ pub fn command(r: &Resource) -> Vec<String> {
 }
 
 /// Which models each tool lists, and with which of them the agents did their latest jobs.
-pub fn run(pool: &Pool, state: &Path) -> Result<Value> {
+/// With `weeks`, also how each worker did in each of so many last weeks.
+pub fn run(pool: &Pool, state: &Path, weeks: Option<u16>) -> Result<Value> {
     let (ledger, at) = (Ledger::load(state)?, now());
     let mut history = History::default();
     history.refresh(state)?;
-    Ok(json!({
+    let mut report = json!({
         "version":1, "as_of":at, "pool_sha256":hash(pool)?,
         "offered":pick::offered(pool, &ledger), "work":history.work(pool, &ledger, at),
-    }))
+    });
+    if let Some(weeks) = weeks {
+        report["weeks"] = outcomes::by_week(state, weeks.into(), at)?.into();
+    }
+    Ok(report)
 }
 
 pub fn annotate<'a>(pool: &Pool, keys: impl Iterator<Item = &'a String>, value: &mut Value) {

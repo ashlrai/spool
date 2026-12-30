@@ -1997,6 +1997,24 @@ fn a_call_may_take_much_longer_than_usual_for_its_worker_and_no_more() {
 }
 
 #[test]
+fn the_models_page_counts_by_week_what_each_worker_did_well() {
+    let q = Queue::new();
+    q.add("one", &["a"], 0);
+    q.json(&["work"]);
+    let models = |args: &[&str]| -> Value {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(q.root());
+        let out = cmd.args(["--pool", "fleet.json", "models"]).args(args);
+        serde_json::from_slice(&out.output().unwrap().stdout).unwrap()
+    };
+    // The week can end between the two.
+    let weeks = models(&["--weeks", "2"])["weeks"].take();
+    let counts = ["worker", "jobs", "succeeded"].map(|key| weeks[0][key].clone());
+    assert_eq!(counts, [json!("a"), json!(1), json!(1)], "{weeks}");
+    assert!(models(&[]).get("weeks").is_none());
+}
+
+#[test]
 fn a_worker_whose_calls_only_break_off_rests_until_one_probe_succeeds() {
     let q = Queue::new();
     let path = q.root().join(".spool/capacity.json");

@@ -724,6 +724,10 @@ it also says the **price** in its plan, and whether your worker is **allowed** t
 many went well and the usual time. Its **state** says whether the queue uses this model,
 still tries it or has left it. The app shows the same in the details of an agent.
 
+`spool models --weeks 8` also counts how many jobs of each kind each agent did in each of the
+last eight weeks, and how many went well. A week begins on Monday in UTC, and one without a job
+is left out. A job counts for every agent that tried it. Nothing is chosen by these numbers.
+
 To keep an agent on one model, put its exact name behind `--model` in the worker's
 `command`.
 

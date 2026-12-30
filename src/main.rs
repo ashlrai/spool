@@ -189,7 +189,11 @@ enum Command {
     /// See the plans, meters and models of each provider.
     Providers(providers::Options),
     /// See each account's models, and which of them does what best.
-    Models,
+    Models {
+        /// Also count, for each of so many last weeks, which worker did which kind of job well.
+        #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u16).range(1..=520))]
+        weeks: Option<u16>,
+    },
     /// See what makers offer you, and watch for a free Claude reset.
     Offers(offers::Options),
     /// Keep Spool and your agents up to date.
@@ -837,7 +841,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
         Command::Providers(options) => return providers::run(&pool, state, options),
-        Command::Models => return models::run(&pool, state),
+        Command::Models { weeks } => return models::run(&pool, state, weeks),
         Command::Offers(options) => return offers::run(&pool, state, options),
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
