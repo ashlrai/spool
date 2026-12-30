@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 const LOOKAHEAD: usize = 8;
 const MAX_PEERS: usize = 64;
+const MAX_ENTRIES: usize = 1024;
 const MAX_STATES: usize = 256;
 const MAX_COLUMNS: usize = 512;
 
@@ -80,11 +81,12 @@ fn extend(states: &States, options: &[Vec<Debit>], columns: usize) -> Option<Sta
 // job. Neither a probe nor a collector is launched for a hypothetical peer.
 fn candidates<'a>(
     queue: &Queue,
-    peer: &Entry,
+    task: &Task,
     pool: &'a Pool,
     permissions: &Permissions,
     ledger: &Ledger,
 ) -> Option<Vec<&'a Action>> {
+    let peer = &task.entry;
     if peer.binding.is_some()
         || !matches!(peer.status, Status::Queued | Status::Blocked)
         || ledger.pending.contains_key(&peer.run)
@@ -92,7 +94,6 @@ fn candidates<'a>(
     {
         return None;
     }
-    let task = Task::load(queue, peer.clone()).ok()?;
     task.candidates(pool, permissions).ok()
 }
 
@@ -173,30 +174,44 @@ impl Lookahead<'_> {
         if heads.len() < 2 {
             return Ok(());
         }
-        // A damaged job is held at its turn, so the one behind it is next.
-        // The same goes for a job with no usable plan in this shift.
+        let can_start = |actions: &[&Action]| {
+            actions.iter().any(|a| {
+                let costs = pace::costs(pool, ledger, at, a);
+                let keys = || a.readers.iter().chain([&a.writer]);
+                !costs.iter().any(|(_, left, cost)| left < cost)
+                    && (!engine.permissions.live
+                        || keys().all(|id| choice.observations.contains_key(id)))
+                    && health::require(&choice.observations, engine.permissions, keys()).is_ok()
+            })
+        };
+        // Count only runnable peers, but keep their queue positions for deadlines.
         let mut peers = self
             .entries
             .iter()
-            .take(MAX_PEERS)
-            .map(|peer| {
-                (
-                    peer,
-                    candidates(queue, peer, pool, engine.permissions, ledger),
-                )
+            .take(MAX_ENTRIES)
+            .scan(0, |runnable, peer| {
+                if *runnable == MAX_PEERS {
+                    return None;
+                }
+                let task = Task::load(queue, peer.clone());
+                let actions = task
+                    .as_ref()
+                    .ok()
+                    .and_then(|task| candidates(queue, task, pool, engine.permissions, ledger));
+                // A damaged job is held at its turn. An intact, already started
+                // job still prevents a later peer from covering a deadline.
+                let skip = match &actions {
+                    Some(all) if can_start(all) => {
+                        *runnable += 1;
+                        false
+                    }
+                    Some(_) => true,
+                    None => task.is_err(),
+                };
+                Some((actions, skip))
             })
-            .skip_while(|(peer, actions)| match actions {
-                Some(all) => !all.iter().any(|a| {
-                    let costs = pace::costs(pool, ledger, at, a);
-                    let keys = || a.readers.iter().chain([&a.writer]);
-                    !costs.iter().any(|(_, left, cost)| left < cost)
-                        && (!engine.permissions.live
-                            || keys().all(|id| choice.observations.contains_key(id)))
-                        && health::require(&choice.observations, engine.permissions, keys()).is_ok()
-                }),
-                None => Task::load(queue, (*peer).clone()).is_err(),
-            })
-            .map(|(_, actions)| actions);
+            .skip_while(|(_, skip)| *skip)
+            .map(|(actions, _)| actions);
         let Some(first) = peers.next() else {
             return Ok(());
         };
