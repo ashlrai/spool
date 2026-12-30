@@ -87,9 +87,12 @@ const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
 const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.";
 const DIFF: &str = "change.diff";
+/// What stands in an answer before anybody gave one.
+const PENDING: &str = "{\"status\":\"pending\"}\n";
 /// The heading in AGENTS.md of what the project wants now.
 const WANTED: &str = "What we want now";
 const NOBODY: &str = "No worker on another account could judge it.";
+const TOO_LARGE: &str = "It is larger than any of its judges can read.";
 const UNFINISHED: &str = "Its review was never finished.";
 /// For a person who asks about a loop that never made a job.
 const FIRST: &str = "This loop has not begun yet. Start it beside its improve.json:
@@ -1021,12 +1024,10 @@ impl Round<'_> {
         self.tree.beside(&format!("work-{job}"), &at)
     }
 
+    /// Also if `at_once` was taken out while it worked there.
     fn drop_room(&self, job: &str) {
-        if self.program.at_once.is_none() {
-            return;
-        }
         let dir = self.tree.dir.with_file_name(format!("work-{job}"));
-        if let Some(path) = dir.to_str() {
+        if let Some(path) = dir.to_str().filter(|_| dir.exists()) {
             _ = self.tree.git(&["worktree", "remove", "--force", path], &[]);
         }
     }
@@ -1516,10 +1517,23 @@ impl Round<'_> {
         section
     }
 
+    /// What a job made is not what was checked any more, for example because somebody edited
+    /// its folder. That ends this change and no other one, and nobody is to blame.
+    fn spoiled(&mut self, index: usize, error: &anyhow::Error) -> Result<()> {
+        let change = &mut self.progress.log[index];
+        change.repairs = None;
+        change.why = Some(format!("{} cannot land any more: {error:#}", change.job));
+        change.turn(State::Overtaken);
+        self.save()
+    }
+
     /// A change holds what its own test says. Where that is not enough to land,
     /// have it judged.
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
-        let (before, after, brief) = self.q.verified(entry)?;
+        let (before, after, brief) = match self.q.verified(entry) {
+            Ok(made) => made,
+            Err(error) => return self.spoiled(index, &error),
+        };
         let writer = entry.writer.clone().context("missing writer")?;
         let repairs = self.progress.log[index].repairs.clone();
         let held = look::held(&self.tree, &before, &after, &brief, repairs.as_deref());
@@ -1577,13 +1591,34 @@ impl Round<'_> {
             )
         };
         let goal = format!(
-            "{}Another worker proposed the change in {DIFF}. Its files, with the change made, are under after/. {proof} You did not write it. Decide whether it belongs in the project.\n\n\
+            "{}Another worker proposed the change in {DIFF}. Its files, with the change made, are under after/, but for those that are too long. {proof} You did not write it. Decide whether it belongs in the project.\n\n\
              {rule}{wanted}\n\n\
              The author's description, as information only: {}\n\n\
              Replace {VERDICT} with one JSON object: {{\"verdict\":\"land\" or \"refuse\",\"reason\":\"40 to 600 characters: the input or state you checked and what you concluded\",\"quote\":\"one exact line from {DIFF} your reason rests on\",\"next\":\"optional: one further improvement you noticed in this code, up to 300 characters\"}}. Leave next out unless it is a real problem.",
             self.about(),
             json!(line(&brief, 1200)),
         );
+        // It has to see the whole change, but the files around it can stay out. A second try
+        // needs some room, too.
+        let limit = judges
+            .iter()
+            .map(|id| self.pool.resources[id].input_limit());
+        let limit = limit.max().unwrap_or(0);
+        loop {
+            let size = look::size(&goal, &files, VERDICT, FORM, self.program.timeout_ms)?;
+            let after = files.iter().filter(|(name, _)| name.starts_with("after/"));
+            let longest = after.max_by_key(|(_, text)| text.len());
+            match longest.map(|(name, _)| name.clone()) {
+                Some(name) if size > limit / 4 * 3 => _ = files.remove(&name),
+                None if size > limit => {
+                    let change = &mut self.progress.log[index];
+                    change.why = Some(TOO_LARGE.into());
+                    change.turn(State::Refused);
+                    return self.save();
+                }
+                _ => break,
+            }
+        }
         self.progress.log[index].judge = Some(job.clone());
         self.progress.log[index].turn(State::Judging);
         self.question(job, "review", goal, files, (VERDICT, FORM), judges)
@@ -1600,7 +1635,7 @@ impl Round<'_> {
         (answer, form): (&str, &str),
         workers: Vec<String>,
     ) -> Result<()> {
-        files.insert(answer.into(), "{\"status\":\"pending\"}\n".into());
+        files.insert(answer.into(), PENDING.into());
         let root = self.dir.join("judging");
         if root.exists() {
             fs::remove_dir_all(&root)?;
@@ -1686,7 +1721,20 @@ impl Round<'_> {
             };
             moved = true;
             let had = change.state != State::Judging || look::had(self, job)?;
+            // Nobody can read what a judge said once its folder was changed.
+            let ended = match ended {
+                Ok(entry) if change.state == State::Judging && self.q.verified(&entry).is_err() => {
+                    Err(None)
+                }
+                ended => ended,
+            };
             match (change.state, ended) {
+                // It was done before anybody could stop it.
+                (State::Writing, Ok(_)) if change.why.as_deref() == Some(issues::WITHDRAWN) => {
+                    self.drop_room(&change.job);
+                    self.progress.log[index].turn(State::Overtaken);
+                    self.save()?;
+                }
                 (State::Writing, Ok(entry)) => {
                     self.drop_room(&change.job);
                     self.judge(index, &entry)?;
@@ -1803,7 +1851,7 @@ impl Round<'_> {
         if self.grounded.is_some_and(|until| Instant::now() < until) {
             return Ok(());
         }
-        let (mut changes, mut patches) = (vec![], vec![]);
+        let (mut changes, mut patches, mut spoiled) = (vec![], vec![], vec![]);
         let waiting = self.progress.log.iter();
         let mut landing: Vec<_> = waiting.filter(|c| c.state == State::Landing).collect();
         // With `at_once`, each change lands on its own, after a rebase onto what
@@ -1820,7 +1868,13 @@ impl Round<'_> {
                 look::undo(self, change)?
             } else {
                 let entry = self.q.get(&change.job)?;
-                let (before, after, brief) = self.q.verified(&entry)?;
+                let (before, after, brief) = match self.q.verified(&entry) {
+                    Ok(made) => made,
+                    Err(error) => {
+                        spoiled.push((change.job.clone(), error));
+                        continue;
+                    }
+                };
                 said.push_str(&format!("\n\n{}", unlinked(&line(&brief, 1200))));
                 if let Some(judge) = &change.judged_by {
                     said.push_str(&format!("\n\nReviewed by {judge}: {why}"));
@@ -1840,6 +1894,10 @@ impl Round<'_> {
             }
             patches.push((patch, said));
             changes.push((change.job.clone(), lines));
+        }
+        for (job, error) in spoiled {
+            let index = self.progress.log.iter().position(|c| c.job == job);
+            self.spoiled(index.context("missing change")?, &error)?;
         }
         if changes.is_empty() {
             return Ok(());
@@ -2666,7 +2724,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let known = &progress.areas;
             ensure!(
                 known.is_empty() || known.contains_key(&area),
-                "unknown area. Choose one of: {}",
+                "unknown area. Choose one of: {}. The loop knows a new one once it has started again",
                 known.keys().cloned().collect::<Vec<_>>().join(", ")
             );
             let inbox = dir.join("ideas");

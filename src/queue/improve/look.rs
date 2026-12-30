@@ -18,6 +18,7 @@ const WAIT: u64 = 600;
 const TRIES: usize = 2;
 /// The angle of a change that takes another one back. No worker writes it.
 pub const UNDO: &str = "undo";
+const HOMELESS: &str = "Nobody repairs it, because no area of the program has its files.";
 /// A job that rewrites lines a landed job wrote this recently has to say why.
 pub const DAYS: u64 = 3;
 const DAY: u64 = 86_400;
@@ -104,9 +105,11 @@ pub fn repaired(log: &[Change], change: &Change) -> bool {
 
 /// Whether something is wrong with it that somebody still has to repair.
 pub fn faulty(log: &[Change], change: &Change) -> bool {
+    // An area that has its files can come back.
+    let waits = |why: &str| why == HOMELESS;
     change.state == State::Landed
         && change.fault.is_some()
-        && change.why.is_none()
+        && change.why.as_deref().is_none_or(waits)
         && !repaired(log, change)
 }
 
@@ -194,6 +197,20 @@ fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
     Ok(false)
 }
 
+/// How large the request for one answer in this form gets.
+pub fn size(
+    goal: &str,
+    files: &Map<String>,
+    answer: &str,
+    form: &str,
+    timeout_ms: u64,
+) -> Result<usize> {
+    let mut files = files.clone();
+    files.insert(answer.into(), PENDING.into());
+    let feedback = pack::baseline_feedback(form);
+    pack::request_bytes(goal, &files, &[answer.to_owned()], &feedback, timeout_ms)
+}
+
 fn send_with_limit(
     p: &mut Round,
     pile: &[usize],
@@ -211,7 +228,7 @@ fn send_with_limit(
     let writable = [FAULTS.to_owned()];
     let feedback = pack::baseline_feedback(FORM);
     let timeout_ms = p.program.timeout_ms;
-    let mut files = Map::from([(FAULTS.to_owned(), "{\"status\":\"pending\"}\n".to_owned())]);
+    let mut files = Map::from([(FAULTS.to_owned(), PENDING.to_owned())]);
     let base = pack::request_bytes(&goal, &files, &writable, &feedback, timeout_ms)?;
     if base > limit {
         return Ok(false);
@@ -367,8 +384,9 @@ pub fn hear(p: &mut Round) -> Result<bool> {
         // One that never read them says nothing about them.
         let had = had(p, &job)?;
         let (mut said, mut by) = (Map::new(), None);
-        if let Ok(entry) = ended {
-            let (files, answer, _) = p.q.verified(&entry)?;
+        if let Ok(entry) = ended
+            && let Ok((files, answer, _)) = p.q.verified(&entry)
+        {
             said = heard(answer[FAULTS].as_bytes(), &files).unwrap_or_default();
             by = Some(entry.writer.context("missing judge")?);
         }
@@ -414,11 +432,19 @@ fn mend(p: &mut Round) {
         if !faulty(log, &change) || tries.iter().any(|c| c.state.open()) {
             continue;
         }
-        let fault = change.fault.unwrap_or_default();
+        let fault = change.fault.clone().unwrap_or_default();
         if tries.iter().any(|c| c.angle == UNDO) {
             let why = "Nobody could repair it, and it can no longer be taken back.";
             p.progress.log[index].why = Some(why.into());
-        } else if tries.len() < TRIES && p.program.area(&change.area).is_some() {
+        } else if tries.len() < TRIES {
+            // An area can get another name or be split. Then whoever has its files repairs it.
+            let Some(area) = home(p, &change) else {
+                p.progress.log[index].why = Some(HOMELESS.into());
+                continue;
+            };
+            if change.why.as_deref() == Some(HOMELESS) {
+                p.progress.log[index].why = None;
+            }
             let idea = Idea {
                 text: fault,
                 judge: true,
@@ -426,7 +452,7 @@ fn mend(p: &mut Round) {
                 repairs: Some(change.job),
                 ..Idea::default()
             };
-            let track = p.progress.areas.entry(change.area).or_default();
+            let track = p.progress.areas.entry(area).or_default();
             track.ideas.insert(0, idea);
         } else {
             let title = change.title.as_ref().unwrap_or(&change.job);
@@ -447,25 +473,49 @@ fn mend(p: &mut Round) {
     }
 }
 
+/// The area that a landed change belongs to now.
+fn home(p: &Round, change: &Change) -> Option<String> {
+    if p.program.area(&change.area).is_some() {
+        return Some(change.area.clone());
+    }
+    let commit = change.commit.as_deref()?;
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-commit-id",
+        commit,
+    ];
+    let names = p.tree.text(&args).ok()?;
+    let own = |area: &&super::Area| {
+        let mut names = names.split('\0').filter(|name| !name.is_empty());
+        names.all(|name| {
+            area.files
+                .iter()
+                .chain(&area.tests)
+                .any(|file| file == name)
+        })
+    };
+    p.program.areas.iter().find(own).map(|area| area.id.clone())
+}
+
 /// Jobs that wrote lines still in these files, in the last few days.
 pub fn recent(tree: &Tree, files: &[String]) -> String {
+    // One commit can have written every line, so Git is asked once for each.
     let mut seen = BTreeMap::new();
     for file in files {
-        for (commit, at) in blamed(tree, file, None) {
-            if fresh(at)
-                && let Some(job) = wrote(tree, &commit)
-            {
-                seen.entry(commit).or_insert(job);
-            }
-        }
+        seen.extend(blamed(tree, file, None));
     }
+    seen.retain(|_, at| fresh(*at));
+    let seen: Vec<_> = seen.keys().filter_map(|c| wrote(tree, c)).collect();
     if seen.is_empty() {
         return String::new();
     }
     let mut text = format!(
         "\n\nThese lines were written in the last {DAYS} days. If you decide otherwise, say why:"
     );
-    for (title, reason) in seen.into_values() {
+    for (title, reason) in seen {
         text.push_str(&format!("\n- {} because {}", json!(title), json!(reason)));
     }
     text
@@ -518,13 +568,13 @@ fn fresh(at: u64) -> bool {
     now().saturating_sub(at) <= DAYS * DAY
 }
 
-/// Lines this change removes, with the commit that wrote each and when.
+/// The commits that wrote lines which this change removes, and when. Each is there once.
 fn removed<'a>(
     tree: &'a Tree,
     before: &'a Map<String>,
     after: &'a Map<String>,
 ) -> Vec<(String, u64)> {
-    let mut lines = Vec::new();
+    let mut commits = Vec::new();
     for (name, old) in before {
         let new = after.get(name).map(String::as_str).unwrap_or("");
         let mut left: BTreeMap<&str, usize> = BTreeMap::new();
@@ -537,12 +587,14 @@ fn removed<'a>(
                 *count -= 1;
                 continue;
             }
-            if let Some(found) = blamed.get(index) {
-                lines.push(found.clone());
+            if let Some(found) = blamed.get(index)
+                && !commits.contains(found)
+            {
+                commits.push(found.clone());
             }
         }
     }
-    lines
+    commits
 }
 
 /// Titles of recent jobs whose lines this change removes, but not of the one that
