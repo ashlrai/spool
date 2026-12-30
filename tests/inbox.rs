@@ -2701,12 +2701,17 @@ fn only_an_answer_and_passing_on_happen_at_once() {
     f.says(&[json!({"brief":QUESTION,"edits":{}})]);
     f.json(&["queue", "work", "--all-in"]);
     assert_eq!(f.json(&["queue", "status"])["paused"], false);
-    let id = asks_id(&f);
-    let steps = f.json(&["lead", "--history", "--include-text"]);
-    let _ = (id, steps);
     let decided = f.json(&["inbox"])["decided"].clone();
     assert_eq!(decided[0]["undo"], true);
     assert_eq!(f.job("name")["status"], "queued");
+
+    // Nobody asked for this turn, so what it proposes is in no conversation. It waits here.
+    let entry = f.entry("step");
+    let text = entry.to_string();
+    assert!(text.contains("The questions can wait."), "{text}");
+    f.answer(&entry, "Do it");
+    assert_eq!(f.json(&["queue", "status"])["paused"], true);
+    assert_eq!(f.waiting().contains(&"step".into()), false);
 }
 
 #[test]

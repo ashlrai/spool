@@ -389,11 +389,18 @@ pub(super) fn take(
     Ok(())
 }
 
-/// What waits for a person because the leader may not decide it.
+/// What waits for a person: what the leader may not decide, and what it proposed in a turn
+/// that nobody asked for. That one is not in the conversation, so nobody sees it there.
 pub(crate) fn waiting(state: &Path) -> Vec<Row> {
+    let apart = |id: &str| [super::REPEATS, super::ASKS].iter().any(|f| of_turn(id, f));
     let mut rows: Vec<_> = rows(state).into_values().collect();
-    rows.retain(|row| row.state == State::Offered && row.asks.is_some() && row.at + DAY > now());
+    rows.retain(|row| row.state == State::Offered && row.at + DAY > now());
+    rows.retain(|row| row.asks.is_some() || apart(&row.id));
     rows
+}
+
+fn of_turn(id: &str, family: &str) -> bool {
+    id.strip_prefix(family).is_some_and(|rest| rest.starts_with('-'))
 }
 
 /// A person does what was offered, or takes back what was done.
