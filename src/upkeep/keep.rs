@@ -976,6 +976,32 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn a_check_of_spool_starts_wherever_an_update_put_it() {
+        let words = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let here = spool().unwrap();
+        let (here, name) = (here.to_str().unwrap(), here.file_name().unwrap());
+        let folder = std::env::temp_dir().join("a-folder-that-is-gone");
+        let gone = folder.join(name).to_str().unwrap().to_owned();
+        let replaced = format!("{here}{GONE}");
+        assert!(ours(here) && ours(&replaced) && !ours(&gone));
+        for old in [&gone, &replaced] {
+            for rest in [&["check-lead"][..], &["prove", "--original", "a"]] {
+                let new = renewed(&words(&[&[old.as_str()], rest].concat())).into_owned();
+                assert_eq!(new, words(&[&[here], rest].concat()));
+            }
+        }
+        // A check of the project is none of ours, whatever is missing.
+        for other in [
+            words(&[&gone, "check"]),
+            words(&["/gone/tests", "prove"]),
+            words(&["spool", "prove"]),
+            words(&[]),
+        ] {
+            assert_eq!(*renewed(&other), other);
+        }
+    }
+
+    #[test]
     fn every_reason_of_the_installer_has_words() {
         // Each word that install.py stops with or writes down.
         const REASONS: &str = r#"
