@@ -309,6 +309,20 @@ print(json.dumps(packet))
         self.assertEqual(sum("edits" in c.args[0] for c in encoded.call_args_list), 3)
         child.stdin.write.assert_called_with(m.encode(dict(version=1, **fields)))
 
+    def test_each_assigned_task_is_serialized_once(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        source = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE, role="writer",
+                      goal="Fix the bug.", files={"a": "old"}, writable=["a"])
+        raw = m.encode(source)
+        with patch.object(subprocess, "Popen") as run, patch.object(m, "encode", wraps=m.encode) as encoded:
+            child = run.return_value
+            child.stdout.read.return_value = raw
+            child.wait.return_value = child.poll.return_value = 0
+            replies = self.exchange(*(proposal(i, "request") for i in range(3)))
+        self.assertEqual([p["result"]["isError"] for p in replies], [False] * 3)
+        self.assertEqual(sum("files" in c.args[0] for c in encoded.call_args_list), 3)
+
     def test_embedded_python_fits_a_windows_command_line(self):
         # With its quotes. Windows takes 32,767 letters, so this leaves 3,000 for the paths
         # of Python, Spool and the pool, and for the options.
