@@ -569,6 +569,9 @@ struct Track {
     /// The test command fails without a change, so no writer is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failing: Option<String>,
+    /// Source whose tests were last run without a change.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    checked: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -849,8 +852,6 @@ struct Round<'a> {
     /// Nothing takes off before.
     grounded: Option<Instant>,
     others: others::Others,
-    /// Whether the area's tests passed on this source, so a red base is not rechecked.
-    bases: BTreeMap<String, (String, bool)>,
 }
 
 impl Round<'_> {
@@ -876,21 +877,20 @@ impl Round<'_> {
         hash(&files).map(Ok)
     }
 
-    /// Run the area's tests on the base before a writer is asked. Cached for this source.
+    /// Run the area's tests on the base before a writer is asked. Kept until the source changes.
     fn base_ok(&mut self, id: &str, command: &[String], source: &str) -> Result<bool> {
-        if let Some((had, ok)) = self.bases.get(id)
-            && had == source
-        {
-            return Ok(*ok);
+        let track = self.progress.areas.entry(id.to_owned()).or_default();
+        if track.checked == source {
+            return Ok(track.failing.is_none());
         }
         let ok = crate::prove::on_base(command, &self.tree.dir, self.program.timeout_ms)?;
-        self.bases.insert(id.to_owned(), (source.to_owned(), ok));
         let track = self.progress.areas.entry(id.to_owned()).or_default();
         let failing = (!ok).then(|| "The test command fails without a change.".to_owned());
         if failing.is_some() && track.failing != failing {
             eprintln!("area {id} waits: its tests fail without a change");
         }
         track.failing = failing;
+        track.checked = source.to_owned();
         Ok(ok)
     }
 
@@ -2578,7 +2578,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         flight: None,
         grounded: None,
         others: Default::default(),
-        bases: BTreeMap::new(),
     };
     p.fit()?;
     p.save()?;

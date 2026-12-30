@@ -580,7 +580,8 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
 /// Whether the command passes on these files, with one retry. A red base must
 /// not spend a writer call.
 pub(crate) fn on_base(command: &[String], dir: &Path, timeout_ms: u64) -> Result<bool> {
-    let _turn = cores::take_proof(false);
+    // Do not wait for the cores door. The loop holds it while the computer is
+    // full, and pick() still has to decide where the next job goes.
     let seconds = Some((timeout_ms / 1000).clamp(1, 3600));
     let mut passed = passes(seconds, command, dir, None, None)?;
     if passed == Some(false) {
