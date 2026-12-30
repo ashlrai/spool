@@ -218,6 +218,10 @@ def discard_output():
         finally:
             os.close(null)
     finally:
+        # Text still buffered here would otherwise follow the restored descriptors.
+        for stream in (sys.__stdout__, sys.__stderr__):
+            with contextlib.suppress(AttributeError, OSError, ValueError):
+                stream.flush()
         for fd, copy in copies.items():
             os.dup2(copy, fd)
             os.close(copy)

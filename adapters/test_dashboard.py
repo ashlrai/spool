@@ -1439,6 +1439,22 @@ class Dashboard(unittest.TestCase):
                     print("y" * 10000, file=D["sys"].stderr)
         self.assertEqual(buffers, [])
 
+    def test_discard_output_drops_text_buffered_in_the_original_streams(self):
+        for fd, name in ((1, "__stdout__"), (2, "__stderr__")):
+            saved = os.dup(fd)
+            try:
+                with self.subTest(name=name), tempfile.TemporaryFile() as target:
+                    os.dup2(target.fileno(), fd)
+                    with open(fd, "w", closefd=False) as stream, \
+                            mock.patch.object(D["sys"], name, stream):
+                        with D["discard_output"]():
+                            D["sys"].__dict__[name].write("page secret")
+                    target.seek(0)
+                    self.assertEqual(target.read(), b"")
+            finally:
+                os.dup2(saved, fd)
+                os.close(saved)
+
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:
