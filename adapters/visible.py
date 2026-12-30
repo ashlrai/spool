@@ -81,6 +81,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             excluded.set(el, !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
         return excluded.get(el);
     };
+    const hit = r => document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
@@ -109,15 +110,13 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             previous = {text:label, el:el, rect:r};
             continue;
         }
-        const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
-        if (hit !== el) continue;
+        if (hit(r) !== el) continue;
         let name = match[1];
         // On a lower line, an amount outside the label's column belongs to another label.
         if (!name && r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&
-            document.elementFromPoint(prior.rect.left + prior.rect.width/2,
-                prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
+            hit(prior.rect) === prior.el) name = prior.text;
         if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
