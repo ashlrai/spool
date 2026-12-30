@@ -186,6 +186,77 @@ class Workspace(unittest.TestCase):
         self.assertFalse((self.dir / "setup.done").exists())
         self.assertIn(str(self.dir), git(self.repo, "worktree", "list", "--porcelain"))
 
+    def submitted(self, argv):
+        seen = project_workspace.run(argv)
+        return project_workspace.run([*argv, "--submit", "--expect", seen["preview_sha256"]])
+
+    def test_a_hook_that_fails_is_reported_and_the_worktree_is_kept(self):
+        # Git LFS leaves such a hook, and an app that starts Spool often has a shorter PATH.
+        hook = self.repo / ".git/hooks/post-checkout"
+        hook.parent.mkdir(exist_ok=True)
+        for script, says in (("echo first >&2\necho no such program >&2\nexit 2\n", "first\nno such program"),
+                             ("exit 3\n", "Git ended with 3")):
+            hook.write_text("#!/bin/sh\n" + script)
+            hook.chmod(0o755)
+            name = f"n{len(script)}"
+            with self.subTest(says):
+                said = self.submitted(self.argv(name=name, dir=self.room / name))
+                self.assertEqual((said["status"], said["reason"], said["output"].strip()),
+                                 ("failed", "worktree_failed", says))
+                self.assertEqual((said["branch"], said["dir"]), ("spool/" + name, str(self.room / name)))
+                self.assertIn(said["dir"], git(self.repo, "worktree", "list", "--porcelain"))
+
+    def test_a_branch_that_git_left_behind_is_reported(self):
+        # Git makes the branch first, and takes only the worktree away when a file cannot be written.
+        (self.repo / ".gitattributes").write_text("sum.py filter=big\n")
+        head = self.recommit(dict(copy=[]))
+        git(self.repo, "config", "filter.big.smudge", "no-such-program-here")
+        git(self.repo, "config", "filter.big.required", "true")
+        said = self.submitted(self.argv(head=head))
+        self.assertEqual((said["status"], said["reason"]), ("failed", "worktree_failed"))
+        self.assertIn("no-such-program-here", said["output"])
+        self.assertFalse(os.path.lexists(self.dir))
+        self.assertEqual(git(self.repo, "branch", "--list", "spool/*"), "spool/one")
+
+    def test_a_worktree_that_leaves_nothing_is_refused(self):
+        # With this one there, Git cannot make the branch.
+        git(self.repo, "branch", "spool/one/more")
+        with self.assertRaisesRegex(project_workspace.Refused, "worktree_refused"):
+            self.submitted(self.argv())
+        self.assertFalse(os.path.lexists(self.dir))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs a pipe with a name")
+    def test_a_copy_that_fails_is_reported_and_the_worktree_is_kept(self):
+        # A server that runs in the folder leaves such a thing there, or a socket.
+        os.mkfifo(self.repo / "fixtures/pipe")
+        said = self.submitted(self.argv())
+        self.assertEqual((said["status"], said["reason"]), ("failed", "copy_failed"))
+        self.assertRegex(said["output"], r"\A`.*fixtures/pipe` is a named pipe\Z")
+        self.assertNotIn("setup_code", said)
+        self.assertTrue((self.dir / "fixtures/seed.json").exists())
+        # So does what a hook put there first.
+        hook = self.repo / ".git/hooks/post-checkout"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho theirs > ignored.txt\n")
+        hook.chmod(0o755)
+        head = self.recommit(dict(copy=["ignored.txt"]))
+        said = self.submitted(self.argv(head=head, name="two", dir=self.room / "two"))
+        self.assertEqual((said["status"], said["output"]), ("failed", "ignored.txt is there already"))
+        self.assertEqual((self.room / "two/ignored.txt").read_text(), "theirs\n")
+
+    def test_copies_inside_one_another_are_refused_in_the_preview(self):
+        (self.repo / "fixtures/deep").mkdir()
+        (self.repo / "fixtures/deep/more.json").write_text("{}\n")
+        for copies in (["fixtures", "fixtures/deep"], ["fixtures/deep/more.json", "ignored.txt", "fixtures/"],
+                       ["fixtures", "./fixtures"]):
+            head = self.recommit(dict(copy=copies))
+            with self.subTest(copies), self.assertRaisesRegex(project_workspace.Refused, "copies_overlap"):
+                project_workspace.run(self.argv(head=head))
+        # A name that only begins the same is another one.
+        (self.repo / "fixtures/deep.json").write_text("{}\n")
+        head = self.recommit(dict(copy=["fixtures/deep", "fixtures/deep.json"]))
+        self.assertEqual(self.submitted(self.argv(head=head))["status"], "ready")
+
     def test_a_setup_may_leave_a_server_running(self):
         serve = ("import pathlib, subprocess, sys; print('x' * 9000); print('served', flush=True); "
                  "s = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "

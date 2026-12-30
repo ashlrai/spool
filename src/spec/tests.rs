@@ -229,6 +229,147 @@ fn a_mission_without_a_time_has_ten_minutes() {
     assert_eq!((mission.timeout_ms, mission.attempts), (600_000, 1));
 }
 
+/// Why this pool or mission is refused, as a person reads it.
+fn why<T>(result: Result<T>) -> String {
+    format!("{:#}", result.err().expect("it was taken"))
+}
+
+#[test]
+fn what_a_mission_has_wrong_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    fs::write(base.join("a"), "text").unwrap();
+    fs::write(base.join("large"), vec![b'x'; MAX + 1]).unwrap();
+    let check = |field: &str, value: serde_json::Value| {
+        let mut mission = json!({"version":1,"family":"math","goal":"g","root":".","files":["a"],
+            "writable":["a"],"verify":["true"],"budget":1});
+        mission[field] = value;
+        let mission: Mission = serde_json::from_value(mission).unwrap();
+        mission
+            .snapshot(&base)
+            .and_then(|_| mission.verifier(&base))
+    };
+    check("root", json!(".")).unwrap();
+    // A whole path is no way out that somebody else could have written.
+    check("root", json!(base)).unwrap();
+    check("verify_files", json!([base.join("a")])).unwrap();
+    let many: Vec<_> = (0..513).map(|n| format!("f{n}")).collect();
+    let at = |name: &str| base.join(name).display().to_string();
+    let missing = |field: &str| format!("{field}: cannot find {}: ", at("gone"));
+    for (field, value, says) in [
+        (
+            "files",
+            json!(many),
+            "files names 513 files. A mission takes up to 512".into(),
+        ),
+        (
+            "writable",
+            json!([]),
+            "writable must select at least one input file".into(),
+        ),
+        (
+            "family",
+            json!("bug fix"),
+            "family \"bug fix\": expected an identifier".into(),
+        ),
+        (
+            "verify_hints",
+            json!({"a b":"x"}),
+            "verify_hints \"a b\": expected an".into(),
+        ),
+        ("root", json!("gone"), missing("root")),
+        ("root", json!("a"), format!("root {} is no folder", at("a"))),
+        (
+            "root",
+            json!("../b"),
+            "root ../b leaves the folder of the mission. Write".into(),
+        ),
+        ("verify_files", json!(["gone"]), missing("verify_files")),
+        (
+            "verify_files",
+            json!(["."]),
+            "verify_files names ., which is no file".into(),
+        ),
+        (
+            "verify_files",
+            json!(["large"]),
+            "verify_files names large, which is over 2 MiB".into(),
+        ),
+        (
+            "verify_files",
+            json!(["../b"]),
+            "verify_files ../b leaves the folder of the".into(),
+        ),
+    ] {
+        let why = why(check(field, value));
+        assert!(why.starts_with(&says), "{why}\n{says}");
+    }
+}
+
+#[test]
+fn what_a_pool_has_wrong_is_named() {
+    let check = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut pool = json!({
+            "version":1,"default":"solo",
+            "groups":{"plan":{"slots":1,"limit":9,"billing":"local"}},
+            "resources":{"near":{"group":"plan","command":["work"],"units":1,"context_bytes":4096}},
+            "actions":{"solo":{"writer":"near"}}
+        });
+        edit(&mut pool);
+        serde_json::from_value::<Pool>(pool).unwrap().validate()
+    };
+    let twice = |field: &'static str, from: &'static str, name: &'static str| {
+        why(check(&|pool| pool[field][name] = pool[field][from].clone()))
+    };
+    let near = |field: &'static str, value: serde_json::Value| {
+        why(check(&|pool| {
+            pool["resources"]["near"][field] = value.clone()
+        }))
+    };
+    let names = "expected an identifier of 1–96 letters, digits, underscores or hyphens";
+    for (why, says) in [
+        (
+            twice("resources", "near", "my worker"),
+            "worker \"my worker\"",
+        ),
+        (twice("groups", "plan", "a.b"), "group \"a.b\""),
+        (twice("actions", "solo", "a b"), "action \"a b\""),
+        (near("env", json!(["A B"])), "env of worker near: \"A B\""),
+    ] {
+        assert_eq!(why, format!("{says}: {names}"));
+    }
+    let window = json!({"kind":"rolling","limit":1,"seconds":1});
+    let window = why(check(&|pool| pool["windows"] = json!({"a week": window})));
+    assert_eq!(window, format!("window \"a week\": {names}"));
+    assert_eq!(
+        near("group", json!("plam")),
+        "worker near names group plam, which is not in the pool"
+    );
+    for (field, value) in [
+        ("units", json!(0)),
+        ("context_bytes", json!(0)),
+        ("command", json!([])),
+    ] {
+        let why = near(field, value);
+        assert_eq!(
+            why,
+            "worker near needs a command, and units and context_bytes above 0"
+        );
+    }
+}
+
+#[test]
+fn a_mark_before_the_first_letter_of_a_file_is_no_part_of_it() {
+    let path = Path::new("pool.json");
+    let marked = [&b"\xef\xbb\xbf"[..], b"{\"a\": 1}"].concat();
+    assert_eq!(parse::<Map<u8>>(path, &marked).unwrap()["a"], 1);
+    // Only the first one is a mark, and a place in the file is where an editor shows it.
+    let twice = [&b"\xef\xbb\xbf"[..], &marked].concat();
+    assert!(parse::<Map<u8>>(path, &twice).is_err());
+    let wrong = why(parse::<Map<u8>>(path, b"\xef\xbb\xbf{\"a\": x}"));
+    assert!(wrong.ends_with("at line 1 column 7"), "{wrong}");
+}
+
 #[test]
 fn odd_missions_are_refused_or_name_files_that_are_there() {
     let dir = tempfile::tempdir().unwrap();

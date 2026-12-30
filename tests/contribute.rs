@@ -1319,12 +1319,18 @@ fn a_limit_reached_during_a_call_ends_the_call() {
 
 #[test]
 fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
-    let lab = Lab::new();
-    lab.rules("Agents are not allowed to contribute here.\n");
-    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
-    assert_eq!(report(&out)["status"], "agents_not_allowed");
-    assert!(lab.calls("issue", "list").is_empty());
-    lab.off();
+    for rules in [
+        "Agents are not allowed to contribute here.\n",
+        "No agents, please.\n",
+        "# Rules\n\nWe do not accept pull requests from AI agents.\n",
+    ] {
+        let lab = Lab::new();
+        lab.rules(rules);
+        let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+        assert_eq!(report(&out)["status"], "agents_not_allowed", "{rules}");
+        assert!(lab.calls("issue", "list").is_empty());
+        lab.off();
+    }
     let open = |existing: Value| {
         let lab = Lab::new();
         let out = lab.run(

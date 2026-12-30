@@ -248,6 +248,13 @@ test('how much of the plans Spool may use is one choice, and an account can have
   await expect(mode).toHaveAccessibleName('Spending mode: Local only')
   await expect(page.locator('.shares')).toHaveCount(0)
   expect(chosen().may_use).toEqual({how:'leftover'})
+  // Where a share cannot be saved, the accounts stay out of it.
+  await answer(page,'mayUse','No space left on device',true)
+  await mode.click()
+  await menu.getByRole('button',{name:/^Up to a share/}).click()
+  await expect(page.getByRole('alert').filter({hasText:'No space left on device'})).toBeVisible()
+  await expect(mode).toHaveAccessibleName('Spending mode: Local only')
+  await expect(page.getByText('Factory settings saved on this device.')).toHaveCount(0)
 })
 
 test('a dialog opened with the mouse starts without a ring',async({page,native})=>{

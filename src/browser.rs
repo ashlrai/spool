@@ -198,8 +198,13 @@ impl Profile {
                         && !meter::collected(pool, id),
                     "unsupported label or duplicate window source"
                 );
+                let window = pool.windows.get(id);
                 ensure!(
-                    matches!(pool.windows.get(id), Some(Window::Observed{max_age_seconds,..})
+                    window.is_some(),
+                    "{source} names window {id}, which is not in the pool"
+                );
+                ensure!(
+                    matches!(window, Some(Window::Observed{max_age_seconds,..})
                     if *max_age_seconds > u64::from(p.interval)*60),
                     "set an observed window lifetime longer than the poll interval for {id}"
                 );
@@ -610,7 +615,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     // Read only the operator-selected pool, never a location from the binding.
     report["state"] = json!("pool_unavailable");
     let selected = pool.canonicalize()?;
-    let selected_pool: Pool = serde_json::from_slice(&inspect_file(&selected, None, MAX as u64)?)?;
+    let selected_pool: Pool = parse(&selected, &inspect_file(&selected, None, MAX as u64)?)?;
     if selected != binding.pool || hash(&selected_pool)? != binding.pool_sha256 {
         report["state"] = json!("pool_mismatch");
         report["pool_matches"] = json!(false);

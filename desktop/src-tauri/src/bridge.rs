@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock, RwLock, atomic::AtomicBool},
+    sync::{
+        Mutex, MutexGuard, OnceLock, RwLock, TryLockResult,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -53,8 +56,32 @@ mod slack;
 #[path = "bridge/usage_access.rs"]
 mod usage_access;
 
+/// What one operation leaves for the next, such as the review that a yes belongs to. Only
+/// one is at work at a time.
+#[derive(Default)]
+struct Gate<T> {
+    held: Mutex<T>,
+    old: AtomicBool,
+}
+impl<T: Default> Gate<T> {
+    fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
+        let mut held = self.held.try_lock()?;
+        if self.old.swap(false, Ordering::Relaxed) {
+            *held = T::default();
+        }
+        Ok(held)
+    }
+    /// It belongs to another version or access than the present one. So does what an
+    /// operation still leaves that is at work now, and nobody has to wait for its end.
+    fn clear(&self) {
+        self.old.store(true, Ordering::Relaxed);
+    }
+}
+
 struct Current {
     pool: Option<Workspace>,
+    /// The disk had no room for what `record` says of it.
+    unwritten: bool,
     draft: Option<Draft>,
     checked_case: Option<Value>,
 }
@@ -100,6 +127,9 @@ pub struct Bridge {
     /// The factory that a pass of maintenance began in. Another one can be open.
     maintained: Mutex<Option<PathBuf>>,
     compute: Mutex<()>,
+    answers: inbox::Answers,
+    /// How long the page waits for an answer that somebody gave.
+    patience: Duration,
     peer: peer::Gate,
     proposal: proposal::Gate,
     slack: slack::Gate,
@@ -161,6 +191,7 @@ impl Bridge {
             session: RwLock::new(()),
             current: Mutex::new(Current {
                 pool: None,
+                unwritten: false,
                 draft: None,
                 checked_case: None,
             }),
@@ -172,9 +203,11 @@ impl Bridge {
             maintenance: Mutex::new(()),
             maintained: Mutex::default(),
             compute: Mutex::new(()),
+            answers: inbox::Answers::default(),
+            patience: Duration::from_secs(20),
             peer: peer::Gate::default(),
             proposal: proposal::Gate::default(),
-            slack: Mutex::default(),
+            slack: slack::Gate::default(),
             phone: Mutex::default(),
             known: factories::Known::default(),
             asked: Mutex::default(),
@@ -192,10 +225,21 @@ impl Bridge {
     }
 
     fn select(&self, ws: Workspace) -> Result<Value> {
-        self.select_checked(ws, None)
+        self.select_checked(ws, None, true)
     }
 
-    fn select_checked(&self, ws: Workspace, expected_pool: Option<&str>) -> Result<Value> {
+    /// Open it as it is. Nobody said anything new about its access, so a full disk is no
+    /// reason to keep it closed.
+    fn show(&self, ws: Workspace) -> Result<Value> {
+        self.select_checked(ws, None, false)
+    }
+
+    fn select_checked(
+        &self,
+        ws: Workspace,
+        expected_pool: Option<&str>,
+        said: bool,
+    ) -> Result<Value> {
         let status = self.engine.json(Some(&ws.file), &["status"], None)?;
         ensure!(
             expected_pool.is_none_or(|pin| digest(pin) && status["pool_sha256"] == pin),
@@ -219,16 +263,20 @@ impl Bridge {
             }
         }
         let mut state = self.current()?;
-        self.peer.clear()?;
-        self.proposal.clear()?;
-        *self
-            .slack
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("Finish the current Slack operation first"))? = None;
-        self.record(&ws)?;
+        // The file still names an older version if there was no room for this one.
+        let open = state.pool.as_ref().filter(|open| open.token == ws.token);
+        let taken = !ws.access.trusted && open.is_some_and(|open| open.access.trusted);
+        let written = self.record(&ws, taken);
+        state.unwritten = written.is_err();
+        if said {
+            written?;
+        }
         state.draft = None;
         state.checked_case = None;
         let before = state.pool.replace(ws.clone());
+        self.peer.clear();
+        self.proposal.clear();
+        self.slack.clear();
         drop(state);
         if before.is_some_and(|before| before.file != ws.file) {
             // The button of a notification answers the open factory, so none of
@@ -254,6 +302,12 @@ impl Bridge {
     fn workspace(&self, token: &str) -> Result<Workspace> {
         let ws = self.current()?.pool.clone().context("Open a pool first")?;
         ws.validate(token)?;
+        let mut state = self.current()?;
+        // There can be room again.
+        if state.unwritten && state.pool.as_ref().is_some_and(|open| open.token == token) {
+            state.unwritten = self.record(&ws, false).is_err();
+        }
+        drop(state);
         Ok(ws)
     }
 
@@ -488,7 +542,9 @@ impl Bridge {
             | Request::SaveCheckedCase { .. }
             // A pass can wait a quarter of an hour for the agents. It goes on in the
             // factory and with the access that it began with, whatever changes here.
-            | Request::Maintain { .. } => self.dispatch(token, request),
+            | Request::Maintain { .. }
+            // Spool can take minutes to load on a slow line.
+            | Request::Upkeep { refresh: true } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
                     anyhow::anyhow!("Wait for the factory or access change to finish")
@@ -564,7 +620,7 @@ impl Bridge {
                 let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
-                return self.or_barred(self.open(&path).and_then(|ws| self.select(ws)));
+                return self.or_barred(self.open(&path).and_then(|ws| self.show(ws)));
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;
@@ -952,12 +1008,12 @@ impl Bridge {
                 );
                 call(&["activity", "--all", "--minutes", &minutes.to_string()])
             }
-            Request::Phone {} => {
-                ws.trusted()?;
-                self.phone_status(&ws)
-            }
+            // To see it and to take it away needs no yes to a new version of the pool.
+            Request::Phone {} => self.phone_status(&ws),
             Request::PhoneAccess { policy } => {
-                ws.trusted()?;
+                if policy.is_some() {
+                    ws.trusted()?;
+                }
                 self.phone_access(&ws, policy)
             }
             Request::PhonePair {} => {
@@ -965,7 +1021,9 @@ impl Bridge {
                 self.phone_pair(&ws)
             }
             Request::PhoneConnect { on } => {
-                ws.trusted()?;
+                if on {
+                    ws.trusted()?;
+                }
                 self.phone_connect(&ws, on)
             }
             Request::News {} => call(&["news", "status"]),
@@ -985,10 +1043,7 @@ impl Bridge {
                 call(&args)
             }
             Request::NewsDismiss { id } => call(&["news", "dismiss", identifier(&id)?]),
-            Request::ChatApps {} => {
-                ws.trusted()?;
-                call(&["remote", "chat", "list"])
-            }
+            Request::ChatApps {} => call(&["remote", "chat", "list"]),
             Request::ChatAdd {
                 service,
                 secret,
@@ -1003,13 +1058,9 @@ impl Bridge {
                 call(&["remote", "chat", "link", identifier(&service)?])
             }
             Request::ChatRemove { service } => {
-                ws.trusted()?;
                 call(&["remote", "chat", "remove", identifier(&service)?])
             }
-            Request::PhoneRevoke { id } => {
-                ws.trusted()?;
-                self.phone_revoke(&ws, &id)
-            }
+            Request::PhoneRevoke { id } => self.phone_revoke(&ws, &id),
             keys @ (Request::Keys {}
             | Request::KeyAdd { .. }
             | Request::KeyImport { .. }
@@ -1139,13 +1190,16 @@ impl Bridge {
                 if let Some(pin) = binding_sha256 {
                     Meter::Grant(source).inspect(&pool_sha256, Some(&pin), checked_call)?;
                     ws.grant_bindings.insert(source, pin);
+                    ws.grant_pools.insert(source, pool_sha256.clone());
                 } else {
                     // A removed browser mapping must never prevent revocation.
                     ws.grant_bindings.remove(&source);
+                    ws.grant_pools.remove(&source);
                 }
-                self.select_checked(ws, Some(&pool_sha256)).map_err(|_| {
-                    anyhow::anyhow!("Review this factory before saving grant monitoring")
-                })
+                self.select_checked(ws, Some(&pool_sha256), true)
+                    .map_err(|_| {
+                        anyhow::anyhow!("Review this factory before saving grant monitoring")
+                    })
             }
             Request::GrokDue {} => {
                 grok::require_host(&ws)?;
@@ -1214,23 +1268,25 @@ impl Bridge {
             Request::Models => call(&["models"]),
             Request::Upkeep { refresh } => {
                 ws.trusted()?;
-                let mut args = vec!["upkeep", "status"];
-                if ws.access.all_in {
-                    args.push("--fleet")
-                }
+                let with = |what: &str, access: &Access| {
+                    let fleet = access.all_in.then_some("--fleet");
+                    let args: Vec<_> = ["upkeep", what].into_iter().chain(fleet).collect();
+                    call(&args)
+                };
+                let mut access = ws.access.clone();
                 let checked = if refresh {
                     // Spool itself is made ready at once. Of the others it only
                     // reads the versions.
                     let done = call(&["upkeep", "self", "update", "--unasked"])?;
-                    let mut check = vec!["upkeep", "check"];
-                    if ws.access.all_in {
-                        check.push("--fleet")
-                    }
-                    Some((done, call(&check)?))
+                    // Its access can be gone by now, or another factory is open.
+                    let now = self.workspace(token)?;
+                    now.trusted()?;
+                    access = now.access;
+                    Some((done, with("check", &access)?))
                 } else {
                     None
                 };
-                let mut status = call(&args)?;
+                let mut status = with("status", &access)?;
                 let maintained = self.maintained.lock().unwrap().clone();
                 status["maintaining"] = json!(maintained.as_ref() == Some(&ws.file));
                 status["authorized"] = json!(
@@ -1349,10 +1405,11 @@ impl Bridge {
                     (look.asked, look.alone) = (Instant::now(), false);
                 }
                 let mut report = call(&args);
-                if let Ok(report) = &mut report
-                    && report["queue"]["consumer_active"] != true
-                {
-                    report["elsewhere"] = self.elsewhere();
+                if let Ok(report) = &mut report {
+                    if report["queue"]["consumer_active"] != true {
+                        report["elsewhere"] = self.elsewhere();
+                    }
+                    self.goes(&ws, report);
                 }
                 self.tell(&report, refresh, &ws);
                 report
@@ -1505,7 +1562,14 @@ impl Bridge {
                 Ok(json!({"counts":report["counts"],"finished":report["finished"]}))
             }
             Request::Control { action, id } => {
-                ws.trusted()?;
+                // To stop what runs needs no yes to a new version of the pool.
+                let stops = matches!(
+                    action,
+                    Control::Pause | Control::Checkpoint | Control::Drain | Control::HandsStop
+                );
+                if !(stops && self.waits(&ws)) {
+                    ws.trusted()?;
+                }
                 let job = || identifier(id.as_deref().context("Choose a job")?);
                 match action {
                     Control::Pause => call(&["queue", "pause"]),

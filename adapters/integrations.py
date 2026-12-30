@@ -282,9 +282,9 @@ def sdks(labels):
 def real_directory(path):
     try:
         info = os.stat(path, follow_symlinks=False)
-        # Windows junctions still have directory mode.
+        # Windows reparse points can still have directory mode.
         tag = getattr(info, "st_reparse_tag", 0)
-        if tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+        if tag:
             return False
         return stat.S_ISDIR(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
@@ -320,8 +320,10 @@ def python_sdks():
             return
         with entries:
             for entry in entries:
+                if entry.name[-10:].lower() != ".dist-info":
+                    continue
                 lower = entry.name.lower()
-                if not lower.endswith(".dist-info") or not lower.startswith(PYTHON_PREFIXES):
+                if not lower.startswith(PYTHON_PREFIXES):
                     continue
                 version = re.search(r"-[0-9]", lower)
                 if not version:
@@ -571,7 +573,7 @@ def scan(cli, binary, keys, deadline, path=None):
                     # --json from a broken one. Each start of the CLI is the slow step.
                     help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
                     if not re.search(
-                        rb"(?m)^[ \t]+(?:-[a-zA-Z],[ \t]*)?--json(?:[ \t,]|\r?$)", help_text
+                        rb"(?m)^[ \t]+(?:-[a-zA-Z][, \t]+)?--json(?:[ \t,]|\r?$)", help_text
                     ):
                         raise Unsupported()
                     raise
@@ -624,6 +626,17 @@ def main(args):
             file=sys.stderr,
         )
         return 2
+
+    def write_error():
+        print(
+            "Could not write the integration inventory. "
+            "Redirect stdout to a writable file and retry.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if sys.stdout is None:
+        return write_error()
     try:
         result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
     except Exception:
@@ -639,12 +652,7 @@ def main(args):
         print(result, flush=True)
         return 0
     except Exception:
-        print(
-            "Could not write the integration inventory. "
-            "Redirect stdout to a writable file and retry.",
-            file=sys.stderr,
-        )
-        return 1
+        return write_error()
 
 
 if __name__ == "__main__":

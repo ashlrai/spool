@@ -7,6 +7,7 @@
 use crate::{
     cores,
     spec::{Map, command_ok, hash, read, source_path},
+    storage::{Folder, reopen, wipe},
     store::{cache, held, lock, now, save, wait},
     transport,
 };
@@ -17,7 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env::var_os,
     fs::{self, File},
-    io::{Read, Seek, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Instant, SystemTime},
@@ -218,35 +219,53 @@ fn seconds() -> u64 {
     300
 }
 
+/// The mode of a symbolic link.
+const LINK: &str = "120000";
+/// That of a submodule. Git only knows its commit here, and no content.
+const MODULE: &str = "160000";
+
 /// Git's name for a file's content, and its mode.
 pub(crate) type Files = Map<(String, String)>;
 
 /// `*` stays inside one folder. `**` does not.
 pub(crate) fn matches(pattern: &[u8], path: &[u8]) -> bool {
+    fits(pattern, path, false)
+}
+
+/// The same. With `into`, something below a folder can also be what is meant.
+fn fits(pattern: &[u8], path: &[u8], into: bool) -> bool {
     match pattern {
+        _ if into && path.is_empty() => true,
         [] => path.is_empty(),
         [b'*', b'*', b'/', rest @ ..] => {
-            matches(rest, path)
-                || (0..path.len()).any(|i| path[i] == b'/' && matches(rest, &path[i + 1..]))
+            fits(rest, path, into)
+                || (0..path.len()).any(|i| path[i] == b'/' && fits(rest, &path[i + 1..], into))
         }
-        [b'*', b'*', rest @ ..] => (0..=path.len()).any(|i| matches(rest, &path[i..])),
+        [b'*', b'*', rest @ ..] => (0..=path.len()).any(|i| fits(rest, &path[i..], into)),
         [b'*', rest @ ..] => {
             let end = path.iter().position(|c| *c == b'/').unwrap_or(path.len());
-            (0..=end).any(|i| matches(rest, &path[i..]))
+            (0..=end).any(|i| fits(rest, &path[i..], into))
         }
-        [c, rest @ ..] => path.first() == Some(c) && matches(rest, &path[1..]),
+        [c, rest @ ..] => path.first() == Some(c) && fits(rest, &path[1..], into),
     }
 }
 
 fn select(files: &Files, patterns: &[String]) -> Files {
     files
         .iter()
-        .filter(|(path, _)| {
+        .filter(|(path, (_, mode))| {
+            // Nobody knows what is in a submodule, so it counts where a file of it could.
+            let inside = (mode == MODULE).then(|| format!("{path}/"));
+            let hits = |p: &str, into: bool| {
+                let folder = inside.as_ref();
+                matches(p.as_bytes(), path.as_bytes())
+                    || folder.is_some_and(|at| fits(p.as_bytes(), at.as_bytes(), into))
+            };
             patterns
                 .iter()
                 .fold(false, |in_, p| match p.strip_prefix('!') {
-                    Some(p) => in_ && !matches(p.as_bytes(), path.as_bytes()),
-                    None => in_ || matches(p.as_bytes(), path.as_bytes()),
+                    Some(p) => in_ && !hits(p, false),
+                    None => in_ || hits(p, true),
                 })
         })
         .map(|(path, id)| (path.clone(), id.clone()))
@@ -416,6 +435,9 @@ pub(crate) struct Source<'a> {
     /// Where Git keeps what this repository and its worktrees share.
     objects: PathBuf,
     memory: &'a Path,
+    /// Files that Git keeps in another form: its name for that, and the one for what lies
+    /// in the folder.
+    filtered: Files,
 }
 
 /// Where Git keeps something of this worktree.
@@ -457,6 +479,26 @@ fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
     Ok(config.map(|at| at.join("git").join("ignore")))
 }
 
+/// What Git says when this fails, to put behind a sentence.
+fn complaint(command: std::process::Command) -> Option<String> {
+    let mut log = tempfile::tempfile().ok()?;
+    if transport::run_logged(command, 300_000, log.try_clone().ok()?).ok()? {
+        return None;
+    }
+    let mut said = vec![];
+    log.rewind().ok()?;
+    log.take(1 << 16).read_to_end(&mut said).ok()?;
+    let said = String::from_utf8_lossy(&said).into_owned();
+    // With an error of a file, the last word only says that it stopped.
+    let lines = |begin: &str| {
+        let lines = said.lines().filter_map(|line| line.strip_prefix(begin));
+        lines.take(3).collect::<Vec<_>>().join(". ")
+    };
+    let [error, fatal] = [lines("error: "), lines("fatal: ")];
+    let why = if error.is_empty() { fatal } else { error };
+    (!why.is_empty()).then(|| format!(": {why}"))
+}
+
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
         self.git_on(&self.memory.join("index"), &[], args, input, limit)
@@ -471,17 +513,28 @@ impl Source<'_> {
         input: &[u8],
         limit: usize,
     ) -> Result<Vec<u8>> {
-        let mut cmd = transport::project_command(&self.repo, &[set, args].concat())?;
-        cmd.env("GIT_INDEX_FILE", transport::for_git(index)).env(
-            "GIT_OBJECT_DIRECTORY",
-            transport::for_git(&self.memory.join("objects")),
-        );
-        cmd.env(
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            transport::for_git(&self.objects),
-        );
-        let out = transport::run(cmd, input, 300_000, limit)?;
-        ensure!(out.success, "git {} failed", args[0]);
+        let command = || {
+            let mut cmd = transport::project_command(&self.repo, &[set, args].concat())?;
+            cmd.env("GIT_INDEX_FILE", transport::for_git(index)).env(
+                "GIT_OBJECT_DIRECTORY",
+                transport::for_git(&self.memory.join("objects")),
+            );
+            cmd.env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                transport::for_git(&self.objects),
+            );
+            Ok::<_, anyhow::Error>(cmd)
+        };
+        let out = transport::run(command()?, input, 300_000, limit)?;
+        if !out.success {
+            // Its reason names the file, and is only read when there is one.
+            let why = if input.is_empty() {
+                complaint(command()?)
+            } else {
+                None
+            };
+            anyhow::bail!("git {} failed{}", args[0], why.unwrap_or_default());
+        }
         Ok(out.stdout)
     }
 
@@ -537,19 +590,75 @@ impl Source<'_> {
             &[],
             256 << 20,
         )?;
-        let mut files = Files::new();
+        let (mut files, mut modules) = (Files::new(), Files::new());
         for row in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-            let row = std::str::from_utf8(row).context("a file name is not UTF-8")?;
+            let row = std::str::from_utf8(row).with_context(|| {
+                let name = String::from_utf8_lossy(row);
+                let name = name.split('\t').next_back().unwrap_or_default();
+                format!("the name of the file {name} is not UTF-8")
+            })?;
             let (about, path) = row.split_once('\t').context("unexpected Git output")?;
             let mut about = about.split(' ');
             let (mode, kind, id) = (about.next(), about.next(), about.next());
-            // A submodule has no content here.
-            if kind == Some("blob") {
-                let entry = (id.unwrap_or_default(), mode.unwrap_or_default());
-                files.insert(path.to_owned(), (entry.0.into(), entry.1.into()));
-            }
+            let entry = (id.unwrap_or_default(), mode.unwrap_or_default());
+            let to = match kind {
+                Some("blob") => &mut files,
+                _ => &mut modules,
+            };
+            to.insert(path.to_owned(), (entry.0.into(), entry.1.into()));
+        }
+        // Git also calls it one when somebody only cloned another project into this one.
+        if let Some((list, _)) = files.get(".gitmodules").filter(|_| !modules.is_empty()) {
+            let list = self.contents(BTreeSet::from([list.as_str()]))?;
+            let list = list.values().map(|text| String::from_utf8_lossy(text));
+            let list = list.collect::<String>();
+            let paths = list
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("path"));
+            let paths = paths.filter_map(|rest| rest.trim_start().strip_prefix('='));
+            let paths: BTreeSet<_> = paths.map(|path| path.trim().trim_matches('"')).collect();
+            modules.retain(|path, _| paths.contains(&**path));
+            files.append(&mut modules);
         }
         Ok(files)
+    }
+
+    /// The same files as they lie in the folder. What a filter keeps in another form, such as
+    /// Git LFS, Git gives in that form for as long as nobody touches it.
+    fn as_they_lie(&mut self, files: Files) -> Result<Files> {
+        let info = self.objects.with_file_name("info").join("attributes");
+        let lists = files.keys().filter(|path| path.ends_with(".gitattributes"));
+        let mut lists = lists.map(|path| self.repo.join(path)).chain([info]);
+        if !lists.any(|at| fs::read_to_string(at).is_ok_and(|text| text.contains("filter="))) {
+            return Ok(files);
+        }
+        let asked = files
+            .keys()
+            .map(|path| format!("{path}\0"))
+            .collect::<String>();
+        let said = self.git(
+            &["check-attr", "-z", "--stdin", "filter"],
+            asked.as_bytes(),
+            256 << 20,
+        )?;
+        let said = String::from_utf8(said)?;
+        let said: Vec<_> = said.split('\0').collect();
+        let mut own = BTreeMap::new();
+        for [path, _, filter] in said.as_chunks::<3>().0 {
+            let at = self.repo.join(path);
+            if !["unspecified", "unset", "set"].contains(filter)
+                && source_path(path)
+                && at.symlink_metadata().is_ok_and(|about| about.is_file())
+            {
+                own.insert((*path).to_owned(), at);
+            }
+        }
+        let new = self.with(&files, &own)?;
+        for path in own.into_keys() {
+            let names = (files[&path].0.clone(), new[&path].0.clone());
+            self.filtered.insert(path, names);
+        }
+        Ok(new)
     }
 
     /// Which of these contents are not here.
@@ -629,25 +738,34 @@ impl Source<'_> {
     fn lay(&self, dir: &Path, was: &Files, files: &Files) -> Result<()> {
         for path in was.keys().filter(|p| !files.contains_key(*p)) {
             let _ = fs::remove_file(dir.join(path));
+            // A file can have the name of its folder now.
+            let folders = Path::new(path).ancestors().skip(1);
+            let mut folders = folders.take_while(|at| at.file_name().is_some());
+            while folders
+                .next()
+                .is_some_and(|at| fs::remove_dir(dir.join(at)).is_ok())
+            {}
         }
         let changed: Vec<_> = files
             .iter()
-            .filter(|(path, id)| was.get(*path) != Some(id))
+            .filter(|(path, id)| was.get(*path) != Some(id) && id.1 != MODULE)
             .collect();
         let bodies = self.contents(changed.iter().map(|(_, id)| id.0.as_str()).collect())?;
         for (path, (id, mode)) in changed {
             ensure!(source_path(path), "unsupported file name: {path}");
             let to = dir.join(path);
-            fs::create_dir_all(to.parent().context("missing parent")?)?;
+            let parent = to.parent().context("missing parent")?;
+            fs::create_dir_all(parent)?;
+            reopen(parent);
             let _ = fs::remove_file(&to);
             let body = &bodies[id];
             #[cfg(unix)]
-            if mode == "120000" {
+            if mode == LINK {
                 use std::os::unix::ffi::OsStrExt;
                 let target = Path::new(std::ffi::OsStr::from_bytes(body));
                 ensure!(
                     stays_inside(dir, &to, target),
-                    "check symlink leaves its folder: {path}"
+                    "the link {path} leads out of the project. Leave it out of `needs` with \"!{path}\""
                 );
                 std::os::unix::fs::symlink(target, &to)?;
                 continue;
@@ -662,6 +780,28 @@ impl Source<'_> {
             let _ = mode;
         }
         Ok(())
+    }
+}
+
+/// The links of a project that lead out of it. No check can have one.
+fn ways_out(source: &Source, files: &Files) -> Result<Vec<String>> {
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let links = files.iter().filter(|(_, id)| id.1 == LINK);
+        let bodies = source.contents(links.clone().map(|(_, id)| id.0.as_str()).collect())?;
+        let top = Path::new("/project");
+        let inside = |path: &str, id: &str| {
+            let target = Path::new(OsStr::from_bytes(&bodies[id]));
+            stays_inside(top, &top.join(path), target)
+        };
+        let out = links.filter(|(path, id)| !inside(path, &id.0));
+        Ok(out.map(|(path, _)| path.clone()).collect())
+    }
+    #[cfg(windows)]
+    {
+        let _ = (source, files);
+        Ok(vec![])
     }
 }
 
@@ -784,6 +924,9 @@ struct Habit {
     /// It uses files that nothing it names leads to.
     #[serde(default)]
     wide: bool,
+    /// The versions of the tools with which it failed since it last passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<String>,
 }
 
 /// Keep what this run learned beside what others learned at the same time.
@@ -826,6 +969,8 @@ struct Outcome {
     late: bool,
     /// What the first try said, when there was a second.
     first: Option<String>,
+    /// What went wrong on this computer, so the check itself said nothing.
+    error: Option<String>,
     log: PathBuf,
 }
 
@@ -873,9 +1018,23 @@ pub(crate) fn fails(line: &str) -> bool {
         || line.contains(" panicked at ")
 }
 
+/// What a log says, without the middle of a very long one.
+fn read_log(log: &Path) -> std::io::Result<String> {
+    const PART: u64 = 4 << 20;
+    let mut file = File::open(log)?;
+    let mut text = vec![];
+    (&mut file).take(PART).read_to_end(&mut text)?;
+    let rest = file.metadata()?.len().saturating_sub(PART);
+    if rest > PART {
+        text.extend("\n…\n".bytes());
+        file.seek(SeekFrom::End(-(PART as i64)))?;
+    }
+    file.take(PART).read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
 fn tail(log: &Path) -> String {
-    let text = fs::read(log).unwrap_or_default();
-    reason(&String::from_utf8_lossy(&text), 30)
+    reason(&read_log(log).unwrap_or_default(), 30)
 }
 
 /// The lines of a log that have the reason, at most so many. They begin with the
@@ -956,10 +1115,35 @@ fn link(there: &Path, here: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A name for these versions of the tools.
+fn versions(tools: &[String]) -> String {
+    hash(&tools).expect("they are texts")[..16].into()
+}
+
+/// What was built, also where the project has files of its own in the same folder.
+fn lend(there: &Path, here: &Path) -> Result<()> {
+    match here.symlink_metadata() {
+        Ok(own) if own.is_dir() && there.is_dir() => {
+            for item in fs::read_dir(there)? {
+                let item = item?;
+                lend(&item.path(), &here.join(item.file_name()))?;
+            }
+            return Ok(());
+        }
+        Ok(own) if own.is_dir() => wipe(here)?,
+        Ok(_) => fs::remove_file(here)?,
+        Err(_) => {}
+    }
+    link(there, here)
+}
+
 impl Room<'_> {
+    fn said(&self) -> Vec<String> {
+        self.tools.iter().map(|(_, said)| said.clone()).collect()
+    }
+
     fn key(&self, check: &Check, files: &Files) -> Result<String> {
-        let tools: Vec<_> = self.tools.iter().map(|(_, said)| said.clone()).collect();
-        self.key_of(&tools, check, files)
+        self.key_of(&self.said(), check, files)
     }
 
     /// The name of a pass that was earned with these tools, here or on another
@@ -982,6 +1166,27 @@ impl Room<'_> {
         with_values(own, group.env.iter().chain(built))
     }
 
+    /// The checks of which nobody knows how they do with any of these versions of the tools,
+    /// only with others. Those that never ran here are not among them.
+    fn outdated(&self, now: &[String], habits: &Map<Habit>) -> Result<BTreeSet<String>> {
+        let mut old = BTreeMap::new();
+        for item in fs::read_dir(self.memory.join("passed"))?.flatten() {
+            // Another run can take it back in this moment.
+            let pass = fs::read_to_string(item.path()).unwrap_or_default();
+            let mut lines = pass.lines();
+            if let Some(id) = lines.next() {
+                // An older Spool did not write down the versions.
+                let other = lines
+                    .next()
+                    .is_some_and(|with| !now.iter().any(|n| n == with));
+                *old.entry(id.to_owned()).or_insert(true) &= other;
+            }
+        }
+        let failed = |id: &String| habits.get(id).and_then(|h| h.failed.as_ref());
+        old.retain(|id, old| *old && !failed(id).is_some_and(|with| now.contains(with)));
+        Ok(old.into_keys().collect())
+    }
+
     /// Take away what a commit has just like this, and say how many that were.
     fn same(
         &self,
@@ -990,8 +1195,15 @@ impl Room<'_> {
         checks: &mut Vec<Check>,
         commit: &str,
         habits: &Map<Habit>,
+        now: &[String],
     ) -> Result<usize> {
-        let files = self.source.files(&self.source.tree(Some(commit))?)?;
+        let mut files = self.source.files(&self.source.tree(Some(commit))?)?;
+        for (path, (git, own)) in &self.source.filtered {
+            // Git says that it is the same there.
+            if let Some(file) = files.get_mut(path).filter(|file| file.0 == *git) {
+                file.0.clone_from(own);
+            }
+        }
         // A commit whose `checks.json` cannot be used checks nothing.
         let Ok(Some(was)) = committed_plan(&self.source, &files) else {
             return Ok(0);
@@ -1008,11 +1220,14 @@ impl Room<'_> {
         };
         let before: BTreeMap<_, _> = before.iter().map(|c| (c.id.as_str(), c)).collect();
         let all = checks.len();
+        // The files alone do not say that a change brings another version of a tool.
+        let old = self.outdated(now, habits)?;
         checks.retain(|c| {
-            let same = before.get(c.id.as_str()).is_some_and(|was| {
-                // Nobody knows yet whether a new one also reads what it does not name.
-                was.key == c.key && (habits.contains_key(&c.id) || was.all == c.all)
-            });
+            let same = !old.contains(&c.id)
+                && before.get(c.id.as_str()).is_some_and(|was| {
+                    // Nobody knows yet whether a new one also reads what it does not name.
+                    was.key == c.key && (habits.contains_key(&c.id) || was.all == c.all)
+                });
             !same
         });
         Ok(all - checks.len())
@@ -1020,6 +1235,14 @@ impl Room<'_> {
 
     fn pass(&self, key: &str) -> PathBuf {
         self.memory.join("passed").join(key)
+    }
+
+    /// Remember a pass with these versions of the tools.
+    fn passed(&self, key: &str, id: &str, tools: &[String]) -> Result<()> {
+        // A half-written pass must not count on the next run.
+        let mut temp = tempfile::NamedTempFile::new_in(self.memory.join("passed"))?;
+        writeln!(temp, "{id}\n{}", versions(tools))?;
+        crate::store::replace(temp, &self.pass(key))
     }
 
     /// It failed, so an earlier pass on the same files says nothing more, wherever it
@@ -1062,7 +1285,7 @@ impl Room<'_> {
             command.env(key, value);
         }
         // Too slow counts as a failure of the check, not of Spool.
-        let run = || transport::run_logged(command, limit * 1000, file);
+        let run = || transport::run_check(command, limit * 1000, file);
         let out = transport::ends_with_spool(run);
         transport::leave_if_interrupted();
         // For whoever watches. The report follows on stdout.
@@ -1134,7 +1357,7 @@ impl Room<'_> {
     }
 
     /// A check failed. That can come from what `first` made, so it is made anew.
-    fn forget(&self, check: &Check, kept: Option<&Kept>) {
+    fn forget(&self, check: &Check, kept: Option<&Shared>) {
         let (Some(keep), Some(kept)) = (check.build.and_then(|b| b.keep.first()), kept) else {
             return;
         };
@@ -1170,22 +1393,54 @@ impl Room<'_> {
 
     /// Where its group was built, or in a fresh folder with a few files and what
     /// another group built.
-    fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>, limit: u64) -> Result<bool> {
+    fn check(
+        &self,
+        check: &Check,
+        files: &Files,
+        kept: Option<&Shared>,
+        limit: u64,
+    ) -> Result<bool> {
         let (id, env) = (&check.id, &check.group.env);
         let run = |dir: &Path| self.command(id, &check.run, env, &[], limit, dir);
         if let Some(kept) = kept.filter(|_| check.group.built()) {
             return run(&kept.dir);
         }
-        let dir = crate::storage::Folder::new()?;
+        let dir = Folder::new()?;
         // Without links on the way, as a real checkout would be.
         let path = dir.path().canonicalize()?;
         self.source.lay(&path, &Files::new(), files)?;
         if let (Some(kept), Some(build)) = (kept, check.build) {
             for name in build.keep.iter().filter(|n| kept.dir.join(n).exists()) {
-                link(&kept.dir.join(name), &path.join(name))?;
+                lend(&kept.dir.join(name), &path.join(name))?;
             }
         }
         run(&path)
+    }
+
+    /// The computer stood in its way, such as with a full disk, so it could not even begin or
+    /// was not brought to its end.
+    fn broke(&self, id: String, why: &anyhow::Error, second: bool, began: Instant) -> Outcome {
+        let (log, seconds) = (self.log(&id), began.elapsed().as_secs_f64());
+        eprintln!("✗ {id} {seconds:.1} s");
+        // Before a second try, it has what the first one said.
+        let file = File::options()
+            .create(true)
+            .append(second)
+            .write(true)
+            .truncate(!second)
+            .open(&log);
+        let error = format!("{why:#}");
+        let _ = file.and_then(|mut file| writeln!(file, "\nspool: {error}"));
+        Outcome {
+            id,
+            seconds,
+            passed: false,
+            wide: false,
+            late: false,
+            first: None,
+            error: Some(error),
+            log,
+        }
     }
 
     /// The file is there, and the check says that it is not. Whoever reads that needs a hint.
@@ -1335,13 +1590,19 @@ impl ProofPackages {
             return None;
         }
         same_package_env(&self.build)?;
+        let mut trees = trees.into_iter().peekable();
+        // As `spool check` asks, or the packages that it installed would not be found.
+        let asked = outside(source, &self.tools, &[&self.build.needs], trees.peek()?).ok()?;
         let tools = self
             .tools
             .iter()
-            .map(|tool| Some((tool.first()?.clone(), version(tool, &source.repo)?)))
+            .zip(asked)
+            .map(|(tool, said)| {
+                let said = said.or_else(|| version(tool, &source.repo))?;
+                Some((tool.first()?.clone(), said))
+            })
             .collect::<Option<Vec<_>>>()?;
         trees
-            .into_iter()
             .map(|files| {
                 let key = made(&self.build, files, &tools).ok()??;
                 let memory = source.memory;
@@ -1405,7 +1666,7 @@ impl Shelf {
         list.exists()
             && group.keep.iter().enumerate().all(|(n, name)| {
                 let (from, to) = (self.at.join(n.to_string()), dir.join(name));
-                (!to.exists() || fs::remove_dir_all(&to).is_ok())
+                (!to.exists() || wipe(&to).is_ok())
                     && to.parent().is_some_and(|at| fs::create_dir_all(at).is_ok())
                     && twin(&from, &to)
             })
@@ -1443,7 +1704,7 @@ fn twin(from: &Path, to: &Path) -> bool {
 fn twin(from: &Path, to: &Path) -> bool {
     let done = replicate(from, to).is_ok();
     if !done {
-        let _ = fs::remove_dir_all(to);
+        let _ = wipe(to);
     }
     done
 }
@@ -1528,7 +1789,15 @@ fn stamp(at: &Path) -> Stamp {
 pub(crate) struct Kept {
     pub(crate) dir: PathBuf,
     list: PathBuf,
+    keep: Vec<String>,
+    /// All that was laid out here the last time. Nothing if nobody knows.
+    last: Option<BTreeSet<String>>,
     was: Files,
+    /// When each of these was laid out.
+    laid: Map<Stamp>,
+    /// What `first` made outside of `keep`, and each file of the project that it changed.
+    /// A folder has a slash at its end.
+    made: Map<Stamp>,
     _guard: File,
 }
 
@@ -1575,28 +1844,47 @@ impl Kept {
             let slot = base.join(n.to_string());
             let dir = checkout.map_or_else(|| slot.clone(), |name| slot.join(name));
             let list = base.join(format!("{n}.json"));
+            let blocked = |why: anyhow::Error| {
+                // Files of somebody else, as a container leaves them.
+                let dir = dir.display();
+                eprintln!("{dir} cannot be cleared: {why:#}. Another folder takes its place");
+            };
             // A build tool adds files for every change and rarely takes any
             // away. Grown to several times its first size, it starts again.
             let (size, size_at) = (weight(&dir), slot.with_extension("size"));
             match read::<u64>(&size_at) {
-                Ok(first) if size > 3 * first.max(1 << 30) => Self::remove(&slot)?,
+                Ok(first) if size > 3 * first.max(1 << 30) => {
+                    if let Err(why) = Self::remove(&slot) {
+                        blocked(why);
+                        continue;
+                    }
+                }
                 Err(_) if size > 0 => save(&size_at, &size)?,
                 _ => {}
             }
             fs::create_dir_all(&dir)?;
             // Without a list that can be read, it is laid out again from nothing.
-            let (mut was, laid): (Files, Map<Stamp>) = read(&list).unwrap_or_default();
+            let known: Option<(Files, Map<Stamp>)> = read(&list).ok();
+            let last = known.as_ref().map(|(was, _)| was.keys().cloned().collect());
+            let (mut was, laid) = known.unwrap_or_default();
             // So is a file that a check changed or took away since.
             was.retain(|path, _| {
                 let at = stamp(&dir.join(path));
-                keep.iter().any(|k| Path::new(path).starts_with(k))
-                    || at.is_some() && laid.get(path) == Some(&at)
+                at.is_some() && laid.get(path) == Some(&at)
             });
-            Self::clear(&dir, Path::new(""), &was, keep)?;
+            let stays = &mut |name: &str| was.contains_key(name);
+            if let Err(why) = Self::clear(&dir, Path::new(""), keep, stays) {
+                blocked(why);
+                continue;
+            }
             return Ok(Self {
                 dir,
                 list,
+                keep: keep.to_vec(),
+                last,
                 was,
+                laid,
+                made: Map::new(),
                 _guard: guard,
             });
         }
@@ -1637,22 +1925,120 @@ impl Kept {
         for of in ["json", "size"] {
             let _ = fs::remove_file(dir.with_extension(of));
         }
-        Ok(fs::remove_dir_all(dir)?)
+        Ok(wipe(dir)?)
+    }
+
+    /// What was made from a file that is gone since stays in `keep`, and a check that still
+    /// needs it would pass. So then `keep` starts from nothing. What a package manager or
+    /// Cargo keeps is their own to look after, and `first_needs` says what the rest is
+    /// made from.
+    fn renew(&mut self, group: &Group, there: impl Fn(&String) -> bool) -> Result<()> {
+        let whole = self.last.as_ref().is_some_and(|l| l.iter().all(there));
+        if whole || !group.first_needs.is_empty() {
+            return Ok(());
+        }
+        // Interrupted halfway, it starts from nothing the next time too.
+        let _ = fs::remove_file(&self.list);
+        let theirs = ["target", PACKAGES, "Cargo.lock"];
+        for name in &group.keep {
+            let at = self.dir.join(name);
+            if name.split('/').any(|part| theirs.contains(&part)) || at.symlink_metadata().is_err()
+            {
+                continue;
+            }
+            wipe(&at).or_else(|_| fs::remove_file(&at))?;
+            self.was
+                .retain(|path, _| !Path::new(path).starts_with(name));
+        }
+        Ok(())
     }
 
     pub(crate) fn lay(&mut self, source: &Source, files: &Files) -> Result<()> {
         // Interrupted halfway, the folder is laid out again from nothing.
         let _ = fs::remove_file(&self.list);
+        let inside = |path| self.keep.iter().any(|k| Path::new(path).starts_with(k));
+        let mut new = files.iter().filter(|(p, id)| self.was.get(*p) != Some(id));
+        if new.any(|(path, id)| inside(path) && id.1 != MODULE) {
+            // `first` can have made that one too, so it has to do so again.
+            let _ = fs::remove_file(self.dir.join(&self.keep[0]).join(NOTE));
+        }
         source.lay(&self.dir, &self.was, files)?;
-        let stamps = files.keys().map(|p| (p, stamp(&self.dir.join(p))));
-        let laid: BTreeMap<_, _> = stamps.collect();
-        save(&self.list, &(files, laid))?;
+        let stamps = files.iter().map(|(path, id)| {
+            // One that lay there already keeps its time, because `first` can have changed it.
+            let known = self.laid.get(path);
+            let known = known.filter(|_| self.was.get(path) == Some(id)).copied();
+            let at = || stamp(&self.dir.join(path));
+            (path.clone(), known.unwrap_or_else(at))
+        });
+        self.laid = stamps.collect();
+        save(&self.list, &(files, &self.laid))?;
         self.was = files.clone();
         Ok(())
     }
 
-    fn clear(top: &Path, at: &Path, was: &Files, keep: &[String]) -> Result<()> {
-        for item in fs::read_dir(top.join(at))? {
+    /// Take note of all that `first` made here, so that it can stay.
+    fn note(&mut self) -> Result<()> {
+        let mut made = Map::new();
+        for (path, laid) in &self.laid {
+            let now = stamp(&self.dir.join(path));
+            if now != *laid {
+                made.insert(path.clone(), now);
+            }
+        }
+        Self::clear(&self.dir, Path::new(""), &self.keep, &mut |name| {
+            if !self.was.contains_key(name) {
+                let folder = name.ends_with('/');
+                let at = (!folder).then(|| stamp(&self.dir.join(name))).flatten();
+                made.insert(name.to_owned(), at);
+            }
+            true
+        })?;
+        self.made = made;
+        Ok(())
+    }
+
+    /// Bring all but `keep` back to what it was after `first`. False if some of what that
+    /// made is not there any more, so that it has to run again.
+    fn restore(&mut self, source: &Source, files: &Files) -> Result<bool> {
+        let dir = &self.dir;
+        let whole = self
+            .made
+            .iter()
+            .all(|(name, at)| match name.ends_with('/') {
+                true => dir.join(name).is_dir(),
+                false => stamp(&dir.join(name)) == *at,
+            });
+        let made = match whole {
+            true => self.made.clone(),
+            false => Map::new(),
+        };
+        let laid = &self.laid;
+        self.was.retain(|path, _| {
+            let at = stamp(&dir.join(path));
+            made.contains_key(path) || at.is_some() && laid.get(path) == Some(&at)
+        });
+        let was = &self.was;
+        Self::clear(dir, Path::new(""), &self.keep, &mut |name| {
+            was.contains_key(name) || made.contains_key(name)
+        })?;
+        self.lay(source, files)?;
+        Ok(whole)
+    }
+
+    /// Take away what is not to stay here. A folder has a slash at its end, and goes only
+    /// when it is empty.
+    fn clear(
+        top: &Path,
+        at: &Path,
+        keep: &[String],
+        stays: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<()> {
+        let here = top.join(at);
+        let again = |_| {
+            reopen(&here);
+            fs::read_dir(&here)
+        };
+        for item in fs::read_dir(&here).or_else(again)? {
             let item = item?;
             let path = at.join(item.file_name());
             let name = path.to_string_lossy().replace('\\', "/");
@@ -1660,12 +2046,45 @@ impl Kept {
                 continue;
             }
             if item.file_type()?.is_dir() {
-                Self::clear(top, &path, was, keep)?;
-                // Fails unless empty, which is the point.
-                let _ = fs::remove_dir(item.path());
-            } else if !was.contains_key(&name) {
+                Self::clear(top, &path, keep, stays)?;
+                if !stays(&format!("{name}/")) {
+                    reopen(&here);
+                    // Fails unless empty, which is the point.
+                    let _ = fs::remove_dir(item.path());
+                }
+            } else if !stays(&name) {
+                reopen(&here);
                 fs::remove_file(item.path())?;
             }
+        }
+        Ok(())
+    }
+}
+
+/// A folder in which `first` ran once for several checks.
+struct Shared<'a, 'b> {
+    dir: PathBuf,
+    group: &'a Group,
+    gets: Files,
+    own: Vec<&'b Check<'a>>,
+    /// The group whose checks were here last.
+    kept: Mutex<(Kept, Option<&'a str>)>,
+}
+
+impl<'a> Shared<'a, '_> {
+    /// Ready for a check: without what one of another group left or changed here, or for a
+    /// second try whatever was here before. Checks of one group are here side by side.
+    fn ready(&self, room: &Room, group: &'a Group, again: bool) -> Result<()> {
+        let mut now = self.kept.lock().expect("folder");
+        let (kept, last) = &mut *now;
+        let same = last.replace(&group.id).is_none_or(|last| last == group.id);
+        if same && !again {
+            return Ok(());
+        }
+        if !kept.restore(&room.source, &self.gets)? {
+            let works = room.first(self.group, &self.gets, &self.dir, &self.own)?;
+            ensure!(works, "{} failed when it ran once more", first(self.group));
+            kept.note()?;
         }
         Ok(())
     }
@@ -1712,8 +2131,9 @@ fn plan_checks<'a>(
         let shared = group.common(files);
         let Some(each) = &group.each else {
             // What looks at nothing would pass.
+            let any = |gets: &Files| gets.values().any(|id| id.1 != MODULE);
             ensure!(
-                !shared.is_empty() || base.as_ref().is_some_and(|base| !base.is_empty()),
+                any(&shared) || base.as_ref().is_some_and(any),
                 "no file matches `needs` in {}",
                 group.id
             );
@@ -1721,12 +2141,15 @@ fn plan_checks<'a>(
             continue;
         };
         let names: Vec<_> = files
-            .keys()
-            .filter_map(|p| Some((p, varying(each, p)?)))
+            .iter()
+            .filter(|(_, id)| id.1 != MODULE)
+            .filter_map(|(p, _)| Some((p, varying(each, p)?)))
             .collect();
         ensure!(!names.is_empty(), "no file matches `each` in {}", group.id);
         // With a build, each of them gets all that is shared anyway.
-        let ids = shared.values().filter(|_| !group.built());
+        let ids = shared
+            .values()
+            .filter(|id| !group.built() && id.1 != MODULE);
         let ids = ids.chain(names.iter().map(|(p, _)| &files[*p]));
         let ids: BTreeSet<&str> = ids.map(|id| id.0.as_str()).collect();
         let new = ids.iter().copied();
@@ -1744,9 +2167,18 @@ fn plan_checks<'a>(
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
+        // What nobody names but the list itself, such as `pyproject.toml`, is read by the
+        // program that runs the tests. Without it they would pass on other settings.
+        let settings = group.needs.iter().filter(|file| {
+            let named =
+                |(from, near): (&&str, &BTreeSet<&str>)| from != file && near.contains(&***file);
+            every.contains_key(*file) && varying(each, file).is_none() && !links.iter().any(named)
+        });
+        let settings: Vec<_> = settings.collect();
         for (path, name) in names {
             // Also what the command itself names, such as its settings.
-            let named = group.run.iter().filter_map(|a| every.get_key_value(a));
+            let named = group.run.iter().chain(settings.iter().copied());
+            let named = named.filter_map(|a| every.get_key_value(a));
             let few = named.flat_map(|(p, _)| follow(p, &links));
             let few: Files = few
                 .chain(follow(path, &links))
@@ -1769,13 +2201,29 @@ fn plan_checks<'a>(
 
 enum Task<'a, 'b> {
     Build(&'a Group, Vec<&'b Check<'a>>),
-    Check(&'b Check<'a>, Option<Arc<Kept>>),
+    Check(&'b Check<'a>, Option<Arc<Shared<'a, 'b>>>),
     /// A busy computer can fail a good check. Once more, with nothing beside
     /// it. A pass is reported, but not remembered: it has to be earned cleanly.
-    Again(&'b Check<'a>, Option<Arc<Kept>>, Outcome),
+    Again(&'b Check<'a>, Option<Arc<Shared<'a, 'b>>>, Outcome),
 }
 
-impl Task<'_, '_> {
+impl<'a> Task<'a, '_> {
+    fn id(&self) -> String {
+        match self {
+            Self::Build(group, _) if group.first.is_empty() => group.id.clone(),
+            Self::Build(group, _) => first(group),
+            Self::Check(check, _) | Self::Again(check, ..) => check.id.clone(),
+        }
+    }
+    /// The folder that it shares with other groups, and its own group.
+    fn place(&self) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::Check(check, Some(kept)) if check.group.built() => {
+                Some((&kept.group.id, &check.group.id))
+            }
+            _ => None,
+        }
+    }
     /// A build uses every core it can get, so nothing should start beside it
     /// that measures time. It still leaves some for the shorter checks.
     fn cores(&self, all: usize) -> usize {
@@ -1785,6 +2233,26 @@ impl Task<'_, '_> {
             Self::Again(..) => all,
         }
     }
+}
+
+/// What each tool says about its version in a folder as checks get it. A file at the top of
+/// the project can choose one, such as `rust-toolchain.toml`, and counts if a group needs
+/// it. What the project's own folder has set reaches no check.
+fn outside(
+    source: &Source,
+    tools: &[Vec<String>],
+    needs: &[&Vec<String>],
+    files: &Files,
+) -> Result<Vec<Option<String>>> {
+    if tools.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut top = files.clone();
+    top.retain(|path, (_, mode)| !path.contains('/') && mode != LINK && source_path(path));
+    let some = needs.iter().flat_map(|n| select(&top, n)).collect();
+    let folder = Folder::new()?;
+    source.lay(folder.path(), &Files::new(), &some)?;
+    Ok(tools.iter().map(|t| version(t, folder.path())).collect())
 }
 
 /// What a tool says about its version, if it works here.
@@ -1800,6 +2268,20 @@ fn version(tool: &[String], at: &Path) -> Option<String> {
         log.take(1 << 16).read_to_end(&mut out.stdout).ok()?;
     }
     (out.success).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Say where a person who runs a tool in the project gets another version than the checks.
+fn differs(plan: &Plan, room: &Room) {
+    for (tool, (_, said)) in plan.tools.iter().zip(&room.tools) {
+        let own = version(tool, &room.source.repo).filter(|own| own != said);
+        if let Some(own) = own {
+            let [own, said] = [&own, said].map(|said| said.lines().next().unwrap_or_default());
+            eprintln!(
+                "`{}` says {own} in the project and {said} where checks run. If a file at the top chooses the version, name it in `needs`",
+                tool.join(" ")
+            );
+        }
+    }
 }
 
 /// Is there a program of this name? One with a folder in it may be built first.
@@ -1856,19 +2338,37 @@ struct Board<'a, 'b> {
     open: Vec<Task<'a, 'b>>,
     running: usize,
     busy: usize,
+    /// Which group works in a folder that several share, and how many of its checks do.
+    places: HashMap<&'a str, (&'a str, usize)>,
     /// How many failed their first try.
     failed: usize,
     done: Vec<Outcome>,
     /// Nothing new starts, because one failure was enough.
     over: bool,
-    error: Option<anyhow::Error>,
     away: away::Away<'a, 'b>,
 }
 
-impl Board<'_, '_> {
+impl<'a> Board<'a, '_> {
+    /// Whether no other group works in its folder. It could pass on what that one leaves.
+    fn free(&self, task: &Task) -> bool {
+        let Some((at, group)) = task.place() else {
+            return true;
+        };
+        self.places.get(at).is_none_or(|(now, _)| *now == group)
+    }
+    fn enter(&mut self, (at, group): (&'a str, &'a str)) {
+        self.places.entry(at).or_insert((group, 0)).1 += 1;
+    }
+    fn leave(&mut self, at: &str) {
+        if let Some((_, checks)) = self.places.get_mut(at) {
+            *checks -= 1;
+            if *checks == 0 {
+                self.places.remove(at);
+            }
+        }
+    }
     fn finished(&self) -> bool {
-        let still = self.running > 0 || !self.open.is_empty() || self.away.works();
-        self.error.is_some() || !still
+        !(self.running > 0 || !self.open.is_empty() || self.away.works())
     }
 }
 
@@ -1885,9 +2385,11 @@ pub(crate) fn run_all(
         fs::create_dir_all(memory.join(dir))?;
     }
     let memory = &memory.canonicalize()?;
-    let source = source(repo, memory)?;
-    let tree = source.tree(commit)?;
-    let files = source.files(&tree)?;
+    let mut source = source(repo, memory)?;
+    let mut files = source.files(&source.tree(commit)?)?;
+    if commit.is_none() {
+        files = source.as_they_lie(files)?;
+    }
     let own;
     let plan = match plan {
         Some(plan) => plan,
@@ -1946,8 +2448,11 @@ fn run_on(
             && !(light && (g.from.is_some() || !g.first.is_empty()))
     });
     let (mut tools, mut missing) = (vec![], BTreeSet::new());
-    for tool in &plan.tools {
-        let said = match version(tool, &source.repo) {
+    let needs: Vec<_> = plan.groups.iter().map(|g| &g.needs).collect();
+    let asked = outside(&source, &plan.tools, &needs, files)?;
+    for (tool, said) in plan.tools.iter().zip(asked) {
+        // One that lies deeper in the project works only there.
+        let said = match said.or_else(|| version(tool, &source.repo)) {
             Some(said) => said,
             // The other computer knows that, and wants what works without it.
             None if hear.is_some() => String::new(),
@@ -2006,11 +2511,16 @@ fn run_on(
         let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < c.limit as f64);
         checks.retain(short);
     }
+    let peers = away::peers(memory, choice.hosts);
+    let said = room.said();
     let same = match choice.since {
-        Some(commit) => Some(room.same(&plan, &chosen, &mut checks, commit, &habits)?),
+        Some(commit) => {
+            let now = peers.iter().filter_map(|p| p.tools()).chain([&said[..]]);
+            let now: Vec<_> = now.map(versions).collect();
+            Some(room.same(&plan, &chosen, &mut checks, commit, &habits, &now)?)
+        }
         None => None,
     };
-    let peers = away::peers(memory, choice.hosts);
     for check in checks.iter_mut().filter(|c| !c.known) {
         for tools in peers.iter().filter_map(|p| p.tools()) {
             let key = room.key_of(tools, check, &check.files)?;
@@ -2026,7 +2536,7 @@ fn run_on(
         checks.retain(|c| {
             only.contains(&c.id)
                 && fs::read_to_string(room.pass(&c.key))
-                    .is_ok_and(|name| name == format!("{}\n", c.id))
+                    .is_ok_and(|pass| pass.lines().next() == Some(&c.id))
         });
     }
     if choice.again || choice.confirm {
@@ -2059,6 +2569,18 @@ fn run_on(
         return Ok(out);
     }
 
+    let gets = todo
+        .iter()
+        .flat_map(|c| [Some(&c.files), c.all.as_ref(), c.base.as_ref()]);
+    let gets = gets.flatten().flatten();
+    let modules = gets
+        .filter(|(_, id)| id.1 == MODULE)
+        .map(|(p, _)| p.as_str());
+    let modules = Vec::from_iter(modules.collect::<BTreeSet<_>>()).join(", ");
+    if !modules.is_empty() && hear.is_none() {
+        eprintln!("No check gets the files of a submodule, only its commit counts: {modules}");
+    }
+
     // Longest first, so nothing long is left for the end. New ones count as long.
     todo.sort_by(|a, b| time(&a.id).total_cmp(&time(&b.id)));
     let mut open: Vec<Task> = vec![];
@@ -2084,7 +2606,7 @@ fn run_on(
     let (before, habits) = (habits.clone(), Mutex::new(habits));
     let builds = Mutex::new(vec![]);
     // Whether it passes, and if not, whether only its time was up.
-    let run = |check: &Check, gets: &Files, kept: Option<&Kept>, limit: u64| {
+    let run = |check: &Check, gets: &Files, kept: Option<&Shared>, limit: u64| {
         let limit = until.map_or(limit, |end| limit.min(left(end)).max(1));
         let began = Instant::now();
         let passed = room.check(check, gets, kept, limit)?;
@@ -2094,7 +2616,7 @@ fn run_on(
         }
         Ok::<_, anyhow::Error>((passed, late))
     };
-    let one = |check: &Check, kept: Option<&Kept>| -> Result<Outcome> {
+    let one = |check: &Check, kept: Option<&Shared>| -> Result<Outcome> {
         let began = Instant::now();
         let mut key = check.key.clone();
         let (mut passed, mut late) = run(check, &check.files, kept, check.limit)?;
@@ -2111,16 +2633,16 @@ fn run_on(
         let seconds = began.elapsed().as_secs_f64();
         if !passed && !(light && late) {
             room.unlearn(check, &elsewhere)?;
+            if let Some(habit) = habits.lock().expect("habits").get_mut(&check.id) {
+                habit.failed = Some(versions(&said));
+            }
         }
         if passed {
-            // A half-written pass must not count on the next run.
-            let pass = room.pass(&key);
-            let mut temp = tempfile::NamedTempFile::new_in(pass.parent().unwrap())?;
-            writeln!(temp, "{}", check.id)?;
-            crate::store::replace(temp, &pass)?;
+            room.passed(&key, &check.id, &said)?;
             let habit = Habit {
                 seconds,
                 wide: wide && !check.group.built(),
+                failed: None,
             };
             habits
                 .lock()
@@ -2138,6 +2660,7 @@ fn run_on(
             wide,
             late,
             first: None,
+            error: None,
             log: room.log(&check.id),
         })
     };
@@ -2156,6 +2679,10 @@ fn run_on(
             let loan = &loan;
             scope.spawn(move || loan.lend(n));
         }
+        // For a person, and not for a landing, which has no use for it.
+        if hear.is_none() && !quick && !light && !todo.is_empty() {
+            scope.spawn(|| differs(&plan, &room));
+        }
         for _ in 0..jobs {
             scope.spawn(|| {
                 loop {
@@ -2173,7 +2700,7 @@ fn run_on(
                         // Where one failure is enough, its second try is next.
                         let hold = quick && b.open.iter().any(again);
                         let fits = |t: &Task| t.cores(jobs) <= free && (!hold || again(t));
-                        let here = |t: &Task| fits(t) && !b.away.leaves(t);
+                        let here = |t: &Task| fits(t) && b.free(t) && !b.away.leaves(t);
                         // The last that fits. Alone, anything fits.
                         if let Some(n) = b.open.iter().rposition(here) {
                             break b.open.remove(n);
@@ -2190,6 +2717,10 @@ fn run_on(
                     let cores = task.cores(jobs);
                     b.running += 1;
                     b.busy += cores;
+                    let place = task.place();
+                    if let Some(place) = place {
+                        b.enter(place);
+                    }
                     // So many are no coincidence.
                     let many = b.failed > 8 && matches!(&task, Task::Again(_, _, o) if !o.late);
                     // A look has no time to wait for the work of others.
@@ -2201,19 +2732,27 @@ fn run_on(
                     } else {
                         continue;
                     };
+                    let (id, began) = (task.id(), Instant::now());
+                    let second = matches!(task, Task::Again(..));
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
-                        Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
-                            if o.passed || hear.is_some() || choice.confirm {
-                                if !o.passed {
-                                    room.forget(check, kept.as_deref());
+                        Task::Check(check, kept) => {
+                            let ready = match kept.as_deref().filter(|_| check.group.built()) {
+                                Some(kept) => kept.ready(&room, check.group, false),
+                                None => Ok(()),
+                            };
+                            ready.and_then(|()| one(check, kept.as_deref())).map(|o| {
+                                if o.passed || hear.is_some() || choice.confirm {
+                                    if !o.passed {
+                                        room.forget(check, kept.as_deref());
+                                    }
+                                    (vec![o], vec![])
+                                } else if light && o.late {
+                                    (vec![], vec![])
+                                } else {
+                                    (vec![], vec![Task::Again(check, kept, o)])
                                 }
-                                (vec![o], vec![])
-                            } else if light && o.late {
-                                (vec![], vec![])
-                            } else {
-                                (vec![], vec![Task::Again(check, kept, o)])
-                            }
-                        }),
+                            })
+                        }
                         Task::Again(check, kept, outcome) if many => {
                             room.forget(check, kept.as_deref());
                             Ok((vec![outcome], vec![]))
@@ -2226,6 +2765,10 @@ fn run_on(
                                 true => 2 * check.group.seconds,
                                 false => check.limit,
                             };
+                            // The first try can have repaired what it found, as a formatter does.
+                            if let Some(kept) = kept.as_deref().filter(|_| check.group.built()) {
+                                kept.ready(&room, check.group, true)?;
+                            }
                             (outcome.passed, outcome.late) =
                                 run(check, all, kept.as_deref(), limit)?;
                             if !outcome.passed {
@@ -2242,13 +2785,30 @@ fn run_on(
                                 gets.extend(check.made_of.clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
+                            kept.renew(group, |path| {
+                                // For another computer, this one only has the tests to run.
+                                let each = || plan.groups.iter().filter_map(|g| g.each.as_ref());
+                                files.contains_key(path)
+                                    || hear.is_some()
+                                        && each().any(|each| varying(each, path).is_some())
+                            })?;
                             kept.lay(&room.source, &gets)?;
                             if room.first(group, &gets, &kept.dir, &own)? {
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
                                 loan.built(group, began.elapsed().as_secs_f64());
-                                let kept = Arc::new(kept);
+                                if !group.first.is_empty() {
+                                    kept.note()?;
+                                }
+                                let dir = kept.dir.clone();
+                                let kept = Arc::new(Shared {
+                                    dir,
+                                    group,
+                                    gets,
+                                    own: own.clone(),
+                                    kept: Mutex::new((kept, None)),
+                                });
                                 let own = own.iter().filter(|c| wanted(c));
                                 let next = own.map(|c| Task::Check(c, Some(kept.clone())));
                                 return Ok((vec![], next.collect()));
@@ -2265,37 +2825,39 @@ fn run_on(
                                     wide: false,
                                     late: false,
                                     first: None,
+                                    error: None,
                                 }],
                                 vec![],
                             ))
                         })(),
                     };
+                    // What goes wrong with one says nothing about the others.
+                    let (outcomes, next) = done
+                        .unwrap_or_else(|why| (vec![room.broke(id, &why, second, began)], vec![]));
                     let mut b = board.lock().expect("checks");
                     b.running -= 1;
                     b.busy -= cores;
-                    match done {
-                        Ok((outcomes, next)) => {
-                            for o in &outcomes {
-                                loan.tell(o);
-                                if o.passed && o.first.is_none() {
-                                    b.away.works_here(&o.id);
-                                }
-                            }
-                            let over = quick && outcomes.iter().any(|o| !o.passed);
-                            b.done.extend(outcomes);
-                            for task in next {
-                                // The first in the list comes last.
-                                let again = matches!(task, Task::Again(..));
-                                let late = matches!(&task, Task::Again(_, _, o) if o.late);
-                                b.failed += usize::from(again && !late);
-                                let at = if again { 0 } else { b.open.len() };
-                                b.open.insert(at, task);
-                            }
-                            if over || b.over {
-                                b.end();
-                            }
+                    if let Some((at, _)) = place {
+                        b.leave(at);
+                    }
+                    for o in &outcomes {
+                        loan.tell(o);
+                        if o.passed && o.first.is_none() {
+                            b.away.works_here(&o.id);
                         }
-                        Err(error) => b.error = Some(error),
+                    }
+                    let over = quick && outcomes.iter().any(|o| !o.passed);
+                    b.done.extend(outcomes);
+                    for task in next {
+                        // The first in the list comes last.
+                        let again = matches!(task, Task::Again(..));
+                        let late = matches!(&task, Task::Again(_, _, o) if o.late);
+                        b.failed += usize::from(again && !late);
+                        let at = if again { 0 } else { b.open.len() };
+                        b.open.insert(at, task);
+                    }
+                    if over || b.over {
+                        b.end();
                     }
                     drop(b);
                     changed.notify_all();
@@ -2305,9 +2867,6 @@ fn run_on(
     });
     let board = board.into_inner().expect("checks");
     transport::leave_if_interrupted();
-    if let Some(error) = board.error {
-        return Err(error);
-    }
     let mut outcomes = board.done;
     let elsewhere = board.away.report()?;
     if !elsewhere.is_empty() {
@@ -2316,8 +2875,10 @@ fn run_on(
     let mut habits = habits.into_inner().expect("habits");
     habits.retain(|id, habit| before.get(id) != Some(habit));
     learn(memory, habits)?;
-    for item in fs::read_dir(memory.join("passed"))?.filter_map(|e| e.ok()) {
-        let age = item.metadata()?.modified()?.elapsed().unwrap_or_default();
+    for item in fs::read_dir(memory.join("passed"))?.flatten() {
+        // Another run can put one down in this moment, and then its first name is gone.
+        let at = item.metadata().and_then(|about| about.modified()).ok();
+        let age = at.and_then(|at| at.elapsed().ok()).unwrap_or_default();
         if age.as_secs() > 30 * DAY {
             let _ = fs::remove_file(item.path());
         }
@@ -2334,15 +2895,22 @@ fn run_on(
         // The lock stays. Another run may be about to take it.
         if let Ok(_guard) = lock(&dir.with_extension("lock"))
             && dir.exists()
+            && let Err(why) = Kept::remove(&dir)
         {
-            Kept::remove(&dir)?;
+            eprintln!("{} cannot be removed: {why:#}", dir.display());
         }
     }
     outcomes.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
     let failed: Vec<_> = outcomes
         .iter()
         .filter(|o| !o.passed)
-        .map(|o| json!({"id":o.id,"log":o.log,"end":tail(&o.log),"first":o.first}))
+        .map(|o| {
+            let mut row = json!({"id":o.id,"log":o.log,"end":tail(&o.log),"first":o.first});
+            if let Some(error) = &o.error {
+                row["error"] = json!(error);
+            }
+            row
+        })
         .collect();
     let unsteady: Vec<_> = outcomes
         .iter()
@@ -2370,38 +2938,81 @@ fn run_on(
     Ok(out)
 }
 
+/// Take away what a repair left in the project that was killed while it had something of a
+/// build there. Git would take such a link for a new file.
+fn unlend(repo: &Path, plan: &Plan) -> Result<()> {
+    for name in plan.groups.iter().flat_map(|g| &g.keep) {
+        let here = repo.join(name);
+        let Ok(there) = fs::read_link(&here) else {
+            continue;
+        };
+        let slot = there.ancestors().nth(name.split('/').count());
+        let slot = slot.filter(|_| there.ends_with(name));
+        // Another repair can be at work with it.
+        let ours = slot.is_some_and(|slot| {
+            let n = slot.file_name().and_then(|n| n.to_str());
+            let built = slot.ancestors().nth(2);
+            n.is_some_and(|n| n.parse::<u8>().is_ok())
+                && built.is_some_and(|at| at.ends_with("built"))
+                && !held(&slot.with_extension("lock"))
+        });
+        if ours {
+            unlink(&here)?;
+            eprintln!("{name} was a link that a stopped repair left here, so it is gone");
+        }
+    }
+    Ok(())
+}
+
 /// Run the repairs of some groups in the project itself. One that fails has
 /// repaired nothing, and the check will tell.
 fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result<()> {
     let plan = Plan::parse(&fs::read(repo.join(FILE)).context("this project has no checks.json")?)?;
     fs::create_dir_all(memory.join("logs"))?;
+    unlend(repo, &plan)?;
     let room = Room {
         source: source(repo, memory)?,
         memory,
         tools: vec![],
     };
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
-    for g in can.filter(|g| wanted(g)) {
+    let can = can.filter(|g| wanted(g));
+    let mend = |g: &Group| {
         let id = format!("{}: fix", g.id);
         // Without what the check keeps, it would build everything first. It waits
         // for no turn, because more waits for it. Of groups that share a build, one has it.
         let build = plan.builder(g).unwrap_or(g);
         let kept = Kept::take(memory, &build.id, &build.keep)?;
-        let lent = build.keep.iter().filter(|name| !repo.join(name).exists());
+        let lent = build.keep.iter().filter(|name| {
+            let there = kept.dir.join(name);
+            // A file, such as a `Cargo.lock`, is the repair's own to make.
+            let folder = there.is_dir() || !there.exists() && there.extension().is_none();
+            folder && repo.join(name).symlink_metadata().is_err()
+        });
         let lent: Vec<_> = lent
             .map(|name| (kept.dir.join(name), repo.join(name)))
             .collect();
-        for (there, here) in &lent {
+        let put = lent.iter().try_for_each(|(there, here)| {
             fs::create_dir_all(there)?;
-            link(there, here)?;
-        }
-        let done = room.command(&id, &g.fix, &g.env, &[], g.seconds, repo);
-        for (_, here) in &lent {
+            link(there, here)
+        });
+        let done = put.and_then(|()| room.command(&id, &g.fix, &g.env, &[], g.seconds, repo));
+        // The repair can have put a folder of its own there.
+        for (_, here) in lent.iter().filter(|(_, here)| here.is_symlink()) {
             unlink(here)?;
         }
-        done?;
-    }
-    Ok(())
+        done
+    };
+    // An interrupt waits until the links are gone.
+    transport::takes_back(|| {
+        for g in can {
+            if transport::interrupted() {
+                break;
+            }
+            mend(g)?;
+        }
+        Ok(())
+    })
 }
 
 /// Which of these checks can repair what they find.
@@ -2426,6 +3037,13 @@ pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
         })
     };
     ids.iter().filter(has).cloned().collect()
+}
+
+/// The commands of all checks, in which a project names the tests that it runs.
+pub(crate) fn commands(plan: &[u8]) -> String {
+    let groups = Plan::parse(plan).map_or_else(|_| vec![], |plan| plan.groups);
+    let all: Vec<_> = groups.iter().map(|g| g.run.join(" ")).collect();
+    all.join("\n")
 }
 
 /// Let these checks repair what they find.
@@ -2453,6 +3071,7 @@ pub(crate) fn source<'a>(repo: &Path, memory: &'a Path) -> Result<Source<'a>> {
         objects: objects(&repo)?,
         repo,
         memory,
+        filtered: Files::new(),
     })
 }
 
@@ -2516,6 +3135,12 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         cores::own(jobs.into());
     }
     let jobs = cores::jobs();
+    if let Some(plan) = fs::read(repo.join(FILE))
+        .ok()
+        .and_then(|p| Plan::parse(&p).ok())
+    {
+        unlend(&repo, &plan)?;
+    }
     if opts.write {
         return draft::write(&repo, &memory, jobs, opts.list);
     }
@@ -2734,6 +3359,33 @@ mod tests {
     }
 
     #[test]
+    fn a_submodule_counts_where_one_of_its_files_could() {
+        let files: Files = [("lib", MODULE), ("lib.sh", "100644")]
+            .map(|(path, mode)| (path.to_owned(), (String::new(), mode.to_owned())))
+            .into();
+        let there = |needs: &[&str]| {
+            let needs: Vec<_> = needs.iter().map(|p| (*p).to_owned()).collect();
+            select(&files, &needs).contains_key("lib")
+        };
+        for needs in [
+            "**",
+            "*",
+            "lib",
+            "lib/**",
+            "lib/a/b.sh",
+            "**/*.sh",
+            "l*/*.sh",
+        ] {
+            assert!(there(&[needs]), "{needs}");
+        }
+        for needs in ["*.sh", "src/**", "lib.sh", "library/**"] {
+            assert!(!there(&[needs]), "{needs}");
+        }
+        assert!(!there(&["**", "!lib/**"]) && !there(&["**", "!lib"]));
+        assert!(there(&["**", "!**/*.md", "!lib/docs/**"]));
+    }
+
+    #[test]
     fn a_reason_begins_with_the_line_that_says_what_failed() {
         let many = |line: &str| format!("{line}\n").repeat(40);
         for (before, says, after) in [
@@ -2766,6 +3418,24 @@ mod tests {
         // Another program is not known, and then the end has to do.
         let other = reason(&format!("Nothing here.\n{}Oh no.", many("Reading")), 30);
         assert!(other.ends_with("Reading\nOh no.") && other.lines().count() == 30);
+    }
+
+    #[test]
+    fn a_very_long_log_is_read_at_its_beginning_and_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let more = |bytes: usize| "a line\n".repeat(bytes / 7);
+        fs::write(&log, format!("FAIL: one\n{}the end", more(20 << 20))).unwrap();
+        assert!(read_log(&log).unwrap().len() < 9 << 20);
+        let short = tail(&log);
+        assert!(short.starts_with("FAIL: one\n") && short.ends_with("\nthe end"));
+        // One that is not that long stays whole.
+        for bytes in [0, 100, 5 << 20, 8 << 20] {
+            let whole = more(bytes);
+            fs::write(&log, &whole).unwrap();
+            assert!(read_log(&log).unwrap() == whole, "{bytes}");
+        }
+        assert_eq!(tail(&dir.path().join("none")), "");
     }
 
     #[test]

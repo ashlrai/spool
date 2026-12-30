@@ -3,9 +3,9 @@
 //! that fails there is looked for, and left out.
 mod repair;
 
-use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
+use super::{Change, Idea, Program, Queue, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, Line, ORDER, mentions};
-use crate::{accounts, checks, flow::Sent, report::countdown, store, transport};
+use crate::{accounts::Whose, checks, flow::Sent, report::countdown, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
 pub(crate) use repair::verify;
@@ -689,7 +689,7 @@ fn pause(seconds: u64) {
 }
 
 /// How long until GitHub answers again, as far as it says so.
-fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
+fn wait_for(whose: Whose, said: &str, attempt: u32) -> u64 {
     if let Some(after) = header(said, "retry-after") {
         return after;
     }
@@ -701,7 +701,7 @@ fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
         return MOST_WAIT;
     }
     // Asking for the limits counts for none of them.
-    let limits = spoke(dir, &["gh", "api", "rate_limit"], &[]).ok();
+    let limits = spoke(whose, &["gh", "api", "rate_limit"], &[]).ok();
     let limits = limits.and_then(|(out, _)| serde_json::from_slice::<Value>(&out.stdout).ok());
     let used_up = ["core", "graphql", "search"]
         .into_iter()
@@ -715,8 +715,8 @@ fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
     }
 }
 
-fn spoke(dir: &Path, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
-    let mut command = Hub::command(dir, argv)?;
+fn spoke(whose: Whose, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
+    let mut command = Hub::command(whose, argv)?;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -761,15 +761,15 @@ fn spoke(dir: &Path, argv: &[&str], input: &[u8]) -> Result<(transport::Output, 
     ))
 }
 
-fn gh_call(dir: &Path, argv: &[&str], input: &[u8], retry: bool) -> Result<transport::Output> {
+fn gh_call(whose: Whose, argv: &[&str], input: &[u8], retry: bool) -> Result<transport::Output> {
     let mut attempt = 0;
     loop {
-        let (out, stderr) = spoke(dir, argv, input)?;
+        let (out, stderr) = spoke(whose, argv, input)?;
         if out.success || !retry || !reading(argv) || !limited(&out, &stderr) || attempt >= TRIES {
             return Ok(out);
         }
         let said = format!("{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
-        pause(wait_for(dir, &said, attempt));
+        pause(wait_for(whose, &said, attempt));
         attempt += 1;
     }
 }
@@ -812,16 +812,28 @@ impl<'a> Hub<'a> {
 
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
-    pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
+    pub fn call<'w>(
+        whose: impl Into<Whose<'w>>,
+        argv: &[&str],
+        input: &[u8],
+    ) -> Result<transport::Output> {
+        let whose = whose.into();
         if argv.first() != Some(&"gh") {
-            return transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20);
+            return transport::run(Self::command(whose, argv)?, input, 120_000, 8 << 20);
         }
-        gh_call(dir, argv, input, true)
+        gh_call(whose, argv, input, true)
     }
     /// What `gh` answered, also if GitHub refused. `failed` is what to say for any other reason
     /// than the two that a person can end at once.
-    pub(crate) fn gh(dir: &Path, argv: &[&str], failed: &'static str) -> Result<transport::Output> {
-        let out = Self::call(dir, argv, &[]).map_err(|error| {
+    pub(crate) fn gh<'w>(
+        whose: impl Into<Whose<'w>>,
+        argv: &[&str],
+        failed: &'static str,
+    ) -> Result<transport::Output> {
+        let whose = whose.into();
+        // GitHub has no part in this one.
+        whose.account()?;
+        let out = Self::call(whose, argv, &[]).map_err(|error| {
             let cause = error.root_cause().downcast_ref::<std::io::Error>();
             let missing = cause.is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
             anyhow::anyhow!(if missing { NO_GH } else { failed })
@@ -833,12 +845,14 @@ impl<'a> Hub<'a> {
         );
         Ok(out)
     }
-    pub fn command(dir: &Path, argv: &[&str]) -> Result<Command> {
+    pub fn command<'w>(whose: impl Into<Whose<'w>>, argv: &[&str]) -> Result<Command> {
+        let whose = whose.into();
+        let dir = whose.dir();
         let mut full: Vec<String> = vec![];
-        if accounts::covers(dir) {
+        if let Some(account) = whose.account()? {
             let me = crate::upkeep::program()?;
             full.push(me.to_str().context("expected a UTF-8 path")?.into());
-            full.extend(["as".into(), "--".into()]);
+            full.extend(["as".into(), account, "--".into()]);
         }
         full.extend(argv.iter().map(|a| (*a).to_owned()));
         let keep = [
@@ -966,7 +980,7 @@ impl<'a> Hub<'a> {
             "--state",
             state,
             "--json",
-            "number,url,isCrossRepository,baseRefName",
+            "number,url,isCrossRepository,baseRefName,state",
         ];
         let base = base.map(|base| ["--base", base]);
         let known = self.hub(
@@ -1005,7 +1019,9 @@ impl<'a> Hub<'a> {
         Ok((number, url.into()))
     }
 
-    pub(super) fn repair_repo(&self, base: &str) -> Result<String> {
+    /// The repository for repairs that were tested at `base`, and where its branch is now. Others
+    /// merge while a repair is tested, so the branch may have moved on.
+    pub(super) fn repair_repo(&self, base: &str) -> Result<(String, String)> {
         let origin = self.text(&["git", "remote", "get-url", self.remote()], &[])?;
         let push = self.text(
             &["git", "remote", "get-url", "--push", "--all", self.remote()],
@@ -1015,8 +1031,9 @@ impl<'a> Hub<'a> {
             origin == push,
             "repair delivery needs one matching origin fetch and push URL"
         );
+        let tip = self.fetch(self.target())?.unwrap_or_default();
         ensure!(
-            self.fetch(self.target())?.as_deref() == Some(base),
+            tip == base || (!tip.is_empty() && self.within(base, &tip)?),
             "repair delivery needs the tested baseline at origin/{}",
             self.target()
         );
@@ -1026,7 +1043,7 @@ impl<'a> Hub<'a> {
             .as_str()
             .and_then(|url| url.split_once("://"))
             .context("missing repository URL")?;
-        Ok(repo.trim_end_matches('/').into())
+        Ok((repo.trim_end_matches('/').into(), tip))
     }
 
     /// Publish a tested change without updating any pull request or enabling merge.
@@ -1040,29 +1057,49 @@ impl<'a> Hub<'a> {
         body: &str,
     ) -> Result<Value> {
         let forge = ["--repo", repo];
+        let id = crate::spec::hash(&(repo, branch))?;
+        let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
+        let ours = |seen: &str| -> Result<bool> {
+            let pushed = ["rev-parse", "--verify", "--quiet", &receipt];
+            let pushed = self.tree.git(&pushed, &[])?;
+            Ok(pushed.success && pushed.stdout.trim_ascii() == seen.as_bytes())
+        };
+        let push = |seen: Option<&str>| {
+            self.push(branch, commit, seen, &["--no-follow-tags"])?;
+            self.tree.text(&["update-ref", &receipt, commit])
+        };
         if let Some(open) = self.pull(&forge, branch, "all", None)? {
             if open["baseRefName"] != self.target() {
                 return Ok(
                     json!({"status":"retargeted","url":open["url"],"base":open["baseRefName"]}),
                 );
             }
+            // Repairs change the same lockfile, so what is merged can shut out the others for good.
+            // Nobody else's commit is replaced, and nothing that still fits.
+            if open["state"] == "OPEN"
+                && let Some(seen) = self.fetch(branch)?.filter(|seen| seen != commit)
+                && ours(&seen)?
+                && self.clashes(&json!("UNKNOWN"), &seen)?
+            {
+                let number = open["number"].as_u64().context("missing number")?;
+                let number = number.to_string();
+                let edit = ["gh", "pr", "edit", &number, "--title", title];
+                let edit = [&edit[..], &["--body-file", "-"], &forge].concat();
+                self.text(&edit, body.as_bytes())?;
+                push(Some(&seen))?;
+                return Ok(json!({"status":"renewed","url":open["url"]}));
+            }
             return Ok(json!({"status":"already_opened","url":open["url"]}));
         }
         let seen = self.fetch(branch)?;
         if seen.as_deref() != Some(commit) {
-            let id = crate::spec::hash(&(repo, branch))?;
-            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
             if let Some(seen) = &seen {
-                let owned = self
-                    .tree
-                    .git(&["rev-parse", "--verify", "--quiet", &receipt], &[])?;
                 ensure!(
-                    owned.success && owned.stdout.trim_ascii() == seen.as_bytes(),
+                    ours(seen)?,
                     "remote repair branch {branch} has a different commit"
                 );
             }
-            self.push(branch, commit, seen.as_deref(), &["--no-follow-tags"])?;
-            self.tree.text(&["update-ref", &receipt, commit])?;
+            push(seen.as_deref())?;
         }
         let (_, url) = self.open(&forge, branch, title, body)?;
         Ok(json!({"status":"opened","url":url}))
@@ -1765,6 +1802,43 @@ impl<'a> Hub<'a> {
         Ok(false)
     }
 
+    /// Whether what they have there goes out before the repair that a request waits for. An
+    /// agent that has begun gets the request as it was. One that has not would only repair
+    /// what may work by now. So its job is cancelled, and what that was granted is free again.
+    fn cured(&self, q: &Queue, d: &mut Delivery, granted: &mut u64) -> Result<bool> {
+        let Some(red) = d.red.as_mut().filter(|red| red.repairing()) else {
+            return Ok(false);
+        };
+        let there = self.tree.text(&["rev-parse", "--verify", &self.there()])?;
+        if self.within(&there, &d.commit)? {
+            return Ok(false);
+        }
+        // It keeps to itself what it was made from, and its record says it.
+        let repair = json!(red.repair);
+        let mut cured = repair["base"] != there.as_str();
+        if let Some(job) = repair["job"].as_str() {
+            // One that is not there or cannot be read is told where the repair is looked at.
+            let Ok(entry) = q.get(job) else {
+                return Ok(false);
+            };
+            // Where others merge every few minutes, they always have something new there. So
+            // what they had when the job was made leaves an agent an hour to begin.
+            cured |= store::now() >= entry.submitted_ns / 1_000_000_000 + STUCK_AFTER;
+            if !cured || !entry.waits() || entry.counted() > 0 {
+                return Ok(false);
+            }
+            let budget = q.stored_snapshot(&entry)?.mission.budget;
+            if q.control(job, false).is_err() {
+                return Ok(false);
+            }
+            *granted = granted.saturating_sub(budget.into());
+        }
+        if cured {
+            red.repair = None;
+        }
+        Ok(cured)
+    }
+
     /// What the log of a failed check says about it, as one line of text.
     fn said(&self, check: &Value) -> String {
         let faults = self.faults(check).into_iter().map(|(_, said)| said);
@@ -2098,7 +2172,7 @@ impl<'a> Hub<'a> {
         let mut command = transport::command(&self.ship.then, &room, &keep)?;
         command.env("SPOOL_COMMIT", commit);
         // It can hand a job to this factory, whatever `spool` its path has.
-        command.env("SPOOL_BIN", std::env::current_exe()?);
+        command.env("SPOOL_BIN", crate::upkeep::program()?);
         let log = fs::File::create(dir.join("shipped.log"))?;
         Ok(std::thread::spawn(move || {
             transport::run_logged(command, THEN_MS, log)
@@ -2219,6 +2293,7 @@ pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
 /// Move the delivery one step on. A failure here never stops the improving.
 /// Returns true when something changed.
 pub fn step(
+    q: &Queue,
     program: &Program,
     tree: &Tree,
     dir: &Path,
@@ -2265,7 +2340,9 @@ pub fn step(
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
+            let cured = failing && hub.cured(q, &mut d, &mut progress.granted)?;
             if failing
+                && !cured
                 && d.red
                     .as_ref()
                     .is_some_and(|r| r.repairing() || r.stuck(store::now()))
@@ -2273,7 +2350,10 @@ pub fn step(
                 return hub.look(&mut d, watch);
             }
             // What came in there since can be the cause, or the cure.
-            if failing && (new || behind) || new && store::now() >= d.at + ship.every_minutes * 60 {
+            if cured
+                || failing && (new || behind)
+                || new && store::now() >= d.at + ship.every_minutes * 60
+            {
                 hub.send(&mut d)?;
             } else if failing {
                 // It may have been a passing trouble, or run again by someone.
@@ -2286,7 +2366,8 @@ pub fn step(
         })();
         match failed {
             Ok(None) => {}
-            Ok(Some(_)) if d.asked != 0 => {}
+            // Whoever gets an area again later is asked then.
+            Ok(Some(_)) if d.asked != 0 || program.areas.is_empty() => {}
             Ok(Some(bad)) => {
                 d.asked = store::now();
                 let log = hub.said(&bad);

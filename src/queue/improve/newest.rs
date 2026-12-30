@@ -7,7 +7,7 @@ use crate::{
     activity, cores,
     queue::{Entry, Queue},
     spec::{Pool, read},
-    still::{CLOSED, ENDED, Event, NEWEST, RELEASE, REQUEST, known},
+    still::{CLOSED, ENDED, Event, NEWEST, RELEASE, REQUEST, known, started},
     store::{self, Ledger, now, save, saved},
     transport, upkeep,
 };
@@ -194,6 +194,11 @@ struct Record {
     id: String,
     /// Commits that were not good enough.
     bad: BTreeSet<String>,
+    /// The commit that could not be built or tried the last time. A download can break off,
+    /// so only the second time counts.
+    failed: String,
+    /// Why the last look for a newer commit came to nothing.
+    trouble: Option<String>,
     /// Each time that it went back, the last one at the end.
     returns: Vec<Return>,
 }
@@ -289,8 +294,13 @@ pub(crate) fn leads(state: &Path) -> bool {
 }
 
 /// The shift or the loop ended without being told to. If its program is not proven yet,
-/// it goes on as the former one.
-pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf> {
+/// it goes on as the former one. What was over when the computer started has no fault in that.
+pub(crate) fn fell(
+    state: &Path,
+    shift: bool,
+    program: &Path,
+    ended: Option<u64>,
+) -> Option<PathBuf> {
     let record = load(state);
     let program = program.canonicalize().ok()?;
     let new = program == record.to;
@@ -302,7 +312,7 @@ pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf>
         Stage::Back if new => return Some(record.former.last()?.0.clone()),
         _ => false,
     };
-    if !unproven {
+    if !unproven || ended.is_some_and(|at| at < started()) {
         return None;
     }
     let who = if shift { "shift" } else { "loop" };
@@ -314,14 +324,16 @@ pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf>
     change(state, back).ok().flatten()
 }
 
-/// Whether an hour can be a bad one without any fault of the program.
-fn excused(state: &Path, before: &Hour, after: &Hour) -> bool {
+/// Whether the last hour can be a bad one without any fault of the program.
+fn excused(state: &Path, id: &str, before: &Hour, after: &Hour) -> bool {
     let queue = Queue::new(state);
     let runs = queue.consumer_active().unwrap_or(false) && still::any(state);
     let elsewhere =
         |event: &Event| [CLOSED, ENDED, RELEASE, REQUEST].contains(&event.kind.as_str());
     !runs
         || queue.paused().unwrap_or(true)
+        || still::idle(state, id, now() - HOUR)
+        || started() + PROOF > now()
         || after.accounts * 2 < before.accounts
         || crate::still::events(state).iter().any(elsewhere)
 }
@@ -340,7 +352,7 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     }
     let after = Hour::now(pool, state)?;
     let worse = after.worse(&record.before);
-    let excused = worse.is_some() && excused(state, &record.before, &after);
+    let excused = worse.is_some() && excused(state, &record.id, &record.before, &after);
     let was = (record.stage, record.since, record.not_before);
     change(state, |record| {
         // The other one was faster.
@@ -386,7 +398,7 @@ pub(super) fn view(state: &Path) -> Option<Value> {
     (record.looked > 0).then(|| {
         json!({"stage":record.stage, "since":record.since, "looked":record.looked,
             "commit":record.commit, "before":record.before, "after":record.after,
-            "why":record.why, "measured":record.measured, "former_commit":record.former_commit,
+            "why":record.why, "trouble":record.trouble, "measured":record.measured, "former_commit":record.former_commit,
             "shift_since":record.shift_since, "loop_since":record.loop_since,
             "returns":record.returns})
     })
@@ -413,7 +425,9 @@ pub(crate) fn text(report: &Value) -> String {
     let stage = record["stage"].as_str();
     let mut out = match stage {
         Some("ready") => {
-            format!("Commit {commit} is ready. The shift and loop still run {former}.")
+            format!(
+                "Commit {commit} is ready. The loop still runs {former}, and the shift changes once its calls have ended."
+            )
         }
         Some("shift" | "loop_ready") => format!(
             "The shift began running commit {commit} {}. The loop still runs {former}.",
@@ -433,6 +447,11 @@ pub(crate) fn text(report: &Value) -> String {
     };
     if let Some(why) = record["why"].as_str() {
         out += &format!("\nReason: {why}.");
+    }
+    if let Some(trouble) = record["trouble"].as_str() {
+        out += &format!(
+            "\nThe last look for a newer commit failed: {trouble}. Spool looks again within ten minutes."
+        );
     }
     let hour = |key: &str| {
         let count = |name| record[key][name].as_u64().unwrap_or_default();
@@ -513,56 +532,79 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     look(p.pool, state)?;
     let every = switch.every_hours * HOUR;
     // Move the last look back so at most SOON seconds remain.
-    let soon = || now().saturating_sub(every.saturating_sub(SOON));
+    let soon = |every: u64| now().saturating_sub(every.saturating_sub(SOON));
     if let Some((commit, run)) = watch.0.take_if(|(_, run)| run.is_finished()) {
         let built = run.join().unwrap_or_else(|_| Err(anyhow!("it broke off")));
         let (own, before) = (own()?, Hour::now(p.pool, state)?);
         return change(state, |record| {
             record.id = name.into();
-            record.looked = if built.is_err() { soon() } else { now() };
+            record.looked = if built.is_err() { soon(every) } else { now() };
             record.built(built, commit, own, before);
         });
     }
     let record = load(state);
     let open = matches!(record.stage, Stage::Rest | Stage::Kept | Stage::Back);
+    // Something else spoiled its last hour, and that can go on for long. A newer commit can
+    // be the one that repairs it.
+    let stuck = matches!(record.stage, Stage::Shift | Stage::Loop) && record.not_before > 0;
+    let every = if stuck { SOON } else { every };
     // On Windows no shift makes a pause.
     let off = cfg!(windows) || upkeep::off();
-    if watch.0.is_some() || !open || off || record.looked + every > now() {
+    if watch.0.is_some() || !(open || stuck) || off || record.looked + every > now() {
         return Ok(());
     }
-    // Whatever goes wrong now is tried again next time.
-    change(state, |record| record.looked = now())?;
-    let own = own()?;
-    let runs = if own == record.to {
-        &*record.commit
-    } else {
-        ""
-    };
-    let hub = Hub::new(ship, &p.tree, &p.dir);
-    hub.fetch_target()?;
-    let new = |commit: &str| commit != runs && !record.bad.contains(commit);
-    let Some(commit) = hub.green(new)? else {
-        return change(state, |record| record.looked = soon());
-    };
-    if !runs.is_empty() {
-        let compare = ["diff", "--quiet", runs, &commit, "--"];
-        let compare = p.tree.git(&[&compare[..], &PARTS].concat(), &[])?;
-        if compare.success {
-            return Ok(());
-        }
+    // The shift still ends its calls in the version that Spool went back from. It goes back
+    // itself before there is another one.
+    let left = || crate::again::at_work(state)?.canonicalize().ok();
+    if record.stage == Stage::Back && left().is_some_and(|works| works == record.to) {
+        return Ok(());
     }
-    let work = Work {
-        copy: hub.copy(&commit, FOLDER)?,
-        log: p.dir.join("newest.log"),
-        switch: switch.clone(),
-        to: folder(state).join(format!("spool-{}", &commit[..8])),
-        own,
-        pool: serde_json::to_value(p.pool)?,
-        state: state.to_owned(),
-        id: name.into(),
+    // Whatever goes wrong now is tried again soon.
+    let mut looked = soon(every);
+    change(state, |record| record.looked = looked)?;
+    let find = || {
+        let own = own()?;
+        let runs = if stuck || own == record.to {
+            &*record.commit
+        } else {
+            ""
+        };
+        let hub = Hub::new(ship, &p.tree, &p.dir);
+        hub.fetch_target()?;
+        let new = |commit: &str| commit != runs && !record.bad.contains(commit);
+        let Some(commit) = hub.green(new)? else {
+            return Ok(None);
+        };
+        if !runs.is_empty() {
+            let compare = ["diff", "--quiet", runs, &commit, "--"];
+            let compare = p.tree.git(&[&compare[..], &PARTS].concat(), &[])?;
+            if compare.success {
+                looked = now();
+                return Ok(None);
+            }
+        }
+        let work = Work {
+            copy: hub.copy(&commit, FOLDER)?,
+            log: p.dir.join("newest.log"),
+            switch: switch.clone(),
+            to: folder(state).join(format!("spool-{}", &commit[..8])),
+            own,
+            pool: serde_json::to_value(p.pool)?,
+            state: state.to_owned(),
+            id: name.into(),
+        };
+        // It counts once this is built.
+        looked = record.looked;
+        Ok(Some((commit, work)))
     };
-    change(state, |current| current.looked = record.looked)?;
-    watch.0 = Some((commit, thread::spawn(move || work.run())));
+    let found = find();
+    change(state, |record| {
+        let why = |error: &anyhow::Error| super::line(&format!("{error:#}"), 400);
+        (record.looked, record.trouble) = (looked, found.as_ref().err().map(why));
+    })?;
+    if let Some((commit, work)) = found? {
+        watch.0 = Some((commit, thread::spawn(move || work.run())));
+    }
     Ok(())
 }
 
@@ -574,27 +616,39 @@ impl Record {
         own: PathBuf,
         before: Hour,
     ) {
+        // Something else spoiled the hours of this one, so the new one takes its place.
+        let trial = matches!(self.stage, Stage::Shift | Stage::LoopReady | Stage::Loop);
         match built {
             Ok(Some(to)) => {
                 // Whoever still runs an older one follows as well.
+                let left = (self.to.clone(), stamp(&self.to));
+                self.former.push(left);
                 self.former
-                    .retain(|(path, time)| *path != own && stamp(path) == *time);
+                    .retain(|(path, time)| *path != own && *time > 0 && stamp(path) == *time);
                 self.former.push((own.clone(), stamp(&own)));
                 if own == self.to {
                     self.former_commit.clone_from(&self.commit);
-                } else if self.stage != Stage::Back {
+                } else if !trial && self.stage != Stage::Back {
                     self.former_commit.clear();
                 }
-                (self.commit, self.to, self.before) = (commit, to, before);
+                // The last hour that nothing spoiled still says what is usual.
+                self.before = if trial { self.before } else { before };
+                (self.commit, self.to) = (commit, to);
                 (self.after, self.measured) = (Hour::default(), false);
                 (self.shift_since, self.loop_since) = (0, 0);
                 self.why = None;
                 self.turn(Stage::Ready);
             }
+            // It is the program that the loop runs, and the shift goes back to that.
+            Ok(None) if trial => self.turn(Stage::Back),
             // It is the program that runs already.
             Ok(None) => (self.commit, self.to) = (commit, own),
             Err(why) => {
-                self.bad.insert(commit);
+                if self.failed == commit {
+                    self.bad.insert(commit);
+                } else {
+                    self.failed = commit;
+                }
                 self.why = Some(format!("{why:#}"));
             }
         }
@@ -642,11 +696,17 @@ impl Work {
         let tried = self.tried(&trial);
         let _ = fs::remove_dir_all(&trial);
         tried?;
-        // The one of now and the one before are enough.
+        // Besides this one only two are needed: what the loop runs, and what the shift can
+        // still be ending its calls in.
+        let used = [&self.to, &self.own, &load(&self.state).to];
+        let used: Vec<_> = used
+            .iter()
+            .filter_map(|path| path.canonicalize().ok())
+            .collect();
         for file in fs::read_dir(&folder)?.flatten() {
             let old = file.file_name().to_string_lossy().starts_with("spool-");
             let path = file.path();
-            if old && path != self.to && path.canonicalize().ok().as_ref() != Some(&self.own) {
+            if old && !path.canonicalize().is_ok_and(|path| used.contains(&path)) {
                 fs::remove_file(path)?;
             }
         }
@@ -773,6 +833,43 @@ mod tests {
             calls.iter().map(Hour::failed).collect::<Vec<_>>(),
             [false, true, true]
         );
+    }
+
+    #[test]
+    fn a_trial_that_is_cut_short_leaves_nobody_behind_and_nothing_bad() {
+        let room = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            fs::write(room.path().join(name), name).unwrap();
+            room.path().join(name)
+        };
+        let (old, first, second) = (file("old"), file("first"), file("second"));
+        let trial = || Record {
+            stage: Stage::Shift,
+            commit: "a".into(),
+            to: first.clone(),
+            former: vec![(old.clone(), stamp(&old))],
+            former_commit: "o".into(),
+            before: Hour {
+                landed: 9,
+                ..Hour::default()
+            },
+            ..Record::default()
+        };
+        let mut record = trial();
+        let built = Ok(Some(second.clone()));
+        record.built(built, "b".into(), old.clone(), Hour::default());
+        assert_eq!(record.stage, Stage::Ready);
+        assert_eq!((&*record.former_commit, record.before.landed), ("o", 9));
+        // The shift runs the one that was cut short, and the loop the former one.
+        assert_eq!(record.aim(&first, true), Some(&*second));
+        record.turn(Stage::Shift);
+        record.turn(Stage::Back);
+        assert_eq!(record.aim(&second, true), Some(&*old));
+        // Built again, the newest commit gives the program that the loop runs.
+        let mut record = trial();
+        record.built(Ok(None), "b".into(), old.clone(), Hour::default());
+        assert_eq!(record.aim(&first, true), Some(&*old));
+        assert!(record.bad.is_empty() && record.why.is_none());
     }
 
     #[test]
