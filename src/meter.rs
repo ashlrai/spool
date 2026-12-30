@@ -331,6 +331,9 @@ struct Collected {
     windows: Map<Reading>,
     #[serde(default)]
     disabled_windows: Vec<String>,
+    /// Limits that the plan does not have, so they hold nothing back.
+    #[serde(default)]
+    absent_windows: Vec<String>,
     /// What the models of a tool are called, for each tool and alias.
     #[serde(default)]
     models: Map<Map<name::Offer>>,
@@ -338,13 +341,16 @@ struct Collected {
 
 impl Collected {
     fn validate(&self, c: &Collector, start: u64) -> Result<()> {
-        let all: BTreeSet<_> = self.windows.keys().chain(&self.disabled_windows).collect();
+        let without = self.disabled_windows.iter().chain(&self.absent_windows);
+        let count = self.windows.len() + without.clone().count();
+        let all: BTreeSet<_> = self.windows.keys().chain(without).collect();
         ensure!(
             self.version == 1
                 && self.observed_at >= start
                 // A call during the poll must not excuse an impossible reading as late.
                 && self.windows.values().all(|r| r.remaining_bps <= 10_000)
-                && self.windows.len() + self.disabled_windows.len() == c.windows.len()
+                && !self.windows.is_empty()
+                && count == c.windows.len()
                 && c.windows.iter().all(|id| all.contains(id))
                 && (self.disabled_windows.is_empty()
                     || self.windows.values().any(|r| r.remaining_bps == 0)),
@@ -355,7 +361,7 @@ impl Collected {
     }
 
     fn apply(self, pool: &Pool, ledger: &mut Ledger, at: u64, before: &Ledger) -> Result<()> {
-        for id in &self.disabled_windows {
+        for id in self.disabled_windows.iter().chain(&self.absent_windows) {
             ensure!(
                 window_unchanged(before, ledger, id)
                     && ledger
@@ -365,7 +371,7 @@ impl Collected {
                     && ledger.failure(id, at).is_none_or(
                         |f| f.at < self.observed_at || (f.at == self.observed_at && !f.passive)
                     ),
-                "disabled window changed during collection"
+                "a window without a reading changed during collection"
             );
         }
         Sample {
@@ -388,6 +394,11 @@ impl Collected {
             let (at, models) = (self.observed_at, models.collect());
             ledger.listed.insert(tool, name::Listed { at, models });
         }
+        for id in self.absent_windows {
+            let usage = &mut ledger.usage;
+            usage.apply_absent(pool, &id, self.observed_at, at);
+            ledger.clear_window(&id);
+        }
         for id in self.disabled_windows {
             ledger.block_window(
                 &id,
@@ -407,13 +418,29 @@ type Polled = Result<u64, String>;
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(pool: &Pool, state: &Path, name: &str, collector: &Collector) -> Result<Polled> {
+fn poll(
+    pool: &Pool,
+    state: &Path,
+    name: &str,
+    collector: &Collector,
+    named: bool,
+) -> Result<Polled> {
     let before = Ledger::load(state)?;
     let last = before.asked.get(name).zip(collector.every_seconds);
     if let Some(((at, why), every)) = last
         && (*at..at.saturating_add(every)).contains(&now())
     {
-        return Ok(why.clone().map_or(Ok(*at), Err));
+        match why {
+            None => return Ok(Ok(*at)),
+            // Who asks for this one by name may have just repaired what it said, as by
+            // signing in.
+            Some(_) if named => {}
+            Some(why) => {
+                return Ok(Err(format!(
+                    "{why} (Its last answer. --collector {name} asks again.)"
+                )));
+            }
+        }
     }
     let answer = std::panic::catch_unwind(|| fetch(collector, LIMIT))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("reading it broke off").into()));
@@ -487,7 +514,7 @@ pub(crate) fn claude(pool: &Pool, state: &Path) -> Result<bool> {
     else {
         return Ok(false);
     };
-    Ok(poll(pool, state, "claude", c)?.is_ok())
+    Ok(poll(pool, state, "claude", c, false)?.is_ok())
 }
 
 pub(crate) struct GrantReview<'a> {
@@ -609,7 +636,7 @@ fn refresh_with(pool: &Pool, state: &Path, selected: &[String]) -> Result<Map<Po
             })
             .collect::<Result<Vec<_>>>()?
     };
-    collect(pool, state, sources)
+    collect(pool, state, sources, !selected.is_empty())
 }
 
 fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
@@ -617,7 +644,12 @@ fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
     result.map_err(|_| anyhow::anyhow!("collector panicked"))?
 }
 
-fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Result<Map<Polled>> {
+fn collect(
+    pool: &Pool,
+    state: &Path,
+    sources: Vec<(&String, &Collector)>,
+    named: bool,
+) -> Result<Map<Polled>> {
     let mut outcomes = Map::new();
     if sources.is_empty() {
         return Ok(outcomes);
@@ -627,7 +659,7 @@ fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Re
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c))))
+                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c, named))))
                 .collect();
             for (id, reader) in threads {
                 outcomes.insert(id.clone(), join(reader)?);

@@ -446,6 +446,50 @@ fn one_press_opens_the_sign_in_and_the_entry_goes_when_it_works() {
     );
 }
 
+/// What a shift found just before, and what nobody could ask, says nothing about the
+/// person who has signed in since.
+#[test]
+fn a_report_from_before_the_sign_in_does_not_count() {
+    let mut place = Place::new();
+    let root = place.root().to_owned();
+    fs::write(root.join("person"), "").unwrap();
+    let state =
+        |said: &Value, host: &str| said["machines"][host]["providers"]["grok"]["state"].clone();
+    let before = place.cli(&["access", "--refresh"]);
+    assert_eq!(state(&before, "local"), "signed_out");
+    let scan = fs::read_dir(root.join(".spool/inventory"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with(".scan.lock"))
+        .unwrap();
+    // As the shift does every ten minutes.
+    let scan = fs::File::open(scan).unwrap();
+    scan.lock().unwrap();
+    std::thread::scope(|scope| {
+        let press = scope.spawn(|| place.cli(&["access", "--sign-in", "grok"]));
+        while !root.join("signed-in").exists() {
+            assert!(!press.is_finished(), "{}", press.join().unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        scan.unlock().unwrap();
+        let said = press.join().unwrap();
+        assert_eq!(said["state"], "signed_in", "{said}");
+    });
+
+    // The other computer answers once and never again.
+    place.pool["resources"]["grok"]["host"] = json!("peer");
+    let ssh = "#!/bin/sh\n[ \"$1\" = -t ] || { cat \"$HOME/report\" && rm \"$HOME/report\"; }\n";
+    fs::write(root.join("bin/ssh"), ssh).unwrap();
+    let report = json!({"version":1,"observed_at":now(),"platform":"linux",
+        "providers":{"grok":{"state":"signed_out","evidence":"status"}}});
+    fs::write(root.join("report"), report.to_string()).unwrap();
+    let before = place.cli(&["access", "--refresh", "--host", "peer"]);
+    assert_eq!(state(&before, "peer"), "signed_out");
+    let said = place.cli(&["access", "--sign-in", "grok", "--host", "peer"]);
+    assert_eq!(said["state"], "unknown", "{said}");
+}
+
 #[test]
 fn a_sign_in_with_a_code_shows_it_until_somebody_entered_it() {
     let mut place = Place::new();

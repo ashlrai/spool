@@ -111,8 +111,13 @@ class Desk(unittest.TestCase):
         self.repo.mkdir()
         self.program("agent", AGENT)
         self.program("takes-a-task", COMMAND)
+        # The fence takes no bwrap that an agent could have written.
+        self.path = os.environ["PATH"]
         if not FENCE:
-            self.program("bwrap", NO_FENCE)
+            (self.home / "fence").mkdir()
+            (self.home / "fence/bwrap").write_text(NO_FENCE)
+            (self.home / "fence/bwrap").chmod(0o755)
+            self.path = f"{self.home / 'fence'}:{self.path}"
         for args in ("init", "-q"), ("add", "-A"), ("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "First"):
             (self.repo / "sum.py").write_text("old\n")
             (self.repo / "tool.py").write_text("helper\n")
@@ -123,7 +128,7 @@ class Desk(unittest.TestCase):
         (self.kept / name).chmod(0o755)
 
     def worker(self, *words, do="", program=("agent",), provider="acp", keep=".agent", apps=None, **request):
-        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
                    XAI_API_KEY="paid", GH_TOKEN="paid", DB_PASSWORD="paid", CLIENT_SECRET="paid",
                    **({"SPOOL_APPS": json.dumps(apps)} if apps else {}))
         return subprocess.run(
@@ -331,6 +336,21 @@ update("token_usage", model="model-3", usage="much")
                 done = self.worker(program=(*program, "--probe"), keep=keep)
                 self.assertEqual(json.loads(done.stdout), {"version": 1, "state": state[0], "evidence": state[1]})
         self.assertFalse((self.kept / "started").exists())
+
+    def test_a_probe_tells_when_no_job_could_copy_the_project(self):
+        repo, plain, empty = self.repo, self.home / "plain", self.home / "empty"
+        for folder in repo / "web", plain, empty:
+            folder.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=empty, check=True)
+        ready, broken = ("available", "cli_present"), ("unavailable", "project_invalid")
+        for folder, words, state in (
+            (repo, (), ready), (repo / "web", (), broken), (plain, (), broken), (empty, (), broken),
+            (self.home / "gone", (), broken), (repo, ("--at", "nowhere"), broken),
+        ):
+            with self.subTest(folder=folder.name, words=words):
+                self.repo = folder
+                said = json.loads(self.worker(*words, program=("agent", "--probe")).stdout)
+                self.assertEqual((said["state"], said["evidence"]), state)
 
     def test_a_command_gets_the_task_in_its_words_or_its_input(self):
         for program in ("takes-a-task", "--message", "{prompt}"), ("takes-a-task", "-p"):

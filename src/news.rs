@@ -832,6 +832,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,

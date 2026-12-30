@@ -222,8 +222,10 @@ impl Ledger {
         if let Way::Share { percent } = choice.way
             && pool.groups[&r.group].billing != "api"
         {
+            let mut limits = pool.limits(r).peekable();
             ensure!(
-                pool.limits(r).next().is_some(),
+                limits.peek().is_some()
+                    && limits.all(|id| self.usage.read_since_reset(pool, id, at)),
                 "nobody knows what is left of {}, so {}% of it cannot be kept",
                 r.group,
                 100 - percent

@@ -853,7 +853,7 @@ impl Engine<'_> {
         if self.permissions.all_in {
             let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
             (ledger.early, ledger.given) = (standing.early, standing.given);
-            ledger.last = standing.last;
+            (ledger.last, ledger.unbegun) = (standing.last, standing.unbegun);
         }
         Ok(ledger)
     }
@@ -1550,6 +1550,13 @@ impl Engine<'_> {
             };
         } else if !reply.edits.keys().all(allowed) {
             return unusable("The proposal edits a file that is not writable.");
+        } else {
+            // Nobody could ever take it, however well it does in the check.
+            let mut files = self.files.clone();
+            files.extend(reply.edits.clone());
+            if !crate::patch::room(&files) {
+                return unusable("The files would be larger than 2 MiB together.");
+            }
         }
         Ok(Outcome::Reply(reply, question))
     }
@@ -2173,7 +2180,7 @@ impl Engine<'_> {
         };
         let once = || {
             let dir = crate::storage::Folder::new()?;
-            materialize(dir.path(), files)?;
+            self.mission.place(dir.path(), files)?;
             admitted()?;
             let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
@@ -2545,14 +2552,7 @@ impl Engine<'_> {
                 rec.hint_ids.insert(step, hints);
             }
             if passed {
-                let staged = tempfile::tempdir_in(dir)?;
-                materialize(staged.path(), &files)?;
-                let dest = dir.join("candidate");
-                if dest.try_exists()? {
-                    ensure!(tree_hash(&dest)? == sha, "candidate drift");
-                } else {
-                    rename(staged.path(), &dest)?;
-                }
+                keep_candidate(dir, self.mission, &files)?;
                 rec.candidate_sha256 = Some(sha.clone());
                 rec.status = "verified".into();
             } else if step == attempts || self.leads() {

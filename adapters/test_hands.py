@@ -128,6 +128,24 @@ class HandsTests(unittest.TestCase):
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
         self.assertEqual(self.git("log", "--format=%s").split(), ["First"])
 
+    def test_a_project_of_somebody_else_is_copied_when_this_person_trusts_it(self):
+        # Git's own tests say with this variable that a folder belongs to somebody else.
+        # The copy belongs to whoever makes it.
+        git = self.bin / "git"
+        git.write_text(f"""#!/bin/sh
+[ "$1" = -C ] && [ "$2" != '{self.repo}' ] || export GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+exec {shutil.which("git")} "$@"
+""")
+        git.chmod(0o755)
+        self.git("config", "safe.directory", "*")  # Of itself it cannot say so.
+        for trusts, copied in (("", False), ("~/other", False), ("~/repo", True), ("*", True)):
+            with self.subTest(trusts):
+                (self.home / ".gitconfig").write_text(f"[safe]\n\tdirectory = {trusts}\n")
+                # The computers of GitHub trust everything in the settings of the system.
+                done = self.start("pathlib.Path('sum.py').write_text('a + b\\n')", env={"GIT_CONFIG_NOSYSTEM": "1"})
+                self.assertEqual(done.returncode == 0, copied, done.stderr)
+                self.assertEqual(bool(self.seen), copied)
+
     def test_every_agent_stays_in_its_sandbox_without_connectors(self):
         wanted = {
             "grok": ["--sandbox workspace", "--deny MCPTool(*)"],
@@ -528,6 +546,10 @@ pathlib.Path('new.py').write_text('x')
                 done = self.start("pass", agent, options=("--no-subagents", "--", "not-an-agent"))
                 self.assertEqual((done.returncode, done.stderr), (1, why))
                 self.assertIsNone(self.seen)
+
+    def test_project_accepts_a_path_under_home(self):
+        code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n')", options=("--project", "~/repo"))
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
 
 
 def load_tests(loader, tests, pattern):

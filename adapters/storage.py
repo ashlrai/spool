@@ -76,13 +76,22 @@ def ours(info):
     return info.st_uid == USER and not getattr(info, "st_file_attributes", 0) & 0x400
 
 
+def owned(item):
+    """Whether what a listing named belongs to this user. Things in a temp folder go all
+    the time, and one that went since must not hide the others."""
+    try:
+        return ours(item.stat(follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+
 def folders(path):
     """The real folders in a folder that belong to this user. None behind a link."""
     if os.path.realpath(path) != path:
         return []
     try:
         with os.scandir(path) as items:
-            return [i for i in items if i.is_dir(follow_symlinks=False) and ours(i.stat(follow_symlinks=False))]
+            return [i for i in items if i.is_dir(follow_symlinks=False) and owned(i)]
     except OSError:
         return []
 
@@ -599,6 +608,8 @@ class Storage:
                 continue
             if listed:
                 self.refused[given] = why
+        if not roots:
+            return found.values()
         unseen = set(roots)
         model_trees = sorted(os.path.normcase(model) for model in models.found if isinstance(model, str))
         model_paths = set(model_trees)
@@ -678,7 +689,7 @@ class Storage:
         try:
             with os.scandir(base) as items:
                 rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
-                        if not item.is_symlink() and ours(item.stat(follow_symlinks=False))
+                        if not item.is_symlink() and owned(item)
                         and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
                         and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
                                  and empty(item.path))]

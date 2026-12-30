@@ -283,19 +283,34 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
 
     def test_a_plan_that_nobody_used_yet_has_all_of_it(self):
-        """Its times start with the first use, so there is no end to read before. A
-        collector has to name one, or the plan would never get its first job."""
+        """Its times start with the first use, so there is no end to read before."""
         row = dict(SHORT, percentage=0)
         del row["nextResetTime"]
         full = {"remaining_bps": 10000, "reset_at": None}
         self.invoke(envelope(row), expected={"5h": full})
         self.invoke(envelope(dict(row, nextResetTime=None)), expected={"5h": full})
-        soon = {"remaining_bps": 10000, "reset_at": NOW + 300}
-        self.invoke(envelope(row), "--map", "5h=short", expected={"short": soon})
-        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
-        self.invoke(envelope(row, WEEK), *MAPS, expected={"short": soon, "week": week})
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
+
+    def test_a_plan_that_rested_gets_work_again(self):
+        """Do not turn this around, as was done once. Refusing here is a deadlock.
+
+        After five hours without a call Z.ai names no reset until the next one. A plan
+        without a reading gets no job, so that next call, and with it a reading, never
+        comes. The week goes with it, because one source gives all its windows or none.
+        """
+        rested = dict(SHORT, percentage=0)
+        del rested["nextResetTime"]
+        week = dict(WEEK, percentage=12)
+        soon = {"remaining_bps": 10000, "reset_at": NOW + 300}
+        left = {"remaining_bps": 8800, "reset_at": NOW + 4 * 86400}
+        for row in (rested, dict(rested, nextResetTime=None)):
+            self.invoke(envelope(row, week), *MAPS, expected={"short": soon, "week": left})
+        # Without --map nobody goes by it, so it shows only what Z.ai said.
+        self.invoke(envelope(rested), expected={"5h": dict(soon, reset_at=None)})
+        # What was used in part has started, and its reset is only missing.
+        for percent in (0.001, 1, 100):
+            self.invoke(envelope(dict(rested, percentage=percent), week), *MAPS, reason="future reset")
 
     def test_reset_beyond_period_by_part_of_a_second_is_not_admitted(self):
         row = dict(SHORT, nextResetTime=(NOW + 5 * 3600) * 1000 + 1)

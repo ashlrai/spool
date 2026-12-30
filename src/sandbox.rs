@@ -2,7 +2,7 @@
 //! starts it. What it keeps out is up to that command.
 use crate::{
     spec::{MAX, Pool},
-    transport::{Output, invoke, runs},
+    transport::{Output, ends_with_spool, invoke, runs},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -124,7 +124,7 @@ const HARMLESS: &[&[&str]] = &[
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
 pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
     let Some(inside) = &pool.check_inside else {
-        return invoke(check, dir, &[], timeout_ms, MAX, &[]);
+        return ends_with_spool(|| invoke(check, dir, &[], timeout_ms, MAX, &[]));
     };
     // The sandbox would take it for an option of its own, and could open up. The
     // env at the end of one would take it for a variable, and could run nothing.
@@ -148,7 +148,7 @@ pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) ->
         .map(|arg| arg.replace("{seconds}", &seconds).replace("{dir}", folder))
         .chain(check.iter().cloned())
         .collect();
-    invoke(&command, dir, &[], timeout_ms, MAX, &[])
+    ends_with_spool(|| invoke(&command, dir, &[], timeout_ms, MAX, &[]))
 }
 
 /// Try the sandbox before anything depends on it. Some end with code 1 when they

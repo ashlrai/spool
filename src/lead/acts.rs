@@ -146,6 +146,23 @@ impl Step {
         Ok((run.collect(), can.text.then(|| self.text.clone())))
     }
 
+    /// Whether that is so already. Then the step changes nothing, and a way back would take away
+    /// what somebody else wanted.
+    fn stands(&self, state: &Path) -> bool {
+        let paused = |of: &str| state.join(of).join("paused").exists();
+        let off = || Ledger::load(state).is_ok_and(|ledger| ledger.off.contains(&self.to));
+        match self.what.as_str() {
+            "off" => off(),
+            "on" => !off(),
+            "pause" => paused("queue"),
+            "resume" => !paused("queue"),
+            LOOP_PAUSE => paused("improve/main"),
+            LOOP_CONTINUE => !paused("improve/main"),
+            "first" => queue::is_first(state, &self.to),
+            _ => false,
+        }
+    }
+
     /// Why only a person decides it: it can cost money, or nobody can take it back. Or
     /// nobody is there, and then all work would wait until somebody is.
     fn asks(&self, pool: &Pool, state: &Path, alone: bool) -> Option<&'static str> {
@@ -228,6 +245,9 @@ pub(crate) struct Row {
     /// Whether it can be taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     undo: bool,
+    /// Whether it was so before, and the step changed nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    already: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     came: Option<Came>,
 }
@@ -275,8 +295,13 @@ fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
         .map_or("", |can| can.says[usize::from(done)])
         .replace(TO, &row.step.to);
     // What a person said yes to can be final, and then nothing offers to undo it.
-    row.undo =
-        now_is == State::Done && row.asks.is_none() && can.is_some_and(|can| can.back.is_some());
+    row.undo = now_is == State::Done
+        && row.asks.is_none()
+        && !row.already
+        && can.is_some_and(|can| can.back.is_some());
+    if now_is == State::Done && row.already {
+        row.says += ", as it was already";
+    }
     keep(state, row)
 }
 
@@ -307,6 +332,7 @@ pub(super) fn of<'a>(rows: &'a Map<Row>, turn: &str) -> Vec<&'a Row> {
 }
 
 fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()> {
+    row.already = row.step.stands(state);
     note(state, row, State::Began)?;
     let done = row
         .step
@@ -369,6 +395,7 @@ pub(super) fn take(
             quoted,
             failed: None,
             undo: false,
+            already: false,
             came: None,
             step,
         };

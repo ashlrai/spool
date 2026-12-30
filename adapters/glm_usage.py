@@ -6,7 +6,8 @@ to make a single GET using ZAI_CODING_PLAN_KEY. No model call is made.
 By default show reported windows with null for unverified reset times.
 Use --summary to diagnose both periods without creating an observation.
 Use --map 5h=glm-short --map weekly=glm-week for spool observe. Each
-selected window must have a future reset. Never replay saved responses.
+selected window must have a future reset, or be unused and name none: its
+time starts with the first use. Never replay saved responses.
 
 Provider contracts in https://github.com/zai-org/ZCode/blob/main/
   docs/bigmodel-coding-plan-usage-quota.md
@@ -243,9 +244,10 @@ def readings(rows, now, *, summary=False, mapped=False):
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
-        if mapped and remaining == 10000 and row.get("nextResetTime") is None:
-            # Its time starts with the first use, and a collector has to name one. This
-            # reading counts for its five minutes, or nobody would ever use the plan.
+        if mapped and used == 0 and row.get("nextResetTime") is None:
+            # Keep this. Z.ai names a reset only after the first use. Without a reading Spool
+            # gives the plan no job, so nothing uses it, and no reading would ever come.
+            # It claims no reset. It stands in until the next reading.
             reset = now + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:

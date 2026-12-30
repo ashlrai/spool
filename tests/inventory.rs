@@ -63,6 +63,10 @@ mod store {
         Ok(tempfile::tempfile()?)
     }
 
+    pub fn held(_: &Path) -> bool {
+        false
+    }
+
     pub fn save<T>(_: &Path, _: &T) -> Result<()> {
         Ok(())
     }

@@ -594,6 +594,12 @@ fn prepare(
         }
     };
     if e.binding.is_none() {
+        let job = (&task.mission, &task.files);
+        if super::split::goes_on(queue, e)?
+            || super::split::unpaid(queue, pool, &opts.permissions, job, e)?
+        {
+            return Ok(None);
+        }
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
             queue.defer(e, Status::Held, "run_conflict", None)?;
@@ -666,7 +672,19 @@ fn prepare(
                     // Time changes nothing about that, only a person.
                     NOBODY
                 };
-                let why = nobody.to_string();
+                let mut why = nobody.to_string();
+                if reason == "no_eligible_route"
+                    && crate::engine::compact_input_size(&why).is_some()
+                    && let Some(more) = super::split::too_poor(
+                        pool,
+                        &opts.permissions,
+                        queue,
+                        (&task.mission, &engine.files),
+                        e,
+                    )?
+                {
+                    why = format!("{why}\n{more}");
+                }
                 let blocked = queue.defer(e, Status::Blocked, reason, Some(why.clone()))?;
                 if reason == "no_eligible_route" {
                     super::split::begin(
@@ -1718,7 +1736,12 @@ fn consume(
                         }
                     }
                     while producers.len() < MAX_PRODUCERS {
-                        let Some(id) = queue.unrouted().pop_first() else {
+                        let next = {
+                            let mut left = queue.unrouted();
+                            left.retain(|id| producers.iter().all(|(name, _)| name != id));
+                            left.pop_first()
+                        };
+                        let Some(id) = next else {
                             break;
                         };
                         let last = id.clone();
@@ -1877,6 +1900,7 @@ fn consume(
                         ledger.early = standing.early.clone();
                         ledger.given = standing.given.clone();
                         ledger.last = standing.last.clone();
+                        ledger.unbegun = standing.unbegun.clone();
                         if no_more {
                             extra::only_fewer(&mut ledger);
                         }
