@@ -117,8 +117,9 @@ class SourceBuild:
                     cls.check(entry.name.startswith(prefix) and entry.type == tarfile.REGTYPE
                               and not entry.pax_headers and not entry.sparse and not entry.linkname
                               and 0 <= entry.size <= cls.MAX // 8 and len(files) <= 2048
-                              and name not in files and (name == "SOURCE.json" or cls.allowed(name)))
+                              and name not in files)
                     files[name] = archive.extractfile(entry).read()
+            # tar() also refuses every name that is not allowed.
             cls.check(files.pop("SOURCE.json", None) and data == cls.tar(files, tag, sha))
         except (tarfile.TarError, zlib.error, EOFError, OSError, ValueError) as error:
             raise SourceError("invalid_source") from error

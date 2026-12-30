@@ -167,6 +167,17 @@ class SourceTests(unittest.TestCase):
         self.assertLessEqual(calls, 15)
         self.assertEqual((self.output / "src/mod_199.rs").read_bytes(), b"fn main() {}")
 
+    def test_unpack_checks_each_member_name_once(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        with patch.object(Builder, "allowed", wraps=Builder.allowed) as checks:
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertEqual(checks.call_count, len(self.files))
+        with patch.object(Builder, "allowed", return_value=True):
+            self.source.write_bytes(Builder.pack({**self.files, "desktop/.npmrc": b"private"}, TAG, SHA))
+        with self.assertRaisesRegex(Stop, "invalid_source"):
+            Builder.unpack(self.source, TAG, SHA, self.root / "refused")
+        self.assertFalse((self.root / "refused").exists())
+
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
