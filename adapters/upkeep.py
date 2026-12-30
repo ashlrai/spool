@@ -350,7 +350,6 @@ def mac_app(tool):
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)
-                return Install(tool, current, "app", path)
     return Install(tool, current, "app", path)
 
 

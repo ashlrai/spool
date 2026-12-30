@@ -480,6 +480,10 @@ class UpkeepTests(unittest.TestCase):
         (cask / "0.4.32,3").mkdir()
         found = u.mac_app("lm-studio")
         self.assertEqual((found.manager, found.receipt, found.current), ("homebrew-cask", "0.4.32,3", "0.4.32+3"))
+        stale = self.root / "old-brew"
+        (stale / "Caskroom/lm-studio/0.4.30,1").mkdir(parents=True)
+        with patch.object(u, "BREW_ROOTS", (stale, self.brew)):
+            self.assertEqual(u.mac_app("lm-studio"), found)
 
     @unittest.skipIf(os.name == "nt", "POSIX path checks")
     def test_unknown_grok_lms_and_lmstudio_layouts_stay_blocked(self):
