@@ -209,8 +209,8 @@ def pending_sender(packet, token, labels=None, expected=None):
     if expected is not None:
         check(sender_key(packet, expected) == key, "different_sender")
     user = connected(token, packet["workspace"], packet["target"], labels, expected=expected)
-    check(user == expected if expected is not None else sender_key(packet, user) == key,
-          "different_sender")
+    if expected is None:
+        check(sender_key(packet, user) == key, "different_sender")
     return user
 
 
@@ -342,7 +342,6 @@ def publish(local, token, msg, digest, sender):
     check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True, expected=sender)
-    check(user == sender, "different_sender")
     key = sender_key(preview, user)
     # From here on no error permits a second post. Recovery uses a readback.
     packet = local.call("claim", msg, digest, sender_sha256=key, service_time=floor)
@@ -378,7 +377,6 @@ def reconcile(local, token, msg, digest, stamp, sender):
         floor = packet["submitted"]
     check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
     user = pending_sender(packet, token, expected=sender)
-    check(user == sender, "different_sender")
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}
     if root is not None:
