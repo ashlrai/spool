@@ -837,6 +837,48 @@ fn a_plan_names_the_jobs_that_change_the_same_files_and_changes_nothing() {
 }
 
 #[test]
+fn landing_plan_compares_jobs_with_the_base_without_writing() {
+    let p = Project::new();
+    let top = [
+        ("sums.py", "max(rows)", "max(rows, default=None)"),
+        ("docs/notes.txt", "Sums.", "Sums."),
+    ];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("top", "app", &top, claim);
+    let clear = ("notes.txt", "Sums.\n", "");
+    p.job(
+        "clear",
+        "app/docs",
+        &[clear],
+        "assert not open('notes.txt').read()",
+    );
+    let both = [clear, ("names.py", "'mean'", "'average'")];
+    let claim = "from names import MEAN; assert MEAN == 'average'";
+    p.job("both", "app/docs", &both, claim);
+    p.0.json(&["work"]);
+
+    p.write("docs/notes.txt", "");
+    p.commit("Clear the notes");
+    p.write("docs/names.py", "MEAN = 'mean'");
+    p.commit("Drop the final newline");
+    // The checkout still has the newline. Only the commit counts.
+    p.write("docs/names.py", "MEAN = 'mean'\n");
+    let plan = p.land(&["top", "clear", "both", "--plan"]);
+    assert_eq!(
+        plan["base_check"],
+        json!([
+            {"id":"top","status":"matches_base"},
+            {"id":"clear","status":"already_present"},
+            {"id":"both","status":"review","files":["docs/names.py"]},
+        ])
+    );
+    assert_eq!(plan["base"], p.git(&["rev-parse", "HEAD"]));
+    assert_eq!(p.git(&["branch"]), "* main");
+    assert_eq!(p.git(&["worktree", "list"]).lines().count(), 1);
+    assert!(!p.0.root().join(".spool/land").exists());
+}
+
+#[test]
 fn a_check_that_failed_before_stops_no_job_until_one_repairs_it() {
     let p = Project::new();
     let test = "from sums import top\nassert top([]) is None\n";
