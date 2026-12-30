@@ -201,11 +201,10 @@ def limits(raw):
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
     require(isinstance(data, dict))
-    has_code = True
     try:
         code = data["code"]
     except KeyError:
-        has_code = False
+        code = MISSING
     else:
         if type(code) is not int:
             raise QuotaError("The code field in the quota response must be an integer.")
@@ -216,7 +215,7 @@ def limits(raw):
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    if not has_code and success is MISSING:
+    if code is MISSING and success is MISSING:
         raise QuotaError(
             "The quota response is missing both code and success. "
             "Check the full response from Z.ai before retrying."
