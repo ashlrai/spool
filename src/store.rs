@@ -647,6 +647,12 @@ impl Ledger {
         self.failures.insert(id.to_owned(), failure);
     }
 
+    /// The last failure to read a window. One that is dated later than now was noted while
+    /// the clock was wrong, so nothing that comes after it has to be newer.
+    pub(crate) fn failure(&self, id: &str, at: u64) -> Option<&MeterFailure> {
+        self.failures.get(id).filter(|failure| failure.at <= at)
+    }
+
     pub fn clear_window(&mut self, id: &str) {
         self.grant_checks.remove(id);
         self.unavailable.remove(id);
