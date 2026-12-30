@@ -4,6 +4,20 @@ use crate::{
     spec::{Map, Pool, Request},
 };
 use anyhow::Result;
+use std::io;
+
+struct ByteCount(usize);
+
+impl io::Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Exact wire byte length of a serialized writer request, including #791
 /// writable deduplication, JSON escaping, and baseline feedback.
@@ -24,7 +38,9 @@ pub(in crate::queue::improve) fn request_bytes(
         feedback: feedback_text,
         timeout_ms,
     };
-    Ok(serde_json::to_vec(&req)?.len())
+    let mut count = ByteCount(0);
+    serde_json::to_writer(&mut count, &req)?;
+    Ok(count.0)
 }
 
 pub(in crate::queue::improve) fn baseline_feedback(hint: &str) -> String {
@@ -126,13 +142,72 @@ pub(in crate::queue::improve) fn fit_texts(
     Ok(true)
 }
 
+// Intercept this module's to_vec calls in tests so reverting request_bytes
+// to the allocating implementation trips the regression test.
+#[cfg(test)]
+mod serde_json {
+    pub(super) use ::serde_json::to_writer;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static BUILT_VECTOR: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn to_vec(req: &super::Request<'_>) -> ::serde_json::Result<Vec<u8>> {
+        BUILT_VECTOR.set(true);
+        ::serde_json::to_vec(req)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::spec::Pool;
-    use serde_json::json;
+    use ::serde_json::{self, json};
 
     const WRITER_192_KIB: usize = 192 * 1024;
+
+    #[test]
+    fn measuring_a_request_builds_no_serialized_vector() -> Result<()> {
+        use super::serde_json::{BUILT_VECTOR, to_vec};
+
+        let writable = ["faults.json".to_owned()];
+        let feedback = baseline_feedback("Report faults.");
+        let mut files = Map::from([("faults.json".into(), String::new())]);
+        let mut diff = "\"\n界\\".repeat(25_000);
+        let suffix = "\n[truncated]";
+
+        BUILT_VECTOR.set(false);
+        assert!(fit_texts(
+            WRITER_192_KIB,
+            &mut diff,
+            None,
+            suffix,
+            |a, _| {
+                files.insert("1.diff".into(), a.to_owned());
+                request_bytes("Review", &files, &writable, &feedback, 1000)
+            }
+        )?);
+        assert!(diff.ends_with(suffix));
+        files.insert("1.diff".into(), diff);
+        let measured = request_bytes("Review", &files, &writable, &feedback, 1000)?;
+        assert!(measured <= WRITER_192_KIB);
+        assert!(!BUILT_VECTOR.get(), "measurement serialized a full vector");
+
+        let wire = to_vec(&Request {
+            version: 1,
+            role: "writer",
+            goal: "Review",
+            files: &files,
+            writable: &writable,
+            briefs: &[],
+            feedback: &feedback,
+            timeout_ms: 1000,
+        })?;
+        assert!(BUILT_VECTOR.replace(false));
+        assert_eq!(measured, wire.len());
+        Ok(())
+    }
 
     #[test]
     fn both_payload_boundaries_preserve_full_text_when_its_suffix_costs_more() {

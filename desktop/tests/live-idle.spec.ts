@@ -51,6 +51,8 @@ test('Live says that nobody runs the queue, and counts no place of an account th
   await expect(row('GPT-6.3-Astra')).toContainText('Its allowance is used up')
   Object.assign(now.queue,{kept:{error:'It ended at once.'}})
   await says('Nobody runs the queue')
+  Object.assign(now.queue,{kept:{error:null,waits:'The standby finishes what it began. Then this computer goes on.'}})
+  await says('Another computer works on the queue')
   Object.assign(now.queue,{consumer_active:true,kept:{error:null},stopping:true})
   await says('The queue starts no more jobs for now')
   now.queue.stopping=false

@@ -313,6 +313,25 @@ fn a_pass_there_counts_here_and_only_new_files_travel() {
 }
 
 #[test]
+fn a_failure_here_also_takes_back_what_passed_there() {
+    let place = Place::new(&[("one", "test ! -e \"$top/broken\"")]);
+    let plan = place.read("app/checks.json");
+    let plan = plan.replacen('{', r#"{"tools":[["compiler"]],"#, 1);
+    place.write("app/checks.json", &plan);
+    for (name, version) in [("bin", 1), ("there/.local/bin", 2)] {
+        let text = format!("#!/bin/sh\necho compiler {version}\n");
+        let at = place.write(&format!("{name}/compiler"), &text);
+        fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let first = place.away(&[]);
+    assert_eq!(first["elsewhere"][0]["passed"], 1, "{first}");
+    place.write("broken", "");
+    assert_eq!(place.away(&["--all"])["status"], "failed");
+    let again = place.away(&[]);
+    assert_eq!(again["status"], "failed", "{again}");
+}
+
+#[test]
 fn what_fails_there_runs_here_and_stays_here() {
     let place = Place::new(&[("one", "! there"), ("two", "there"), ("bad", "false")]);
     let said = place.away(&[]);

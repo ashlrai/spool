@@ -43,12 +43,24 @@ function parse(text) {
   return { plans, defaultPlan }
 }
 
+// loadPricing runs on every request, so each env text keeps one parsed result while it is byte-for-byte identical.
+const envCache = {
+  pricing: { text: null, loaded: null },
+  priceIds: { text: null, value: {} },
+}
+
 function priceIds(env) {
-  if (!env.STRIPE_PRICE_IDS) return {}
-  try {
-    const value = JSON.parse(env.STRIPE_PRICE_IDS)
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  } catch { return {} }
+  const text = env.STRIPE_PRICE_IDS
+  if (!text) return {}
+  const cache = envCache.priceIds
+  if (cache.text !== text) {
+    cache.text = text
+    try {
+      const value = JSON.parse(text)
+      cache.value = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+    } catch { cache.value = {} }
+  }
+  return cache.value
 }
 
 // A parsed file is reused while its inode, size, mtime and ctime are unchanged; the map is LRU and bounded.
@@ -77,8 +89,15 @@ function file(path) {
 
 export function loadPricing({ env = process.env, read = readFileSync, pricing } = {}) {
   const loaded = pricing ?? (() => {
-    if (typeof env.SPOOL_PRICING === 'string' && env.SPOOL_PRICING.trim()) {
-      try { return parse(env.SPOOL_PRICING) } catch { return null }
+    const text = env.SPOOL_PRICING
+    if (typeof text === 'string' && text.trim()) {
+      const cache = envCache.pricing
+      if (cache.text !== text) {
+        cache.text = text
+        // An invalid text is cached as an invalid result and keeps answering no pricing.
+        try { cache.loaded = parse(text) } catch { cache.loaded = null }
+      }
+      return cache.loaded
     }
     const named = env.SPOOL_PRICING_FILE
     for (const path of [named, ...files].filter(Boolean)) {

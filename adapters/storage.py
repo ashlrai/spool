@@ -599,6 +599,8 @@ class Storage:
                 continue
             if listed:
                 self.refused[given] = why
+        if not roots:
+            return found.values()
         unseen = set(roots)
         model_trees = sorted(os.path.normcase(model) for model in models.found if isinstance(model, str))
         model_paths = set(model_trees)

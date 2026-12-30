@@ -669,6 +669,11 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(row, "brief", "alice", SCOPE, 0)
 
+    def test_project_rejects_non_object_native_response(self):
+        for bad in ([], None, "ok", 1):
+            with self.assertRaises(ValueError):
+                m.project(bad, "inbox", "alice", SCOPE, 0)
+
     def test_note_projection_omits_null_expires_at_and_checks_values(self):
         text = "shared note"
         entry = dict(id="n", author="alice", source="agent", revision=1, updated_at=1, text=text,

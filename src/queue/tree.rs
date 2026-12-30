@@ -50,6 +50,21 @@ fn elsewhere(repo: &Path, full: &str) -> Option<String> {
     Some(block.lines().next()?.strip_prefix("worktree ")?.into())
 }
 
+/// A branch of the project that leaves no room for this one. Git keeps branches like files
+/// in folders, so `spool` and `spool/ready` cannot both be there.
+fn in_the_way(repo: &Path, full: &str) -> Option<String> {
+    let below = format!("{full}/");
+    let above = full.match_indices('/').skip(2).map(|(at, _)| &full[..at]);
+    let names: Vec<_> = above.chain([&*below]).collect();
+    let args = [&["for-each-ref", "--format=%(refname)"], &*names].concat();
+    let out = transport::project_git(repo, &args, &[], None).ok()?.stdout;
+    let out = String::from_utf8(out).ok()?;
+    let mut found = out
+        .lines()
+        .filter(|name| names.contains(name) || name.starts_with(&below));
+    Some(found.next()?.strip_prefix("refs/heads/")?.into())
+}
+
 impl Tree {
     pub(super) fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
         transport::project_git(&self.dir, args, input, None)
@@ -133,7 +148,12 @@ impl Tree {
                     Some(other) => bail!(
                         "`{branch}` is in use in {other}, such as by another factory. Go on there, or name another `branch` in improve.json"
                     ),
-                    None => bail!("cannot create `{branch}`. Commit your project first"),
+                    None => match in_the_way(repo, &full) {
+                        Some(other) => bail!(
+                            "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
+                        ),
+                        None => bail!("cannot create `{branch}`. Commit your project first"),
+                    },
                 }
             }
         }

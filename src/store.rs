@@ -376,6 +376,10 @@ pub struct Ledger {
     /// now, or it would be gone long before it ends.
     #[serde(skip)]
     pub given: std::collections::BTreeSet<String>,
+    /// Limits whose time begins with the first request, and there was none yet. The end that
+    /// their provider names until then is made up.
+    #[serde(skip)]
+    pub unbegun: std::collections::BTreeSet<String>,
     /// Accounts of `early` with less than a tenth left, and whether who asks has to leave
     /// that to judges and second tries.
     #[serde(skip)]

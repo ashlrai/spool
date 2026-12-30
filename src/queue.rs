@@ -1414,8 +1414,8 @@ impl Queue<'_> {
         }
         fs::create_dir_all(self.dir.join("jobs"))?;
         let stage = tempfile::tempdir_in(&self.dir)?;
-        materialize(&stage.path().join("source"), &snapshot.files)?;
         let root = stage.path().join("source");
+        snapshot.mission.place(&root, &snapshot.files)?;
         // Flush the frozen inputs before publishing the receipt, each folder
         // once and the drive itself once.
         let mut folders = std::collections::BTreeSet::new();

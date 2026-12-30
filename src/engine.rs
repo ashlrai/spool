@@ -60,6 +60,7 @@ enum Dispatch<'a> {
         checked: &'a mut Map<health::Observation>,
     },
     Writer {
+        action: &'a str,
         handoff: Option<serde_json::Value>,
     },
 }
@@ -852,7 +853,7 @@ impl Engine<'_> {
         if self.permissions.all_in {
             let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
             (ledger.early, ledger.given) = (standing.early, standing.given);
-            ledger.last = standing.last;
+            (ledger.last, ledger.unbegun) = (standing.last, standing.unbegun);
         }
         Ok(ledger)
     }
@@ -1592,9 +1593,13 @@ impl Engine<'_> {
             dir, step, queue, ..
         } = attempt;
         let mut fresh = Map::new();
-        let (role, projected_writer, transfer, checked) = match dispatch {
-            Dispatch::Readers { writer, checked } => ("reader", Some(writer), None, checked),
-            Dispatch::Writer { handoff } => ("writer", None, handoff, &mut fresh),
+        let (role, projected_writer, (action, transfer), checked) = match dispatch {
+            Dispatch::Readers { writer, checked } => {
+                ("reader", Some(writer), (None, None), checked)
+            }
+            Dispatch::Writer { action, handoff } => {
+                ("writer", None, (Some(action), handoff), &mut fresh)
+            }
         };
         if keys.is_empty() {
             return Ok(Some(vec![]));
@@ -1727,6 +1732,10 @@ impl Engine<'_> {
         }
         rec.units += units;
         let mut detail = json!({"step":step,"role":role,"workers":keys,"units":units,"input_bytes":input.len(),"request_sha256":digest(input)});
+        // A job that comes back to its first agent hands nothing over, so say whose turn it is.
+        if let Some(action) = action {
+            detail["action"] = json!(action);
+        }
         // Keep attribution intact when a later pool changes a worker's account or cost.
         detail["family"] = json!(self.mission.family);
         detail["groups"] = json!(
@@ -2164,7 +2173,7 @@ impl Engine<'_> {
         };
         let once = || {
             let dir = crate::storage::Folder::new()?;
-            materialize(dir.path(), files)?;
+            self.mission.place(dir.path(), files)?;
             admitted()?;
             let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
@@ -2537,7 +2546,7 @@ impl Engine<'_> {
             }
             if passed {
                 let staged = tempfile::tempdir_in(dir)?;
-                materialize(staged.path(), &files)?;
+                self.mission.place(staged.path(), &files)?;
                 let dest = dir.join("candidate");
                 if dest.try_exists()? {
                     ensure!(tree_hash(&dest)? == sha, "candidate drift");
