@@ -85,7 +85,16 @@ fn other(first: &Pool, now: &Pool) -> Result<Option<String>> {
         }
     }
     for (id, worker) in first.resources.iter().filter(|(_, r)| !r.disabled) {
-        if now.resources.get(id).map(hash).transpose()? != Some(hash(worker)?) {
+        let current = match now.resources.get(id) {
+            // Turning a worker off only takes away a place to run.
+            Some(new) if new.disabled => {
+                let mut rest = new.clone();
+                rest.disabled = false;
+                Some(hash(&rest)?)
+            }
+            new => new.map(hash).transpose()?,
+        };
+        if current != Some(hash(worker)?) {
             return Ok(Some(format!("{id} is gone or another worker now")));
         }
     }
@@ -160,6 +169,7 @@ mod tests {
             ("/groups/plan/limit", json!(8)),
             ("/groups/new", plan("api")),
             ("/resources/three", worker("plan")),
+            ("/resources/one/disabled", json!(true)),
             ("/resources/off/disabled", json!(false)),
             ("/resources/off", Value::Null),
             ("/actions/three", json!({"writer":"one"})),
@@ -176,11 +186,6 @@ mod tests {
                 "/groups/plan/billing",
                 json!("credit"),
                 "plan is another account now",
-            ),
-            (
-                "/resources/one/disabled",
-                json!(true),
-                "one is gone or another worker now",
             ),
             (
                 "/resources/one/command",
