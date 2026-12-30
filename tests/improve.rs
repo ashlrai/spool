@@ -3798,6 +3798,41 @@ fn an_issue_whose_job_nobody_began_goes_again() {
 
 #[cfg(unix)]
 #[test]
+fn a_change_that_was_left_out_before_many_other_merges_has_not_landed() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.ci("");
+    f.round();
+    f.json(&["improve", "pause"]);
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(0))
+    );
+
+    // It was sent without this change and merged, and then many others were merged. All of
+    // that comes back at once.
+    let change = done["recent"][0]["commit"].as_str().unwrap();
+    let own = f.git(&["rev-parse", "spool/improve"]);
+    let main = f.git(&["rev-parse", "origin/main"]);
+    let tree = format!("{main}^{{tree}}");
+    let merge =
+        |on: &str, text: &str| f.git(&["commit-tree", &tree, "-p", on, "-p", &main, "-m", text]);
+    let mut newest = merge(&own, &format!("Leave it out\n\nLeft-out: {change}"));
+    for _ in 0..12 {
+        newest = merge(&newest, "Merge what somebody else did");
+    }
+    f.git(&["push", "-q", "origin", &format!("{newest}:main")]);
+    f.ci("SUCCESS");
+    f.pass();
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(0), &json!(1))
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_waits_when_its_area_is_gone() {
     let f = with_issues(&[issue(12, "An empty list fails", &[])]);
     f.sorts("mean");
