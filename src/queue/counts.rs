@@ -12,6 +12,19 @@ use std::{
 
 /// Older ones are counted anew.
 const VERSION: u8 = 2;
+/// So many jobs a phone lists at most.
+pub(crate) const LAST: usize = 60;
+/// Every edit of the pool file makes another pool. Those that ended last are kept for so many.
+const POOLS: usize = 4;
+
+/// When a job ended and its place in line, so that the last one is the first and those of
+/// one second stand as in the queue.
+type Ended = (Reverse<u64>, Reverse<u8>, u64, String);
+
+pub(super) fn ended(e: &Entry) -> Ended {
+    let (at, priority) = (Reverse(e.updated_at), Reverse(e.priority));
+    (at, priority, e.submitted_ns, e.id.clone())
+}
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Counts {
@@ -34,6 +47,10 @@ pub(super) struct Sums {
     pub(super) statuses: Map<usize>,
     pub(super) units: u64,
     pub(super) last_verified: Option<u64>,
+    /// The jobs that ended last, for a phone. They can be fewer than it lists, as after an
+    /// older Spool saved this, but none is missing between them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    last: BTreeSet<Ended>,
 }
 
 /// What a report about all jobs needs, without those that only count.
@@ -100,7 +117,24 @@ fn subtract(statuses: &mut Map<usize>, units: &mut u64, e: &Entry) -> Option<()>
 }
 
 impl Sums {
+    fn total(&self) -> usize {
+        self.statuses.values().sum()
+    }
+
+    /// Whether these are all, or as many as a phone lists.
+    fn knows_last(&self) -> bool {
+        self.last.len() >= self.total().min(LAST)
+    }
+
     fn add(&mut self, e: &Entry) -> Result<()> {
+        let (job, all) = (ended(e), self.last.len() == self.total());
+        // If it ended before all of these, others can have ended in between.
+        if all || self.last.last().is_some_and(|last| job < *last) {
+            self.last.insert(job);
+        }
+        if self.last.len() > LAST {
+            self.last.pop_last();
+        }
         *self.statuses.entry(name(e.status)?).or_default() += 1;
         self.units = self.units.checked_add(e.units).context("unit overflow")?;
         if e.status == Status::Verified {
@@ -111,6 +145,7 @@ impl Sums {
 
     /// None if it was never added.
     fn take(&mut self, e: &Entry) -> Option<()> {
+        self.last.remove(&ended(e));
         subtract(&mut self.statuses, &mut self.units, e)
     }
 }
@@ -200,6 +235,18 @@ impl Counts {
         Ok(older)
     }
 
+    /// Keep the jobs that ended last for this pool and for those that had one end last.
+    fn keep_last(&mut self, of: Option<&str>) {
+        let mut pools: Vec<_> = self.pools.iter_mut().collect();
+        pools.sort_by_key(|(pool, sums)| {
+            let at = sums.last.first().map(|(Reverse(at), ..)| *at);
+            Reverse((of == Some(pool.as_str()), at))
+        });
+        for (_, sums) in pools.into_iter().skip(POOLS) {
+            sums.last.clear();
+        }
+    }
+
     fn valid(&self) -> bool {
         let total = self
             .statuses
@@ -268,6 +315,7 @@ impl Queue<'_> {
         if let Some(kept) = counts.as_mut() {
             if done {
                 kept.add(new)?;
+                kept.keep_last(Some(&new.identity.pool_sha256));
             } else if kept.take(old).is_none() {
                 counts = None;
             }
@@ -310,15 +358,20 @@ impl Queue<'_> {
         }
         let (entries, unreadable) = self.entries_at(Some(ledger))?;
         if self.has_active_dir().is_ok() {
-            let _ = self.rebuild_counts(&entries, &unreadable, ledger);
+            let _ = self.rebuild_counts(&entries, &unreadable, ledger, None);
         }
         Ok((entries, unreadable, None))
     }
 
     /// The jobs that a report about all of them shows: the open ones, those that somebody
-    /// may have to look at, and with `since` those that ended from then on. None where only
-    /// a look at every job can tell.
-    pub(super) fn known(&self, ledger: &Ledger, since: Option<u64>) -> Option<Known> {
+    /// may have to look at, with `since` those that ended from then on, and with `last` those
+    /// of this pool that ended last. None where only a look at every job can tell.
+    pub(super) fn known(
+        &self,
+        ledger: &Ledger,
+        since: Option<u64>,
+        last: Option<&str>,
+    ) -> Option<Known> {
         // Whoever reads waits for no shift, and no shift for them.
         let _edit = self.dir.is_dir().then(|| self.edit_now())??;
         if !self.has_active_dir().ok()? {
@@ -331,20 +384,29 @@ impl Queue<'_> {
             if since.is_some_and(|at| at <= oldest) && total > counts.latest.len() {
                 return None;
             }
-            if let Some(known) = self.indexed(counts, ledger, since) {
+            let of = last.and_then(|pool| counts.pools.get(pool));
+            if of.is_none_or(Sums::knows_last)
+                && let Some(known) = self.indexed(counts, ledger, since, last)
+            {
                 return Some(known);
             }
         }
         let (entries, unreadable) = self.entries_at(Some(ledger)).ok()?;
         let settled = |e: &Entry| !e.status.finished() || !e.in_hand(ledger);
         if entries.iter().all(settled) {
-            let _ = self.rebuild_counts(&entries, &unreadable, ledger);
+            let _ = self.rebuild_counts(&entries, &unreadable, ledger, last);
         }
         Some(Known::all(entries, unreadable))
     }
 
     /// None if the index does not fit the receipts.
-    fn indexed(&self, counts: Counts, ledger: &Ledger, since: Option<u64>) -> Option<Known> {
+    fn indexed(
+        &self,
+        counts: Counts,
+        ledger: &Ledger,
+        since: Option<u64>,
+        last: Option<&str>,
+    ) -> Option<Known> {
         let (mut entries, mut unreadable) = (vec![], vec![]);
         let active = self.active_ids(false).ok()?;
         for id in &active {
@@ -369,12 +431,15 @@ impl Queue<'_> {
             .keys()
             .filter_map(|run| run.strip_prefix("q-"));
         let held = held.filter(|id| !active.iter().any(|a| a == id) && self.path(id).is_dir());
+        let mut rest = counts.pools;
+        let last = last.and_then(|pool| Some(std::mem::take(&mut rest.get_mut(pool)?.last)));
+        let last = last.unwrap_or_default();
         let ended: BTreeSet<&str> = (latest.map(|r| &*r.id))
             .chain(asking.map(|(_, id)| &**id))
             .chain(abandoned.map(|id| &**id))
             .chain(held)
+            .chain(last.iter().map(|(.., id)| &**id))
             .collect();
-        let mut rest = counts.pools;
         for id in ended {
             let e = self.get_at(id, Some(ledger)).ok()?;
             if !e.status.finished() {
@@ -406,6 +471,7 @@ impl Queue<'_> {
         entries: &[Entry],
         unreadable: &[String],
         ledger: &Ledger,
+        last: Option<&str>,
     ) -> Result<()> {
         let mut counts = Counts::new();
         self.invalidate_counts()?;
@@ -431,6 +497,7 @@ impl Queue<'_> {
             }
             counts.add(e)?;
         }
+        counts.keep_last(last);
         self.save_counts(counts)
     }
 }
@@ -439,6 +506,46 @@ impl Queue<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn job(id: &str, at: u64) -> Entry {
+        let job = json!({
+            "version":1,"input_sha256":"input","pool_sha256":"old","definition_sha256":"mission",
+            "id":id,"run":format!("q-{id}"),"priority":at % 3,"submitted_ns":at % 5,
+            "updated_at":at,"status":"verified","units":1,"handoffs":0
+        });
+        serde_json::from_value(job).unwrap()
+    }
+
+    #[test]
+    fn no_job_is_missing_between_those_that_ended_last() {
+        let (mut sums, mut all, mut random, mut known) = (Sums::default(), vec![], 7_u64, 0);
+        for n in 0..2000 {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let any = (random >> 33) as usize;
+            // Most end one after the other, some long before, and some go back in line.
+            if any.is_multiple_of(5) && !all.is_empty() {
+                let e: Entry = all.swap_remove(any / 5 % all.len());
+                sums.take(&e).unwrap();
+            } else {
+                let ago = if any.is_multiple_of(7) {
+                    any / 7 % 900
+                } else {
+                    0
+                };
+                let e = job(&format!("job-{n}"), (1000 + n / 4 - ago) as u64);
+                sums.add(&e).unwrap();
+                all.push(e);
+            }
+            let mut last: Vec<_> = all.iter().map(ended).collect();
+            last.sort();
+            assert!(sums.last.iter().eq(&last[..sums.last.len()]), "{n}");
+            assert!(sums.last.len() <= LAST);
+            known += usize::from(sums.knows_last());
+        }
+        assert!((200..2000).contains(&known), "{known}");
+    }
 
     #[test]
     fn retrying_an_old_finished_job_keeps_the_saved_counts() {
@@ -468,7 +575,7 @@ mod tests {
             save(&q.receipt(&e.id), &e).unwrap();
             entries.push(e);
         }
-        q.rebuild_counts(&entries, &[], &ledger).unwrap();
+        q.rebuild_counts(&entries, &[], &ledger, None).unwrap();
 
         // `spool queue retry` puts a finished job back in line this way.
         let old = entries[0].clone();
@@ -482,7 +589,7 @@ mod tests {
         let kept = serde_json::to_value(counts).unwrap();
         let mut rest = entries.clone();
         rest[0] = new;
-        q.rebuild_counts(&rest, &[], &ledger).unwrap();
+        q.rebuild_counts(&rest, &[], &ledger, None).unwrap();
         let rebuilt = serde_json::to_value(q.read_counts().unwrap()).unwrap();
         assert_eq!(kept, rebuilt);
     }

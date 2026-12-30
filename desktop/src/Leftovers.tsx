@@ -41,11 +41,12 @@ export function Leftovers({app,s}:{app:App;s:Snapshot}){
     {plans.length>0&&<><p className="caption">What each plan had left when it started over</p>
       <ul className="leftAtReset">{plans.map(a=><li key={a.id}><Brand id={a.mark??'local'} size={20}/><b>{a.name}</b><span>{said(resetsOf(s,a))}</span></li>)}</ul></>}
     {yes&&!all.runs&&<p className="warn">Nothing keeps it going at the moment. Stop it and start it again.</p>}
+    {yes&&!yes.answers&&all.latest.some(c=>c.waits?.on==='spool')&&<p className="warn">Your yes is from before Spool answered what people say to a request. Stop it and start it again to allow that.</p>}
     {all?.welcome&&<p><Phrase app={app} text={all.welcome.replace(/https:\/\/discord\S+/,url=>'[Copy the link to Discord]('+url+')')}/></p>}
     {all&&all.tried>0&&<><Detail label="Came of it">{all.landed} of {count(all.tried,'job')} landed, {all.open} still open</Detail>
       {took.length>0&&<Detail label="In the last 7 days">{took.map(([id,percent])=>percent.toFixed(1)+'% of '+named(s,id)).join(', ')}</Detail>}
       <ul className="given">{all.latest.map((c:Contribution)=><li key={c.repo+c.issue+c.at}><b>{states[c.state]??'Not sent'}</b>
-        <span><Phrase app={app} text={c.url?'['+c.title.replace(/[[\]]/g,'')+']('+c.url+')':c.title}/><small>{c.repo}, {c.model==='not known'?c.agent:c.model}</small></span></li>)}</ul></>}
+        <span><Phrase app={app} text={c.url?'['+c.title.replace(/[[\]]/g,'')+']('+c.url+')':c.title}/><small>{c.repo}, {c.model==='not known'?c.agent:c.model}{c.waits&&(c.waits.on==='you'?'. It waits for you. ':'. It waits for an agent. ')+c.waits.why}</small></span></li>)}</ul></>}
   </section>
 }
 
@@ -63,7 +64,7 @@ export function LeftoversForm({app}:{app:App}){
       <div className="inputRow"><label className="field">At most so many percent of a plan in a week<input required type="number" min={1} max={100} value={most} onChange={e=>setMost(e.target.value)}/></label>
         <label className="field">Open requests in one project<input required type="number" min={1} max={20} value={open} onChange={e=>setOpen(e.target.value)}/></label></div>
       {accounts.map(a=><CheckRow key={a.id} title={a.name} checked={!off.includes(a.id)} onChange={on=>setOff(on?off.filter(id=>id!==a.id):[...off,a.id])}/>)}
-      <p>Everybody can see what it does: a comment on the issue and a pull request, both in your name on GitHub, with the model and its tokens. Nobody reads the change before. The check of the project runs on this computer, in a sandbox. <Phrase app={app} text={'[Copy the link to all details]('+GUIDE+')'}/></p>
+      <p>Everybody can see what it does: a comment on the issue and a pull request, both in your name on GitHub, with the model and its tokens. Where somebody who looks after the project asks for a change, it goes on: one more commit and a short comment, at most three times for each request. Nobody reads the changes before. The check of the project runs on this computer, in a sandbox. <Phrase app={app} text={'[Copy the link to all details]('+GUIDE+')'}/></p>
     </div>
     <div className="modalActions"><button type="button" className="btn" onClick={app.close}>Cancel</button><button className="btn primary" disabled={app.pendingOp||!projects.length||!!wrong||!chosen.length}>Go on every week</button></div>
   </form></Modal>

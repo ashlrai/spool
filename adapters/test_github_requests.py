@@ -197,6 +197,19 @@ class GitHubRequestsTests(unittest.TestCase):
                         comment(14, "maintainer", "MEMBER", "spool later", AT.format(n=9), 14)])
         self.assertEqual(self.poll(later)["drafts"], ["mention-14-14.json"])
 
+    def test_older_ones_can_still_be_taken_later_and_each_only_once(self):
+        old = [comment(n, "maintainer", "MEMBER", "spool do it", AT.format(n=n), n) for n in (1, 2, 3)]
+        self.assertEqual(self.poll(stream(old))["drafts"], [])
+        # Before, --since said nothing and did nothing after the first run.
+        self.assertEqual(self.poll(stream(old), since=AT.format(n=2))["drafts"],
+                         ["mention-2-2.json", "mention-3-3.json"])
+        # Somebody took one away. It is no new one, also for a script that always says --since.
+        (self.root / "drafts/mention-2-2.json").unlink()
+        self.assertEqual(self.poll(stream(old), since=AT.format(n=2))["drafts"], [])
+        # The cursor stays where it was, so what comes next is not missed or made twice.
+        new = [*old, comment(4, "maintainer", "MEMBER", "spool later", AT.format(n=4), 4)]
+        self.assertEqual(self.poll(stream(new))["drafts"], ["mention-4-4.json"])
+
     def test_a_mention_on_a_pull_request_comment_counts(self):
         raw = stream([comment(13, "teammate", "COLLABORATOR", "@spool please", AT.format(n=1), 11,
                               on_pr=True)])

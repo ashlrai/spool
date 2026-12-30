@@ -161,6 +161,11 @@ pub(super) fn authorized(p: &Producer) -> Result<bool> {
         }))
 }
 
+/// Whether the queue brought this plan to its end, with whatever files it had then.
+pub(super) fn passed(p: &Producer) -> bool {
+    ticket(p.queue, &p.opts.id).is_ok_and(|t| t.progress.status == State::Verified)
+}
+
 pub(super) fn register(p: &Producer) -> Result<Value> {
     let q = p.queue;
     let id = &p.opts.id;

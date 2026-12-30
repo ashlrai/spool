@@ -55,7 +55,7 @@ test('nothing of an unlinked factory stays at the lease', async t => {
   assert.ok(kept(seen) > 0, 'only its owner ends it')
 
   // While the lease is away, nobody hears that all is gone, and the factory stays linked.
-  for (const out of [async () => { throw new TypeError('away') }, async () => Response.json({error: 'unknown action'}, {status: 400})]) {
+  for (const out of [async () => { throw new TypeError('away') }, async () => Response.json({error: 'broken'}, {status: 500})]) {
     seen.out = out
     assert.deepEqual(await ask(unlink, 'ann', factory), [503, {error: 'still_kept'}])
     assert.equal((await seen.store.factories('ann')).length, 1)
@@ -83,9 +83,11 @@ test('a factory begins empty for the account that links it, and is not emptied a
   assert.deepEqual(await ask(writer, 'bob', {factory_id: 'fac_1', op: 'load_checkpoint'}), [200, {checkpoint: null}])
 })
 
-test('without a lease, or with an older one, a factory can be linked', async t => {
+test('without a lease, or with an older one, a factory can be linked and unlinked', async t => {
   const seen = await world(t)
   seen.out = async () => Response.json({error: 'unknown action'}, {status: 400})
+  assert.equal((await ask(link, 'ann', factory))[0], 200)
+  assert.deepEqual(await ask(unlink, 'ann', factory), [200, {unlinked: true, factory_id: 'fac_1'}])
   assert.equal((await ask(link, 'ann', factory))[0], 200)
   delete process.env.SPOOL_LEASE_URL
   assert.equal((await ask(unlink, 'ann', factory))[0], 200)

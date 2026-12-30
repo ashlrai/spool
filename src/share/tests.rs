@@ -380,3 +380,29 @@ fn an_order_is_short_and_a_wrong_one_is_named() {
     // Someone who never chose has the same ledger as before.
     assert!(!serde_json::to_string(&l).unwrap().contains("uses"));
 }
+
+#[test]
+fn an_older_spool_finds_the_stricter_choice_and_no_time() {
+    let share = |percent| Way::Share { percent };
+    for (way, before, strict) in [
+        (share(80), share(20), json!({"how":"share","percent":20})),
+        (share(20), share(80), json!({"how":"share","percent":20})),
+        (Way::All, Way::Leftover, json!({"how":"leftover"})),
+    ] {
+        let choice = Choice {
+            way,
+            until: Some(9),
+            before: Some(before),
+        };
+        let mut saved = serde_json::to_value(choice).unwrap();
+        let back: Choice = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(back, choice);
+        // It knows nothing of this.
+        saved.as_object_mut().unwrap().remove("now");
+        assert_eq!(saved, strict);
+    }
+    // As `main` had it for some hours.
+    let short = json!({"how":"share","percent":80,"until":9,"before":{"how":"all"}});
+    let short: Choice = serde_json::from_value(short).unwrap();
+    assert_eq!(short.at(9), Some(Choice::for_good(Way::All)));
+}

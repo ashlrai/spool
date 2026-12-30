@@ -294,6 +294,21 @@ fn a_call_that_ended_without_a_cause_asks_the_tool_and_waits_for_the_sign_in() {
 }
 
 #[test]
+fn whoever_is_signed_out_reads_that_and_not_that_its_limits_are_unread() {
+    let mut place = Place::new();
+    place.pool["windows"]["week"] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    place.pool["groups"]["grok"]["windows"] = json!(["week"]);
+    let why = |place: &mut Place| place.run("grok").to_string();
+    let before = why(&mut place);
+    assert!(before.contains("how much is left of week"), "{before}");
+    place.cli(&["access", "--refresh"]);
+    assert_eq!(place.ledger()["signed_out"]["local"]["grok"]["told"], true);
+    let after = why(&mut place);
+    assert!(after.contains("nobody is signed in for grok"), "{after}");
+    assert!(!after.contains("left of week"), "{after}");
+}
+
+#[test]
 fn a_call_that_ended_for_another_reason_changes_nothing() {
     let mut place = Place::new();
     fs::write(place.root().join("signed-in"), "").unwrap();
@@ -417,6 +432,41 @@ fn a_waiting_job_says_that_somebody_has_to_sign_in() {
     place.says("grok", ANSWER);
     place.cli(&["access", "--refresh"]);
     queue(&place, &work);
+    assert_eq!(job(&place).0, "verified");
+}
+
+#[test]
+fn the_job_that_finds_nobody_signed_in_goes_on_after_the_sign_in() {
+    let mut place = Place::new();
+    // Its mission has one unit. The refused call takes none of it.
+    place.run("grok");
+    place.says("grok", REFUSED);
+    let work = ["queue", "work", "--live", "--all-in"];
+    place.cli(&["queue", "add", "mission.json", "--id", "first"]);
+    place.cli(&work);
+    let job = |place: &Place| {
+        let job = place.cli(&["queue", "status", "first"]);
+        (job["status"].clone(), job["reason"].clone())
+    };
+    assert_eq!(job(&place), (json!("paused"), json!("signed_out")));
+
+    // The tool says so too. One more call may find out whether it is right, but the doctor
+    // counts on nobody who is not signed in.
+    place.later();
+    place.cli(&["access", "--refresh"]);
+    let doctor = |place: &Place| {
+        let seen = place.cli(&["doctor", "--live", "--all-in"]);
+        seen["resources"]["grok"]["blocked"].clone()
+    };
+    let said = doctor(&place);
+    let said = said.as_str().unwrap();
+    assert!(said.contains("`spool access --sign-in grok`"), "{said}");
+
+    fs::write(place.root().join("signed-in"), "").unwrap();
+    place.says("grok", ANSWER);
+    place.cli(&["access", "--refresh"]);
+    assert_eq!(doctor(&place), Value::Null);
+    place.cli(&work);
     assert_eq!(job(&place).0, "verified");
 }
 

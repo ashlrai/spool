@@ -131,8 +131,14 @@ const PREVIOUS_FENCES: &[&str] = &[
 
 #[derive(clap::Args, Default)]
 pub struct Options {
-    /// One enabled SSH alias. By default only list local route metadata.
-    #[arg(long, default_value = "", required_unless_present = "checkpoint")]
+    /// One enabled SSH alias of the pool. Alone, it shows what the pool says about that
+    /// computer and connects to nothing.
+    #[arg(
+        long,
+        default_value = "",
+        hide_default_value = true,
+        required_unless_present = "checkpoint"
+    )]
     host: String,
     /// Inspect the standard worker on the peer without running it.
     #[arg(long, conflicts_with = "install")]

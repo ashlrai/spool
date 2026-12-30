@@ -11,8 +11,9 @@ export const POST = request => answered(async () => {
   const {factory_id} = await bodyOf(request)
   if (typeof factory_id !== 'string' || !factory_id) return json({error: 'missing'}, 400)
   if (!await ownedFactory(store, user.user_id, factory_id)) return json({error: 'unlinked'}, 404)
-  // As long as it is linked, its owner can say it again.
-  if (await forget(factory_id) !== 200) return json({error: 'still_kept'}, 503)
+  // As long as it is linked, its owner can say it again. A lease that is older than this answers 400, because it
+  // cannot delete yet, and nobody has to stay linked for that.
+  if (![200, 400].includes(await forget(factory_id))) return json({error: 'still_kept'}, 503)
   await store.dropFactory(user.user_id, factory_id)
   // Its computer can have sent something right in between. Nothing more comes from now on.
   await forget(factory_id)
