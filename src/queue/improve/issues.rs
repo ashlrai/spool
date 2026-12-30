@@ -61,6 +61,10 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
   }
 }";
 
+/// How the status of an issue begins that a worker could have now.
+const SORTS: &str = "A worker has to find its area first.";
+const LINES_UP: &str = "In line for ";
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Tracker {
     /// Why the issues cannot be read.
@@ -102,6 +106,13 @@ impl Tracker {
         if let Some(issue) = issue.and_then(|n| self.issues.get_mut(&n)) {
             issue.change = Some(job.into());
         }
+    }
+
+    /// How many open issues have the label and wait for a worker.
+    pub fn waiting(&self) -> usize {
+        let waits = |s: &&String| *s == SORTS || s.starts_with(LINES_UP);
+        let all = self.issues.values().filter_map(|i| i.status.as_ref());
+        all.filter(waits).count()
     }
 
     pub fn view(&self) -> Option<Value> {
@@ -539,7 +550,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             }
             (.., None) => {
                 unsorted.get_or_insert(number);
-                "A worker has to find its area first.".into()
+                SORTS.into()
             }
             (.., Some(area)) if p.program.area(area).is_none() => {
                 "It fits no area. Add a label that names one.".into()
@@ -561,7 +572,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                     let suggested = ideas.iter().position(|i| i.judge && !i.urgent);
                     ideas.insert(suggested.unwrap_or(ideas.len()), idea);
                 }
-                format!("In line for {area}.")
+                format!("{LINES_UP}{area}.")
             }
         };
         issue.status = Some(status);
