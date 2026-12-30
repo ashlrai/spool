@@ -454,6 +454,21 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(entries, {"codex.exe", "claude.cmd"})
             self.assertEqual(cloud.folder_entries(self.root, False), set(names))
 
+    def test_windows_path_search_builds_each_filename_once(self):
+        suffixes = []
+
+        class Name(str):
+            def __add__(self, suffix):
+                suffixes.append(suffix)
+                return super().__add__(suffix)
+
+        shim = self.root / "Codex.cmd"
+        shim.write_bytes(b"never execute")
+        shim.chmod(0o700)
+        entries = tuple(self.root / str(i) for i in range(15)) + (self.root,)
+        self.assertEqual(cloud.executable_in(Name("Codex"), entries, True), shim)
+        self.assertEqual(suffixes, [".exe", ".cmd"])
+
     def test_windows_cmd_shim_counts_as_installed_cli(self):
         shim = self.root / "codex.cmd"
         shim.write_bytes(b"never execute")

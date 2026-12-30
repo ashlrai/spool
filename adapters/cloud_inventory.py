@@ -105,11 +105,14 @@ def executable(name):
 @lru_cache(maxsize=16)
 def executable_in(name, entries, windows):
     suffixes = WINDOWS_SUFFIXES if windows else ("",)
+    filenames = []
+    for suffix in suffixes:
+        filename = name + suffix
+        key = filename.casefold() if windows else filename
+        filenames.append((filename, key))
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
-        for suffix in suffixes:
-            filename = name + suffix
-            key = filename.casefold() if windows else filename
+        for filename, key in filenames:
             if names is not None and key not in names:
                 continue
             try:
