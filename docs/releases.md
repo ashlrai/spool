@@ -186,7 +186,9 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
   rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
   the new version, with the time it had left. `queue stop` still counts during the pause,
-  and if you start another shift then, the first one ends. On Windows the update waits until
+  and if you start another shift then, the first one ends. If a new program is put in place
+  during a round, each kept command finishes the step it began and starts again on that
+  version. A job that already runs stays with its worker. On Windows the update waits until
   the shift is over. A long `run`, `lead` or `queue discover` always holds it up.
 - **The app** has to close for it. That happens once nobody has used it for five minutes, or
   for one minute while its window is hidden. A dialog, something that is being sent and a

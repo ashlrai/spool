@@ -1546,7 +1546,9 @@ fn consume(
                 // Say so where everyone looks, unless somebody deleted it all.
                 if queue.dir.exists() {
                     let _edit = queue.edit()?;
-                    queue.drain(false, false)?;
+                    // An update lets a new shift start while these jobs finish.
+                    let hand_over = crate::service::handover::wanted(queue.state);
+                    queue.drain(false, hand_over)?;
                 }
             }
             let handing_back = handback()?;
