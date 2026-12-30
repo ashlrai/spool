@@ -939,6 +939,25 @@ test("reject case, slash and whitespace variants that could shadow usage", async
   }
 });
 
+test("reject a name or alias that appears twice before submitting /usage", async () => {
+  // Claude Code names each command once, so a repeat is no list it sends.
+  const unique = [builtin, { name: "one", aliases: ["uno"] }, { name: "two", aliases: ["dos"] }];
+  const sample = await collect(mock(unique, events(), {}), {}, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  for (const commands of [
+    [builtin, { name: "other", aliases: ["again", "other"] }],
+    [builtin, { name: "other", aliases: ["again"] }, { name: "other" }],
+    [builtin, { name: "one", aliases: ["both"] }, { name: "two", aliases: ["both"] }],
+  ]) {
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.deepEqual(state, { closed: true });
+  }
+});
+
 test("reject non-string command names and aliases before submitting /usage", async () => {
   const sparse = [];
   sparse[1] = "other";

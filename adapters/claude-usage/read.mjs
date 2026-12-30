@@ -254,11 +254,17 @@ export async function collect(query, options, config) {
   const run = async () => {
     const commands = await stream.supportedCommands();
     check(Array.isArray(commands));
+    // A name or alias that names two commands leaves unclear which one runs.
+    const seen = new Set();
     let usage;
     for (const item of commands) {
       const name = item.name;
       const list = item.aliases ?? [];
       check(Array.isArray(list));
+      for (const alias of [name, ...list]) {
+        check(!seen.has(alias));
+        seen.add(alias);
+      }
       if (!namesUsage(name)) {
         for (const alias of list) check(!namesUsage(alias));
         continue;
