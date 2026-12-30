@@ -64,6 +64,19 @@ test('a standby that is gone does not keep the laptop out, and one whose laptop 
   assert.deepEqual([apply(book, {op: 'claim', host: 'laptop'}, 155).book].map(({holder, epoch}) => [holder, epoch]), [['laptop', 3]])
 })
 
+test('a laptop without the lease says whether somebody ended the work on it', () => {
+  let book = apply(empty(), {op: 'beat', host: 'laptop'}, 100).book
+  book = apply(book, {op: 'claim', host: 'standby'}, 130).book
+  book = apply(book, {op: 'beat', host: 'laptop', works: false}, 131).book
+  assert.deepEqual([book.holder, book.works, book.other_works], ['standby', true, false])
+  // The holder says nothing about the other one.
+  assert.equal(apply(book, {op: 'beat', host: 'standby'}, 132).book.other_works, false)
+  assert.equal(apply(book, {op: 'beat', host: 'laptop', works: true}, 132).book.other_works, true)
+  book = apply(book, {op: 'checkpoint'}, 133).book
+  book = apply(book, {op: 'handback', host: 'laptop'}, 134).book
+  assert.deepEqual([book.holder, book.works, book.other_works], ['laptop', true, true])
+})
+
 test('a standby that goes on after its last word takes that back', () => {
   let book = apply(empty(), {op: 'beat', host: 'laptop'}, 100).book
   book = apply(book, {op: 'claim', host: 'standby'}, 130).book

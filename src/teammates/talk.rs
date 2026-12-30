@@ -422,8 +422,8 @@ fn send_app(
             "no worker may use {app}. Put it in the apps of one."
         )));
     };
-    let pool_path = state.parent().unwrap_or(state).join("pool.json");
-    let Err(error) = hands::talk_to(&pool_path, state, worker, name, app, text) else {
+    let Err(error) = hands::talk_to(&hands::pool_file(state), state, worker, name, app, text)
+    else {
         return Ok(Ok(()));
     };
     match hands::went_out(state, name, app, text) {
@@ -609,8 +609,16 @@ fn leased(pool: &Pool, state: &Path, project: &str, except: &str) -> BTreeSet<St
 pub(super) struct Heard {
     /// macOS did not let Spool read there.
     pub closed: bool,
-    /// When each of them last wrote, and what it needs from a person, if it said so.
-    pub last: Map<(u64, Option<String>)>,
+    pub last: Map<Last>,
+}
+
+/// The last word of one of them.
+pub(super) struct Last {
+    pub at: u64,
+    /// What it needs from a person, if it said so.
+    pub asks: Option<String>,
+    /// Where it stands.
+    pub place: &'static str,
 }
 
 /// Read the answers of those whose entry allows it, since Spool first wrote to them.
@@ -668,9 +676,14 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
             continue;
         };
         let text = show::plain(text);
-        heard
-            .last
-            .insert(name.clone(), (at.min(now()), needs(&text)));
+        heard.last.insert(
+            name.clone(),
+            Last {
+                at: at.min(now()),
+                asks: needs(&text),
+                place: "Messages",
+            },
+        );
         let lines = all.get_mut(name).context("talk")?;
         if lines.iter().any(|l| l.guid.as_deref() == Some(guid)) {
             continue;
@@ -719,7 +732,8 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
         if !of.answers {
             continue;
         }
-        let text = if let Some(app) = of.app.as_deref() {
+        const WEB: &str = "its chat on the web";
+        let (text, place) = if let Some(app) = of.app.as_deref() {
             let worker = of.worker.clone().or_else(|| {
                 pool.resources.iter().find_map(|(worker, r)| {
                     r.apps
@@ -729,30 +743,24 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
                 })
             });
             match worker.and_then(|worker| {
-                hands::read_app(
-                    &state.parent().unwrap_or(state).join("pool.json"),
-                    state,
-                    &worker,
-                    app,
-                )
-                .ok()
+                hands::read_app(&hands::pool_file(state), state, &worker, app).ok()
             }) {
-                Some(text) => text,
+                Some(text) => (text, "its app"),
                 None if of.web() => match web(state, "read", "") {
-                    Ok(said) => said.text,
+                    Ok(said) => (said.text, WEB),
                     Err(_) => continue,
                 },
                 None => continue,
             }
         } else if of.web() {
             match web(state, "read", "") {
-                Ok(said) => said.text,
+                Ok(said) => (said.text, WEB),
                 Err(_) => continue,
             }
         } else {
             continue;
         };
-        hear_page(state, name, &show::plain(&text), false, heard)?;
+        hear_page(state, name, (&show::plain(&text), place), false, heard)?;
     }
     Ok(())
 }
@@ -799,9 +807,9 @@ fn hear_devin(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
                 needs = Some(status.to_owned());
             }
         }
-        hear_page(state, name, text.trim(), works, heard)?;
-        if let Some((_, asks)) = heard.last.get_mut(name) {
-            *asks = needs;
+        hear_page(state, name, (text.trim(), "Devin"), works, heard)?;
+        if let Some(last) = heard.last.get_mut(name) {
+            last.asks = needs;
         }
     }
     Ok(())
@@ -836,7 +844,13 @@ fn news(lines: &[Line], page: &str) -> String {
 
 /// Keeps what a page says that is new. One that stays as it is gives no sign of life, unless it
 /// shows that somebody `works` there.
-fn hear_page(state: &Path, name: &str, page: &str, works: bool, heard: &mut Heard) -> Result<()> {
+fn hear_page(
+    state: &Path,
+    name: &str,
+    (page, place): (&str, &'static str),
+    works: bool,
+    heard: &mut Heard,
+) -> Result<()> {
     let mut all = talks(state)?;
     let lines = all.entry(name.into()).or_default();
     let new = news(lines, page);
@@ -865,7 +879,7 @@ fn hear_page(state: &Path, name: &str, page: &str, works: bool, heard: &mut Hear
     // What it asked for can be gone from there since.
     let asks = needs(&last.text).filter(|_| page.lines().any(|part| needs(part).is_some()));
     let at = if works { now() } else { last.at };
-    heard.last.insert(name.into(), (at, asks));
+    heard.last.insert(name.into(), Last { at, asks, place });
     save(&state.join("talks.json"), &all)
 }
 

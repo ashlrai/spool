@@ -60,7 +60,8 @@ _PREAMBLE = r"""
             const style = getComputedStyle(p);
             if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
             if (p === el && invisible.get(p)) return true;
-            if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
+            if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
+                /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
             const fill = style.webkitTextFillColor || style.color;
             blank.set(p, !!fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
                 fill.endsWith(' / 0)')));
@@ -78,7 +79,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     const range = document.createRange(), excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,[role="button"],[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
         return excluded.get(el);
     };
     const hit = r => document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
@@ -167,7 +168,7 @@ _TABLE = r"""
     if (tables.length !== 1) return '';
     const table = tables[0];
     if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies);
     const count = bodies.reduce((n, body) => n + body.rows.length, 0);
     if (count > 32) return '';
@@ -222,7 +223,6 @@ _METERS = r"""
     const shared = new Set();
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
         if (meter.closest('form,[role="dialog"]') !== dialog || !visible(meter)) continue;
-        const percent = clean(meter.getAttribute('aria-valuetext') || '');
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
@@ -238,6 +238,7 @@ _METERS = r"""
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
             if (names.length === 1 && resets.length === 1) {
+                const percent = clean(meter.getAttribute('aria-valuetext') || '');
                 if (!percent) return '';
                 rows.push([names[0], percent, resets[0]]);
                 break;
@@ -489,7 +490,9 @@ def observe(argv):
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
-    require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
+        raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
+                       "underscores and retry.")
     require_option(_valid_label(args.label))
     require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     def check_reset(at):

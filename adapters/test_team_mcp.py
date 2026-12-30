@@ -629,6 +629,13 @@ print(json.dumps(packet))
                       submit["inputSchema"]["properties"]["edits"]["description"])
         self.native.call.assert_not_called()
 
+    def test_remember_names_the_source_of_the_edit_digest(self):
+        self.native.contribute = True
+        [listing] = self.exchange(request(1, "tools/list"))
+        [remember] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_remember"]
+        self.assertIn("`sha256` from spool_team_brief",
+                      remember["inputSchema"]["properties"]["expect"]["description"])
+
     def test_brief_publishes_how_to_continue_a_ranked_page(self):
         [listing] = self.exchange(request(1, "tools/list"))
         [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]

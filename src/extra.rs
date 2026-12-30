@@ -136,8 +136,9 @@ pub(crate) fn why(ledger: &Ledger, pool: &Pool, group: &str, at: u64) -> Option<
     let many = |n: u32| crate::trace::many(n.into(), "job");
     let ends = crate::leftover::told(extra.ends_at, at);
     match extra.refused_at {
+        // This stays for up to an hour after a shift, and the forecast is newer.
         _ if now > slots => Some(format!(
-            "takes up to {} at once instead of {slots}, because some of its plan would expire {ends}",
+            "takes up to {} at once instead of {slots}, because a shift saw that some of its plan would expire {ends}",
             many(now)
         )),
         Some(then) if now < slots => Some(format!(

@@ -743,11 +743,15 @@ pub fn text(answer: &Value) -> String {
             // Which record says so is worth a look at one thing, not at each of many.
             row.as_object_mut()
                 .map(|row| ["from", "calls"].map(|name| row.remove(name)));
-            let week = &thing["numbers"]["day"];
-            for name in ["jobs", "failed", "cost_micro_usd"] {
-                if !week[name].is_null() {
-                    row[format!("{name}_today").replace("_micro_usd_today", "_today_micro_usd")] =
-                        week[name].clone();
+            // These are the last 24 hours, also just after midnight.
+            let day = &thing["numbers"]["day"];
+            for (name, told) in [
+                ("jobs", "jobs_last_day"),
+                ("failed", "failed_last_day"),
+                ("cost_micro_usd", "cost_last_day_micro_usd"),
+            ] {
+                if !day[name].is_null() {
+                    row[told] = day[name].clone();
                 }
             }
             for word in [
@@ -825,6 +829,19 @@ mod tests {
         assert!(whole.contains("job:one done by agent:good"), "{whole}");
         assert!(whole.contains("receipt"), "{whole}");
         println!("{list}\n\n{whole}");
+    }
+
+    #[test]
+    fn the_last_24_hours_are_not_called_today() {
+        let agent = |id: &str| {
+            json!({"id":format!("agent:{id}"),"kind":"agent",
+                "numbers":{"hour":{"jobs":0},"day":{"jobs":30,"failed":2,"cost_micro_usd":7_600_000}}})
+        };
+        let list = text(&json!({"says":"Agents","things":[agent("one"), agent("two")]}));
+        for part in ["Jobs last day", "Failed last day", "Cost last day", "$7.60"] {
+            assert!(list.contains(part), "{part} is missing in\n{list}");
+        }
+        assert!(!list.contains("today"), "{list}");
     }
 
     #[test]

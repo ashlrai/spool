@@ -72,9 +72,10 @@ standby machine or a hosted factory. The desktop app is tried first; the web is
 the fallback. Chrome on that machine needs a signed-in Duet tab and remote
 debugging.
 
-With `"answers": true` Spool reads that page or window as well. Only what stands there for the
-first time counts as an answer. A page that stays as it is says nothing, so Spool asks after a
-while and then lets the issue go.
+With `"answers": true` Spool reads that page or window as well. An app or a window that you
+closed stays closed while it reads. Only what stands there for the first time counts as an
+answer. A page that stays as it is says nothing, so Spool asks after a while and then lets the
+issue go.
 
 If the provider supports a direct Messages conversation, and you have explicitly
 approved that recipient and handoff, a Mac can send it from your own account.

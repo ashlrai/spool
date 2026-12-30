@@ -1197,6 +1197,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
         )
 
+    def test_agy_group_error_invalidates_only_its_own_balances(self):
+        data = agy()
+        data["command"]["data"]["groups"][-1]["error"] = PRIVATE
+        self.reject(data, *AGY)
+        self.check(data, "agy", "--group", "Other", "--map", "5h=short", short=10000)
+        other, failed = self.inventory(data)
+        self.assertEqual(other["5h"]["remaining_bps"], 10000)
+        for period in ("5h", "weekly"):
+            self.assertEqual(failed[period], {"state": "unknown"})
+
     def test_agy_inventory_and_collector_reject_conflicting_evidence(self):
         data = agy()
         collision = agy()
@@ -1246,6 +1256,10 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data = agy()
         rows = Rows(data["command"]["data"]["groups"])
         data["command"]["data"]["groups"] = rows
+        rows.extend(dict(rows[0], name=f"Group {i}") for i in range(len(rows), 33))
+        with self.assertRaises(ValueError):
+            usage.agy_inventory(data, RESET - 60)
+        self.assertEqual(scans, [])
         self.assertIn("5h", usage.agy_limits(data, "Gemini Models"))
         self.assertEqual(scans, [1])
 
@@ -1493,6 +1507,11 @@ print(json.dumps(%r))
         buckets.pop()
         buckets[-1]["disabled"] = True
         self.reject(data, *AGY)
+
+    def test_help_shows_how_to_map_both_codex_limits(self):
+        result = self.invoke({}, "codex", "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"--map primary=short --map secondary=week", b" ".join(result.stdout.split()))
 
     def test_help_says_how_to_check_reset_times(self):
         result = self.invoke({}, *CODEX, "--fetch", "--help")

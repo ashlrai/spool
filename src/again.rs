@@ -3,6 +3,7 @@
 //! note says how it was started. At its proper end it takes that away. One in a
 //! terminal leaves no note: somebody sees its end there, or ended it.
 use crate::{
+    leftover,
     queue::{Queue, improve},
     service,
     spec::{Map, Pool, read},
@@ -458,13 +459,17 @@ fn keep(state: &Path, name: &str) {
     let _ = kept;
 }
 
-/// How often the shift or the loop had to be started again today.
+/// How often the shift or the loop had to be started again today, by the clock on the wall.
 pub(crate) fn today(state: &Path) -> u64 {
-    let start = now() / DAY * DAY;
     let raw = fs::read(folder(state).join(RESTARTS)).unwrap_or_default();
+    since_midnight(&raw, now(), leftover::wall)
+}
+
+fn since_midnight(raw: &[u8], at: u64, wall: fn(u64) -> u64) -> u64 {
     let today = raw.split(|byte| *byte == b'\n').filter(|line| {
         serde_json::from_slice::<Restart>(line).is_ok_and(|restart| {
-            restart.at >= start && ["shift", "loop"].contains(&restart.which.as_str())
+            wall(restart.at) / DAY >= wall(at) / DAY
+                && ["shift", "loop"].contains(&restart.which.as_str())
         })
     });
     today.count() as u64
@@ -547,4 +552,34 @@ fn without(state: &Path) -> Vec<Event> {
         })
     });
     events.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restart_counts_on_its_day_by_the_clock_on_the_wall() {
+        const HOUR: u64 = 3600;
+        // Midnight in UTC is 7 PM five hours west of it, and 2 AM two hours east.
+        let midnight = 20_000 * DAY;
+        let west: fn(u64) -> u64 = |at| at - 5 * HOUR;
+        let east: fn(u64) -> u64 = |at| at + 2 * HOUR;
+        let count = |restart: u64, at, wall| {
+            let line = format!("{{\"at\":{restart},\"which\":\"shift\"}}\n");
+            since_midnight(line.as_bytes(), at, wall)
+        };
+        assert_eq!(
+            count(midnight - 600, midnight + 600, west),
+            1,
+            "one evening"
+        );
+        assert_eq!(count(midnight - 600, midnight + 6 * HOUR, west), 0);
+        assert_eq!(
+            count(midnight - 3 * HOUR, midnight - HOUR, east),
+            0,
+            "it was 11 PM"
+        );
+        assert_eq!(count(midnight - HOUR, midnight + HOUR, east), 1);
+    }
 }

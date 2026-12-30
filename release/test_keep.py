@@ -1,5 +1,6 @@
 """How Spool keeps itself at the newest release. No network, no account, no real installation."""
 
+import errno
 import io
 import json
 import os
@@ -80,6 +81,8 @@ class KeepTests(unittest.TestCase):
         self.github.publish("v1.0.0")
         self.running = []
         self.lent = False
+        self.refused = False
+        self.roots = 0, b'{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1"}\n'
         self.approved = True
         self.lasting = True
         self.swaps = []
@@ -116,6 +119,10 @@ class KeepTests(unittest.TestCase):
         if str(args[0]) == self.gh:
             if args[1] == "--version":
                 return 0, b"gh version 2.88.1 (2026-03-12)"
+            if args[1:] == ["attestation", "trusted-root"]:
+                return self.roots
+            if self.refused or self.roots[0]:
+                raise updater.Stop(reason)
             proof = json.loads(args[args.index("--bundle") + 1].read_bytes())
             self.assertEqual(args[args.index("--source-digest") + 1], proof["commit"])
             subject = [{"name": n, "digest": {"sha256": d}} for n, d in proof["subjects"].items()]
@@ -275,6 +282,41 @@ class KeepTests(unittest.TestCase):
         # Its worker is renewed all the same, so this is not the answer of an owner who said no.
         self.assertEqual(self.main("look")["status"], "unsupported")
 
+    def test_what_came_from_a_computer_with_another_chip_needs_a_person_once(self):
+        # An Intel Mac that updated itself.
+        self.target = self.github.target = updater.MAC_INTEL
+        self.github.publish("v1.0.0")
+        tool, app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0")
+        self.keep()
+        # Its files go to one with an Apple chip, which runs them all the same.
+        self.target = self.github.target = updater.MAC
+        self.github.publish("v1.1.0")
+        report = self.keep()
+        self.assertEqual([(row["version"], row["state"]) for row in report["places"].values()], [("1.1.0", "current")] * 2)
+        self.github.publish("v1.2.0")
+        self.github.calls.clear()
+        report = self.keep()
+        for path in (tool, app):
+            row = self.row(report, path)
+            self.assertEqual((row["version"], row["state"], row.get("reason"), row["to"]),
+                             ("1.1.0", "manual", "other_chip", "1.2.0"), path)
+        # Whoever sends updates to this computer hears the same.
+        seen = [(p["version"], p["state"], p.get("reason"), p["behind"]) for p in self.main("look", current="1.2.0")["places"]]
+        self.assertEqual(seen, [("1.1.0", "manual", "other_chip", False)] * 2)
+        self.assertEqual([p["version"] for p in self.main("look")["places"]], [])
+        self.assertFalse([call for call in self.github.calls if "download" in call])
+        # The install line brings the right ones. The record is still about the other computer.
+        shutil.rmtree(app)
+        self.tool("v1.1.0"), self.bundle("v1.1.0")
+        for tag in ("v1.2.0", "v1.3.0"):
+            self.github.publish(tag)
+            self.now += 7 * 3600
+            report = self.keep("due")
+            for path in (tool, app):
+                self.assertEqual((self.row(report, path)["version"], self.row(report, path)["state"]), (tag[1:], "current"))
+        self.assertEqual(self.main("rollback", "--kind", "cli", "--running-cli", tool, current="1.3.0")["installed"], "1.2.0")
+
     def test_an_old_python_is_named(self):
         with patch.object(sys, "version_info", (3, 8, 20)):
             for action, status in (("keep", "error"), ("look", "stopped"), ("receive", "stopped")):
@@ -311,6 +353,24 @@ class KeepTests(unittest.TestCase):
         self.assertEqual((report["reason"], report["next_at"]), ("network_error", self.now + 900))
         self.assertEqual(self.row(report, tool)["version"], "1.0.0")
 
+    def test_a_download_that_was_cut_off_comes_again_soon(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        whole = self.github.fetch
+        with patch.object(updater, "fetch", side_effect=lambda url, limit, file: whole(url, limit, file) - 1):
+            report = self.keep()
+        self.assertEqual((self.row(report, tool)["reason"], report["next_at"]), ("network_error", self.now + 900))
+
+    @unittest.skipIf(os.name == "nt", "there it means that another program holds the file")
+    def test_what_sudo_left_to_root_is_named(self):
+        self.tool()
+        self.assertEqual(self.main("keep")["status"], "complete")
+        with patch.object(updater, "exclusive", side_effect=PermissionError):
+            with patch.object(updater.os, "access", return_value=False):
+                self.assertEqual(self.main("keep"), {"version": 1, "status": "error", "reason": "not_yours"})
+            with patch.object(updater.os, "access", return_value=True):
+                self.assertEqual(self.main("keep")["reason"], "destination_busy")
+
     def test_without_githubs_command_line_nothing_is_fetched_and_the_reason_is_said(self):
         tool = self.tool()
         self.github.publish("v1.1.0")
@@ -322,6 +382,40 @@ class KeepTests(unittest.TestCase):
         self.assertFalse([c for c in self.github.calls if "download" in c])
         self.gh = str(self.home / "gh.exe")
         self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    # What gh 2.89 says without a network. It ends with 1, as it does for a proof that is wrong.
+    AWAY = 1, b"Failed to verify the TUF repository: failed to create TUF client: failed to load metadata"
+
+    def test_a_line_that_drops_before_the_proof_is_no_forged_release(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        fetched = lambda: [call for call in self.github.calls if "download" in call]
+        there, self.roots = self.roots, self.AWAY
+        for _ in range(3):
+            report = self.keep("due")
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"], row["version"]), ("waiting", "proof_unreachable", "1.0.0"))
+            self.assertEqual(report["next_at"], self.now + 900)
+            self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
+            # Some networks never let it through, so the files are not fetched each time.
+            self.assertEqual(len(fetched()), 2)
+            self.now += 901
+        self.roots = there
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.1.0")
+
+    def test_a_proof_that_is_wrong_is_never_a_dropped_line(self):
+        tool = self.tool()
+        self.keep()
+        self.github.publish("v1.1.0")
+        self.refused = True
+        # The second one is for private repositories, and an older or newer gh may lack the command.
+        for self.roots in (self.roots, (1, self.roots[1] + self.AWAY[1]), (1, b""), (1, b'unknown command "trusted-root"')):
+            self.now += 7 * 3600
+            report = self.keep("due")
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"]), ("waiting", "attestation_failed"), self.roots)
+            self.assertEqual(report["next_at"], self.now + 6 * 3600)
+            self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
 
     def test_an_exchange_waits_until_nobody_works_in_any_factory(self):
         tool = self.tool()
@@ -506,13 +600,12 @@ class KeepTests(unittest.TestCase):
         valid = record.read_bytes()
         real_open, real_stat, real_list = os.open, Path.lstat, os.listdir
 
-        def refused():
+        def refused(reason="factory_registry_unreadable", wait=300):
             report = self.keep()
             row = self.row(report, tool)
             self.assertEqual(tool.read_bytes(), old)
-            self.assertEqual((row.get("state"), row.get("reason"), row.get("tries")),
-                             ("waiting", "factory_registry_unreadable", 0))
-            self.assertEqual(report["next_at"], self.now + 300)
+            self.assertEqual((row.get("state"), row.get("reason"), row.get("tries")), ("waiting", reason, 0))
+            self.assertEqual(report["next_at"], self.now + wait)
             self.now += 300
 
         def unreadable(path, *args, **kwargs):
@@ -546,7 +639,8 @@ class KeepTests(unittest.TestCase):
                     (record, stat.S_IFLNK, 0), (record, stat.S_IFREG, 0x400),
                     (known, stat.S_IFLNK, 0), (known, stat.S_IFDIR, 0x400)):
                 with patch.object(Path, "lstat", unsafe_stat(fault, mode=mode, attributes=attributes)):
-                    refused()
+                    # A link stays one until somebody changes it. No look before that can bring more.
+                    refused(*(("unsafe_settings", 6 * 3600) if fault == known else ()))
             with patch.object(os, "listdir", hidden_entries):
                 refused()
             if os.name == "posix":
@@ -611,6 +705,23 @@ class KeepTests(unittest.TestCase):
                              ("ready", "at_work", 0, slot))
             self.assertEqual(tool.read_bytes(), old)
         self.assertEqual(self.row(self.keep("pause"), tool)["version"], "1.1.0")
+
+    @unittest.skipIf(os.name == "nt", "Windows symlinks require extra user privileges")
+    def test_settings_behind_a_link_hold_the_exchange_until_the_next_usual_look(self):
+        tool = self.tool()
+        self.factory("here")
+        self.github.publish("v1.1.0")
+        old = tool.read_bytes()
+        settings = self.home / ".config/spool"
+        settings.rename(self.home / "dotfiles")
+        settings.symlink_to(self.home / "dotfiles")
+        report = self.keep()
+        row = self.row(report, tool)
+        self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "unsafe_settings", 0))
+        self.assertEqual((report["next_at"], tool.read_bytes()), (self.now + 6 * 3600, old))
+        settings.unlink()
+        (self.home / "dotfiles").rename(settings)
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
 
     def test_registry_directory_aliases_that_appear_during_scan_hold_the_exchange(self):
         tool = self.tool()
@@ -857,9 +968,37 @@ class KeepTests(unittest.TestCase):
         self.assertEqual(self.row(said, tool), held)
         row = self.row(self.keep("due"), tool)
         self.assertEqual({key: row[key] for key in held}, held)
+        # Somebody presses Check for updates, perhaps for another program.
+        row = self.row(self.keep("check"), tool)
+        self.assertEqual({key: row[key] for key in held}, held)
+        # Only their own word brings it back.
+        self.assertEqual(self.row(self.keep("now"), tool)["version"], "1.1.0")
+        self.assertEqual(place.run("rollback", None)["status"], "rolled_back")
         self.github.publish("v1.2.0")
         self.now += 7 * 3600
         self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
+
+    def test_an_app_that_did_not_open_is_tried_again_when_somebody_asks(self):
+        app = self.bundle()
+        self.github.publish("v1.1.0")
+        self.keep()
+        engine = app / "Contents/MacOS/spool"
+        self.assertEqual(self.main("rollback", "--kind", "desktop", "--running-cli", engine, "--failed")["status"], "rolled_back")
+        # The button says Try again then.
+        self.assertEqual(self.row(self.keep("due"), app)["reason"], "did_not_open")
+        self.assertEqual(self.row(self.keep("check"), app)["version"], "1.1.0")
+
+    @unittest.skipIf(os.name == "nt", "Windows has other rights")
+    def test_whoever_could_start_the_old_one_can_start_the_new_one(self):
+        tool = self.tool()
+        modes = (0o700, 0o700), (0o750, 0o750), (0o711, 0o711), (0o755, 0o755), (0o777, 0o755), (0o4775, 0o755)
+        for number, (before, after) in enumerate(modes, 1):
+            tool.chmod(before)
+            self.github.publish(f"v1.{number}.0")
+            self.assertEqual(self.row(self.keep(), tool)["version"], f"1.{number}.0")
+            self.assertEqual(oct(stat.S_IMODE(tool.stat().st_mode)), oct(after))
+            self.assertEqual(self.main("rollback", "--kind", "cli", "--running-cli", tool)["status"], "rolled_back")
+            self.assertEqual(oct(stat.S_IMODE(tool.stat().st_mode)), oct(after))
 
     def test_going_back_is_about_the_program_that_asks(self):
         tool, app = self.tool(), self.bundle()
@@ -876,6 +1015,74 @@ class KeepTests(unittest.TestCase):
         self.assertEqual(back["status"], "rolled_back")
         row = self.row(self.keep("due"), app)
         self.assertEqual((row["state"], row["reason"], row["version"]), ("held", "did_not_open", "1.0.0"))
+
+    def test_the_way_back_is_open_where_nobody_can_be_asked(self):
+        tool, app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0")
+        there, gh = self.roots, self.gh
+        for nobody in ((self.AWAY, gh), (there, None)):
+            self.roots, self.gh = there, gh
+            self.keep()
+            self.roots, self.gh = nobody
+            # An app that did not open is taken back like this, too.
+            for kind, path, running in (("cli", tool, tool), ("desktop", app, app / "Contents/MacOS/spool")):
+                self.assertEqual(updater.here(kind, path, self.target), "1.1.0")
+                back = self.main("rollback", "--kind", kind, "--running-cli", running, "--failed")
+                self.assertEqual((back["status"], back["reason"]), ("rolled_back", None), (kind, nobody))
+                self.assertEqual(updater.here(kind, path, self.target), "1.0.0")
+
+    def test_a_way_back_that_is_refused_or_was_changed_stays_closed(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        self.keep()
+        said = self.home / ".local/share/spool/updates/auto.json"
+        old, = self.home.rglob("spool-v1.0.0-" + self.target)
+        whole = old.read_bytes()
+
+        def back(reason):
+            done = self.main("rollback", "--kind", "cli", "--running-cli", tool)
+            self.assertEqual((done["status"], done["reason"]), ("error", reason))
+            self.assertEqual(updater.here("cli", tool, self.target), "1.1.0")
+            after = json.loads(said.read_bytes())
+            self.assertEqual((self.row(after, tool)["state"], after["held"]), ("current", None))
+
+        self.refused = True
+        back("attestation_failed")
+        self.refused, self.roots = False, self.AWAY
+        other = whole[:40] + b"mine" + whole[44:]
+        old.write_bytes(other)
+        back("digest_mismatch")
+        # Also if somebody changes it after it was compared, or changes its checksum in the record as well.
+        real = updater.verify
+
+        def swapped(*args):
+            try:
+                real(*args)
+            finally:
+                old.write_bytes(other)
+
+        old.write_bytes(whole)
+        with patch.object(updater, "verify", side_effect=swapped):
+            back("digest_mismatch")
+        record, = self.home.rglob("state.json")
+        state = json.loads(record.read_bytes())
+        state["previous"]["asset"] = sha(other)
+        record.write_text(json.dumps(state))
+        back("digest_mismatch")
+
+    def test_what_is_new_is_never_taken_without_an_answer(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        with updater.exclusive(self.factory("here") / "software.lock"):
+            self.assertEqual(self.row(self.keep("due"), tool)["state"], "ready")
+        there, gh = self.roots, self.gh
+        for self.roots, self.gh, reason in ((self.AWAY, gh, "proof_unreachable"), (there, None, "gh_required")):
+            self.now += 901
+            row = self.row(self.keep("due"), tool)
+            self.assertEqual((row["state"], row["reason"]), ("waiting", reason))
+            with self.assertRaisesRegex(updater.Stop, reason):
+                updater.Installer(self.home, "cli", self.target, "1.0.0", tool).run("install", "v1.1.0")
+            self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
 
     def test_no_downgrade_and_no_release_that_was_withdrawn(self):
         tool = self.tool()
@@ -904,6 +1111,18 @@ class KeepTests(unittest.TestCase):
             row = self.row(self.keep(), tool)
         self.assertEqual((row["state"], row["reason"]), ("waiting", "disk_full"))
         self.assertFalse([c for c in self.github.calls if "download" in c])
+
+    def test_a_full_quota_is_no_lost_network(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        # The disk has room, but not for this person or not for a file of this size.
+        for number in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG):
+            with patch.object(updater, "fetch", side_effect=OSError(number, "no")):
+                report = self.keep()
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"]), ("waiting", "disk_full"))
+            # Everything would be fetched again after a quarter of an hour otherwise.
+            self.assertEqual(report["next_at"], self.now + 6 * 3600)
 
     def test_somebody_elses_folder_needs_a_person(self):
         tool = self.tool()
@@ -955,6 +1174,70 @@ class KeepTests(unittest.TestCase):
             else:
                 self.fail("never came to an end")
 
+    def test_a_file_that_a_person_put_there_after_an_update_broke_off_follows_the_next_release(self):
+        real = os.replace
+
+        def replace(source, destination):
+            real(source, destination)
+            if destination == tool:
+                raise PowerLoss()
+
+        def swap(source, destination, both):
+            self.swap(source, destination, both)
+            raise PowerLoss()
+
+        for kind, run in (("cli", self.tool), ("desktop", self.bundle)):
+            with self.subTest(kind=kind):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                for tag in ("v1.1.0", "v1.2.0", "v1.3.0"):
+                    self.github.rows.pop(tag, None)
+                tool = path = run()
+                self.keep()
+                self.github.publish("v1.1.0")
+                with patch.object(updater.os, "replace", side_effect=replace), \
+                        patch.object(updater, "mac_replace", side_effect=swap), self.assertRaises(PowerLoss):
+                    self.keep()
+                self.assertEqual(updater.here(kind, path, self.target), "1.1.0")
+                self.github.publish("v1.2.0")
+                if kind == "desktop":
+                    shutil.rmtree(path)
+                run("v1.2.0")
+                self.github.publish("v1.3.0")
+                # By hand it still touches nothing that somebody else put there.
+                running = path / "Contents/MacOS/spool" if kind == "desktop" else path
+                for action, reason in (("recover", "recovery_conflict"), ("rollback", "recovery_required")):
+                    done = self.main(action, "--kind", kind, "--running-cli", running)
+                    self.assertEqual((done["status"], done["reason"]), ("error", reason))
+                    self.assertEqual(updater.here(kind, path, self.target), "1.2.0")
+                row = self.row(self.keep(), path)
+                self.assertEqual((row["version"], row["state"]), ("1.3.0", "current"))
+                self.assertEqual(updater.here(kind, path, self.target), "1.3.0")
+                # What the broken update left behind goes after a day.
+                self.now = max(self.now, int(path.stat().st_mtime)) + 2 * 86400
+                self.keep()
+                self.assertFalse(list(self.home.rglob(".spool-update-*")))
+
+    def test_a_build_of_ones_own_that_took_the_place_of_a_broken_update_stays(self):
+        tool, real = self.tool(), os.replace
+        self.keep()
+        self.github.publish("v1.1.0")
+
+        def replace(source, destination):
+            real(source, destination)
+            if destination == tool:
+                raise PowerLoss()
+
+        with patch.object(updater.os, "replace", side_effect=replace), self.assertRaises(PowerLoss):
+            self.keep()
+        own = tool.read_bytes()[:40] + b"mine" + tool.read_bytes()[44:]
+        tool.write_bytes(own)
+        # Somebody may have tidied up beside it, too.
+        shutil.rmtree(next(tool.parent.glob(".spool-update-*")))
+        self.github.publish("v1.2.0")
+        self.assertEqual(self.row(self.keep(), tool)["state"], "own")
+        self.assertEqual(tool.read_bytes(), own)
+
     def test_leftovers_of_a_broken_pass_go_after_a_day(self):
         tool = self.tool()
         self.keep(peers=True)
@@ -968,6 +1251,122 @@ class KeepTests(unittest.TestCase):
         self.assertEqual([p.exists() for p in (old, new, other)], [False, True, True])
         # The way back stays.
         self.assertTrue(list(self.home.rglob("spool-v1.0.0-*")))
+
+    def month(self, days=32):
+        """One look on each day, as long as some other Spool is here. Returns where the copies are."""
+        for _ in range(days):
+            self.now += 86400
+            self.keep("due")
+        return self.home / ".local/share/spool/updates"
+
+    def moving(self):
+        """A program in a folder of one's own beside the usual one, and the record with its copies."""
+        self.tool()
+        path = self.tool(folder="disk/tools")
+        self.github.publish("v1.1.0")
+        self.keep(running=path)
+        own = updater.Installer(self.home, "cli", self.target, None, path).base
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        return path, own
+
+    def test_the_copies_of_a_program_that_is_gone_go_after_a_month(self):
+        path, own = self.moving()
+        # An older Spool reads this one, and takes no word there that it does not know.
+        self.assertEqual(json.loads((own / "state.json").read_bytes()).keys(),
+                         updater.Installer(self.home, "cli", self.target, None, path).state.keys())
+        path.rename(path.with_name("old"))
+        self.month(29)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        # Whoever puts it back in time has all of it, and its month begins again when it goes once more.
+        path.with_name("old").rename(path)
+        self.month(1)
+        path.unlink()
+        self.month(29)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        updates = self.month(3)
+        self.assertFalse(own.exists())
+        # The usual one is there, and keeps its way back.
+        self.assertEqual([len(list(folder.glob("cache-*"))) for folder in updates.glob("cli-*")], [2])
+
+    def test_copies_stay_while_the_disk_of_a_program_may_only_be_away(self):
+        path, own = self.moving()
+        disk = path.parent
+        disk.rename(self.home / "unplugged")
+        self.month(40)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        # Linux shows the empty folder below a disk that is not there.
+        disk.mkdir()
+        self.month(40)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        disk.rmdir()
+        (self.home / "unplugged").rename(disk)
+        path.unlink()
+        self.month(29)
+        self.assertTrue(own.exists())
+        self.month(3)
+        self.assertFalse(own.exists())
+
+    def test_copies_stay_where_spool_cannot_know_or_somebody_works(self):
+        path, own = self.moving()
+        path.unlink()
+        note = own / "place.json"
+        said = note.read_bytes()
+        note.unlink()
+        self.month(40)  # As after an older Spool, which wrote no such note.
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        # It is about another program that is gone.
+        note.write_text(json.dumps(dict(json.loads(said), path=str(path.with_name("other")))))
+        self.month(40)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        note.write_bytes(said)
+        with updater.exclusive(own / "lock"):
+            self.month(40)
+            self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        state = json.loads((own / "state.json").read_bytes())
+        (own / "state.json").write_text(json.dumps(dict(state, pending={"slot": "a"})))
+        self.month(40)  # An exchange that broke off can still have the program.
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        (own / "state.json").write_text(json.dumps(state))
+        (own / "mine").touch()
+        self.month(1)
+        # What Spool did not make stays.
+        self.assertEqual([p.name for p in own.iterdir()], ["mine"])
+
+    @unittest.skipIf(os.name == "nt", "Windows symlinks require extra user privileges")
+    def test_nothing_behind_a_link_goes(self):
+        path, own = self.moving()
+        path.unlink()
+        self.month(1)
+        elsewhere = self.home / "elsewhere"
+        own.rename(elsewhere)
+        own.symlink_to(elsewhere)
+        updates = self.month(40)
+        self.assertEqual(len(list(elsewhere.glob("cache-*"))), 2)
+        (updates / "tmp0123abcd").symlink_to(elsewhere)
+        os.utime(updates / "tmp0123abcd", (1, 1), follow_symlinks=False)
+        self.month(1)
+        self.assertTrue((updates / "tmp0123abcd").is_symlink())
+        self.assertEqual(len(list(elsewhere.glob("cache-*"))), 2)
+
+    def test_what_came_halfway_goes_after_a_day(self):
+        tool = self.tool()
+        self.keep()
+        updates = self.home / ".local/share/spool/updates"
+        own = updater.Installer(self.home, "cli", self.target, None, tool).base
+        paths = {}
+        for name, folder, age in (("tmpabc_1234", True, 90000), ("tmpabc_1235", True, 80000), ("tmpabc_1236", False, 90000),
+                                  ("tmp-notes", True, 90000), ("tmpabc_12345", False, 90000)):
+            for base in (updates, own):
+                path = base / name
+                if folder:
+                    path.mkdir()
+                    (path / "spool-v1.1.0-part").touch()
+                else:
+                    path.touch()
+                os.utime(path, (self.now - age,) * 2)
+                paths[path] = name in ("tmpabc_1235", "tmp-notes", "tmpabc_12345")
+        self.keep()
+        self.assertEqual({path: path.exists() for path in paths}, paths)
 
     def test_files_for_other_computers_go_after_a_day(self):
         folder = self.home / ".local/share/spool/updates/parcels"
@@ -1166,6 +1565,13 @@ class WindowsTests(KeepTests):
         with patch.object(updater, "room", side_effect=full), patch.object(self, "setup") as setup:
             self.assertEqual(self.row(self.keep("due", self.engine), self.shell)["reason"], "disk_full")
         self.assertFalse(setup.called)
+
+    def test_a_spool_for_intel_on_windows_for_arm_needs_a_person(self):
+        self.target = self.github.target = updater.WIN_ARM
+        self.github.publish("v1.1.0")
+        row = self.row(self.keep("due", self.engine), self.shell)
+        self.assertEqual((row["version"], row["state"], row["reason"]), ("1.0.0", "manual", "other_chip"))
+        self.assertFalse([call for call in self.github.calls if "download" in call])
 
     def test_a_build_of_ones_own_stays(self):
         self.engine.write_bytes(self.engine.read_bytes()[:40] + b"mine" + self.engine.read_bytes()[44:])
