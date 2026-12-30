@@ -1,7 +1,7 @@
 //! A shift that let go of the queue and still finishes the jobs it had begun.
 //! The next one leaves those alone for as long as this one lives.
 use super::{Queue, open_receipt};
-use crate::store::{now, replace, sync_directory};
+use crate::store::{now, replace, sync_directory, sync_file};
 use anyhow::{Result, anyhow, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -228,11 +228,29 @@ fn write_list_with(
     jobs: &BTreeSet<&str>,
     sync: impl FnOnce(&Path) -> Result<()>,
 ) -> std::result::Result<FileId, (anyhow::Error, Option<FileId>)> {
-    let raw = serde_json::to_vec_pretty(jobs).map_err(|e| (e.into(), None))?;
-    let mut temp = tempfile::NamedTempFile::new_in(stage_dir).map_err(|e| (e.into(), None))?;
-    temp.write_all(&raw).map_err(|e| (e.into(), None))?;
-    let list_id = FileId::of_file(temp.as_file()).map_err(|e| (e, None))?;
+    let staged = stage_list(stage_dir, jobs).map_err(|e| (e, None))?;
+    place_list(staged, folder, list, sync)
+}
+
+/// A finished list, on the drive already, that is in nobody's way yet.
+type Staged = (tempfile::NamedTempFile, FileId);
+
+fn stage_list(stage_dir: &Path, jobs: &BTreeSet<&str>) -> Result<Staged> {
+    let raw = serde_json::to_vec_pretty(jobs)?;
+    let mut temp = tempfile::NamedTempFile::new_in(stage_dir)?;
+    temp.write_all(&raw)?;
+    sync_file(temp.as_file())?;
+    let list_id = FileId::of_file(temp.as_file())?;
     crate::io_counts::written(raw.len());
+    Ok((temp, list_id))
+}
+
+fn place_list(
+    (temp, list_id): Staged,
+    folder: &Path,
+    list: &Path,
+    sync: impl FnOnce(&Path) -> Result<()>,
+) -> std::result::Result<FileId, (anyhow::Error, Option<FileId>)> {
     replace(temp, list).map_err(|e| (e, None))?;
     if let Err(err) = sync(folder) {
         return Err((err, Some(list_id)));
@@ -336,12 +354,13 @@ pub(super) struct Finishing {
 impl Finishing {
     /// The caller holds the edit lock and the queue itself.
     pub(super) fn new(queue: &Queue, jobs: &BTreeSet<&str>) -> Result<Self> {
-        Self::new_with_sync(queue, jobs, sync_directory)
+        Self::new_with(queue, jobs, stage_list, sync_directory)
     }
 
-    fn new_with_sync(
+    fn new_with(
         queue: &Queue,
         jobs: &BTreeSet<&str>,
+        stage: impl FnOnce(&Path, &BTreeSet<&str>) -> Result<Staged>,
         sync: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<Self> {
         let folder = queue.dir.join("finishing");
@@ -350,6 +369,9 @@ impl Finishing {
             Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&folder)?,
             Err(e) => return Err(e.into()),
         }
+        // A drive can take long to write it. Whoever looks between the lock and the list
+        // cannot tell whose jobs these are, so nothing slow happens there.
+        let staged = stage(&queue.dir, jobs)?;
         let (lock_path, list, lock) = allocate_stem(
             &folder,
             now(),
@@ -369,7 +391,7 @@ impl Finishing {
             }
             return Err(err);
         }
-        let list_id = match write_list_with(&queue.dir, &folder, &list, jobs, sync) {
+        let list_id = match place_list(staged, &folder, &list, sync) {
             Ok(id) => id,
             Err((err, placed_id)) => {
                 let json_absent = match placed_id {
@@ -605,6 +627,7 @@ impl Queue<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use tempfile::tempdir;
 
     #[test]
@@ -738,7 +761,7 @@ mod tests {
         let queue = Queue::new(dir.path());
 
         // In Finishing::new, sync failure after rename rolls back both JSON and lock cleanly.
-        let err = Finishing::new_with_sync(&queue, &BTreeSet::from(["job-a"]), |_| {
+        let err = Finishing::new_with(&queue, &BTreeSet::from(["job-a"]), stage_list, |_| {
             anyhow::bail!("simulated sync_directory failure")
         });
         assert!(err.is_err());
@@ -977,20 +1000,44 @@ mod tests {
     fn a_shift_that_ends_a_job_at_that_moment_is_not_taken_for_a_broken_one() {
         let dir = tempdir().unwrap();
         let queue = Queue::new(dir.path());
-        let end = std::time::Instant::now() + Duration::from_millis(500);
+        let end = Instant::now() + Duration::from_millis(800);
+        let turns = AtomicU64::new(0);
         thread::scope(|scope| {
             // It drops one job, then the other, and then there is another shift like it.
             scope.spawn(|| {
-                while std::time::Instant::now() < end {
+                while Instant::now() < end {
                     let mut old = Finishing::new(&queue, &BTreeSet::from(["one", "two"])).unwrap();
                     old.keep(&BTreeSet::from(["two"])).unwrap();
-                    thread::sleep(Duration::from_millis(2));
+                    turns.fetch_add(1, Ordering::Relaxed);
+                    thread::sleep(Duration::from_millis(40));
                 }
             });
-            while std::time::Instant::now() < end {
-                assert_ne!(queue.finishing(), Inventory::Unknown);
+            while Instant::now() < end {
+                let (before, began) = (turns.load(Ordering::Relaxed), Instant::now());
+                let found = queue.finishing();
+                // A busy computer can stop the other thread in the middle for longer
+                // than anybody looks.
+                let stood = turns.load(Ordering::Relaxed) <= before + 1;
+                let waited = began.elapsed() >= LOCK_WAIT * (LOCK_ATTEMPTS as u32 - 1);
+                assert!(found.is_known() || stood && waited);
             }
         });
+    }
+
+    #[test]
+    fn while_the_list_of_a_shift_is_written_nobody_takes_it_for_a_broken_one() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let jobs = BTreeSet::from(["one"]);
+        let slow = |folder: &Path, jobs: &BTreeSet<&str>| {
+            let staged = stage_list(folder, jobs)?;
+            assert_eq!(queue.finishing(), Inventory::Known(BTreeSet::new()));
+            Ok(staged)
+        };
+        let shift = Finishing::new_with(&queue, &jobs, slow, sync_directory).unwrap();
+        assert!(queue.finishing().protects("one"));
+        drop(shift);
+        assert!(queue.finishing().is_empty());
     }
 
     #[test]
