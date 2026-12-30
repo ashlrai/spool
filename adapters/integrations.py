@@ -270,7 +270,6 @@ def real_file(path):
 def python_sdks():
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
-    seps = os.sep + (os.altsep or "")
     roots = set()
     for root in (
         sysconfig.get_path("purelib"),
@@ -279,10 +278,8 @@ def python_sdks():
         *(site.getsitepackages() or ()), 
     ):
         if root and os.path.isabs(root):
-            stripped = root.rstrip(seps)
-            while os.path.basename(stripped) == ".":
-                stripped = os.path.dirname(stripped)
-            roots.add(stripped if os.path.isabs(stripped) else root)
+            # Keep ".." intact in case it follows a symlink.
+            roots.add(str(Path(root)))
 
     def scan(root):
         try:

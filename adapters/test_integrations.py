@@ -281,6 +281,21 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scandir.call_count, 1)
             self.assertEqual(stat.call_count, 0)
 
+    def test_python_sdks_scan_paths_with_internal_dots_and_repeated_separators_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site-packages"
+            (root / "openai-1.dist-info").mkdir(parents=True)
+            dotted = os.path.join(temp, ".", root.name)
+            repeated = temp + os.sep * 2 + root.name
+            with (
+                patch("integrations.sysconfig.get_path", return_value=str(root)),
+                patch("integrations.site.getusersitepackages", return_value=dotted),
+                patch("integrations.site.getsitepackages", return_value=[repeated]),
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(scandir.call_count, 1)
+
     def test_python_sdks_deduplicate_site_paths_with_trailing_separators(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
