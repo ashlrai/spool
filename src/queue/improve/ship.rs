@@ -1531,10 +1531,11 @@ impl<'a> Hub<'a> {
         }
         let said = self.said(bad[0]);
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
+        let ids: Vec<_> = made.iter().map(|(change, _)| change.as_str()).collect();
         let mut last = vec![];
-        for (change, _) in &made {
-            if self.tree.files(change)?.iter().any(|f| mentions(&said, f)) {
-                last.push(change.clone());
+        for (change, files) in self.tree.files_of(&ids)? {
+            if files.iter().any(|file| mentions(&said, file)) {
+                last.push(change);
             }
         }
         let patches = self.tree.step_patches(&made)?;

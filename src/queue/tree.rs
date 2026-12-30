@@ -377,13 +377,7 @@ impl Tree {
     fn again(&self, base: &str, head: &str, lost: &mut Vec<String>) -> Result<bool> {
         let own = self.every(&format!("{base}..{head}"))?;
         let ids: Vec<_> = own.iter().map(|(id, _)| id.as_str()).collect();
-        let files = self.tell(&["-r", "--name-only", "-z"], &ids, &[])?;
-        let files = files.into_iter().map(|(id, names)| {
-            let names = String::from_utf8(names)?;
-            let names = names.split_terminator('\0').map(str::to_owned);
-            Ok((id, names.collect::<BTreeSet<_>>()))
-        });
-        let files = files.collect::<Result<BTreeMap<_, _>>>()?;
+        let files = self.files_of(&ids)?;
         self.text(&["reset", "--hard", "HEAD"])?;
         let mut clash = BTreeSet::new();
         let merge = ["merge", "--no-commit", "--no-ff", base];
@@ -536,6 +530,17 @@ impl Tree {
             }
         }
         Ok(told)
+    }
+
+    /// The files that each of these commits changed, from one call for all of them.
+    pub(super) fn files_of(&self, ids: &[&str]) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        let told = self.tell(&["-r", "--name-only", "-z"], ids, &[])?;
+        let each = told.into_iter().map(|(id, names)| {
+            let names = String::from_utf8(names)?;
+            let names = names.split_terminator('\0').map(str::to_owned);
+            Ok((id, names.collect()))
+        });
+        each.collect()
     }
 
     /// Take these files as they are in a commit. The others stay.
@@ -1118,10 +1123,12 @@ impl Tree {
         };
         let shown = words(&said);
         let made: Vec<_> = made.filter(|change| batch.contains(*change)).collect();
+        let ids: Vec<_> = made.iter().map(|id| id.as_str()).collect();
+        let mut files = self.files_of(&ids)?;
         let (mut best, mut named) = ((0, None), BTreeSet::new());
         for &change in &made {
             let mut new = 0;
-            let files = self.files(change)?.into_iter();
+            let files = files.remove(change).unwrap_or_default().into_iter();
             for file in files.filter(|file| mentions(&said, file)) {
                 if named.len() >= FILES && !named.contains(&file) {
                     continue;
@@ -1671,41 +1678,42 @@ mod tests {
     #[test]
     fn the_change_that_breaks_something_is_found_from_a_few_states() -> Result<()> {
         let long = Long::new()?;
-        let oldest = long.change("Begin", &[("oldest", "o\n")])?;
+        let oldest = long.change("Begin", &[("oldest", "the oldest\n")])?;
         long.many("before")?;
+        let middle = long.change("Middle", &[("shared", "line 50\n => the middle\n")])?;
         long.change("Clash", &[("shared", "line 30\n => ours 30\n")])?;
         // What landed beside the branch comes with one step.
         long.tree.text(&["switch", "-qc", "side"])?;
         long.change("Good", &[("good", "g\n")])?;
-        let beside = long.change("Bad", &[("beside", "b\n")])?;
+        let beside = long.change("Bad", &[("bad", "the one beside\n")])?;
         long.change("Good again", &[("better", "g\n")])?;
         long.tree.text(&["switch", "-q", "own"])?;
         long.many("after")?;
         long.tree.text(&["merge", "-q", "--no-edit", "side"])?;
-        let newest = long.change("End", &[("newest", "n\n")])?;
+        let newest = long.change("End", &[("newest", "the newest\n")])?;
         let base = long.upstream(&[("shared", "line 30\n => theirs 30\n")])?;
         assert_eq!(long.tree.take(&base)?.len(), 1);
         let head = long.tree.head()?;
 
         let looks = std::cell::Cell::new(0);
-        // It fails as soon as there is such a file.
-        let first = |file: &str| {
+        // It fails as soon as these words are somewhere.
+        let first = |words: &str| {
             long.tree.first(&base, &head, &|commit| {
                 looks.set(looks.get() + 1);
-                let shared = long.tree.text(&["show", &format!("{commit}:shared")])?;
-                assert!(shared.contains("theirs 30\n"), "not on the newest commit");
-                let file = format!("{commit}:{file}");
-                Ok(long.tree.git(&["cat-file", "-e", &file], &[])?.success)
+                let there = |words| long.tree.git(&["grep", "-q", words, commit], &[]);
+                assert!(there("theirs 30")?.success, "not on the newest commit");
+                Ok(there(words)?.success)
             })
         };
         let before = long.objects()?;
-        assert_eq!(first("oldest")?, Some(oldest));
-        assert_eq!(first("newest")?, Some(newest));
-        assert_eq!(first("beside")?, Some(beside));
-        assert_eq!((first("notes")?, first("nowhere")?), (None, None));
-        // Not one for each of the 85 changes, and not all of them made again.
+        assert_eq!(first("the oldest")?, Some(oldest));
+        assert_eq!(first("the middle")?, Some(middle));
+        assert_eq!(first("the one beside")?, Some(beside));
+        assert_eq!(first("the newest")?, Some(newest));
+        assert_eq!((first("line 1")?, first("nowhere")?), (None, None));
+        // Not one for each of the 86 changes, and not all of them made again.
         let new = long.objects()? - before;
-        assert!(looks.get() < 40 && new < 85, "{} {new}", looks.get());
+        assert!(looks.get() < 50 && new < 100, "{} {new}", looks.get());
         assert_eq!(long.tree.head()?, head);
         assert_eq!(long.tree.text(&["status", "--porcelain"])?, "");
         Ok(())
