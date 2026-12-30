@@ -321,5 +321,5 @@ export type Operation =
   | {op:'credit';window:string;left:number;of:number;ends?:string;monthly:boolean;next?:number;blockedUntil?:string;because?:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
-  | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string;quoted?:true}[]}
+  | {op:'lead';id:string;focus?:LeadFocus;map?:string;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string;quoted?:true}[]}
   | {op:'leadStep';id:string;n:number;undo:boolean}

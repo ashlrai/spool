@@ -605,6 +605,8 @@ pub enum Request {
         resources: Vec<String>,
         pick: Option<Pick>,
         focus: Option<LeadFocus>,
+        #[serde(default)]
+        map: Option<String>,
     },
     ResumeLead {
         id: String,
