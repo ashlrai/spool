@@ -241,6 +241,7 @@
     "tests/overview.rs",
     "tests/pace.rs",
     "tests/parity.rs",
+    "tests/parity_facts.rs",
     "tests/patch.rs",
     "tests/placement.rs",
     "tests/platform_smoke.py",
