@@ -1849,6 +1849,17 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.validate_cask(app, dict(cask, **changed), "1.261220")
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell fixture")
+    def test_ollama_probe_reads_the_client_version_from_stderr(self):
+        exe = self.bin / "ollama"
+        exe.write_text(
+            "#!/bin/sh\n"
+            "echo 'ollama version is 0.30.1'\n"
+            "echo 'Warning: client version is 0.29.0' >&2\n"
+        )
+        exe.chmod(0o755)
+        self.assertEqual(u.probed("ollama", exe, self.root), "0.29.0")
+
     def test_ollama_is_verified_by_its_client_version_when_the_server_is_stopped(self):
         install = u.Install(
             "ollama", "0.30.1", "homebrew-formula", self.brew / "bin/ollama", self.brew, "0.30.1"

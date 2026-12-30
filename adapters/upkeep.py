@@ -255,7 +255,7 @@ def signed(path, bundle, team, cwd):
 
 def probed(tool, exe, cwd):
     flags = ["--no-auto-update"] if tool == "grok" else []
-    raw = command([exe, *flags, "--version"], cwd)
+    raw = command([exe, *flags, "--version"], cwd, include_errors=tool == "ollama")
     return probe_version(tool, raw)
 
 
