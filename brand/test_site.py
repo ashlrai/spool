@@ -707,7 +707,7 @@ class Site(unittest.TestCase):
             "api/account.mjs", "api/account/entitlements.mjs", "api/account/quota.mjs",
             "api/billing/checkout.mjs", "api/billing/portal.mjs", "api/billing/webhook.mjs", "api/billing/usage.mjs",
             "api/cloud/device.mjs", "api/cloud/link.mjs", "api/cloud/status.mjs",
-            "api/cloud/heartbeat.mjs", "api/cloud/lease.mjs", "api/cloud/checkpoint.mjs",
+            "api/cloud/heartbeat.mjs", "api/cloud/lease.mjs", "api/cloud/writer.mjs", "api/cloud/checkpoint.mjs",
             "api/cloud/grants.mjs", "api/cloud/device/token.mjs", "api/cloud/device/confirm.mjs",
         })
         self.assertEqual(config["functions"]["api/cloud/status.mjs"]["includeFiles"], "cloud/{schema,auth}.sql")
