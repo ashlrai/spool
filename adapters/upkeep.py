@@ -483,7 +483,9 @@ def feed_version(tool, raw):
         except ElementTree.ParseError as exc:
             raise Refusal("invalid_metadata") from exc
         sparkle = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
-        if tree.tag.rsplit("}", 1)[-1] == "rss":
+        root = tree.tag.rsplit("}", 1)[-1]
+        require(root.lower() != "html", "invalid_metadata")
+        if root == "rss":
             tree.attrib.pop("version", None)  # The RSS version describes the feed format.
         for node in tree.iter():
             found.append(node.attrib.get(sparkle + "shortVersionString") or node.attrib.get("shortVersionString"))

@@ -1005,6 +1005,14 @@ class UpkeepTests(unittest.TestCase):
         self.assertNotEqual(row["available"], "1.9.0")
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
 
+    def test_xhtml_with_an_xml_declaration_is_not_an_update_feed(self):
+        page = (
+            b'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+            b'<body><svg xmlns="http://www.w3.org/2000/svg" version="1.1"/></body></html>'
+        )
+        with self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
+            u.feed_version("devin-desktop", page)
+
     def test_an_http_feed_url_is_not_used(self):
         self.bundle(
             u.MAC_APPS / "Cursor.app",
