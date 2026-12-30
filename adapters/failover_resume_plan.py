@@ -16,10 +16,11 @@ Each job has a unique nonblank string id, an attempt, an optional state
 ("running" by default or "completed") and an optional boolean checkpoint
 (true for a confirmed checkpoint, false by default).
 
-Receipts and pull requests name a job in the snapshot. A receipt has kind
-"completed", "checkpoint" or "failed" and a boolean confirmed. Only confirmed
-receipts count. A PR has state "open", "merged" or "closed" and an optional
-boolean verified (default false).
+Receipts and pull requests name a job in the snapshot. A receipt has an
+epoch, an attempt, a kind ("completed", "checkpoint" or "failed") and a
+boolean confirmed. Only confirmed receipts count. A PR has a number, a
+state ("open", "merged" or "closed") and an optional boolean verified
+(default false).
 
 Write one JSON object with the lease epoch and one action per job in id order.
 
@@ -28,11 +29,13 @@ Write one JSON object with the lease epoch and one action per job in id order.
        "checkpoint_attempt": 2, "next_attempt": 4},
       {"id": "test", "action": "continue_pr", "pr": 17}]}
 
-Completed jobs and verified merges are "done". Otherwise continue the
-lowest numbered open PR, resume the latest confirmed checkpoint by epoch
-and attempt, or "restart" if none exists. Only resume and restart allocate
-the next attempt above every confirmed attempt. Invalid input exits 2 with
-an error on standard error and no plan.
+Completion in the snapshot, a confirmed completion receipt or a verified
+merge gives {"id": "build", "action": "done"}. Otherwise continue the
+lowest numbered open PR. Without an open PR, resume the latest confirmed
+checkpoint by epoch and attempt. Without either, the result would be
+{"id": "build", "action": "restart", "next_attempt": 4}. Only resume and
+restart get a next_attempt, one above the highest confirmed attempt.
+Invalid input exits 2 with an error on standard error and no plan.
 """
 
 from dataclasses import dataclass
@@ -97,11 +100,7 @@ def observations(data, field, allowed, jobs):
         yield where, row, jobs[row["job"]]
 
 
-def plan(data):
-    fields = {"epoch", "checkpoint_epoch", "jobs", "receipts", "pull_requests"}
-    if not isinstance(data, dict) or data.keys() != fields:
-        raise ValueError("expected an object with epoch, checkpoint_epoch, jobs, receipts and pull_requests")
-    lease = integer(data["epoch"], "epoch", 0)
+def snapshot_jobs(data, lease):
     snapshot = checked_epoch(data["checkpoint_epoch"], "checkpoint_epoch", lease)
     jobs = {}
     for where, row in rows(data, "jobs", {"id", "attempt", "state", "checkpoint"}):
@@ -119,7 +118,10 @@ def plan(data):
             raise ValueError(f"{where}.checkpoint must be a boolean")
         checkpoint = (snapshot, attempt) if row.get("checkpoint") else None
         jobs[key] = Job(attempt, state == "completed", checkpoint)
+    return jobs
 
+
+def apply_receipts(data, jobs, lease):
     fields = {"job", "epoch", "attempt", "kind", "confirmed"}
     for where, row, job in observations(data, "receipts", fields, jobs):
         epoch = checked_epoch(row.get("epoch"), f"{where}.epoch", lease)
@@ -135,8 +137,11 @@ def plan(data):
         if row["kind"] == "completed":
             job.done = True
         elif row["kind"] == "checkpoint":
-            job.checkpoint = max(job.checkpoint or (epoch, attempt), (epoch, attempt))
+            if job.checkpoint is None or (epoch, attempt) > job.checkpoint:
+                job.checkpoint = (epoch, attempt)
 
+
+def apply_pull_requests(data, jobs):
     fields = {"job", "number", "state", "verified"}
     for where, row, job in observations(data, "pull_requests", fields, jobs):
         number = integer(row.get("number"), f"{where}.number")
@@ -146,9 +151,18 @@ def plan(data):
             raise ValueError(f"{where}.verified must be a boolean")
         if row["state"] == "merged" and row.get("verified"):
             job.done = True
-        elif row["state"] == "open":
-            job.pr = min(job.pr or number, number)
+        elif row["state"] == "open" and (job.pr is None or number < job.pr):
+            job.pr = number
 
+
+def plan(data):
+    fields = {"epoch", "checkpoint_epoch", "jobs", "receipts", "pull_requests"}
+    if not isinstance(data, dict) or data.keys() != fields:
+        raise ValueError("expected an object with epoch, checkpoint_epoch, jobs, receipts and pull_requests")
+    lease = integer(data["epoch"], "epoch", 0)
+    jobs = snapshot_jobs(data, lease)
+    apply_receipts(data, jobs, lease)
+    apply_pull_requests(data, jobs)
     return {"epoch": lease, "jobs": [{"id": key, **jobs[key].action()} for key in sorted(jobs)]}
 
 

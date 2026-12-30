@@ -107,6 +107,15 @@ class FailoverResumePlan(unittest.TestCase):
         data = request(epoch=0, checkpoint_epoch=0)
         self.assertEqual(json.loads(self.output(data)), {"epoch": 0, "jobs": []})
 
+    def test_receipt_can_supply_the_first_checkpoint_in_the_current_epoch(self):
+        key = "build-\U0001f680"
+        data = request(jobs=[dict(id=key, attempt=1)],
+                       receipts=[dict(job=key, epoch=5, attempt=2, kind="checkpoint", confirmed=True)])
+        self.assertEqual(json.loads(self.output(data))["jobs"], [
+            {"id": key, "action": "resume", "checkpoint_epoch": 5,
+             "checkpoint_attempt": 2, "next_attempt": 3},
+        ])
+
     def test_future_checkpoint_or_receipt_refuses_the_entire_plan(self):
         self.assert_rejected(request(checkpoint_epoch=6), b"checkpoint_epoch")
         receipt = dict(job="work", epoch=4, attempt=1, kind="completed", confirmed=True)
