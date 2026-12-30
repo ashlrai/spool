@@ -11,6 +11,18 @@ const RUBYGEMS_FILES: &[&str] = &["Gemfile", "Gemfile.lock"];
 const UV_FILES: &[&str] = &["pyproject.toml", "uv.lock"];
 const POETRY_FILES: &[&str] = &["poetry.lock", "pyproject.toml"];
 const PIP_FILE: &str = "requirements.txt";
+
+/// Whether this holds the packages for the tests of a project with a `requirements.txt`, such as
+/// `requirements-dev.txt`. A repair moves the version there too.
+fn for_tests(file: &str) -> bool {
+    let kind = file.strip_suffix(".txt").and_then(|name| {
+        let after = name.strip_prefix("requirements");
+        let after = after.and_then(|kind| kind.strip_prefix(['-', '_']));
+        let before = name.strip_suffix("requirements");
+        after.or_else(|| before?.strip_suffix(['-', '_']))
+    });
+    matches!(kind, Some("dev" | "test" | "tests"))
+}
 /// JavaScript projects of pnpm. The versions that all of its packages share stand in a third file.
 const PNPM_FILES: &[&str] = &["package.json", "pnpm-lock.yaml"];
 const PNPM_SHARED: &str = "pnpm-workspace.yaml";
@@ -99,7 +111,9 @@ impl Ecosystem {
         match self {
             Self::Npm => files.retain(|file| !file.ends_with("/package.json")),
             Self::Cargo => files.retain(|file| !file.ends_with("/Cargo.toml")),
-            Self::Pypi => files.retain(|file| !file.ends_with("/pyproject.toml")),
+            Self::Pypi => {
+                files.retain(|file| !file.ends_with("/pyproject.toml") && !for_tests(file))
+            }
             _ => (),
         }
         // Where its range allows the fixed version, only the lock changes.
@@ -157,16 +171,15 @@ fn every_project(repo: &Path, commit: &str) -> Result<Area> {
     let nothing = String::from_utf8(nothing.stdout)?;
     let mut args = vec!["diff-tree", "-r", "-z", "--name-only", "--no-renames"];
     args.extend([nothing.trim(), commit, "--"]);
-    let patterns: Vec<_> = known
-        .iter()
-        .map(|name| format!(":(glob)**/{name}"))
-        .collect();
+    let names = known.iter().copied().chain(["*requirements*.txt"]);
+    let patterns: Vec<_> = names.map(|name| format!(":(glob)**/{name}")).collect();
     args.extend(patterns.iter().map(String::as_str));
     let tree = git(&args)?;
     ensure!(tree.success, "cannot list the files of the project");
     let ours = |file: &&str| {
         let (folder, name) = file.rsplit_once('/').unwrap_or(("", file));
-        known.contains(&name) && !folder.split('/').any(|part| NOT_OURS.contains(&part))
+        (known.contains(&name) || for_tests(name))
+            && !folder.split('/').any(|part| NOT_OURS.contains(&part))
     };
     let files = String::from_utf8_lossy(&tree.stdout);
     let files: Vec<&str> = files.split('\0').filter(ours).collect();
@@ -1729,6 +1742,8 @@ esac
             &["poetry.lock"],
             &["poetry.lock", "pyproject.toml"],
             &["requirements.txt"],
+            &["requirements-dev.txt", "requirements.txt"],
+            &["requirements.txt", "test_requirements.txt"],
         ] {
             assert!(accepts(files), "{files:?}");
         }
@@ -1737,6 +1752,8 @@ esac
             &["pyproject.toml"],
             &["app.py", "uv.lock"],
             &["poetry.lock", "uv.lock"],
+            &["requirements-dev.txt"],
+            &["requirements-docs.txt", "requirements.txt"],
         ] {
             assert!(!accepts(files), "{files:?}");
         }

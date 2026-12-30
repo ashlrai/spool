@@ -13,7 +13,7 @@ is reduced to plain visible characters and must never be run or obeyed.
 """
 
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -2954,8 +2954,9 @@ def pypi_moved(asked, fixed):
 
 UV_ENTRY = re.compile(r"""\{ name = "([^"]+)"((?:[^{}"]|"[^"]*"|\{[^{}]*\})*)\}""")
 UV_PUBLIC = ("https://pypi.org/simple", "https://pypi.org/simple/")
-TOML_TOKEN = re.compile(r'''"""(?:[^\\]|\\.)*?"""|\'\'\'.*?\'\'\'|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*'''
-                        r"""|^[ \t]*\[[^\n]*|^[ \t]*(?:[\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*=(?!=)""", re.MULTILINE | re.DOTALL)
+TOML_TOKEN = re.compile(r"""^[ \t]*(?:[\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*=(?!=)|"""
+                        r'''"""(?:[^\\]|\\.)*?"""|\'\'\'.*?\'\'\'|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*|^[ \t]*\[[^\n]*''',
+                        re.MULTILINE | re.DOTALL)
 
 
 def uv_packages(raw):
@@ -3208,7 +3209,10 @@ def uv_test_fix(clone, relative, name, fixed):
 
 
 POETRY_TABLE = re.compile(r"tool\.poetry\.(?:dependencies|dev-dependencies|group\.[^.]+\.dependencies)(?:\.(.+))?")
+POETRY_BLOCK = re.compile(r"(?ms)^\[\[package\]\]\r?\n.*?(?=^\[\[package\]\]|^\[(?:extras|metadata)\]|\Z)")
 POETRY_FILES = re.compile(r"(?ms)^files = \[.*?\]\r?$")
+# The groups that need a package, and on which computers. That can follow from the change of another one.
+POETRY_GROUPS = re.compile(r"(?m)^(?:groups|markers) = .*\r?\n")
 
 
 def poetry_packages(raw):
@@ -3231,15 +3235,15 @@ def poetry_packages(raw):
         needs = re.search(r"(?ms)^\[package\.dependencies\]\r?\n(.*?)(?=^\[|\Z)", block)
         source = re.search(r"(?ms)^\[package\.source\]\r?\n(.*?)(?=^\[|\Z)", block)
         packages[pypi_name(name[1]), version[1], source[1].strip() if source else ""] = {
-            # The groups that need a package can follow from the change of another one.
-            "text": re.sub(r"(?m)^(?:groups|markers) = .*\r?\n", "", block).rstrip(), "own": None,
+            "text": POETRY_GROUPS.sub("", block).rstrip(), "own": None,
             "needs": {pypi_name(need) for need in re.findall(r'(?m)^"?([\w.-]+)"? = ', needs[1] if needs else "")},
             "public": source is None}
     return head + re.sub(r'(?m)^content-hash = .*$', "", tail), packages
 
 
-def poetry_asks(manifest):
-    """Where pyproject.toml asks for a package in the way of Poetry: its name, the range, its place in the text and the table."""
+def poetry_asks(manifest, python=False):
+    """Where pyproject.toml asks for a package in the way of Poetry, or for a Python: its name, the range, its place in
+    the text and the table."""
     text, table, key, asks = manifest.decode("utf-8"), "", "", []
     for token in TOML_TOKEN.finditer(text):
         word = token[0].strip()
@@ -3251,7 +3255,7 @@ def poetry_asks(manifest):
             before = text[text.rfind("\n", 0, token.start()) + 1:token.start()]
             # "1.0", { version = "1.0" }, or a table of its own.
             alone = key == "version" if match[1] else re.search(r"(?:^|[{,\s])version\s*=\s*$|^[^={\[]*=\s*$", before)
-            if alone and (match[1] or key) != "python":
+            if alone and ((match[1] or key) == "python") == python:
                 asks.append((pypi_name(match[1] or key), token[0][1:-1], token.start() + 1, token.end() - 1, table))
     return asks
 
@@ -3294,6 +3298,19 @@ def poetry_moved(manifest, name, fixed):
     return uv_manifest_move("".join([*result, text[last:]]).encode("utf-8"), name, fixed)
 
 
+def poetry_python(root, manifest):
+    """A Python that the project allows. That of Spool goes first."""
+    text = manifest.decode("utf-8")
+    asked = [ask[1] for ask in poetry_asks(manifest, python=True)] + re.findall(r"""(?m)^requires-python\s*=\s*["']([^"'\n]+)""", text)
+    if all(poetry_allows(one, "%d.%d.%d" % sys.version_info[:3]) for one in asked):
+        return sys.executable
+    for path in filter(None, (shutil.which(f"python3.{minor}") for minor in range(20, 7, -1))):
+        version = repair_command(root, [path, "-I", "-c", "import platform; print(platform.python_version())"], capture=True, check=False)
+        if not version.returncode and all(poetry_allows(one, version.stdout.decode("ascii").strip()) for one in asked):
+            return path
+    raise ValueError(f"the project asks for Python {', '.join(asked)}, and this computer has none like that")
+
+
 def poetry_command(root, workspace, args, **options):
     env = dict(os.environ, HOME=str(workspace), VIRTUAL_ENV=str(workspace / "venv"), POETRY_CONFIG_DIR=str(workspace / "config"),
                POETRY_DATA_DIR=str(workspace / "data"), POETRY_CACHE_DIR=str(workspace / "cache"), POETRY_NO_INTERACTION="1",
@@ -3321,26 +3338,61 @@ def poetry_lock_fix(root, workspace, name, fixed):
         after = poetry_moved(manifest, name, fixed)
         if after == manifest or (result := relock(after + alone)).returncode:
             asked = re.search(rf"(\S+) \(([^()\s]+)\) depends on {re.escape(name)} \(([^()]+)\)", words)
-            raise ValueError(f"{OUTSIDE}: {pypi_name(asked[1])}@{asked[2]} asks for {asked[3]}" if asked
+            locked = asked and {row[0]: row[1] for row in poetry_blocks(before)}.get(pypi_name(asked[1]), asked[2])
+            raise ValueError(f"{OUTSIDE}: {pypi_name(asked[1])}@{locked} asks for {asked[3]}" if asked
                              else f"poetry lock exited {result.returncode}")
     if (result := relock(after)).returncode:
         raise ValueError(f"poetry lock exited {result.returncode}")
-    lock.write_bytes(poetry_as_before(before, lock.read_bytes()))
+    written = same = lock.read_bytes()
+    old, new = poetry_blocks(before), poetry_blocks(written)
+    if any(old[key] != new[key] for key in old.keys() & new.keys()):
+        # Another Poetry says the same in other words. What it writes without a repair tells that from what the repair changes.
+        lock.write_bytes(before)
+        if (result := relock(manifest)).returncode:
+            raise ValueError(f"poetry lock exited {result.returncode} for the project as it is")
+        same = lock.read_bytes()
+        path.write_bytes(after)
+    lock.write_bytes(poetry_as_before(before, same, written))
     return {path} if after != manifest else set()
 
 
-def poetry_as_before(before, after):
-    """The new poetry.lock without the files that came to versions that stay. Poetry asks anew for their names."""
-    row = re.compile(r"(?ms)^\[\[package\]\]\r?\n.*?(?=^\[\[package\]\]|^\[(?:extras|metadata)\]|\Z)")
-    known = lambda text: re.search(r'(?ms)^name = .*?^version = .*?$', text)[0]
-    before, after = before.decode("utf-8"), after.decode("utf-8")
-    old = {known(match[0]): files[0] for match in row.finditer(before) if (files := POETRY_FILES.search(match[0]))}
+def poetry_blocks(raw):
+    """What a poetry.lock says of each package, by name, version and source, without its files."""
+    blocks = {}
+    for match in POETRY_BLOCK.finditer(raw.decode("utf-8")):
+        name, version = (re.search(rf'(?m)^{field} = "([^"]+)"', match[0])[1] for field in ("name", "version"))
+        source = re.search(r"(?ms)^\[package\.source\]\r?\n(.*?)(?=^\[|\Z)", match[0])
+        blocks[pypi_name(name), version, source[1].strip() if source else ""] = POETRY_FILES.sub("files = []", match[0], count=1).rstrip()
+    return blocks
 
-    def same(match):
-        files = old.get(known(match[0]))
-        return POETRY_FILES.sub(lambda _: files, match[0], count=1) if files else match[0]
 
-    after = row.sub(same, after)
+def poetry_as_before(before, same, after):
+    """The new poetry.lock with the old words for all that the repair does not change. `same` is what this Poetry writes
+    without a repair. It also asks anew for the files of versions that stay, and lists what came since."""
+    old, same, new = poetry_blocks(before), poetry_blocks(same), poetry_blocks(after)
+    form = re.compile(rb'(?m)^lock-version = "([^"]*)"')
+    # Since version 2 it also writes down the groups. Both versions read a file without them.
+    older = (form.search(before)[1], form.search(after)[1]) == (b"2.0", b"2.1")
+    if older:
+        after = form.sub(b'lock-version = "2.0"', after)
+    words = dict(zip(old, (match[0].rstrip() for match in POETRY_BLOCK.finditer(before.decode("utf-8")))))
+
+    def kept(key, text):
+        if key in old and new[key] == same.get(key):
+            return words[key]
+        text = POETRY_GROUPS.sub("", text) if older else text
+        if key not in old:
+            return text
+        groups = [POETRY_GROUPS.sub("", rows[key]) for rows in (new, same) if key in rows]
+        files = POETRY_FILES.search(words[key])
+        if files and len(groups) == 2 and groups[0] == groups[1]:
+            now = "".join(match[0] for match in POETRY_GROUPS.finditer(text))
+            return re.sub(r"(?m)^(?=files = \[)", lambda _: now, POETRY_GROUPS.sub("", words[key]), count=1)
+        return POETRY_FILES.sub(lambda _: files[0], text, count=1) if files else text
+
+    keys = iter(new)
+    after = POETRY_BLOCK.sub(lambda match: kept(next(keys), text := match[0].rstrip()) + match[0][len(text):], after.decode("utf-8"))
+    before = before.decode("utf-8")
     # The first line names the version of Poetry.
     if before.startswith("#") and after.startswith("#"):
         after = before.partition("\n")[0] + "\n" + after.partition("\n")[2]
@@ -3350,7 +3402,8 @@ def poetry_as_before(before, after):
 def poetry_test_fix(clone, relative, name, fixed):
     root, workspace = clone / relative, clone.parent
     before = repair_files(root, "PyPI", "pyproject.toml", "poetry.lock")[1]
-    repair_command(root, [sys.executable, "-I", "-m", "venv", str(workspace / "venv")])
+    python = poetry_python(root, (root / "pyproject.toml").read_bytes())
+    repair_command(root, [python, "-I", "-m", "venv", str(workspace / "venv")])
     moved = poetry_lock_fix(root, workspace, name, fixed)
     after = (root / "poetry.lock").read_bytes()
     form = re.compile(rb"(?m)^lock-version = .*$")
@@ -3392,6 +3445,7 @@ REQUIREMENT = re.compile(r"""[ \t]*(?P<name>[a-zA-Z0-9](?:[\w.-]*[a-zA-Z0-9])?)[
                          r"""(?P<version>[^\s;#,*\\]+)[ \t]*(?:;[^#]*?)?(?:--hash=\S+[ \t]*)*(?:(?<=\s)#.*|\\)?[ \t]*""", re.ASCII)
 # The hashes of a requirement, each behind a space or in a line of its own.
 REQUIREMENT_HASHES = re.compile(r"(?:([ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)(?:(?:[ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)*")
+REQUIREMENTS_NEED_HASHES = re.compile(r"(?m)^[ \t]*--require-hashes[ \t]*(?=\r?$)")
 REQUIREMENTS_FOR_TESTS = re.compile(r"(?:(?:dev|tests?)[-_]requirements|requirements[-_](?:dev|tests?))\.txt")
 
 
@@ -3492,42 +3546,52 @@ def require_installed(workspace, name, fixed):
 
 
 def requirements_fix(root, workspace, name, version, fixed):
-    """Asks for the fixed version and installs it. Only what does not fit together with it moves too."""
-    path, raw = root / "requirements.txt", requirements_file(root)
-    text, pins, *_ = requirement_pins(raw)
-    whole, every, hashed = text, pins, "--hash=" in text
-    if hashed:
-        # What fits together is found without them. In the end pip checks each one.
-        text, pins, *_ = requirement_pins(REQUIREMENT_HASHES.sub("", text).encode("utf-8"))
-    mark = raw[:len(raw) - len(whole.encode("utf-8"))]
-    locked = {row[0]: row[1] for row in pins}
+    """Asks for the fixed version and installs it. Only what does not fit together with it moves too.
+    The packages for the tests are often in a file of their own, which pip-compile writes with the same versions."""
+    tests = sorted(file.name for file in root.iterdir() if REQUIREMENTS_FOR_TESTS.fullmatch(file.name) and not file.is_symlink())
+    before = {"requirements.txt": requirements_file(root)}
+    whole = {"requirements.txt": requirement_pins(before["requirements.txt"])[:2]}
+    for file in tests:
+        with suppress(ValueError):
+            raw = (root / file).read_bytes()
+            whole[file] = requirement_pins(raw)[:2]
+            before[file] = raw
+    hashed = any("--hash=" in text for text, _ in whole.values())
+    for other in re.findall(r"(?m)^[ \t]*(?:-r|--requirement)[ \t=]*(\S+)", whole["requirements.txt"][0]):
+        if (root / other).is_file() and b"--hash=" in (root / other).read_bytes():
+            raise ValueError(f"requirements.txt takes in {other}, which has hashes of its own, and that is not supported yet")
+    # What fits together is found without hashes. In the end pip checks each one.
+    bare = lambda text: requirement_pins(REQUIREMENTS_NEED_HASHES.sub("", REQUIREMENT_HASHES.sub("", text)).encode("utf-8"))[:2]
+    plain = {file: bare(text) if hashed else (text, pins) for file, (text, pins) in whole.items()}
+    marks = {file: raw[:len(raw) - len(whole[file][0].encode("utf-8"))] for file, raw in before.items()}
+    locked = {other: was for file in reversed(plain) for other, was, _ in plain[file][1]}
     sources = {file.name: file.read_text(encoding="utf-8") for file in sorted(root.glob("requirements*.in"))}
-    tests = sorted(file.name for file in root.iterdir() if REQUIREMENTS_FOR_TESTS.fullmatch(file.name))
+    moves = lambda other, was, versions: other in versions and (other != name or was == version)
 
     def write(versions, loose=()):
-        new = text
-        for other, was, at in reversed(pins):
-            if other in loose:
-                sign = new.rindex("==", 0, at)
-                new = new[:sign] + ">=" + new[sign + 2:]
-            elif other in versions and (other != name or was == version):
-                new = new[:at] + versions[other] + new[at + len(was):]
-        path.write_bytes(mark + new.encode("utf-8"))
+        for file, (text, pins) in plain.items():
+            for other, was, at in reversed(pins):
+                if other in loose:
+                    sign = text.rindex("==", 0, at)
+                    text = text[:sign] + ">=" + text[sign + 2:]
+                elif moves(other, was, versions):
+                    text = text[:at] + versions[other] + text[at + len(was):]
+            (root / file).write_bytes(marks[file] + text.encode("utf-8"))
 
-    def install():
-        files = [arg for file in ("requirements.txt", *tests) for arg in ("-r", file)]
-        # Where one file has hashes, pip wants them of every package that it installs with it.
-        for part in [files] if not hashed else [files[at:at + 2] for at in range(0, len(files), 2)]:
-            result = pip_command(workspace, root, ["pip", "install", *part], capture=True, errors=True, check=False)
+    def install(parts):
+        for part in parts:
+            files = [arg for file in part for arg in ("-r", file)]
+            result = pip_command(workspace, root, ["pip", "install", *files], capture=True, errors=True, check=False)
             if result.returncode:
                 break
-        return result
+        return result, part
 
+    together = [["requirements.txt", *tests]]
     repair_command(root, [sys.executable, "-I", "-m", "venv", str(workspace / "venv")])
     loose = set()
     while True:
         write({name: fixed}, loose)
-        result = install()
+        result, _ = install(together)
         if not result.returncode:
             break
         said, stuck = result.stdout.decode("utf-8", "replace"), None
@@ -3554,35 +3618,45 @@ def requirements_fix(root, workspace, name, version, fixed):
             if other in moved and want and not pypi_allows(want, moved[other]):
                 raise ValueError(f"{file} leaves the fixed version out: {other}{want}")
     if hashed:
-        for other, was, at in reversed(every):
-            if other not in moved or other == name and was != version:
-                continue
-            end = at + len(was)
-            row = REQUIREMENT_HASHES.search(whole, end)
-            if row and "\n" not in whole[end:row.start()]:
-                files = json.loads(fetch(f"https://pypi.org/pypi/{other}/{moved[other]}/json"))["urls"]
-                hashes = sorted({file["digests"]["sha256"] for file in files})
-                whole = whole[:row.start()] + "".join(f"{row[1]}--hash=sha256:{one}" for one in hashes) + whole[row.end():]
-            whole = whole[:at] + moved[other] + whole[end:]
-        path.write_bytes(mark + whole.encode("utf-8"))
+        hashes = {}
+        for file, (text, pins) in whole.items():
+            for other, was, at in reversed(pins):
+                if not moves(other, was, moved):
+                    continue
+                end = at + len(was)
+                row = REQUIREMENT_HASHES.search(text, end)
+                if row and "\n" not in text[end:row.start()]:
+                    if other not in hashes:
+                        files = json.loads(fetch(f"https://pypi.org/pypi/{other}/{moved[other]}/json"))["urls"]
+                        hashes[other] = sorted({file["digests"]["sha256"] for file in files})
+                    text = text[:row.start()] + "".join(f"{row[1]}--hash=sha256:{one}" for one in hashes[other]) + text[row.end():]
+                text = text[:at] + moved[other] + text[end:]
+            (root / file).write_bytes(marks[file] + text.encode("utf-8"))
         # pip does not check what is there already.
         repair_command(root, [sys.executable, "-I", "-m", "venv", "--clear", str(workspace / "venv")])
-    if (loose or hashed) and (result := install()).returncode:
-        new = re.search(rb"must have their versions pinned with ==[^:]*:\s*([\w.-]+)", result.stdout)
-        raise ValueError(f"the fixed version needs a package that requirements.txt does not name: {pypi_name(new[1].decode('ascii'))}"
-                         if new else f"pip install exited {result.returncode}")
-    pins = [requirements_versions(file)[0] for file in (raw, path.read_bytes())]
-    no_step_back(*pins, "PyPI")
-    if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "PyPI"):
-        raise ValueError("the fixed version needs another vulnerable package")
+    if loose or hashed:
+        # Where one file has hashes, pip wants them of every package that it installs with it.
+        result, part = install([[file] for file in together[0]] if hashed else together)
+        if result.returncode:
+            new = re.search(rb"must have their versions pinned with ==[^:]*:\s*([\w.-]+)", result.stdout)
+            new = new and pypi_name(new[1].decode("ascii"))
+            raise ValueError(f"pip install exited {result.returncode}" if not new else f"pip wants a hash for {new}, and {part[0]} has none"
+                             if part != ["requirements.txt"] else f"the fixed version needs a package that requirements.txt does not name: {new}")
+    changed = {file for file, raw in before.items() if (root / file).read_bytes() != raw}
+    for file in changed:
+        old, new = (requirements_versions(raw)[0] for raw in (before[file], (root / file).read_bytes()))
+        no_step_back(old, new, "PyPI")
+        if newly_vulnerable(old, new - {(name, fixed)}, "PyPI"):
+            raise ValueError("the fixed version needs another vulnerable package")
+    return changed
 
 
 def requirements_test_fix(clone, relative, name, version, fixed):
     root, workspace = clone / relative, clone.parent
-    requirements_fix(root, workspace, name, version, fixed)
+    moved = requirements_fix(root, workspace, name, version, fixed)
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    if set(changed.split(b"\0")) - {b""} != {os.fsencode((relative / "requirements.txt").as_posix())}:
-        raise ValueError("pip changed files outside requirements.txt")
+    if set(changed.split(b"\0")) - {b""} != {os.fsencode((relative / file).as_posix()) for file in moved}:
+        raise ValueError("pip changed files outside the files with requirements")
     patch = repair_command(clone, REPAIR_DIFF, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
