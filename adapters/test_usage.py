@@ -1498,6 +1498,11 @@ print(json.dumps(%r))
         buckets[-1]["disabled"] = True
         self.reject(data, *AGY)
 
+    def test_help_shows_how_to_map_both_codex_limits(self):
+        result = self.invoke({}, "codex", "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"--map primary=short --map secondary=week", b" ".join(result.stdout.split()))
+
     def test_help_says_how_to_check_reset_times(self):
         result = self.invoke({}, *CODEX, "--fetch", "--help")
         self.assertEqual(result.returncode, 0, result.stderr)
