@@ -476,8 +476,10 @@ def mac_memory(total, vm, page_size, swap, level):
 
 def ask(argv):
     # The reply of a system tool. It sees a fixed environment and gets five seconds.
-    return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          timeout=5, env=PROBE_ENV).stdout
+    result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=5, env=PROBE_ENV)
+    result.check_returncode()
+    return result.stdout
 
 
 class Mac:

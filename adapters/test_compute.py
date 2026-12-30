@@ -412,6 +412,13 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(mac.identity(), {"model": None, "processor": None})
         self.assertEqual(calls, [["system_profiler", "-detailLevel", "mini", "SPHardwareDataType"]])
 
+    def test_a_failed_mac_profile_falls_back_to_sysctl(self):
+        mac = m.Mac.__new__(m.Mac)
+        mac.sysctl_text = {"hw.model": "Mac16,5"}.get
+        failed = subprocess.CompletedProcess([], 1, b"Model Name: MacBook Pro\n")
+        with patch.object(m.subprocess, "run", return_value=failed):
+            self.assertEqual(mac.identity(), {"model": "Mac16,5", "processor": None})
+
     def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
         calls = []
 
