@@ -554,6 +554,23 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(list(displaced.iterdir()), [])
         self.assertEqual(self.worker.read_bytes(), b"unrelated")
 
+    def test_worker_upgrade_rolls_back_if_the_old_fence_returns(self):
+        self.prior()
+        fence = self.fence(b"old fence", b"old fence")
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                fence.write_bytes(b"old fence")
+
+        with patch.object(peer, "move", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(fence.read_bytes(), b"old fence")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, fence})
+
     def test_backup_changed_during_upgrade_restores_original(self):
         self.prior()
         original = peer.move

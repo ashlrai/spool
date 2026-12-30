@@ -359,7 +359,7 @@ def setup(worker_sha256, expected, payload_hex):
                     unchanged(read(folder, WORKER) == previous)
 
             # First, so that a new worker never meets an old one.
-            publish(folder, BESIDE, fence_data, fence, guard_fence)
+            fence = publish(folder, BESIDE, fence_data, fence, guard_fence)
         if old == worker_sha256:
             prune()
             return "upgraded", old, old
@@ -379,7 +379,13 @@ def setup(worker_sha256, expected, payload_hex):
                 os.fsync(folder)
             kept = lookup(folder, backup_name)
             unchanged(kept is not None and stamp(kept) == backup[0])
-        publish(folder, WORKER, payload, previous, guard)
+
+        def guard_worker():
+            guard()
+            if sha256:
+                unchanged(read(folder, BESIDE) == fence)
+
+        publish(folder, WORKER, payload, previous, guard_worker)
         prune()
         return "upgraded" if old else "installed", worker_sha256, old
 
