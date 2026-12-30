@@ -578,7 +578,7 @@ case "$1 $2" in
     if [ "$op" = list ]; then
       for file in ${target:-*}."$id".body; do
         if [ -f "$file" ]; then
-          printf '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false,"baseRefName":"%s"}]\n' "${file%%.*}"
+          printf '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false,"baseRefName":"%s","state":"%s"}]\n' "${file%%.*}" "$(cat state 2>/dev/null || echo OPEN)"
           exit 0
         fi
       done
@@ -590,6 +590,7 @@ case "$1 $2" in
       cat > "$target.$id.body"
       echo 'https://github.example/fixture/project/pull/7'
     fi;;
+  'pr edit') test "$3 $4 $6 $7 $8 $9" = '7 --title --body-file - --repo github.example/fixture/project'; cat > edited;;
   *) exit 1;;
 esac
 "#,
@@ -798,6 +799,77 @@ esac
                 "{moved}"
             );
         }
+        // Once one repair is merged, the other one does not fit into the lockfile any more.
+        git(&["push", "-q", "origin", "HEAD:renew"])?;
+        config["npm_repair_prs"] = json!("renew");
+        save(&program, &config)?;
+        let both = prepare(&program, against_other)?;
+        assert_eq!(both["opened"], 2, "{both}");
+        let [merged, waits] = [0, 1].map(|at| {
+            let branch = &both["proposals"][at]["delivery"]["branch"];
+            branch.as_str().unwrap().to_owned()
+        });
+        git(&["fetch", "-q", "origin", &merged])?;
+        git(&["push", "-q", "origin", "FETCH_HEAD:renew"])?;
+        git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
+        let base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        fs::write(root.join("package-lock.json"), "a 1.0.1\nb 1.0.1\n")?;
+        let fresh = git(&["diff", "--binary", "HEAD"])?;
+        git(&["reset", "-q", "--hard"])?;
+        let left = |repo: &Path| {
+            let mut report = scan(repo)?;
+            report["base"] = json!(base);
+            report["repairs"] = json!([report["repairs"][1]]);
+            report["repairs"][0]["patch"] = json!(fresh);
+            Ok(report)
+        };
+        let there = || git(&["ls-remote", "origin", &format!("refs/heads/{waits}")]);
+        let old = there()?;
+        // A closed one stays as it is, and so does one that somebody else worked on.
+        fs::write(root.join("state"), "CLOSED")?;
+        let closed = prepare(&program, left)?;
+        assert_eq!(
+            closed["proposals"][0]["delivery"]["status"],
+            "already_opened"
+        );
+        fs::remove_file(root.join("state"))?;
+        let old = old.split_whitespace().next().unwrap();
+        let tree = format!("{old}^{{tree}}");
+        let theirs = git(&["commit-tree", &tree, "-p", old, "-m", "Theirs"])?;
+        let theirs = format!("{}:refs/heads/{waits}", theirs.trim());
+        git(&["push", "-q", "origin", &theirs])?;
+        let theirs = there()?;
+        let worked = prepare(&program, left)?;
+        assert_eq!(
+            worked["proposals"][0]["delivery"]["status"],
+            "already_opened"
+        );
+        assert_eq!(there()?, theirs);
+        git(&[
+            "push",
+            "-q",
+            "-f",
+            "origin",
+            &format!("{old}:refs/heads/{waits}"),
+        ])?;
+        assert!(!root.join("edited").exists());
+        let renewed = prepare(&program, left)?;
+        let row = &renewed["proposals"][0];
+        assert_eq!(row["delivery"]["status"], "renewed", "{renewed}");
+        let new = git(&["rev-parse", row["branch"].as_str().unwrap()])?;
+        assert!(there()?.starts_with(new.trim()));
+        assert_eq!(
+            git(&["rev-parse", &format!("{}^", new.trim())])?.trim(),
+            base
+        );
+        assert!(fs::read_to_string(root.join("edited"))?.contains("OSV-b"));
+        let again = prepare(&program, left)?;
+        assert_eq!(
+            again["proposals"][0]["delivery"]["status"],
+            "already_opened"
+        );
+        git(&["reset", "-q", "--hard", newer.as_str()])?;
+
         // What stands in the way of a pull request is said before the long test.
         config["npm_repair_prs"] = json!("nowhere");
         save(&program, &config)?;
@@ -807,7 +879,7 @@ esac
             refused.contains("needs the tested baseline at origin/nowhere"),
             "{refused}"
         );
-        assert_eq!(branch_count()?, 7);
+        assert_eq!(branch_count()?, 9);
 
         git(&["push", "-q", "origin", "HEAD:retry"])?;
         config["npm_repair_prs"] = json!("retry");
@@ -817,7 +889,7 @@ esac
         assert_eq!(failed["opened"], 0);
         assert_eq!(failed["status"], "error");
         assert_eq!(failed["proposals"][0]["reason"], "`gh pr` failed");
-        assert_eq!(branch_count()?, 9);
+        assert_eq!(branch_count()?, 11);
         fs::remove_file(root.join("retry.fail"))?;
         git(&["commit", "--allow-empty", "-qm", "New retry baseline"])?;
         git(&["push", "-q", "origin", "HEAD:retry"])?;
@@ -829,7 +901,7 @@ esac
         })?;
         assert_eq!(retry["opened"], 2, "{retry}");
         assert_ne!(retry["status"], "error");
-        assert_eq!(branch_count()?, 9);
+        assert_eq!(branch_count()?, 11);
 
         let go_mod = "module example.org/project\n\nrequire (\n\texample.org/a v1.0.0\n\texample.org/b v1.0.0\n)\n";
         fs::write(root.join("go.mod"), go_mod)?;
