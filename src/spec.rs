@@ -36,12 +36,23 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     parse(path, &bytes)
 }
 
-/// `path` is only for the error. Windows PowerShell begins a file with a mark that says how
-/// its letters are written. It is no part of what the file says.
+/// `path` is only for the error.
 pub(crate) fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
-    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
-        .map_err(foreign)
+    unmarked(bytes)
+        .and_then(|bytes| serde_json::from_slice(bytes).map_err(foreign))
         .with_context(|| format!("parse {}", path.display()))
+}
+
+/// What a person wrote. Windows PowerShell begins a file with a mark that says how its letters are
+/// written. It is no part of what the file says.
+pub(crate) fn unmarked(bytes: &[u8]) -> Result<&[u8]> {
+    ensure!(
+        ![[0xff, 0xfe], [0xfe, 0xff]]
+            .iter()
+            .any(|mark| bytes.starts_with(mark)),
+        "it is UTF-16. Save it as UTF-8"
+    );
+    Ok(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
 }
 
 /// A word that this Spool does not know is misspelled, or from a newer one. The

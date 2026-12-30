@@ -2806,6 +2806,19 @@ fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
     assert!(left(&said, "package.json").contains("not a JSON object"));
 }
 
+/// Old Notepad and PowerShell 5 write one, and npm passes over it.
+#[test]
+fn the_mark_that_windows_puts_in_front_of_a_file_is_no_part_of_it() {
+    let scripts = json!({"scripts":{"test":"cat a"}});
+    let repo = Repo::plain(&[("package.json", &format!("\u{feff}{scripts}")), ("a", "\n")]);
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && ids(&said) == ["npm-test"], "{said}");
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    repo.write("checks.json", &format!("\u{feff}{plan}"));
+    let (ok, said) = repo.check(&["--all"]);
+    assert!(ok && said["ran"] == 1, "{said}");
+}
+
 /// Old projects have such names, and only Linux keeps them.
 #[cfg(target_os = "linux")]
 #[test]

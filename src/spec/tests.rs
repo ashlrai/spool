@@ -408,6 +408,8 @@ fn a_mark_before_the_first_letter_of_a_file_is_no_part_of_it() {
     assert!(parse::<Map<u8>>(path, &twice).is_err());
     let wrong = why(parse::<Map<u8>>(path, b"\xef\xbb\xbf{\"a\": x}"));
     assert!(wrong.ends_with("at line 1 column 7"), "{wrong}");
+    let wrong = why(parse::<Map<u8>>(path, b"\xff\xfe{\0}\0"));
+    assert_eq!(wrong, "parse pool.json: it is UTF-16. Save it as UTF-8");
 }
 
 #[test]
