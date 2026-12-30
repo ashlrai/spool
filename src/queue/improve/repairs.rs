@@ -8,6 +8,7 @@ const PYPI_FILES: &[&str] = &["Pipfile", "Pipfile.lock"];
 const RUBYGEMS_FILES: &[&str] = &["Gemfile", "Gemfile.lock"];
 /// Python projects of uv, which `spool news repair --ecosystem pypi` takes as well as those of Pipenv.
 const UV_FILES: &[&str] = &["pyproject.toml", "uv.lock"];
+const PIP_FILE: &str = "requirements.txt";
 const ECOSYSTEMS: [Ecosystem; 5] = [
     Ecosystem::Npm,
     Ecosystem::Go,
@@ -71,9 +72,18 @@ impl Ecosystem {
                 (whole && area.files.contains(&format!("{folder}{}", files[1])))
                     .then(|| folder.trim_end_matches('/').to_owned())
             };
-            pair(self.files()).or_else(|| matches!(self, Self::Pypi).then(|| pair(UV_FILES))?)
+            let python = matches!(self, Self::Pypi);
+            pair(self.files())
+                .or_else(|| python.then(|| pair(UV_FILES))?)
+                .or_else(|| python.then(|| pair(&[PIP_FILE, PIP_FILE]))?)
         };
-        area.files.iter().filter_map(folder).collect()
+        let mut folders = Vec::new();
+        for folder in area.files.iter().filter_map(folder) {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
     }
 
     /// With the names of the files as they are in the folder of the project.
@@ -93,7 +103,8 @@ impl Ecosystem {
             Self::Go => "go.mod",
             Self::Pypi => "uv.lock",
         };
-        files == self.files() || files == [alone] || matches!(self, Self::Pypi) && files == UV_FILES
+        let python = matches!(self, Self::Pypi) && (files == UV_FILES || files == [PIP_FILE]);
+        files == self.files() || files == [alone] || python
     }
 
     fn test(self) -> &'static str {
@@ -122,7 +133,7 @@ pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
                 files[0],
                 files[1],
                 match ecosystem {
-                    Ecosystem::Pypi => ", or pyproject.toml and uv.lock",
+                    Ecosystem::Pypi => ", or pyproject.toml and uv.lock, or requirements.txt",
                     _ => "",
                 }
             );
@@ -1373,12 +1384,13 @@ esac
     }
 
     #[test]
-    fn python_projects_of_uv_and_of_pipenv_are_both_found() -> Result<()> {
+    fn python_projects_of_uv_pipenv_and_pip_are_all_found() -> Result<()> {
         let area: Area = serde_json::from_value(json!({
-            "id":"deps","files":["Pipfile","Pipfile.lock","api/pyproject.toml","api/uv.lock","web/pyproject.toml"],
+            "id":"deps","files":["Pipfile","Pipfile.lock","requirements.txt","api/pyproject.toml","api/uv.lock",
+                "web/pyproject.toml","old/requirements.txt","old/more-requirements.txt"],
             "tests":["test.py"],"test":["pytest"]
         }))?;
-        assert_eq!(Ecosystem::Pypi.projects(&area), ["", "api"]);
+        assert_eq!(Ecosystem::Pypi.projects(&area), ["", "api", "old"]);
         assert!(Ecosystem::Rubygems.projects(&area).is_empty());
         let accepts = |files: &[&str]| {
             Ecosystem::Pypi.accepts(files.iter().map(|&file| file.to_owned()).collect())
@@ -1388,6 +1400,7 @@ esac
             &["uv.lock"],
             &["pyproject.toml", "uv.lock"],
             &["packages/one/pyproject.toml", "uv.lock"],
+            &["requirements.txt"],
         ] {
             assert!(accepts(files), "{files:?}");
         }

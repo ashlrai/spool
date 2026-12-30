@@ -813,6 +813,135 @@ BUNDLED WITH
                 self.single()
 
 
+class RequirementsRepairTests(unittest.TestCase):
+    """Projects with a requirements.txt, with a pip that knows these packages and nothing else."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.command = news.repair_command
+        self.registry = {
+            "direct": {"1.0.0": {}, "1.0.1": {}, "1.4.0": {}, "2.0.1": {"helper": ">=1"}},
+            "helper": {"0.5.0": {}, "1.0.0": {}},
+            "middle": {"1.0.0": {"deep": ">=1,<2"}, "2.0.0": {"deep": ">=1,<3"}},
+            "strict": {"1.0.0": {"deep": "==1.0.0"}},
+            "deep": {"1.0.0": {}, "1.0.1": {}, "2.0.0": {}},
+            "pytest": {"8.0.0": {}},
+        }
+        self.fixes = {"direct": ["1.0.1"], "deep": ["1.0.1"]}
+        self.affected = {("direct", "1.0.0"), ("deep", "1.0.0")}
+        self.tests = 1
+        for mock in (
+            patch.object(news, "repair_command", side_effect=self.pip),
+            patch.object(news, "osv_matches", side_effect=lambda pins, _: [
+                {"PYSEC-fixture"} if pin in self.affected else set() for pin in pins]),
+            patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def project(self, requirements, **files):
+        for name, text in {"requirements": requirements, "requirements-dev": "pytest\n", **files}.items():
+            path = self.root / (name if "." in name else f"{name}.txt")
+            path.write_bytes(text.encode("utf-8"))
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                    "commit", "-qm", "Fixture"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+
+    def pip(self, root, args, **options):
+        if args[0] == "git":
+            return self.command(root, args, **options)
+        self.assertNotEqual(root, self.root)
+        if args[2] == "venv":
+            (Path(args[3]) / "bin").mkdir(parents=True)
+            return subprocess.CompletedProcess(args, 0)
+        venv = Path(args[0]).parent.parent
+        self.assertEqual(venv.parent, Path(options["env"]["HOME"]))
+        if args[2] == "pytest":
+            Path(args[-1].partition("=")[2]).write_text("<testsuite><testcase name='one'/></testsuite>", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0)
+        if args[2] == "unittest":
+            return subprocess.CompletedProcess(args, 0 if self.tests else 5, f"Ran {self.tests} tests in 0.1s\n".encode())
+        self.assertEqual(args[2:4], ["pip", "install"])
+        asked = [(match[1], (match[2] or "").replace(" ", "")) for file in args[5::2]
+                 for line in (root / file).read_text(encoding="utf-8").splitlines()
+                 if (match := re.match(r"([a-z]+)(?:\[\w+\])?((?: ?[=>]= ?[\d.]+)?)", line))]
+        chosen = resolved(self.registry, asked, {}, UvRepairTests.fits)
+        if chosen is None:
+            said = [f"    {name} {version} depends on {need.title()}{range_.replace(',', ' and ')}"
+                    for name, want in asked for version in self.registry[name] if UvRepairTests.fits(want, version)
+                    for need, range_ in self.registry[name][version].items()]
+            return subprocess.CompletedProcess(args, 1, ("The conflict is caused by:\n" + "\n".join(said) + "\n").encode())
+        for name, version in chosen.items():
+            place = venv / "lib" / "python3.13" / "site-packages" / f"{name}-{version}.dist-info"
+            place.mkdir(parents=True, exist_ok=True)
+            (place / "RECORD").write_text(f"{name}/__init__.py,,\n", encoding="utf-8")
+            (venv / "bin" / name).touch()
+        return subprocess.CompletedProcess(args, 0, b"")
+
+    def repairs(self):
+        return news.pypi_repair_all(self.root)["repairs"]
+
+    def changed(self, repair):
+        return [line for line in repair["patch"].splitlines() if re.match(r"[-+](?![-+])", line)]
+
+    def test_only_the_version_of_the_vulnerable_package_changes(self):
+        line = 'direct[fast] == %s ; python_version > "3"  # keep'
+        self.project(f"-e .\nhelper>=0.5\n{line}\r\npytest==8.0.0\n" % "1.0.0")
+        result = news.pypi_repair_all(self.root)
+        self.assertEqual((result["checked"], result["skipped"], result["tested_repairs"]), (2, 2, 1))
+        repair, = result["repairs"]
+        self.assertEqual(self.changed(repair), ["-" + line % "1.0.0", "+" + line % "1.0.1"])
+        self.assertIn(b"1.0.1", news.requirements_file(self.applied(repair)))
+        self.assertIn(b"# keep\r\n", news.requirements_file(self.root))
+        self.assertEqual(repair["test_command"], "python -m pytest")
+        self.assertNotIn("brought_by", repair)
+        self.assertNotIn("also_changed", repair)
+
+    def applied(self, repair):
+        subprocess.run(["git", "apply"], cwd=self.root, input=repair["patch"].encode("utf-8"), check=True)
+        return self.root
+
+    def test_what_does_not_fit_with_the_fixed_version_moves_with_it(self):
+        self.fixes = {"deep": ["2.0.0"], "direct": ["2.0.1"]}
+        self.project("deep==1.0.0\n    # via middle\ndirect==1.0.0\n    # via\n    #   -r requirements.in\nhelper==0.5.0\n"
+                     "middle==1.0.0\n")
+        direct, deep = self.repairs()
+        self.assertEqual((deep["package"], deep["brought_by"]), ("deep", ["middle@1.0.0"]))
+        self.assertEqual([line for line in self.changed(deep) if line[0] == "+"], ["+deep==2.0.0", "+middle==2.0.0"])
+        self.assertEqual(deep["also_changed"], [{"package": "middle", "from": ["1.0.0"], "to": ["2.0.0"]}])
+        self.assertNotIn("brought_by", direct)
+        self.assertEqual([line for line in self.changed(direct) if line[0] == "+"], ["+direct==2.0.1", "+helper==1.0.0"])
+
+    def test_what_keeps_the_fixed_version_out_is_named(self):
+        self.project("deep==1.0.0\nstrict==1.0.0\n")
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"],
+                         "the fixed version is outside of a range: strict@1.0.0 asks for ==1.0.0")
+        self.fixes["deep"] = ["2.0.0"]
+        # The next run of pip-compile would take the repair back.
+        self.project("deep==1.0.0\nmiddle==1.0.0\n", **{"requirements.in": "middle<2  # not ready for it\n"})
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"], "requirements.in leaves the fixed version out: middle<2")
+        self.project("deep==1.0.0 \\\n    --hash=sha256:00\n")
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"], "a requirements file with hashes is not supported yet")
+
+    def test_a_project_without_pytest_is_tested_with_unittest(self):
+        self.project("direct==1.0.0\n", **{"requirements-dev": ""})
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"]), ("tested", "python -m unittest discover"))
+        self.tests = 0
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"], "PyPI repair needs at least one passing test of pytest or unittest")
+
+    def test_one_repair_by_name_reads_the_version_from_the_file(self):
+        self.project("Direct==1.0.0\n")
+        result = news.pypi_repair(self.root, "direct", "PYSEC-fixture", "1.0.1")
+        self.assertEqual((result["from"], result["fixed"], result["tested_repairs"]), ("1.0.0", "1.0.1", 1))
+
+
 def resolved(registry, asked, locked, fits):
     """The versions that a package manager would lock: what is locked where it can stay, otherwise the newest."""
     def solve(rows, chosen):

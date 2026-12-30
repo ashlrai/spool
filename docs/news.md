@@ -45,6 +45,7 @@ spool news advisories path/to/Gemfile.lock
 spool news advisories path/to/Cargo.lock
 spool news advisories path/to/uv.lock
 spool news advisories path/to/Pipfile.lock
+spool news advisories path/to/requirements.txt
 spool news advisories path/to/go.mod
 spool news advisories path/to/go.sum --fixes
 ```
@@ -52,8 +53,8 @@ spool news advisories path/to/go.sum --fixes
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
 It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
 or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), uv
-lockfiles (`uv.lock`, version 1), Pipenv lockfiles (`Pipfile.lock`, spec 6), and Go
-module files (`go.mod` and `go.sum`).
+lockfiles (`uv.lock`, version 1), Pipenv lockfiles (`Pipfile.lock`, spec 6), the exact
+versions in a requirements file, and Go module files (`go.mod` and `go.sum`).
 It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
 versions you are allowed to share.
@@ -225,7 +226,7 @@ spool news repair path/to/project --ecosystem pypi example-package GHSA-xxxx-yyy
 spool news repair path/to/project --ecosystem pypi --all
 ```
 
-Use Git on Linux or macOS, uv or Pipenv, and pytest in the project's locked
+Use Git on Linux or macOS, uv, Pipenv or pip, and pytest in the project's
 dependencies. Run this only if you trust the project's tests.
 
 **uv:** With a committed `uv.lock`, Spool checks every package in it that comes from
@@ -247,6 +248,17 @@ exact direct PyPI requirements written as strings, such as
 `example-package = "==1.2.2"`, where the lock identifies the default public
 index. It skips VCS, path, and private-index pins. It rejects changes to other
 locked packages and runs the project's suite with `pipenv run python -m pytest`.
+
+**pip:** Without one of these lockfiles, Spool repairs the exact versions in
+`requirements.txt`, such as `example-package==1.2.2`. Only the versions change, and every
+other byte stays. If pip says that another package there does not fit together with
+the fixed version, that one moves too, to the newest version that fits. The checks run in a
+new virtual environment with the Python that runs Spool's own scripts. It gets
+`requirements.txt` and, if there is one, `requirements-dev.txt`, `requirements-test.txt` or
+`dev-requirements.txt`. If pytest is among them, Spool runs `python -m pytest`, otherwise
+`python -m unittest discover`. A file with hashes is not repaired yet. If a
+`requirements.in` leaves the fixed version out, the report says so, because
+`pip-compile` would take the repair back.
 
 Each candidate gets a separate checkout, virtual environment, and caches. A failed
 run or a run with no passing tests yields no patch. The report suggests removing or replacing the dependency if OSV

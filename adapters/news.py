@@ -641,6 +641,8 @@ def advisories(path, fixes=False):
         kind, ecosystem, parse = "Pipenv", "PyPI", pipenv_versions
     elif filename == "uv.lock":
         kind, ecosystem, parse = "uv", "PyPI", uv_versions
+    elif re.fullmatch(r".*requirements.*\.txt", filename):
+        kind, ecosystem, parse = "pip", "PyPI", requirements_versions
     elif filename in ("go.sum", "go.mod"):
         kind, ecosystem, parse = "Go", "Go", go_sum_versions if filename == "go.sum" else go_mod_versions
     else:
@@ -1609,7 +1611,8 @@ def version_order(version, ecosystem):
 def also_changed(before, after, name):
     """The packages other than the repaired one that a repair moves, adds or removes, by their lockfile."""
     kinds = {"package-lock.json": npm_versions, "Cargo.lock": cargo_versions, "go.mod": go_mod_versions,
-             "uv.lock": uv_versions, "Pipfile.lock": pipenv_versions, "Gemfile.lock": gem_versions}
+             "uv.lock": uv_versions, "Pipfile.lock": pipenv_versions, "Gemfile.lock": gem_versions,
+             "requirements.txt": requirements_versions}
     pins = []
     for root in before, after:
         file = next((root / file for file in kinds if (root / file).is_file()), None)
@@ -2327,8 +2330,8 @@ def pypi_repair(project, name, advisory, fixed):
     name = pypi_name(name)
     if not name or not ADVISORY_ID.fullmatch(advisory) or not PYPI_VERSION.fullmatch(fixed):
         raise ValueError("expected a PyPI package, advisory ID and exact fixed version")
-    if (Path(project) / "uv.lock").is_file():
-        return uv_repair(project, name, advisory, fixed)
+    if way := python_project(project):
+        return python_repair(project, name, advisory, fixed, *way)
     with repair_checkout(project) as (clone, relative):
         root = clone / relative
         lock, pins, _ = pipenv_pins(*pipenv_repair_files(root))
@@ -2352,8 +2355,8 @@ def pypi_repair(project, name, advisory, fixed):
 
 
 def pypi_repair_all(project):
-    if (Path(project) / "uv.lock").is_file():
-        return uv_repair_all(project)
+    if way := python_project(project):
+        return python_repair_all(project, *way)
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
@@ -2637,14 +2640,187 @@ def uv_test_fix(clone, relative, name, fixed):
             "test_command": " ".join(["uv", *run]), **evidence}
 
 
-def uv_repair(project, name, advisory, fixed):
+def uv_project(root):
+    raw = uv_files(root)
+    _, packages = uv_packages(raw)
+    return *uv_versions(raw), lambda name: uv_brought_by(packages, name)
+
+
+REQUIREMENT = re.compile(r"""[ \t]*(?P<name>[a-zA-Z0-9](?:[\w.-]*[a-zA-Z0-9])?)[ \t]*(?:\[[^\]]*\][ \t]*)?==[ \t]*"""
+                         r"""(?P<version>[^\s;#,*\\]+)[ \t]*(?:;[^#]*?)?(?:--hash=\S+[ \t]*)*(?:(?<=\s)#.*|\\)?[ \t]*""", re.ASCII)
+REQUIREMENTS_FOR_TESTS = re.compile(r"(?:(?:dev|tests?)[-_]requirements|requirements[-_](?:dev|tests?))\.txt")
+
+
+def requirement_pins(raw):
+    """The exact versions in a requirements file, each with its place in the text, how many other
+    packages it names, and who asks for what by the comments of pip-compile."""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeError:
+        raise ValueError("invalid requirements text") from None
+    pins, skipped, askers, start, last, via = [], 0, {}, 0, None, False
+    for line in text.splitlines(keepends=True):
+        bare = line.strip()
+        pin = REQUIREMENT.fullmatch(line.rstrip("\r\n"))
+        if pin and PYPI_VERSION.fullmatch(pin["version"]):
+            last = pypi_name(pin["name"])
+            pins.append((last, pin["version"], start + pin.start("version")))
+        elif bare and not bare.startswith(("#", "--")):
+            skipped, last = skipped + 1, None
+        # "# via flask", or "# via" and then one asker in each line.
+        note = re.search(r"(?:^|\s)#\s*(via\b)?\s*(.*)$", bare)
+        via = bool(note and (note[1] or via))
+        if last and via:
+            askers.setdefault(last, set()).update(note[2].replace(",", " ").split())
+        start += len(line)
+    return text, pins, skipped, askers
+
+
+def requirements_versions(raw):
+    _, pins, skipped, _ = requirement_pins(raw)
+    return {pin[:2] for pin in pins}, skipped
+
+
+def requirements_file(root):
+    path = root / "requirements.txt"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("PyPI repair needs a committed requirements.txt file")
+    with path.open("rb") as file:
+        raw = file.read(LIMIT + 1)
+    if len(raw) > LIMIT:
+        raise ValueError("the requirements file is too large")
+    return raw
+
+
+def requirements_project(root):
+    raw = requirements_file(root)
+    _, pins, _, askers = requirement_pins(raw)
+    locked = {name: version for name, version, _ in pins}
+
+    def brought_by(name):
+        found = {pypi_name(asker) for asker in askers.get(name, ())}
+        return {"brought_by": sorted(f"{asker}@{locked[asker]}" for asker in found)} if found and found <= set(locked) else {}
+
+    return *requirements_versions(raw), brought_by
+
+
+def pip_command(workspace, root, args, **options):
+    env = dict(os.environ, HOME=str(workspace), PIP_CONFIG_FILE=os.devnull, PIP_CACHE_DIR=str(workspace / "pip-cache"),
+               PIP_DISABLE_PIP_VERSION_CHECK="1", PIP_NO_INPUT="1", PYTHONDONTWRITEBYTECODE="1", NO_COLOR="1")
+    env.pop("VIRTUAL_ENV", None)
+    return repair_command(root, [str(workspace / "venv" / "bin" / "python"), "-m", *args], env=env, **options)
+
+
+def installed_versions(place):
+    """The packages in a virtual environment and their versions."""
+    names = [info.name.removesuffix(".dist-info").partition("-") for info in
+             Path(place).glob("[Ll]ib*/**/site-packages/*.dist-info")]
+    return {pypi_name(name): version for name, _, version in names}
+
+
+def requirements_fix(root, workspace, name, version, fixed):
+    """Asks for the fixed version and installs it. Only what does not fit together with it moves too."""
+    path, raw = root / "requirements.txt", requirements_file(root)
+    text, pins, *_ = requirement_pins(raw)
+    if "--hash=" in text:
+        raise ValueError("a requirements file with hashes is not supported yet")
+    locked = {row[0]: row[1] for row in pins}
+    sources = {file.name: file.read_text(encoding="utf-8") for file in sorted(root.glob("requirements*.in"))}
+    tests = sorted(file.name for file in root.iterdir() if REQUIREMENTS_FOR_TESTS.fullmatch(file.name))
+
+    def write(versions, loose=()):
+        new = text
+        for other, was, at in reversed(pins):
+            if other in loose:
+                sign = new.rindex("==", 0, at)
+                new = new[:sign] + ">=" + new[sign + 2:]
+            elif other in versions and (other != name or was == version):
+                new = new[:at] + versions[other] + new[at + len(was):]
+        path.write_bytes(raw[:len(raw) - len(text.encode("utf-8"))] + new.encode("utf-8"))
+
+    def install():
+        files = [arg for file in ("requirements.txt", *tests) for arg in ("-r", file)]
+        return pip_command(workspace, root, ["pip", "install", *files], capture=True, errors=True, check=False)
+
+    repair_command(root, [sys.executable, "-m", "venv", str(workspace / "venv")])
+    loose = set()
+    while True:
+        write({name: fixed}, loose)
+        result = install()
+        if not result.returncode:
+            break
+        said, stuck = result.stdout.decode("utf-8", "replace"), None
+        for asker, at, need, asked in re.findall(r"(?m)^ {4}(\S+) (\S+) depends on ([\w.-]+)(?:\[[^\]]*\])?([^\r\n;]*)", said):
+            asker, need, asked = pypi_name(asker), pypi_name(need), ",".join(asked.split(" and ")).strip()
+            have = fixed if need == name else locked.get(need)
+            if have and need not in loose and asked and not pypi_allows(asked, have):
+                stuck = stuck or f"{OUTSIDE}: {asker}@{at} asks for {asked}"
+                move = asker if need == name else need
+                if move in locked and move not in loose | {name}:
+                    loose.add(move)
+                    break
+        else:
+            raise ValueError(stuck or f"pip install exited {result.returncode}")
+    have = installed_versions(workspace / "venv")
+    moved = {name: fixed, **{other: have[other] for other in loose}}
+    write(moved)
+    for file, asks in sources.items():
+        for asked in re.finditer(r"(?m)^[ \t]*([\w.-]+)[ \t]*(?:\[[^\]\n]*\])?[ \t]*([^;#\n]*)", asks):
+            other, want = pypi_name(asked[1]), asked[2].strip()
+            if other in moved and want and not pypi_allows(want, moved[other]):
+                raise ValueError(f"{file} leaves the fixed version out: {other}{want}")
+    if loose and (result := install()).returncode:
+        raise ValueError(f"pip install exited {result.returncode}")
+    pins = [requirements_versions(file)[0] for file in (raw, path.read_bytes())]
+    if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "PyPI"):
+        raise ValueError("the fixed version needs another vulnerable package")
+
+
+def requirements_test_fix(clone, relative, name, version, fixed):
+    root, workspace = clone / relative, clone.parent
+    requirements_fix(root, workspace, name, version, fixed)
+    patch = repair_command(clone, REPAIR_DIFF, capture=True).stdout
+    if not patch or len(patch) > 1024 * 1024:
+        raise ValueError("expected a small repair diff")
+    names = installed_imports(workspace / "venv", name)
+    evidence = pinned_import_evidence(root, [name], "PyPI", top_levels={name: names},
+                                      top_levels_from=" using the files of the installed package")[name] if names else {}
+    if (workspace / "venv" / "bin" / "pytest").exists():
+        report, run = workspace / "pytest.xml", ["pytest"]
+        result = pip_command(workspace, root, [*run, f"--junitxml={report}"], check=False)
+        passed = pipenv_passing_tests(report)
+    else:
+        # `unittest` finds tests in packages alone, and many projects keep theirs in a plain folder.
+        run = ["unittest", "discover", *(["-s", "tests"] if (root / "tests").is_dir()
+                                         and not (root / "tests" / "__init__.py").exists() else [])]
+        result = pip_command(workspace, root, run, capture=True, errors=True, check=False)
+        passed = re.search(rb"(?m)^Ran [1-9][0-9]* tests? in ", result.stdout)
+    if result.returncode and passed:
+        return {"status": "tests_failed", "test_exit": result.returncode}
+    if result.returncode or not passed:
+        raise ValueError("PyPI repair needs at least one passing test of pytest or unittest")
+    if repair_command(clone, REPAIR_DIFF, capture=True).stdout != patch:
+        raise ValueError("the project tests changed the repair diff")
+    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8"),
+            "test_command": " ".join(["python", "-m", *run]), **evidence}
+
+
+def python_project(root):
+    """How to read and to repair a Python project, by the file that holds its versions. None for Pipenv."""
+    if (Path(root) / "uv.lock").is_file():
+        return uv_project, lambda clone, relative, name, version, fixed: uv_test_fix(clone, relative, name, fixed)
+    if not (Path(root) / "Pipfile.lock").is_file() and (Path(root) / "requirements.txt").is_file():
+        return requirements_project, requirements_test_fix
+    return None
+
+
+def python_repair(project, name, advisory, fixed, read, test_fix):
     with repair_checkout(project) as (clone, relative):
-        _, packages = uv_packages(uv_files(clone / relative))
-        version = affected_version([pin for pin in uv_public(packages) if pin[0] == name], advisory, "PyPI")
+        versions, _, brought_by = read(clone / relative)
+        version = affected_version([pin for pin in versions if pin[0] == name], advisory, "PyPI")
         fixes = osv_fixes(advisory, {name}, "PyPI").get(name)
         evidence = pinned_import_evidence(clone / relative, [name], "PyPI")[name]
-        report = {"version": 1, "package": name, "advisory": advisory, "from": version,
-                  **uv_brought_by(packages, name), **evidence}
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version, **brought_by(name), **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
@@ -2652,23 +2828,28 @@ def uv_repair(project, name, advisory, fixed):
             raise ValueError("OSV does not list this fixed version for the package")
         if osv_matches([(name, fixed)], "PyPI")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        result = uv_test_fix(clone, relative, name, fixed)
+        result = test_fix(clone, relative, name, version, fixed)
         return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
 
 
-def uv_repair_all(project):
+def python_repair_all(project, read, test_fix):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        raw = uv_files(root)
-        _, packages = uv_packages(raw)
-        versions, skipped = uv_versions(raw)
+        versions, skipped, brought_by = read(root)
         findings = advisory_findings(sorted(versions), "PyPI")
         add_import_evidence(root, findings, "PyPI")
         for finding in findings:
-            finding.update(uv_brought_by(packages, finding["package"]))
+            finding.update(brought_by(finding["package"]))
         add_fix_evidence(findings, "PyPI")
-        repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "PyPI", uv_test_fix))
+
+        def repair(finding):
+            def test(candidate, path, name, fixed):
+                return test_fix(candidate, path, name, finding["version"], fixed)
+
+            return repair_cause(root, finding, "PyPI", test)
+
+        repairs = repairs_in_time(findings, repair)
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions), "skipped": skipped,
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
