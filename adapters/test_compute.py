@@ -717,6 +717,19 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
         self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
 
+    def test_linux_swap_counters_skip_unrelated_rows_before_splitting(self):
+        splits = []
+
+        class Line(str):
+            def split(self, *args, **kwargs):
+                splits.append(self)
+                return super().split(*args, **kwargs)
+
+        lines = [Line(f"nr_pages_{n} 0\n") for n in range(100)]
+        lines += [Line("pswpin_extra 9\n"), Line("pswpout\t12\n"), Line("  pswpin 4\n")]
+        self.assertEqual(m.linux_counters(lines, ("pswpin", "pswpout"), [], 4096), [16384, 49152])
+        self.assertLessEqual(len(splits), 3)
+
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
 
