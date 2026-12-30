@@ -352,7 +352,7 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
-    // The shift goes on as another version once its calls have ended.
+    // The shift goes on as another version, or in its next round, once its calls have ended.
     changing: AtomicBool,
     // Runs whose agent works on another job just now. They get its next place.
     waiting: std::sync::Mutex<BTreeSet<String>>,
