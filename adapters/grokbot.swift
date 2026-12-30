@@ -100,9 +100,9 @@ struct Reader {
         guard depth <= 14 else { throw Unavailable.layout }
         let name = role(node)
         guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name) else { return [] }
-        let sub = name == "AXWindow" ? "" : subrole(node)
+        let sub = subrole(node)
         if name == "AXGroup" && web && sub == "AXLandmarkComplementary" { return [node] }
-        guard sub.isEmpty else { return [] }
+        guard sub.isEmpty || name == "AXWindow" && sub != "AXDialog" && sub != "AXSystemDialog" else { return [] }
         return try children(node).flatMap { try sidebars($0, depth: depth+1, web: web || name == "AXWebArea") }
     }
 

@@ -60,14 +60,18 @@ let region = Node("AXGroup", [grid, list], sub: "AXLandmarkRegion")
 let sidebar = Node("AXGroup", [Node("AXButton"), region], sub: "AXLandmarkComplementary")
 let main = Node("AXGroup", [Node("AXTextArea")], sub: "AXLandmarkMain")
 let body = Node("AXGroup", [sidebar, main])
-let window = Node("AXWindow", [Node("AXGroup", [Node("AXWebArea", [body])])])
+let window = Node("AXWindow", [Node("AXGroup", [Node("AXWebArea", [body])])], sub: "AXStandardWindow")
 func read() -> Roster? {
     var reader = Reader()
     return try? reader.read([window])
 }
 var walker = Reader()
 subroleReads = 0
-precondition((try! walker.sidebars(window)).count == 1 && subroleReads == 5)
+precondition((try! walker.sidebars(window)).count == 1 && subroleReads == 6)
+for kind in ["AXDialog", "AXSystemDialog"] {
+    let dialog = Node("AXWindow", [Node("AXWebArea", [Node("AXGroup", sub: "AXLandmarkComplementary")])], sub: kind)
+    precondition((try! walker.sidebars(dialog)).isEmpty)
+}
 let good = read()!
 precondition(good.state == "ok" && good.ids.count == 4)
 precondition(good.ids == good.ids.sorted() && good.ids.allSatisfy { $0.hasPrefix("gb-") && $0.count == 35 })
