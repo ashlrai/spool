@@ -67,6 +67,18 @@ LAYOUTS = {
 }
 
 
+class RepairCommandTests(unittest.TestCase):
+    def test_repair_commands_read_only_explicit_input(self):
+        script = ("import news, sys\n"
+                  "args = [sys.executable, '-c', 'import sys; print(sys.stdin.read())']\n"
+                  "for data in (None, b'given'):\n"
+                  "    result = news.repair_command('.', args, capture=True, data=data)\n"
+                  "    sys.stdout.buffer.write(result.stdout)\n")
+        out = subprocess.check_output([sys.executable, "-c", script], cwd=Path(news.__file__).parent,
+                                      input=b"next job")
+        self.assertEqual(out.splitlines(), [b"", b"given"])
+
+
 class RepairImportEvidenceTests(unittest.TestCase):
     def test_committed_imports_keep_positive_evidence_when_dynamic_loads_are_present(self):
         cases = [
