@@ -1035,17 +1035,29 @@ fn pooled(root: &Path, change: impl FnOnce(&mut Value)) {
     fs::write(path, pool.to_string()).unwrap();
 }
 
-#[test]
-fn what_both_used_of_a_limit_counts_together() {
-    let (laptop, standby) = (working(), working());
-    let (laptop, standby) = (laptop.path(), standby.path());
-    for root in [laptop, standby] {
+/// How much of a limit of 20 is used.
+fn used(root: &Path) -> Value {
+    export(root)["capacity"]["usage"]["plan"]["used"].clone()
+}
+
+/// Two factories whose worker has a plan with so many calls.
+fn limited(most: u64) -> (tempfile::TempDir, tempfile::TempDir) {
+    let both = (working(), working());
+    for root in [both.0.path(), both.1.path()] {
         pooled(root, |pool| {
             // It starts over in some years, and not while this test runs.
-            pool["windows"] = json!({"plan":{"kind":"periodic","limit":4,"seconds":1_u64 << 31}});
+            pool["windows"] =
+                json!({"plan":{"kind":"periodic","limit":most,"seconds":1_u64 << 31}});
             pool["resources"]["cpu"]["windows"] = json!(["plan"]);
         });
     }
+    both
+}
+
+#[test]
+fn what_both_used_of_a_limit_counts_together() {
+    let (laptop, standby) = limited(4);
+    let (laptop, standby) = (laptop.path(), standby.path());
     add(laptop, "done", 10);
     work(laptop);
     hand_over(laptop, standby);
@@ -1064,6 +1076,34 @@ fn what_both_used_of_a_limit_counts_together() {
     // The way there adds up as well.
     hand_over(laptop, standby);
     assert_eq!(work(standby)["counts"], json!({"verified":4,"blocked":1}));
+}
+
+#[test]
+fn a_limit_counts_each_call_once_however_often_the_two_meet() {
+    let (laptop, standby) = limited(20);
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let mut made = 0;
+    for round in 0..3 {
+        add(laptop, &format!("here-{round}"), 10);
+        work(laptop);
+        hand_over(laptop, standby);
+        // Both go on from here, and each job is done once.
+        add(standby, &format!("there-{round}"), 10);
+        work(standby);
+        add(laptop, &format!("meanwhile-{round}"), 10);
+        work(laptop);
+        let back = export(standby);
+        // The first try ends after the calls were counted.
+        let plans = state(laptop).join("queue/plans");
+        fs::remove_dir_all(&plans).ok();
+        write(&plans, "in the way");
+        assert!(!restore(laptop, &back).status.success());
+        fs::remove_file(plans).unwrap();
+        assert!(restore(laptop, &back).status.success());
+        made += 3;
+        assert_eq!(used(laptop), made);
+        assert_eq!(calls(laptop) + calls(standby), made);
+    }
 }
 
 #[test]
