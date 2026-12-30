@@ -639,6 +639,14 @@ class IssueTests(unittest.TestCase):
         self.assertIn("Cannot reach GitHub:", message)
         self.assertIn("gh: HTTP 403: rate limit exceeded", message)
 
+    def test_report_keeps_gh_stderr_when_a_timeout_cuts_a_character_short(self):
+        error = newcomer.subprocess.TimeoutExpired(["gh", "api"], 60, stderr=b"gh: connection stalled \xe2\x80")
+        with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(newcomer.subprocess, "check_output", side_effect=error):
+            message = newcomer.main(["report", room])
+        self.assertIn(str(error), message)
+        self.assertIn("gh: connection stalled \ufffd", message)
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):
