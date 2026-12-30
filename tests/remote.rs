@@ -467,6 +467,24 @@ fn a_question_reaches_a_phone_without_the_names_of_files() {
     let text = state.to_string();
     assert!(!text.contains(".rs") && !text.contains("\"run\""), "{text}");
 
+    // The leader passes such a question on in its own words, and those can name one.
+    let file = factory.root().join(".spool/inbox.json");
+    let book: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let mut passed = book.clone();
+    passed["questions"][entry["id"].as_str().unwrap()]["passed"] = json!({
+        "ask":"May the agent change src/parse.rs?",
+        "why":"It wrote: “May src/parse.rs change too?”",
+        "choices":["Only src/lib.rs"],
+    });
+    fs::write(&file, passed.to_string()).unwrap();
+    let first = || factory.get("/api/state", &token).1["inbox"]["entries"][0].take();
+    factory.until("decision", || first()["kind"] == "decision");
+    let decision = first();
+    assert_eq!(decision["ask"], "May the agent change a file?");
+    assert_eq!(decision["answers"][0]["label"], "Only a file");
+    assert!(!decision.to_string().contains(".rs"), "{decision}");
+    fs::write(&file, book.to_string()).unwrap();
+
     // The agent gets the whole answer. The record says only that there was one.
     let first = json!({"id":entry["id"],"answer":labels[0]["id"]});
     assert_eq!(factory.post("/api/inbox", &token, first).0, 200);
@@ -492,6 +510,7 @@ if asked["to"]:
         print(json.dumps(asked["to"]), file=log)
 says = root / "says"
 said = says.read_text() if says.exists() else "sent"
+assert said != "nothing"
 print(json.dumps(dict(key="KEY", to={name: said for name in asked["to"]})))
 "#;
 
@@ -605,9 +624,14 @@ fn a_closed_page_hears_once_that_something_waits_and_only_after_the_person_said_
             .all(|k| k[1] == false)
     };
     factory.until("failure", again);
-    fs::write(factory.root().join("says"), "gone").unwrap();
+    // So is it when what sends it breaks off and says nothing of any phone.
+    fs::write(factory.root().join("says"), "nothing").unwrap();
     later(3);
     factory.until("push", || pushed() == 4);
+    factory.until("failure", again);
+    fs::write(factory.root().join("says"), "gone").unwrap();
+    later(3);
+    factory.until("push", || pushed() == 5);
     // The page was deleted from the phone.
     factory.until("end", || told()["on"] == false);
     let (status, said) = set(json!({"endpoint":mine}));
@@ -1040,6 +1064,16 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
     assert_eq!(leader["turns"][0]["message"], "And after that?");
     assert_eq!(leader["turns"][1]["id"], asked["id"]);
     assert_eq!(leader["turns"][1]["answer"], "Two jobs are ready.");
+
+    // A turn has a name as the project writes it. The phone knows only what it sent.
+    factory.json(&["words", "add", "Postgres", "--heard", "post gress"]);
+    let sent = "Is post gress next?";
+    let (_, asked) = ask(sent);
+    let (_, leader) = factory.get("/api/leader", &token);
+    assert_eq!(leader["turns"][0]["message"], "Is Postgres next?");
+    assert_eq!(leader["turns"][0]["id"], asked["id"]);
+    assert_eq!(leader["asked"]["message"], sent);
+    assert_eq!(leader["asked"]["id"], asked["id"]);
 }
 
 #[test]
@@ -1057,6 +1091,8 @@ fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
         let why = "The pool changed. Review it in Spool on your computer";
         assert_eq!(said["error"], why);
     }
+    let leader = factory.get("/api/leader", &token).1;
+    assert_eq!(leader["asked"], Value::Null, "that one never arrived");
     assert!(!factory.root().join("goals").exists());
     // Watching and stopping go on.
     assert_eq!(factory.get("/api/state", &token).0, 200);
@@ -1540,6 +1576,15 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     assert!(said.starts_with("Claude Code asks something"), "{said}");
     let all: String = chat.replies().into_iter().map(|(_, text)| text).collect();
     assert!(!all.contains("launch") && !all.contains("never?"), "{all}");
+
+    // An update starts Spool again, and the message is still the last one in the chat.
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    assert_eq!(Chat(&factory).ask("1"), "Done\n\nNothing needs you");
+    let kept = fs::read_to_string(factory.root().join(".spool/chat/numbers.json")).unwrap();
+    assert!(!kept.contains("never?"), "{kept}");
 }
 
 #[test]
