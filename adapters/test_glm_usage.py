@@ -349,7 +349,7 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), *MAPS)
 
     def test_non_json_input_is_named_instead_of_checked(self):
-        for bad in (b"{", b"\xff"):
+        for bad in (b"{", b"\xff", b"NaN", b"Infinity", b"-Infinity"):
             with self.subTest(bad=bad):
                 self.invoke(bad, reason="not valid JSON")
                 self.invoke(bad, "--summary", reason="not valid JSON")

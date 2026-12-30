@@ -43,6 +43,7 @@ DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
+INVALID_JSON = "The quota response is not valid JSON."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -150,7 +151,7 @@ class Real:
 
 
 def constant(_):
-    raise ValueError()
+    raise QuotaError(INVALID_JSON)
 
 
 def number(text):
@@ -389,7 +390,7 @@ def main(argv):
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
-        reason = "The quota response is not valid JSON."
+        reason = INVALID_JSON
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     else:
