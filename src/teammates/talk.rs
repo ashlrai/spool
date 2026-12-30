@@ -2,6 +2,7 @@
 //! address into the pool, says that it is Spool, and never sends the same twice.
 use super::{DAY, Seen, Teammate};
 use crate::{
+    accounts::Whose,
     agents, hands,
     queue::{
         self,
@@ -234,9 +235,13 @@ fn theirs(pool: &Pool, all: &Talks, of: &Teammate) -> BTreeSet<u64> {
     here.flat_map(|(_, lines)| held(lines)).collect()
 }
 
-fn is_open(state: &Path, project: &str, issue: u64) -> bool {
+fn is_open(project: &str, issue: u64) -> bool {
     let path = format!("repos/{project}/issues/{issue}");
-    let out = Hub::call(state, &["gh", "api", &path, "--jq", ".state"], &[]);
+    let out = Hub::call(
+        Whose::Project(project),
+        &["gh", "api", &path, "--jq", ".state"],
+        &[],
+    );
     // Without an answer nobody is thanked. One that is gone ends in no sign at all.
     !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
 }
@@ -275,7 +280,7 @@ fn current(
     let newest = held.last().copied();
     let mut closed = Vec::new();
     while let Some(issue) = held.pop() {
-        if is_open(state, project, issue) {
+        if is_open(project, issue) {
             if !closed.is_empty() {
                 // It goes on with one that it had before, so this is no message.
                 lines.extend(
@@ -694,7 +699,7 @@ fn overlaps(files: &BTreeSet<String>, busy: &BTreeSet<String>) -> bool {
 
 /// Files of every open pull request of this project, whoever opened it. None if GitHub
 /// gives no answer.
-fn pull_files(state: &Path, project: &str) -> Option<BTreeSet<String>> {
+fn pull_files(project: &str) -> Option<BTreeSet<String>> {
     let list = ["gh", "pr", "list", "--repo", project, "--state", "open"];
     let what = [
         "--limit",
@@ -704,7 +709,7 @@ fn pull_files(state: &Path, project: &str) -> Option<BTreeSet<String>> {
         "--jq",
         ".[].files[].path",
     ];
-    let out = Hub::call(state, &[&list[..], &what].concat(), &[]).ok()?;
+    let out = Hub::call(Whose::Project(project), &[&list[..], &what].concat(), &[]).ok()?;
     let files = String::from_utf8_lossy(&out.stdout).into_owned();
     let files = files.lines().filter(|name| source_path(name));
     out.success.then(|| files.map(str::to_owned).collect())
@@ -1040,7 +1045,7 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
     );
     let has = held(lines);
     let line = Line {
-        beside: has.iter().any(|n| is_open(state, project, *n)),
+        beside: has.iter().any(|n| is_open(project, *n)),
         ..Line::new(text, project, issue, Step::Hand)
     };
     let told = json!({"to":name,"text":line.text,"sent":true});
@@ -1389,7 +1394,7 @@ fn keep(
         .rev()
         .find(|l| l.by == name)
         .map_or(0, |l| l.at);
-    let ready = ready_issues(state, project, label)?;
+    let ready = ready_issues(project, label)?;
     let mut line = None;
     match own.and_then(|n| Some((n, about(lines, n)?))) {
         Some((issue, (last, asked))) => {
@@ -1466,7 +1471,7 @@ fn keep(
         let mut busy = queue::busy_files(state);
         if !ready.is_empty() {
             // Without an answer nobody gets what somebody else may be changing.
-            busy.extend(pull_files(state, project)?);
+            busy.extend(pull_files(project)?);
         }
         busy.extend(leased(pool, state, project, name));
         let had = |n: &u64| {
@@ -1541,7 +1546,7 @@ fn supply(
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
     let last = lines.last();
     let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
-    let ready = ready(state, project, label)?;
+    let ready = ready(project, label)?;
     let mut line = None;
     match own.and_then(|n| Some((n, about(lines, n)?))) {
         Some((issue, (last, asked))) => {

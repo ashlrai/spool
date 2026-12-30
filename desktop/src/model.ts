@@ -1,5 +1,6 @@
 import agents from '../../adapters/agents.json' with { type:'json' }
 import names from './labels.json' with { type:'json' }
+import { waits } from './changed'
 import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker } from './types'
 
 // The item in the menu bar reads the same files, so both use the same names.
@@ -174,10 +175,7 @@ export function jobsOf(s:Snapshot,id:string){
   return runningJobs(s).get(id)?.slice()??[]
 }
 export function recent(rows:Job[]){return [...rows].sort((a,b)=>b.updated_at-a.updated_at||b.submitted_ns-a.submitted_ns)}
-/** Jobs in these states came to an end and have a result. */
-export const ended=['verified','failed','already_passing','abandoned']
-/** Jobs in these states go on by themselves while the queue runs. */
-export const waits=['queued','blocked','paused','uncertain','interrupted']
+export { ended, waits } from './changed'
 export function jobState(state:string){
   if(state==='verified')return 'good'
   if(['paused','held','uncertain','blocked','interrupted'].includes(state))return 'warn'
@@ -260,6 +258,7 @@ export function jobSays(s:Snapshot,j:Job){
     case 'failed':return (answers[j.reason??'']??'No attempt passed the check, or its budget is used up.')
       +' Read its trace, then add it again with a clearer goal or a larger budget.'
     case 'already_passing':return 'The check passed before anyone started. Write a check that fails without the change.'
+    case 'unanswered':return 'No agent gave an answer that could be used.'
     case 'abandoned':return 'A call broke off, and somebody gave the job up. Add it again if you still want it.'
     case 'verified':return answers[j.reason??'']??''
   }

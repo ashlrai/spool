@@ -178,7 +178,7 @@ def source_file(path, limit, member=None):
                 and info.st_mtime_ns == current.st_mtime_ns
                 and getattr(info, stamp, info.st_ctime_ns) == getattr(current, stamp, current.st_ctime_ns),
                 "source_changed")
-        raw = archive_member(stream, member, limit) if member else stream.read(limit + 1)
+        raw = archive_member(stream, member, limit) if member else stream.read(current.st_size + 1)
         after = os.fstat(stream.fileno())
     require((member or len(raw) == current.st_size) and current.st_size == after.st_size
             and current.st_mtime_ns == after.st_mtime_ns and current.st_ctime_ns == after.st_ctime_ns, "source_changed")
@@ -250,7 +250,15 @@ def archive_member(stream, name, limit):
                 "unsupported_member")
         require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
         with archive.open(item) as stream:
-            data = stream.read(limit + 1)
+            chunks = []
+            remaining = limit + 1
+            while remaining:
+                chunk = stream.read(remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            data = b"".join(chunks)
         require(len(data) == item.file_size, "source_size")
         return data
 
@@ -420,6 +428,8 @@ def selected_text(args, raw):
             raise Refused("unsupported_format")
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "\u2028" in text or "\u2029" in text:
+        text = text.replace("\u2028", "\n").replace("\u2029", "\n")
     # Only a line or heading selector needs each line.
     if args.lines is not None:
         start, end = line_bounds(args.lines)
@@ -489,7 +499,6 @@ def convert(args):
         # Preserve distinction between messages under the same topic
         # without publishing an account, project or conversation ID.
         key += "-" + digest(encode([args.project, args.conversation, args.message]))[:8]
-    require(KEY.fullmatch(key), "invalid_provenance")
     note = dict(id=key, author=args.author, source=source, text=text)
     packet = dict(version=1, agents=[], memories=[note])
     selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",

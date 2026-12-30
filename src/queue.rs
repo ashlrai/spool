@@ -21,6 +21,7 @@ mod workspace;
 pub use advance::Plan;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
+pub(crate) use work::app_allows;
 
 use crate::{
     activity::{self, Spent},
@@ -1287,7 +1288,7 @@ impl Queue<'_> {
             Ok::<_, anyhow::Error>(p.to_str().context("expected a UTF-8 path")?.to_owned())
         };
         let mut verify = vec![
-            text(&std::env::current_exe()?)?,
+            text(&crate::upkeep::spool()?)?,
             "prove".into(),
             "--original".into(),
             text(&original)?,
@@ -2226,7 +2227,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Queue, latest, read, save};
+    use super::{BTreeSet, Entry, Path, Queue, Status, fs, latest, read, save};
     use serde_json::json;
 
     #[test]
@@ -2280,6 +2281,61 @@ mod tests {
         });
         assert!(missed.unwrap().is_none());
         assert_eq!(q.stop_request().unwrap(), Some(handback));
+    }
+
+    /// The window keeps each job that is over from one look to the next. With a word that it does
+    /// not know, it lost the job, missed it in the total and read all jobs again, look by look.
+    #[test]
+    fn the_app_and_the_phone_page_know_every_word_for_how_a_job_stands() {
+        let list = |text: &str, before: &str| -> BTreeSet<String> {
+            let (_, rest) = text.split_once(before).expect(before);
+            let (words, _) = rest.split_once(']').unwrap();
+            serde_json::from_str(&format!("[{}]", words.replace('\'', "\""))).unwrap()
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let app = fs::read_to_string(root.join("desktop/src/changed.ts")).unwrap();
+        let phone = include_str!("remote/page/app.js");
+
+        // Told a word that is none of them, serde names them all.
+        let all = serde_json::from_value::<Status>(json!("?")).unwrap_err();
+        let all = all.to_string();
+        let all: Vec<&str> = all.split('`').skip(1).step_by(2).skip(1).collect();
+        assert!(
+            all.contains(&"queued") && all.contains(&"abandoned"),
+            "{all:?}"
+        );
+        let mut entry: Entry = serde_json::from_value(json!({
+            "version":1,"input_sha256":"input","pool_sha256":"pool","definition_sha256":"mission",
+            "id":"job","run":"q-job","priority":0,"submitted_ns":1,"updated_at":1,
+            "status":"queued","units":0,"handoffs":0
+        }))
+        .unwrap();
+        let mut those = |is: &dyn Fn(&Entry) -> bool| -> BTreeSet<String> {
+            let mut found = BTreeSet::new();
+            for word in &all {
+                entry.status = serde_json::from_value(json!(word)).unwrap();
+                if is(&entry) {
+                    found.insert((*word).to_owned());
+                }
+            }
+            found
+        };
+        let closed = those(&|e| e.closed());
+        assert_eq!(list(&app, "export const closed=["), closed);
+        let ended = those(&|e| e.status.finished() && e.status != Status::Cancelled);
+        assert_eq!(list(&app, "export const ended=["), ended);
+        // One whose shift has ended is told as interrupted.
+        let mut waits = those(&|e| e.resumable() && e.status != Status::Running);
+        waits.insert("interrupted".into());
+        assert_eq!(list(&app, "export const waits=["), waits);
+        // On the phone, whatever is in neither of the two is over.
+        waits.insert("held".into());
+        assert_eq!(list(phone, "Waiting: ["), waits);
+        assert_eq!(
+            list(phone, "Working: ["),
+            those(&|e| e.status == Status::Running)
+        );
+        assert_eq!(those(&|e| !e.open()), those(&|e| e.status.finished()));
     }
 
     #[test]

@@ -633,6 +633,37 @@ fn changes_of_one_person_are_judged_together() {
 }
 
 #[test]
+fn the_files_of_one_person_count_over_two_weeks_as_well() {
+    let lab = Lab::new();
+    let page = |n: usize| (format!("docs/p{n}.md"), format!("Page {n} is short.\n"));
+    let send = |number, pages: &[(String, String)]| {
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|(name, text)| (&**name, &**text))
+            .collect();
+        lab.send(number, &pages);
+    };
+    let first: Vec<_> = (0..6).map(page).collect();
+    send(1, &first);
+    lab.one(&green(1));
+    lab.one(&green(1));
+    // Two more are eight, and the same file once more is no other one.
+    let mut more: Vec<_> = (6..8).map(page).collect();
+    more.push((first[0].0.clone(), "Page 0 is still short.\n".into()));
+    send(2, &more);
+    let rows = lab.round(&green(2));
+    assert_eq!(rows[1]["stage"], "lands", "{rows:?}");
+    lab.round(&green(2));
+    send(3, &[page(8)]);
+    let rows = lab.round(&green(3));
+    assert_eq!(rows[2]["stage"], "asks", "{rows:?}");
+    assert_eq!(
+        rows[2]["why"],
+        "With what this person landed in the last 14 days it is 9 files."
+    );
+}
+
+#[test]
 fn several_at_once_of_one_person_count_together() {
     let lab = Lab::new();
     let many = |name: &str| {
