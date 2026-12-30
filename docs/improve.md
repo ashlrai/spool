@@ -232,8 +232,9 @@ Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
-For a Pipenv project, use `"pypi_repairs": "dependencies"` with an
-area that allows both `Pipfile` and `Pipfile.lock`. Add
+For a Python project, use `"pypi_repairs": "dependencies"` with an
+area that allows both `pyproject.toml` and `uv.lock`, or both `Pipfile` and
+`Pipfile.lock`. Add
 `"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
 and the static import evidence, including whether the module name is a guess.
 

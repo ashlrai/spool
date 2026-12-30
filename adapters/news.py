@@ -638,6 +638,8 @@ def advisories(path, fixes=False):
         kind, ecosystem, parse = "Cargo", "crates.io", cargo_versions
     elif filename == "Pipfile.lock":
         kind, ecosystem, parse = "Pipenv", "PyPI", pipenv_versions
+    elif filename == "uv.lock":
+        kind, ecosystem, parse = "uv", "PyPI", uv_versions
     elif filename in ("go.sum", "go.mod"):
         kind, ecosystem, parse = "Go", "Go", go_sum_versions if filename == "go.sum" else go_mod_versions
     else:
@@ -1474,7 +1476,7 @@ def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None
                 label += " using top_level.txt from Pipfile.lock"
             else:
                 aliases = (name.replace("-", "_"),)
-                label += " using the normalized distribution name as a guess (no top_level.txt in Pipfile.lock)"
+                label += " using the normalized distribution name as a guess (the lockfile has no top_level.txt)"
         location = next((found[alias] for alias in aliases if alias in found), None)
         if ecosystem == "crates.io" and not renamed and not location:
             label += " using the normalized crate name as a guess (the library name may differ)"
@@ -2240,6 +2242,8 @@ def pypi_repair(project, name, advisory, fixed):
     name = pypi_name(name)
     if not name or not ADVISORY_ID.fullmatch(advisory) or not PYPI_VERSION.fullmatch(fixed):
         raise ValueError("expected a PyPI package, advisory ID and exact fixed version")
+    if (Path(project) / "uv.lock").is_file():
+        return uv_repair(project, name, advisory, fixed)
     with repair_checkout(project) as (clone, relative):
         root = clone / relative
         lock, pins, _ = pipenv_pins(*pipenv_repair_files(root))
@@ -2263,6 +2267,8 @@ def pypi_repair(project, name, advisory, fixed):
 
 
 def pypi_repair_all(project):
+    if (Path(project) / "uv.lock").is_file():
+        return uv_repair_all(project)
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
@@ -2273,6 +2279,294 @@ def pypi_repair_all(project):
         repairs = [repair_cause(root, finding, "PyPI", pipenv_test_pin) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(pins),
                 "skipped": total - len(pins),
+                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+
+
+def pypi_allows(asked, version):
+    """Whether a requirement of Python such as "~=2.2.0" or ">=1.21.1,<1.27" takes this version."""
+    order = lambda text: version_order(text, "PyPI")
+    release = lambda text: [int(part) for part in re.match(r"v?(?:[0-9]+!)?([0-9]+(?:\.[0-9]+)*)", text)[1].split(".")]
+    have = order(version)
+
+    def line(length):
+        return (release(version) + [0] * length)[:length]
+
+    for part in filter(None, re.split(r"\s*,\s*", asked.strip())):
+        match = re.fullmatch(r"(===?|~=|!=|[<>]=?)\s*(\S+?)(\.\*)?", part)
+        if not match or not PYPI_VERSION.fullmatch(match[2]) or match[3] and match[1] not in ("==", "!="):
+            raise ValueError("the lockfile holds a requirement that Spool cannot read")
+        sign, wanted = match[1], order(match[2])
+        if match[3]:
+            fits = (line(len(release(match[2]))) == release(match[2])) == (sign == "==")
+        elif sign == "~=":
+            kept = release(match[2])[:-1]
+            fits = have >= wanted and line(len(kept)) == kept
+        else:
+            fits = {"==": have == wanted, "===": have == wanted, "!=": have != wanted, "<": have < wanted,
+                    "<=": have <= wanted, ">": have > wanted, ">=": have >= wanted}[sign]
+        if not fits:
+            return False
+    return True
+
+
+def pypi_moved(asked, fixed):
+    """The requirements of a project with those moved that leave the fixed version out, each in its own form."""
+    def move(match):
+        part = match[0].strip()
+        if pypi_allows(part, fixed):
+            return match[0]
+        form = re.fullmatch(r"(===?|~=)(\s*)([^\s*]+?)(\.\*)?", part)
+        if not form:
+            raise ValueError(f"the project leaves the fixed version out: {part}")
+        version = fixed
+        if (form[4] or form[1] == "~=") and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", fixed):
+            length = form[3].count(".") + 1
+            version = ".".join([*fixed.split("."), *["0"] * length][:length])
+        return match[0].replace(part, f"{form[1]}{form[2]}{version}{form[4] or ''}")
+
+    return re.sub(r"[^,]+", move, asked)
+
+
+UV_ENTRY = re.compile(r"""\{ name = "([^"]+)"((?:[^{}"]|"[^"]*"|\{[^{}]*\})*)\}""")
+UV_PUBLIC = ("https://pypi.org/simple", "https://pypi.org/simple/")
+TOML_TOKEN = re.compile(r'''"""(?:[^\\]|\\.)*?"""|\'\'\'.*?\'\'\'|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*'''
+                        r"""|^[ \t]*\[[^\n]*|^[ \t]*(?:[\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*=(?!=)""", re.MULTILINE | re.DOTALL)
+
+
+def uv_packages(raw):
+    """The head of a uv.lock and what it holds of each package, by name, version and source."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("invalid uv lockfile text") from None
+    head, *blocks = re.split(r"(?m)^\[\[package\]\]\r?\n", text)
+    if not re.search(r"(?m)^version = 1\r?$", head):
+        raise ValueError("expected a uv lockfile, version 1")
+    packages = {}
+    for block in blocks:
+        name = re.match(r'name = "([^"]+)"', block)
+        version = re.search(r'(?m)^version = "([^"]+)"', block)
+        source = re.search(r'(?m)^source = \{ (\w+) = "([^"]*)"', block)
+        if not name or not source:
+            raise ValueError("invalid package in the uv lockfile")
+        needs, _, metadata = block.partition("[package.metadata]")
+        own = source[2] if source[1] in ("virtual", "editable") and ".." not in source[2].split("/") else None
+        packages[name[1], version and version[1], source[0]] = {
+            "text": block.rstrip(), "own": own, "needs": {entry[1] for entry in UV_ENTRY.finditer(needs)},
+            "asks": [(entry[1], asked[1] if (asked := re.search(r'specifier = "([^"]*)"', entry[2])) else "")
+                     for entry in UV_ENTRY.finditer(metadata)],
+            "public": own is None and version is not None and source[1] == "registry" and source[2] in UV_PUBLIC}
+    return head, packages
+
+
+def uv_public(packages):
+    return {key[:2] for key, row in packages.items() if row["public"]}
+
+
+def uv_versions(raw):
+    _, packages = uv_packages(raw)
+    return uv_public(packages), sum(not row["public"] and row["own"] is None for row in packages.values())
+
+
+def uv_reach(packages, names):
+    """These packages and all that they need."""
+    reach, todo = set(names), list(names)
+    while todo:
+        name = todo.pop()
+        fresh = {need for key, row in packages.items() if key[0] == name for need in row["needs"]} - reach
+        reach |= fresh
+        todo.extend(fresh)
+    return reach
+
+
+def uv_brought_by(packages, name):
+    askers = {key: row for key, row in packages.items() if name in row["needs"]}
+    if not askers or any(row["own"] is not None for row in askers.values()):
+        return {}
+    return {"brought_by": sorted(f"{key[0]}@{key[1]}" for key in askers)}
+
+
+def uv_files(root):
+    path = root / "uv.lock"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("PyPI repair needs a committed uv.lock file")
+    with path.open("rb") as file:
+        raw = file.read(32 * 1024 * 1024 + 1)
+    if len(raw) > 32 * 1024 * 1024:
+        raise ValueError("the uv lockfile is too large")
+    return raw
+
+
+def uv_manifest_move(manifest, name, fixed):
+    """pyproject.toml with the fixed version where it asks for this package. Every other byte stays."""
+    text, result, last = manifest.decode("utf-8"), [], 0
+    table = key = ""
+    asks = re.compile(r"""(["'])(\s*([A-Za-z0-9_.-]+)\s*(?:\[[^\]]*\])?\s*\(?)([^;()"'@]*)((?:\)?\s*(?:;.*)?)\1)""", re.DOTALL)
+    for token in TOML_TOKEN.finditer(text):
+        word = token[0].strip()
+        if word.startswith("#"):
+            continue
+        if word.startswith("["):
+            table, key = word.split("#")[0].strip("[] \t"), ""
+        elif word.endswith("="):
+            key = word.rstrip("= \t").strip("\"'")
+        elif (match := asks.fullmatch(token[0])) and pypi_name(match[3]) == name and (
+                table in ("project.optional-dependencies", "dependency-groups")
+                or (table, key) in (("project", "dependencies"), ("tool.uv", "dev-dependencies"))):
+            start = token.start() + match.start(4)
+            result += [text[last:start], pypi_moved(match[4], fixed)]
+            last = token.start() + match.end(4)
+    return "".join([*result, text[last:]]).encode("utf-8")
+
+
+def uv_command(root, workspace, args, **options):
+    env = dict(os.environ, HOME=str(workspace), XDG_CONFIG_HOME=str(workspace / "config"),
+               XDG_DATA_HOME=str(workspace / "data"), UV_CACHE_DIR=str(workspace / "uv-cache"),
+               UV_PROJECT_ENVIRONMENT=str(workspace / "venv"), UV_NO_PROGRESS="1", NO_COLOR="1")
+    env.pop("VIRTUAL_ENV", None)
+    return repair_command(root, ["uv", *args], env=env, **options)
+
+
+def uv_lock_fix(root, workspace, packages, name, fixed):
+    """Locks the fixed version. A pyproject.toml changes only where its own requirement leaves the fix out."""
+    moved = set()
+    for row in packages.values():
+        if row["own"] is None or all(pypi_allows(asked, fixed) for need, asked in row["asks"] if need == name):
+            continue
+        path = root / row["own"] / "pyproject.toml"
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("PyPI repair needs a pyproject.toml in the project")
+        manifest = path.read_bytes()
+        after = uv_manifest_move(manifest, name, fixed)
+        if after == manifest:
+            raise ValueError("pyproject.toml asks for this package in a way that the repair cannot change")
+        path.write_bytes(after)
+        moved.add(path)
+    result = uv_command(root, workspace, ["lock", "--upgrade-package", f"{name}=={fixed}"],
+                        capture=True, errors=True, check=False)
+    if result.returncode:
+        words = " ".join((result.stdout or b"").decode("utf-8", "replace").replace("│", " ").split())
+        for key in sorted(packages, key=str):
+            asked = re.search(rf"\b{re.escape(key[0])}[^\s]* depends on {re.escape(name)}([<>=!~][^\s]*)", words)
+            if asked and packages[key]["own"] is None and not pypi_allows(asked[1].rstrip(",."), fixed):
+                raise ValueError(f"the fixed version is outside of a range: {key[0]}@{key[1]} asks for "
+                                 + asked[1].rstrip(",."))
+        raise ValueError(f"uv lock exited {result.returncode}")
+    return moved
+
+
+def uv_check_fix(before, after, name, fixed):
+    """Nothing may change but this package, those that ask for it, and what they need."""
+    (head, old), (new_head, new) = uv_packages(before), uv_packages(after)
+    order = lambda version: version_order(version, "PyPI")
+    if (name, fixed) not in {(key[0], key[1] if order(key[1]) != order(fixed) else fixed)
+                             for key, row in new.items() if key[0] == name and row["public"]}:
+        raise ValueError("uv kept another version, because another package asks for it")
+    changed = {key[0] for key in set(old) ^ set(new)}
+    askers = {asker for asker in changed if name in uv_reach(old, {asker}) | uv_reach(new, {asker})}
+    needed = uv_reach(old, {name, *askers}) | uv_reach(new, {name, *askers})
+
+    def rest(packages):
+        # An entry of a package that changed can name its version or the Python versions that it is for.
+        short = lambda entry: f"{{ {entry[1]} }}" if entry[1] in changed else entry[0]
+        return {key: UV_ENTRY.sub(short, row["text"]) for key, row in packages.items() if key[0] not in changed}
+
+    markers = re.compile(r"(?ms)^resolution-markers = \[.*?^\]\r?\n")
+    if not changed <= needed or markers.sub("", head) != markers.sub("", new_head) or rest(old) != rest(new):
+        raise ValueError("uv changed more than the selected locked package")
+    newest = lambda packages, other: max((order(key[1]) for key in packages if key[0] == other and key[1]), default=None)
+    versions = [order(key[1]) for key in new if key[0] == name]
+    if any(key[0] == name and order(key[1]) > order(fixed) and order(key[1]) not in versions for key in old) or any(
+            newest(old, other) is not None and newest(new, other) is not None and newest(new, other) < newest(old, other)
+            for other in changed - {name}):
+        raise ValueError("the fixed version takes another package back to an older one")
+    fresh = {key: row for key, row in new.items() if key not in old}
+    files = [line for row in fresh.values() for line in row["text"].splitlines() if "url = " in line]
+    if not all(row["public"] for row in fresh.values()) or not files or not all('hash = "sha256:' in line for line in files):
+        raise ValueError("the fixed version needs a package from outside PyPI, or one without a hash")
+    if newly_vulnerable(uv_public(old), {pin for pin in uv_public(new) if pin[0] != name}, "PyPI"):
+        raise ValueError("the fixed version needs another vulnerable package")
+
+
+def uv_options(packages, name):
+    """The extras and groups of the project that hold pytest or this package, so that both are installed."""
+    options = []
+    for row in packages.values():
+        if row["own"] is None:
+            continue
+        for kind, option in ("optional-dependencies", "--extra"), ("dev-dependencies", "--group"):
+            section = re.search(rf"(?ms)^\[package\.{kind}\]\r?\n(.*?)(?=^\[|\Z)", row["text"])
+            for group, entries in re.findall(r"(?ms)^([\w.-]+) = \[(.*?)\]\r?$", section[1] if section else ""):
+                if {name, "pytest"} & {entry[1] for entry in UV_ENTRY.finditer(entries)} and [option, group] not in options:
+                    options.append([option, group])
+    return [part for option in options for part in option]
+
+
+def uv_test_fix(clone, relative, name, fixed):
+    root, workspace = clone / relative, clone.parent
+    before = uv_files(root)
+    _, packages = uv_packages(before)
+    moved = uv_lock_fix(root, workspace, packages, name, fixed)
+    uv_check_fix(before, uv_files(root), name, fixed)
+    diff = REPAIR_DIFF
+    changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
+    allowed = {os.fsencode(path.relative_to(clone).as_posix()) for path in {root / "uv.lock", *moved}}
+    if set(changed.split(b"\0")) - {b""} != allowed:
+        raise ValueError("uv changed files outside pyproject.toml and uv.lock")
+    patch = repair_command(clone, diff, capture=True).stdout
+    if not patch or len(patch) > 1024 * 1024:
+        raise ValueError("expected a small repair diff")
+    several = sum(row["own"] is not None for row in packages.values()) > 1
+    options = ["--locked", *(["--all-packages"] if several else []), *uv_options(packages, name)]
+    installed = uv_command(root, workspace, ["sync", *options], check=False)
+    if installed.returncode:
+        raise ValueError(f"uv sync exited {installed.returncode}")
+    report = workspace / "pytest.xml"
+    run = ["run", *options, "python", "-m", "pytest"]
+    result = uv_command(root, workspace, [*run, f"--junitxml={report}"], check=False)
+    if result.returncode:
+        return {"status": "tests_failed", "test_exit": result.returncode}
+    if not pipenv_passing_tests(report):
+        raise ValueError("PyPI repair needs at least one passing pytest test")
+    if repair_command(clone, diff, capture=True).stdout != patch:
+        raise ValueError("the project tests changed the repair diff")
+    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8"),
+            "test_command": " ".join(["uv", *run])}
+
+
+def uv_repair(project, name, advisory, fixed):
+    with repair_checkout(project) as (clone, relative):
+        _, packages = uv_packages(uv_files(clone / relative))
+        version = affected_version([pin for pin in uv_public(packages) if pin[0] == name], advisory, "PyPI")
+        fixes = osv_fixes(advisory, {name}, "PyPI").get(name)
+        evidence = pinned_import_evidence(clone / relative, [name], "PyPI")[name]
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version,
+                  **uv_brought_by(packages, name), **evidence}
+        if fixes == []:
+            return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
+                    "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
+        if fixed not in (fixes or []):
+            raise ValueError("OSV does not list this fixed version for the package")
+        if osv_matches([(name, fixed)], "PyPI")[0]:
+            raise ValueError("OSV matches an advisory to the proposed version")
+        result = uv_test_fix(clone, relative, name, fixed)
+        return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
+
+
+def uv_repair_all(project):
+    with repair_checkout(project) as (clone, relative):
+        base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
+        root = clone / relative
+        raw = uv_files(root)
+        _, packages = uv_packages(raw)
+        versions, skipped = uv_versions(raw)
+        findings = advisory_findings(sorted(versions), "PyPI")
+        add_import_evidence(root, findings, "PyPI")
+        for finding in findings:
+            finding.update(uv_brought_by(packages, finding["package"]))
+        add_fix_evidence(findings, "PyPI")
+        repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "PyPI", uv_test_fix))
+        return {"version": 1, "source": "osv", "base": base, "checked": len(versions), "skipped": skipped,
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
