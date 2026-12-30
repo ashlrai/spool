@@ -352,6 +352,11 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
     f.pool["groups"]["agent"] = json!({"slots":1,"billing":"subscription","limit":9});
     f.pool["groups"]["agent"]["name"] = json!("The dot of the team");
     f.pool["resources"]["primary"]["context_bytes"] = json!(65536);
+    for (id, billing) in [("openai", "credit"), ("anthropic", "api")] {
+        f.pool["groups"][id] = json!({"slots":1,"billing":billing,"limit":9});
+        f.pool["resources"][id] = f.pool["resources"]["next"].clone();
+        f.pool["resources"][id]["group"] = json!(id);
+    }
     for (id, model) in [
         ("local", "qwen3.8:35b"),
         ("remote", "/PRIVATE_PATH/qwen3.8"),
@@ -378,6 +383,16 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
     assert_eq!(cost, "What a job costs is not known yet.");
     assert_eq!(of("local").0, "Local model");
     assert!(says("local").contains("memory, disk and power"));
+    // An organization is no computer of the operator, and its calls cost money.
+    for (worker, how) in [
+        ("openai", "money paid in advance, which each call spends"),
+        ("anthropic", "money for each call"),
+    ] {
+        assert_eq!(of(worker).0, "Organization");
+        assert_eq!(says(worker), how);
+        let cost = of(worker).1["cost"].as_str().unwrap();
+        assert_eq!(cost, "What a job costs is not known yet.");
+    }
     // What is left of a credit, and until when.
     let (kind, credit) = of("next");
     assert_eq!(kind, "API credit");
