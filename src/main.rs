@@ -967,7 +967,7 @@ fn app(cli: Cli) -> Result<Value> {
                 "--connect claude-console needs --anthropic-model MODEL"
             );
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project, &track, may_cost_money);
+                return agents::add(&path, state, &connect, &project, &track, may_cost_money);
             }
             ensure!(connect.is_empty(), "--connect needs --project REPOSITORY");
             let chose = !uses.is_empty();

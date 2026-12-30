@@ -266,9 +266,17 @@ fn asked(names: &str) -> Result<bool> {
     Ok(["y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str()))
 }
 
+/// Held while something is written into the pool, so that two who do that at once do not
+/// write over each other.
+pub(crate) fn one_edit(state: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(state)?;
+    crate::store::wait(&state.join("pool.lock"))
+}
+
 /// Connect agents to a pool that is already there.
 pub fn add(
     path: &Path,
+    state: &Path,
     ids: &[String],
     project: &Path,
     track: &[String],
@@ -292,20 +300,29 @@ pub fn add(
     };
     let free = may_work(&ready()?.0, &agents, may_cost_money)?;
     // The person can take a while to answer, and the pool can be another one by then.
-    let mut file: Value = crate::spec::read(path)?;
-    let (mut pool, [python, script]) = ready()?;
-    let told = connect(&mut pool, [&python, &script], project, &agents, free)?;
-    // All that was there stays as a person wrote it. The fingerprint leaves some of it
-    // out, so the pool in memory cannot give it back.
-    for (part, new) in pool.file()?.as_object().context("expected a pool")? {
-        let Some(new) = new.as_object() else { continue };
-        let old = file.as_object_mut().context("expected a pool")?;
-        let old = old.entry(part.clone()).or_insert_with(|| json!({}));
-        for (id, entry) in new {
-            let old = old.as_object_mut().context("expected a pool")?;
-            old.entry(id.clone()).or_insert_with(|| entry.clone());
+    let _one = one_edit(state)?;
+    let bytes = || std::fs::read(path).with_context(|| format!("cannot read {}", path.display()));
+    let (told, file) = loop {
+        let before = bytes()?;
+        let mut file: Value = crate::spec::read(path)?;
+        let (mut pool, [python, script]) = ready()?;
+        let told = connect(&mut pool, [&python, &script], project, &agents, free)?;
+        // All that was there stays as a person wrote it. The fingerprint leaves some of it
+        // out, so the pool in memory cannot give it back.
+        for (part, new) in pool.file()?.as_object().context("expected a pool")? {
+            let Some(new) = new.as_object() else { continue };
+            let old = file.as_object_mut().context("expected a pool")?;
+            let old = old.entry(part.clone()).or_insert_with(|| json!({}));
+            for (id, entry) in new {
+                let old = old.as_object_mut().context("expected a pool")?;
+                old.entry(id.clone()).or_insert_with(|| entry.clone());
+            }
         }
-    }
+        // An editor holds no lock. Whatever it saved meanwhile stays.
+        if bytes()? == before {
+            break (told, file);
+        }
+    };
     crate::store::save(path, &file)?;
     Ok(json!({
         "connected": ids,
