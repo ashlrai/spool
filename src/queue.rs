@@ -426,7 +426,8 @@ impl Entry {
 
     /// Whether somebody may have to look at it for a week after it ended.
     fn asks_after_its_end(&self) -> bool {
-        self.status == Status::Failed || self.identity.revises.is_some()
+        matches!(self.status, Status::Failed | Status::AlreadyPassing)
+            || self.identity.revises.is_some()
     }
 
     /// The run and the ledger can know more than the receipt of such a job. Any
@@ -1865,10 +1866,7 @@ pub(crate) fn jobs(
 
 /// A name for the job that does another one again. The app makes the same.
 pub(crate) fn next_name(state: &Path, id: &str) -> String {
-    let first = match id.rsplit_once("-r") {
-        Some((first, n)) if n.parse::<u32>().is_ok() => first,
-        _ => id,
-    };
+    let first = first_name(id);
     let first = match first.strip_prefix("find-") {
         Some(hash) if discover::reserved(first) => format!("repair-{}", &hash[..8]),
         _ => first[..first.len().min(88)].into(),
@@ -1878,6 +1876,14 @@ pub(crate) fn next_name(state: &Path, id: &str) -> String {
     names
         .find(|name| !jobs.join(name).exists())
         .expect("a name")
+}
+
+/// The name of a job without the number of its try.
+pub(crate) fn first_name(id: &str) -> &str {
+    match id.rsplit_once("-r") {
+        Some((first, n)) if n.parse::<u32>().is_ok() => first,
+        _ => id,
+    }
 }
 
 /// So many jobs that are over a report lists at most. The app takes no answer
@@ -2056,6 +2062,11 @@ pub(crate) fn is_first(state: &Path, id: &str) -> bool {
     job.is_ok_and(|entry| entry.first.is_some())
 }
 
+/// The options of the shift in which a job began, if that is known.
+pub(crate) fn first_options(state: &Path, id: &str) -> Option<Vec<String>> {
+    work::began_with(&Queue::new(state).get(id).ok()?)
+}
+
 /// Whether a job still has a place in line.
 pub(crate) fn in_line(state: &Path, id: &str) -> bool {
     let job = Queue::new(state).get(id);
@@ -2174,7 +2185,11 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         Command::Notes { id } => queue.note_report(&id),
         Command::Describe { id } => {
             let entry = queue.get(&id)?;
-            let m = queue.frozen(&entry)?.mission;
+            let m = queue.frozen(&entry).map_err(|why| {
+                let which = work::changed_files(&queue, &entry);
+                which.map_or(why, |which| anyhow::anyhow!(which))
+            });
+            let m = m?.mission;
             Ok(json!({
                 "version":1, "id":id, "family":m.family, "goal":m.goal,
                 "files":m.files, "writable":m.writable, "resources":m.allow_resources,

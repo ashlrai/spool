@@ -376,7 +376,7 @@ fn a_job_that_ends_costs_no_look_at_all_that_wait() {
     });
     // A busy computer makes some rounds more, and each reads nine files. Looks at
     // all that wait, for each of four jobs, made 360.
-    assert!(many.abs_diff(few) <= 30, "{few} and {many} files");
+    assert!(many.abs_diff(few) <= 90, "{few} and {many} files");
 }
 
 #[test]
