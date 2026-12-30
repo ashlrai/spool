@@ -289,6 +289,21 @@ class Wire(unittest.TestCase):
                 native.call(op, {}, threading.Event())
             run.assert_not_called()
 
+    def test_native_calls_reuse_the_allowed_tool_names(self):
+        options = SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                  spool=sys.executable, pool=str(Path(__file__).resolve()))
+        with patch.object(m, "tools", wraps=m.tools) as catalog, patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b"docs"
+            child.wait.return_value = child.poll.return_value = 0
+            native = m.Native(options)
+            for _ in range(12):
+                self.assertEqual(native.call("spool_docs", {}, threading.Event()), "docs")
+            with self.assertRaises(ValueError):
+                native.call("spool_team_send", {}, threading.Event())
+        self.assertEqual(catalog.call_count, 1)
+        self.assertEqual(run.call_count, 12)
+
     @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
     def test_standalone_proposal_session_rejects_misdirected_private_receipts(self):
         with tempfile.TemporaryDirectory() as td:

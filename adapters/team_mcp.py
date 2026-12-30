@@ -329,9 +329,10 @@ class Native:
         self.actor, self.scope, self.contribute = args.actor, args.expect_pool, args.contribute
         self.proposal = getattr(args, "proposal", None)
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
+        self.allowed = frozenset(tools(self.contribute, self.proposal))
 
     def call(self, name, fields, cancelled, checked=None):
-        require(name in tools(self.contribute, self.proposal))
+        require(name in self.allowed)
         command, body = checked or arguments(name, fields, self.actor, self.proposal)
         public = command[0] in PUBLIC
         argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
