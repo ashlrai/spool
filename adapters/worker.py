@@ -113,7 +113,7 @@ class EditRejected(Ended, Refusal):
 
 
 class ProposalRejected(Ended):
-    """A complete answer is no proposal for this request."""
+    """A complete answer is no proposal for this request. It can say why there is none."""
 
     code, status = 66, "proposal_rejected"
 
@@ -1000,11 +1000,21 @@ def validate_usage(usage):
             require(type(usage[key]) is int and 0 <= usage[key] < 2**64, "invalid token usage")
 
 
+def ended_early(end, refused=None):
+    """Whether its provider says that the answer was cut at its limit or refused. That is no
+    broken connection: it was paid, and the same question would end the same way."""
+    if end in ("length", "max_tokens"):
+        raise ProposalRejected("reply_size")
+    if refused or end in ("refusal", "content_filter"):
+        raise ProposalRejected("refused")
+
+
 def api_result(provider, data, *, strict=False):
     require("error" not in data)
     if strict:
         validate_usage(data if provider == "ollama" else data.get("usage", {}))
     if provider == "anthropic":
+        ended_early(data["stop_reason"])
         require(data["stop_reason"] == "end_turn")
         if strict:
             require(all(b["type"] in ("text", "thinking", "redacted_thinking") for b in data["content"]))
@@ -1020,15 +1030,18 @@ def api_result(provider, data, *, strict=False):
             require(tokens < 2**64, "invalid token usage")
         return content, tokens
     if provider == "ollama":
-        require(data["done"] is True and data.get("done_reason", "stop") == "stop")
+        require(data["done"] is True)
+        ended_early(data.get("done_reason"))
+        require(data.get("done_reason", "stop") == "stop")
         message = data["message"]
         tokens = usage_total(data, "prompt_eval_count", "eval_count")
     else:
         (choice,) = data["choices"]
-        require(choice["finish_reason"] == "stop")
         if strict:
             require("error" not in choice)
         message = choice["message"]
+        ended_early(choice["finish_reason"], message.get("refusal"))
+        require(choice["finish_reason"] == "stop")
         tokens = (data.get("usage") or {}).get("total_tokens")
     require(not message.get("tool_calls") and not message.get("refusal"))
     if strict:
@@ -1272,7 +1285,9 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         raise QuotaPaused(limit or until, model and limit is None)
 
     require(code == 0 and result["is_error"] is False)
-    require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
+    require(result["num_turns"] == 1)
+    ended_early(result["stop_reason"])
+    require(result["stop_reason"] == "end_turn")
     require((result.get("terminal_reason") or "completed") == "completed")
     require(assistants and not result.get("local_command"))
     # A concrete channel pin must match both the answer and its usage.
@@ -3083,7 +3098,7 @@ if __name__ == "__main__":
     except Ended as end:
         alarm(0)
         receipt = {"version": 1, "status": end.status}
-        if isinstance(end, WorkerStopped) and end.args[0]:
+        if isinstance(end, (WorkerStopped, ProposalRejected)) and any(end.args):
             receipt["stage"] = end.args[0]
         if isinstance(end, QuotaPaused) and end.until:
             receipt["resets_at"] = end.until

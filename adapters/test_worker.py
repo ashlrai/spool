@@ -909,7 +909,7 @@ sys.exit({code})
         for change in (
             dict(is_error=True), dict(is_error=0), dict(subtype="error_max_turns"),
             dict(num_turns=2), dict(terminal_reason="aborted_streaming"),
-            dict(permission_denials=["x"]), dict(stop_reason="max_tokens"), dict(queued_turn_count=1),
+            dict(permission_denials=["x"]), dict(stop_reason="tool_use"), dict(queued_turn_count=1),
             dict(earlier_results=["x"]), dict(deferred_tool_use={"id": "x"}), dict(local_command=True),
         ):
             stopped("terminal", [init, reply, dict(result, **change)])
@@ -2470,7 +2470,7 @@ sys.exit(int((home / "code").read_text()))
         ):
             with self.subTest(provider, used=used):
                 done = self.invoke_mock_http(provider, 200, dict(dict(model="exact-1"), **body))
-                self.assertEqual(done.returncode, 68, done.stderr)
+                self.assertEqual(done.returncode, 66, done.stderr)
                 rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith(b"{")]
                 said = [row["used"] for row in rows if "used" in row]
                 model = {} if "model" in body else dict(model="exact-1")
@@ -2479,6 +2479,42 @@ sys.exit(int((home / "code").read_text()))
         for usage in (None, dict(total_tokens=11, prompt_tokens="9"), dict(total_tokens=11, prompt_tokens=9.5)):
             done = self.invoke_mock_http("openai", 200, dict(CHAT, usage=usage))
             self.assertEqual((done.returncode, b"used" in done.stderr), (0, False), done.stderr)
+
+    def test_an_answer_that_was_cut_or_refused_is_a_used_attempt(self):
+        def chat(end, **message):
+            return dict(choices=[dict(finish_reason=end, message=dict(message, content='{"brief":"PRIVATE'))])
+
+        cut, refused = (PROPOSAL_RECEIPT[:-1] + b',"stage":"%s"}' % stage for stage in (b"reply_size", b"refused"))
+        for provider, body, receipt in (
+            ("openai", chat("length"), cut), ("openai", chat("content_filter"), refused),
+            ("openai", chat("stop", refusal="PRIVATE"), refused), ("openrouter", chat("length"), cut),
+            ("anthropic", dict(stop_reason="max_tokens", content=[]), cut), ("anthropic", dict(stop_reason="refusal", content=[]), refused),
+            ("ollama", dict(done=True, done_reason="length", message=dict(content="{")), cut),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_end(self.invoke_mock_http(provider, 200, body), 66, receipt)
+        # Nobody knows how these ended, or whether the count of a gateway is right.
+        for provider, body in (
+            ("openai", chat("tool_calls")), ("openai", chat(None)), ("anthropic", dict(stop_reason="pause_turn", content=[])),
+            ("ollama", dict(done=False, done_reason="length", message=dict(content="{"))), ("ollama", dict(done=True, done_reason="load")),
+            ("openrouter", dict(chat("length"), usage=dict(total_tokens=-1))), ("openrouter", dict(choices=[dict(chat("length")["choices"][0], error="x")])),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_stopped(self.invoke_mock_http(provider, 200, body), "transport")
+        init, reply, result = claude_completed('{"brief":"PRIVATE')
+        for end, receipt in ("max_tokens", cut), ("refusal", refused):
+            with self.subTest("claude", end=end):
+                self.expect_end(self.invoke_claude_stream([init, reply, dict(result, stop_reason=end)], code=0), 66, receipt)
+
+    def test_half_a_letter_in_the_report_costs_no_work(self):
+        def said(text, edits):
+            return json.dumps(dict(CHAT, choices=[dict(finish_reason="stop", message=dict(content=json.dumps(dict(brief=text, edits=edits))))]))
+
+        for text, shown in ("Done \ud83d", "Done \ufffd"), ("Done \ud83d\ude00", "Done \U0001f600"):
+            result = self.invoke_mock_http("openai", 200, json.loads(said(text, ANSWER["edits"])))
+            self.assertEqual((result.returncode, json.loads(result.stdout)), (0, dict(ANSWER, brief=shown, tokens=11)), result.stderr)
+        # A file with one would not be the file that it meant.
+        self.expect_no_proposal(self.invoke_mock_http("openai", 200, json.loads(said("Done", {"x.py": "\ud83d"}))))
 
     def test_anthropic_cache_tokens_count_toward_usage(self):
         usage = dict(

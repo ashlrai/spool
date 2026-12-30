@@ -212,6 +212,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 }
 
 const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
+const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
+const REFUSED: &str = "The model refused to answer.";
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -1515,8 +1517,13 @@ impl Engine<'_> {
         if let Some(kind) = rejection
             && let Some(said) = receipt(&out.stdout, kind)
         {
-            let stage = said.stage.map(|stage| ("stage", stage));
-            return Ok(Outcome::Rejected(kind, stage));
+            let how = said.stage.map(|stage| match (kind, stage.as_str()) {
+                // The next attempt hears it too, see `proposal_rejections`.
+                ("proposal_rejected", "reply_size") => ("why", CUT.to_owned()),
+                ("proposal_rejected", "refused") => ("why", REFUSED.to_owned()),
+                _ => ("stage", stage),
+            });
+            return Ok(Outcome::Rejected(kind, how));
         }
         if out.code == Some(70) {
             let stage = receipt(&out.stdout, "uncertain").and_then(|said| said.stage);
@@ -2788,6 +2795,7 @@ mod tests {
             "proposal_json",
             "proposal_shape",
             "reply_size",
+            "refused",
         ] {
             let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))
                 .unwrap();
