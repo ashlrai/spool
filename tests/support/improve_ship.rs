@@ -2028,7 +2028,7 @@ fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));
     let pulls = |open: Value, merged: Value| {
-        let all = json!({"open":{"nodes":open},"merged":{"nodes":merged}});
+        let all = json!({"nameWithOwner":"acme/app","open":{"nodes":open},"merged":{"nodes":merged}});
         fs::write(f.root().join("pulls"), all.to_string()).unwrap();
     };
     pulls(
@@ -2039,7 +2039,7 @@ fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
     f.pass();
     assert_eq!(f.json(&["analytics"])["requests"], Value::Null);
     // As if that had been five minutes ago.
-    let file = f.root().join(".spool/queue/requests.json");
+    let file = f.root().join(".spool/queue/requests/acme--app.json");
     let mut seen: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(seen["requests"]["3"]["waits"], "conflict");
     seen["looked"] = json!(seen["looked"].as_u64().unwrap() - 300);
