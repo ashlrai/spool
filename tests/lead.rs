@@ -2903,6 +2903,28 @@ impl Fixture {
 }
 
 #[test]
+fn the_leader_hears_of_its_newest_mail_until_somebody_puts_it_away() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    for id in ["a", "b", "c", "d", "e"] {
+        f.send(id, "primary", "leader", None, "PRIVATE_NEWS");
+    }
+    let heard = |turn: &str| {
+        let args = LEAD.iter().map(|a| if *a == "turn" { turn } else { *a });
+        f.cli(&args.collect::<Vec<_>>(), TURN, 0);
+        let input = f.read("primary.input");
+        let fleet: Value =
+            serde_json::from_str(input["files"]["fleet.json"].as_str().unwrap()).unwrap();
+        let mail = fleet["project_context"]["handoffs"].as_array().unwrap();
+        let ids = mail.iter().map(|m| m["id"].as_str().unwrap().to_owned());
+        ids.collect::<Vec<_>>()
+    };
+    assert_eq!(heard("first"), ["e", "d", "c", "b"]);
+    f.cli(&["team", "ack", "--agent", "leader", "--id", "e,d"], "", 0);
+    assert_eq!(heard("second"), ["c", "b", "a"]);
+}
+
+#[test]
 fn focus_pins_a_complete_fifth_leader_handoff_and_omits_other_mail() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
