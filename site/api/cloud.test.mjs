@@ -9,6 +9,7 @@ import {POST as link} from './cloud/link.mjs'
 import {GET as status} from './cloud/status.mjs'
 import {POST as heartbeat} from './cloud/heartbeat.mjs'
 import {POST as lease} from './cloud/lease.mjs'
+import {POST as writer} from './cloud/writer.mjs'
 import {GET as checkpointGet, POST as checkpoint} from './cloud/checkpoint.mjs'
 import {GET as grantsGet, POST as grantsPost} from './cloud/grants.mjs'
 import {useStore} from './cloud/state.mjs'
@@ -27,6 +28,7 @@ const routes = [
   ['GET', '/api/cloud/status', status],
   ['POST', '/api/cloud/heartbeat', heartbeat],
   ['POST', '/api/cloud/lease', lease],
+  ['POST', '/api/cloud/writer', writer],
   ['POST', '/api/cloud/checkpoint', checkpoint],
   ['GET', '/api/cloud/checkpoint', checkpointGet],
 ]
@@ -257,7 +259,8 @@ test('a database that does not answer never looks like a sign-out', async () => 
 })
 
 test('a stale epoch is refused', async () => {
-  await signedIn()
+  const store = await signedIn()
+  await store.saveEntitlement({user_id: 'usr_test', plan: 'pro', status: 'active'})
   const {token} = await login()
   await call(link, 'POST', '/api/cloud/link', {
     token: token.body.device_token,

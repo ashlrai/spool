@@ -174,7 +174,7 @@ impl Mapping {
             .usage
             .observed_at(&self.id)
             .into_iter()
-            .chain(ledger.failures.get(&self.id).map(|f| f.at))
+            .chain(ledger.failure(&self.id, at).map(|f| f.at))
             .max();
         let mut next = last
             .filter(|_| matches)
