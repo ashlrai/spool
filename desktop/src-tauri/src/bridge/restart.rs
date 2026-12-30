@@ -87,6 +87,13 @@ mod tests {
         let _shift = app.worker.lock();
         restart()?;
         assert!(app.leaving.load(Ordering::Relaxed));
+        // It holds what somebody has written and not sent.
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(app.note())?.permissions())
+                & 0o777,
+            0o600
+        );
 
         let next = bridge(root.path());
         assert_eq!(next.stood().unwrap()["page"]["kept"], page["kept"]);
