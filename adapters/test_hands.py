@@ -532,6 +532,9 @@ pathlib.Path('new.py').write_text('x')
     def test_project_accepts_a_path_under_home(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n')", options=("--project", "~/repo"))
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        done = self.start("pass", "claude", options=("--project", "~spool-no-such-user/repo"))
+        self.assertEqual((done.returncode, done.stderr), (1, "--project needs an absolute path\n"))
+        self.assertIsNone(self.seen)
 
 
 def load_tests(loader, tests, pattern):
