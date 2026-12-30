@@ -40,15 +40,20 @@ class ControlQueueTests(unittest.TestCase):
         self.assertTrue(result.stderr.startswith(b"control queue:"), result.stderr)
 
     def test_one_head_per_user_and_factory_independent_of_input_order(self):
-        first = operation("provision", 1, "provision")
         rows = [
             operation("later", 2),
             operation("flush", 5, "meter_flush", user_id="u2"),
-            first,
+            operation("provision", 1, "provision"),
             operation("stop", 3, "stop", factory_id="f2"),
-            dict(first),
         ]
         expected = dict(ready=["provision", "stop", "flush"], combined={})
+        self.assertEqual(self.plan(rows), expected)
+        self.assertEqual(self.plan(rows[::-1]), expected)
+
+    def test_identical_starts_deduplicate_before_ties_are_ordered_by_id(self):
+        first = operation("a", 1)
+        rows = [operation("b", 1), first, dict(first)]
+        expected = dict(ready=["a"], combined={"b": "a"})
         self.assertEqual(self.plan(rows), expected)
         self.assertEqual(self.plan(rows[::-1]), expected)
 
@@ -82,19 +87,27 @@ class ControlQueueTests(unittest.TestCase):
             self.assertEqual(self.plan(rows, now), dict(ready=["retry", "free"], combined={}))
         self.assertEqual(self.plan(rows + [operation("earlier", 0)], 99)["ready"], ["free"])
 
+    def test_fractional_time_does_not_round_up_to_expiry(self):
+        running = operation("retry", 1, state="running", lease_expires_at=100)
+        raw = request([running], now=99).replace(b"99", b"99.9999999999999999")
+        result = command(raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), dict(ready=[], combined={}))
+
     def test_completed_operations_still_separate_starts(self):
         rows = [operation("before", 1), operation("done", 2, "stop", state="completed"),
                 operation("after", 3)]
         self.assertEqual(self.plan(rows), dict(ready=["before"], combined={}))
 
-    def test_conflicting_ids_are_rejected_even_for_completed_or_other_users_rows(self):
+    def test_conflicting_ids_are_rejected_across_states_and_users(self):
         row = operation("same", 1)
         for change in (dict(state="completed"), dict(user_id="u2"), dict(sequence=2)):
             with self.subTest(change=change):
                 self.assert_invalid(request([row, row | change]))
 
     def test_malformed_input_never_emits_a_partial_plan(self):
-        for raw in (b"{", b"[]", b'{"now":1,"now":2,"operations":[]}', b'{"now":1}',
+        for raw in (b"{", b"\xff", b"[]", b'{"now":1,"now":2,"operations":[]}', b'{"now":1}',
+                    request([], now=float("nan")), request([], now=-1),
                     request({}), request([], now=True), request([None]), request([{}])):
             with self.subTest(raw=raw):
                 self.assert_invalid(raw)
