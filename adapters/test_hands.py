@@ -471,12 +471,15 @@ pathlib.Path('new.py').write_text('x')
 
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "SPOOL_KEYS": "2"}
+        given["SSLKEYLOGFILE"] = str(self.home / "keys")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
         env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
         self.assertNotIn("hunter2", env.values())
         self.assertNotIn("hunter2", self.seen["env"].values())
         self.assertNotIn("paid", env.values())
+        self.assertNotIn("SSLKEYLOGFILE", env)
+        self.assertNotIn("SSLKEYLOGFILE", self.seen["env"])
         self.assertEqual((env["SPOOL_PROJECT"], env["SPOOL_KEYS"], env["RUSTFLAGS"]), (str(self.repo), "2", "-g"))
         self.assertEqual(env["TMPDIR"], self.seen["env"]["TMPDIR"])
         self.assertEqual((self.home / "pwd").read_text().strip(), self.seen["cwd"])
