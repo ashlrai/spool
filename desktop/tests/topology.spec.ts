@@ -164,6 +164,27 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   expect(errors).toEqual([])
 })
 
+test('the leader hears of your own computers and not of hosted ones, which its map does not have',async({page})=>{
+  const {errors,open,sheet}=await boot(page)
+  await visit(page,'Everything')
+  const tag=page.locator('.leader .looking span')
+  const ask=async(name:string)=>{
+    await open(name)
+    await expect(sheet).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+l')
+    await expect(sheet).toHaveCount(0)
+    await expect(page.getByLabel('Message the leader')).toBeFocused()
+  }
+  await ask('Grok Bot · hosted computer')
+  await expect(tag).toHaveCount(0)
+  await ask('Studio')
+  await expect(tag).toHaveText('Studio')
+  await expect(tag).toHaveAttribute('title','computer:Studio')
+  await ask('This computer')
+  await expect(tag).toHaveAttribute('title','computer:local')
+  expect(errors).toEqual([])
+})
+
 test('a detected provider cloud capability explains separate setup without claiming a configured session',async({page})=>{
   const {calls,errors,sheet,close}=await boot(page,fleet,true,[],undefined,report=>{
     report.nodes.push(
