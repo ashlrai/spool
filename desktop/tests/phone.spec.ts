@@ -1447,14 +1447,18 @@ test('a session in the cloud is at work like an agent on a computer',async({brow
   createFleet(native.root)
   const home=join(native.root,'.spool','improve','main'),at=Math.floor(Date.now()/1000)-60
   mkdirSync(home,{recursive:true})
-  writeFileSync(join(home,'progress.json'),JSON.stringify({serial:2,granted:4,areas:{},log:[],tracker:{issues:{},offers:{before:[],resting:{},jobs:{
-    41:{job:'improve-main-mean-1',area:'mean',angle:'defect',source:'',at,title:'mean: Find one real defect',heard:0,pulls:{},withdrawn:false,judged:0,
-      session:{worker:'claude',units:1,at,looked:at,id:'session_1',waits:false,over:false}}}}}}))
+  // Its maker said that the first one works. The second start was only accepted, which is no work yet.
+  const session=(id:string)=>({worker:'claude',units:1,at,looked:at,id,waits:false,over:false})
+  const offer={area:'mean',angle:'defect',source:'',at,title:'mean: Find one real defect',heard:0,pulls:{},withdrawn:false,judged:0}
+  writeFileSync(join(home,'progress.json'),JSON.stringify({serial:3,granted:4,areas:{},log:[],tracker:{issues:{},offers:{before:[],resting:{},jobs:{
+    41:{...offer,job:'improve-main-mean-1',session:{...session('session_1'),worked:true}},
+    42:{...offer,job:'improve-main-mean-2',session:session('session_2')}}}}}))
   const server=await serve(native.root)
   const {page,close}=await phone(browser)
   await paired(page,server.address,native)
   await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible()
   await expect(page.getByLabel('Working now')).toContainText('ClaudeWriting improve-main-mean-1')
+  await expect(page.getByLabel('Working now')).not.toContainText('improve-main-mean-2')
   await close();await server.stop()
 })
 

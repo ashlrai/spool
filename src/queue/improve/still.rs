@@ -33,6 +33,17 @@ pub(super) fn landed(state: &Path, since: u64) -> usize {
 pub(crate) struct Loops(BTreeMap<PathBuf, (SystemTime, Progress)>);
 
 impl Loops {
+    /// How many open issues with the label of a loop waited for a worker at the last look.
+    /// A person who paused a loop wants them to wait.
+    pub(crate) fn issues(&self) -> usize {
+        let all = self
+            .0
+            .iter()
+            .filter(|(dir, _)| !dir.join("paused").exists());
+        all.map(|(_, (_, progress))| progress.tracker.waiting())
+            .sum()
+    }
+
     pub(crate) fn look(&mut self, state: &Path) -> Vec<Event> {
         let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
         let mut rows = vec![];

@@ -907,6 +907,61 @@ db.commit()
 }
 
 #[test]
+fn a_reply_kept_only_as_looks_on_an_any_service_chat_is_read() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","answers":true}}));
+    let none = json!({"nodes":[]});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::create_dir_all(place.root().join(".spool")).unwrap();
+    fs::write(
+        place.root().join(".spool/talks.json"),
+        json!({"dot":[{"by":"you","at":now - 60,"text":"Hello","step":"done","sent":true}]})
+            .to_string(),
+    )
+    .unwrap();
+    let make = r#"
+import os, sqlite3, sys, time
+path = os.path.join(sys.argv[1], "Library/Messages/chat.db")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+db = sqlite3.connect(path)
+db.executescript("""
+CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, guid TEXT, style INTEGER);
+CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, attributedBody BLOB, date INTEGER,
+    is_from_me INTEGER, item_type INTEGER, associated_message_type INTEGER);
+CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+""")
+text = "Noted, the issue stays untouched."
+raw = text.encode()
+blob = (b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x84\x19NSMutableAttributedString\x00"
+        b"\x84\x84\x12NSAttributedString\x00\x84\x84\x08NSObject\x00\x85\x92\x84\x84\x84\x0fNSMutableString"
+        b"\x01\x84\x84\x08NSString\x01\x95\x84\x01+" + bytes([len(raw)]) + raw)
+db.execute("INSERT INTO chat VALUES (413, '', 'any;-;+15550100000', 45)")
+db.execute("INSERT INTO handle VALUES (1, '+15550100000')")
+db.execute("INSERT INTO chat_handle_join VALUES (413, 1)")
+at = int(time.time()) - 978307200 - 10
+db.execute("INSERT INTO message VALUES (1, 'dot-1', NULL, ?, ?, 0, 0, 0)", (blob, at * 10**9))
+db.execute("INSERT INTO chat_message_join VALUES (413, 1)")
+db.commit()
+"#;
+    let made = Command::new("python3")
+        .args(["-c", make])
+        .arg(place.root())
+        .status();
+    assert!(made.unwrap().success());
+    let heard = place.look(&quiet);
+    assert_eq!(heard["dot"]["seen"], "Answered in Messages");
+    let lines = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].clone();
+    assert_eq!(lines[1]["by"], "dot");
+    assert_eq!(lines[1]["text"], "Noted, the issue stays untouched.");
+}
+
+#[test]
 fn a_confirmed_manual_message_opens_only_its_scoped_reply_history() {
     let mut place = Place::new(json!({"instinct":{"kind":"instinct","project":"acme/app",
         "messages":"+15550100000","answers":true}}));
