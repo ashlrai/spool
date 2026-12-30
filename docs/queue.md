@@ -49,6 +49,15 @@ spool queue add ../my-project/mission.json --id empty-mean --workspace ../try
 spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy --expect-workspace HASH
 ```
 
+A change that spans several repositories is planned with `--group`. The answer
+names the landing order. `--results` checks that every mission was verified on
+the recorded base. Nothing is added and nothing is merged:
+
+```sh
+spool queue add --group change.json
+spool queue add --group change.json --results results.json
+```
+
 In the app a press on a job shows the same:
 
 <picture>
