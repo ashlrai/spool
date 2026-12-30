@@ -2258,6 +2258,23 @@ fn a_deleted_test_file_is_replaced_by_the_one_the_command_runs() {
 }
 
 #[test]
+fn a_change_that_came_to_nothing_always_keeps_a_reason() {
+    let f = Factory::new();
+    f.pass();
+    f.remember(|progress| {
+        progress["log"] = json!([{
+            "job":"job-1","area":"mean","angle":"defect","at":1,"state":"nothing"
+        }]);
+    });
+    let told = f.json(&["improve", "status"]);
+    let because = told["nothing_because"].as_array().unwrap();
+    assert_eq!(because.len(), 1, "{told}");
+    let why = because[0]["why"].as_str().unwrap();
+    assert!(!why.is_empty(), "{told}");
+    assert_ne!(why, "No reason was kept.", "{told}");
+}
+
+#[test]
 fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
     let f = Factory::new();
     let paused = f.json(&["improve", "pause"]);
