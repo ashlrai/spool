@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 
 
 VERSION = "2026-07-28"
@@ -156,7 +157,7 @@ def source_map(files):
     require(isinstance(files, dict) and 1 <= len(files) <= 128)
     seen = set()
     for path, text in files.items():
-        lowered = path.lower()
+        lowered = unicodedata.normalize("NFC", path.lower())
         require(visible(text) and visible(path) and lowered not in seen
                 and not re.search(r'[\\:*?"<>|\r\n\t]', path))
         for part, lowered_part in zip(path.split("/"), lowered.split("/")):

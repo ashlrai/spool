@@ -170,6 +170,14 @@ class Wire(unittest.TestCase):
         self.native.call.assert_not_called()
         m.source_map({"src/git.txt": "", "git~10": ""})
 
+    def test_proposal_paths_reject_equivalent_unicode_spellings(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        edits = {"src/caf\u00e9": "one", "src/cafe\u0301": "two"}
+        [refused] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits=edits))
+        self.assertTrue(refused["result"]["isError"])
+        self.native.call.assert_not_called()
+        m.source_map({"src/cafe": "", "src/cafe\u0301": ""})
+
     def test_each_edit_path_is_lowercased_once(self):
         class Counted(str):
             def __new__(cls, value):
