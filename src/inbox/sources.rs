@@ -41,6 +41,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::ended,
         See::questions,
         See::requests,
+        See::passing,
         See::decisions,
         See::steps,
         See::queue,
@@ -68,8 +69,9 @@ const DAY: u64 = 24 * HOUR;
 /// What the agent hears that starts over on work that failed.
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
-/// How a person gives work to an agent with a computer of its own.
+const REQUESTS: &str = "https://spoolsf.com/docs/requests#the-check-has-to-be-able-to-fail";
 const SANDBOX: &str = "https://spoolsf.com/docs/sandbox#what-spool-tries-first";
+/// How a person gives work to an agent with a computer of its own.
 const DUET: &str = "https://spoolsf.com/docs/persistent-agents";
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
@@ -182,7 +184,10 @@ impl<'a> See<'a> {
                         ..entry("stale", vec![cancel, Answer::go("")])
                     }
                 }
-                ("held", "input_changed") => entry("changed", vec![retry, cancel]),
+                ("held", "input_changed") => {
+                    let which = Answer::open("", "job", &["queue", "describe", id]);
+                    entry("changed", vec![retry, cancel, which])
+                }
                 // Its question is an entry of its own.
                 ("held", "asked") if self.asks(id) => continue,
                 ("held", _) if self.unfenced(id) => Entry {
@@ -190,13 +195,13 @@ impl<'a> See<'a> {
                     ..entry(HELD, vec![retry, cancel, Answer::open("", SANDBOX, &[])])
                 },
                 ("held", _) => entry(HELD, vec![retry, cancel]),
-                ("paused", "requires_original_mode") => entry(
-                    "mode",
-                    vec![
-                        Answer::open("", "work", &["queue", "work", "--help"]),
-                        cancel,
-                    ],
-                ),
+                ("paused", "requires_original_mode") => {
+                    let first = queue::first_options(self.state, id);
+                    let first = first.unwrap_or_else(|| words(&["--help"]));
+                    let run = [words(&["queue", "work"]), first].concat();
+                    let run: Vec<_> = run.iter().map(String::as_str).collect();
+                    entry("mode", vec![Answer::open("", "work", &run), cancel])
+                }
                 ("failed" | "verified", _) if self.over(row) => continue,
                 // The whole job says what came of it.
                 ("failed" | "verified", _) if whole.is_some() => continue,
@@ -336,6 +341,7 @@ impl<'a> See<'a> {
             run: vec![],
         };
         let (mut waiting, mut ended, mut case) = (0, false, "question.elsewhere");
+        let mut kept = false;
         let why = if let Some(job) = &q.job {
             let path = self.state.join("queue/jobs").join(job);
             let row: Value = read(&path.join("receipt.json")).ok()?;
@@ -347,6 +353,7 @@ impl<'a> See<'a> {
                  request."
             } else if matches!(status, "verified" | "failed") {
                 (ended, case) = (true, "question.ended");
+                kept = status == "verified";
                 field = self.again(&row, field.label);
                 "Its job has ended. With an answer, an agent does it again."
             } else if matches!(status, "cancelled" | "abandoned" | "already_passing")
@@ -378,7 +385,12 @@ impl<'a> See<'a> {
             true => Answer::go("Leave it as it is"),
             false => Answer::yourself(&field),
         };
-        let answers = q.answers(&field, last);
+        let mut answers = q.answers(&field, last);
+        // What it wanted to do is in its change, so nobody has to do that again.
+        let took = |a: &&mut Answer| a.says.as_deref().is_some_and(|choice| q.takes(choice));
+        if let Some(taken) = answers.iter_mut().find(took).filter(|_| kept) {
+            (taken.id, taken.run) = ("agreed".into(), vec![]);
+        }
         if q.choices.is_empty() {
             field.label = "Answer";
         }
@@ -431,6 +443,57 @@ impl<'a> See<'a> {
         };
         let drafts = requests::waiting(self.state).into_iter();
         drafts.filter_map(entry).collect()
+    }
+
+    /// What somebody asked for and nobody did, since its check passed before anybody began.
+    fn passing(&self) -> Vec<Entry> {
+        let recent = |row: &&&Value| {
+            said(row, "status") == "already_passing"
+                && row["updated_at"].as_u64().unwrap_or(0) + WEEK > self.at
+        };
+        let rows: Vec<_> = self.jobs.iter().filter(recent).collect();
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let drafts = requests::drafts(self.state);
+        let entry = |row: &&Value| {
+            let id = said(row, "id");
+            let draft = drafts
+                .iter()
+                .find(|draft| queue::first_name(id) == draft.id)?;
+            let mission = draft.mission.to_str()?;
+            // It is about the last try alone, whatever became of it.
+            let tries = id.strip_prefix(&draft.id)?.strip_prefix("-r");
+            let tries: u32 = tries.map_or(Some(1), |n| n.parse().ok())?;
+            let next = queue::next_name(self.state, id);
+            if next != format!("{}-r{}", draft.id, tries + 1) {
+                return None;
+            }
+            let words: Vec<_> = draft.request.split_whitespace().collect();
+            let mut why =
+                "Its check passed before anybody began, so Spool took it as done.".to_owned();
+            write!(why, " Its mission is {mission}.").expect("a string");
+            Some(Entry {
+                job: Some(id.into()),
+                since: row["updated_at"].as_u64(),
+                from: Some(draft.by.clone()).filter(|by| !by.is_empty()),
+                answers: vec![
+                    Answer::new("again", "", &["queue", "add", mission, "--id", &next]),
+                    Answer::go(""),
+                    Answer::open("", REQUESTS, &[]),
+                ],
+                ..Entry::new(
+                    "passing",
+                    id,
+                    format!(
+                        "No agent did “{}”. Try again?",
+                        excerpt(&words.join(" "), 100)
+                    ),
+                    why,
+                )
+            })
+        };
+        rows.iter().filter_map(|row| entry(row)).collect()
     }
 
     /// What the leader wants to do and may not decide.
