@@ -1394,6 +1394,13 @@ class UpkeepTests(unittest.TestCase):
                 self.assertEqual(go(), ("available", why))
                 self.assertEqual(calls, [], "nobody may end it")
             self.assertEqual(go("--now"), ("available", "asked_from_inside"))
+            # A shell started the app. Only a separate helper runs directly under launchd.
+            table = [(20, 1, "02:00:00", "/bin/zsh"), (10, 20, "01:00:00", main)]
+            self.assertEqual(go("--now"), ("available", "process_state_unavailable"))
+            self.assertEqual(calls, [])
+            table.extend([(11, 1, "15:00", helper), (os.getpid(), 10, "00:01", "/usr/bin/python3")])
+            self.assertEqual(go("--now"), ("available", "asked_from_inside"))
+            self.assertEqual(calls, [])
             for table in ([], [rests[-1]]):
                 for mode in ((), ("--now",)):
                     self.assertEqual(go(*mode), ("available", "process_state_unavailable"))

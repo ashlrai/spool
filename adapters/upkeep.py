@@ -650,6 +650,9 @@ def quiet(install, cwd, now):
         rows[pid_num] = young, own
         children.setdefault(parent_num, []).append(pid_num)
     inside = {pid for pid in children.get(1, ()) if rows[pid][1]}
+    # --now skips used_elsewhere, so trace app processes started by a shell too.
+    if now and inside:
+        inside.update(pid for pid, (_, own) in rows.items() if own)
     queue = list(inside)
     for pid in queue:
         for child in children.get(pid, ()):
