@@ -591,6 +591,30 @@ class CodexTests(unittest.TestCase):
             said = hosted.codex_start(args, self.job)
         self.assertEqual(said["id"], "0199-synthetic")
 
+    def test_codex_start_reads_output_written_just_before_exit(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        polls = [0]
+
+        class FakeRun:
+            stdin = io.BytesIO()
+
+            def poll(self):
+                polls[0] += 1
+                if polls[0] == 1:
+                    return None
+                if polls[0] == 2:
+                    with path.open("ab") as log:
+                        log.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+                return 0
+
+        def start(argv, stdout, **options):
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+
     def test_codex_start_does_not_poll_the_program_for_every_log_chunk(self):
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
         now, polls = [0.0], [0]

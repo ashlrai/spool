@@ -135,7 +135,9 @@ def codex_start(args, job):
             while True:
                 chunk = log.read(1 << 16)
                 if not chunk:
-                    over = run.poll() is not None
+                    if not over and run.poll() is not None:
+                        over = True
+                        continue
                     if not (over and pending):
                         break
                 got = True
