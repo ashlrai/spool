@@ -355,6 +355,11 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   more, and whoever has it gets the next one. Do not delete it. Spool replaces only what it
   can compare with the release it came from.
 
+**Whether one is due.** `python3 -B release/due.py` says whether `main` is green, whether it
+has something the last release does not have, and how old that release is. It ends with 0 only
+when a release is due, which means all three and at least 24 hours. `--every` sets another
+number of hours. It publishes nothing.
+
 **After each merge, by itself.** With this in `improve.json` an [improvement loop](improve.md)
 releases what it merged:
 
