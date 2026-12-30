@@ -252,6 +252,48 @@ fn credits_only_the_winning_writer_across_a_quota_handoff() {
 }
 
 #[test]
+fn an_answer_that_was_no_use_took_its_tokens_too() {
+    let p = Fleet::new();
+    let id = "wasted";
+    let rec = record(
+        id,
+        &p.current,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "proposal_rejected",
+                json!({"step":1,"role":"writer","worker":"a","used":[{"input":90,"output":10}]}),
+            ),
+            ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+            (
+                "dispatch",
+                json!({"step":2,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "reply",
+                json!({"step":2,"role":"writer","worker":"a","tokens":60,"used":[{"input":50,"output":10}]}),
+            ),
+            ("joined", json!({"step":2,"role":"writer","elapsed_ms":10})),
+        ],
+    );
+    p.save(id, &rec);
+    let r = p.analytics(&[]);
+    for (k, n) in [
+        ("replies", 1),
+        ("rejected", 1),
+        ("tokens", 160),
+        ("token_samples", 2),
+    ] {
+        assert_eq!(r["workers"]["a"][k], n, "{k}");
+    }
+    assert_eq!(r["spend"]["total"]["tokens"], 160);
+}
+
+#[test]
 fn historical_revisions_keep_original_attribution_and_window_boundaries() {
     let p = Fleet::new();
     let old = "b".repeat(64);

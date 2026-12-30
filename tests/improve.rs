@@ -1,6 +1,9 @@
 //! A project that improves itself may only gain changes that prove themselves
 //! and that break nothing. A worker on another account reads them, once they
 //! have landed or before. The operator's own checkout stays as it is throughout.
+#[cfg(unix)]
+#[path = "support/mod.rs"]
+mod support;
 #[path = "support/worker.rs"]
 mod worker;
 
@@ -152,6 +155,57 @@ fn the_loop_goes_on_as_soon_as_a_job_ends() {
         ended
     });
     assert!(landed && stopped == [true, true], "{landed} {stopped:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_loop_whose_program_was_replaced_goes_on_with_the_new_one() {
+    let f = Factory::new();
+    let bin = f.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let install = || {
+        support::install_cli(&bin.join("next"));
+        fs::rename(bin.join("next"), bin.join("spool")).unwrap();
+    };
+    install();
+    // It asks for nothing before that.
+    f.json(&["improve", "pause"]);
+    let args = ["improve", "run", "improve.json", "--interval-seconds", "1"];
+    let this = f.spool(&[&args[..], &["--for-seconds", "60"]].concat());
+    let mut looping = Command::new(bin.join("spool"));
+    looping.args(this.get_args()).current_dir(f.root());
+    for (name, value) in this.get_envs() {
+        match value {
+            Some(value) => looping.env(name, value),
+            None => looping.env_remove(name),
+        };
+    }
+    let mut looping = looping.stdout(Stdio::null()).spawn().unwrap();
+    let soon = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            sleep(Duration::from_millis(50));
+        }
+    };
+    let status = || f.json(&["improve", "status"]);
+    soon("it runs", &|| status()["running"] == true);
+    install();
+    f.json(&["improve", "continue"]);
+    soon("it asks", &|| status()["open"][0].is_object());
+    let job = status()["open"][0]["job"].as_str().unwrap().to_owned();
+    let mission = f.root().join(".spool/queue/jobs").join(&job);
+    // The loop notes what it wants before it is in the queue.
+    let mission = mission.join("mission.json");
+    soon("the queue has it", &|| mission.is_file());
+    let mission = fs::read(mission).unwrap();
+    let mission: Value = serde_json::from_slice(&mission).unwrap();
+    let program = bin.canonicalize().unwrap().join("spool");
+    assert_eq!(mission["verify"][0], json!(program));
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "verified");
+    let _ = looping.kill();
+    let _ = looping.wait();
 }
 
 #[cfg(unix)]
@@ -2273,6 +2327,60 @@ fn a_change_that_nobody_has_read_stays_in_the_log() {
     let done = f.pass();
     assert_eq!(kept(&done), (json!(401), 400));
     assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":0}));
+}
+
+#[test]
+fn a_fault_that_nobody_can_take_keeps_only_itself_in_the_log() {
+    let f = faulty();
+    let areas = |file: &str| {
+        f.program(
+            json!({"areas":[{"id":"mean","files":[file],"tests":["check.py"],
+            "test":[PYTHON,"-B","check.py"]}]}),
+        );
+        f.lands_first();
+    };
+    f.json(&["improve", "pause"]);
+    areas("whole.py");
+    f.pass();
+    // One try to repair it came to nothing, and many other changes ended since.
+    f.remember(|old| {
+        let log = old["log"].as_array_mut().unwrap();
+        log.truncate(1);
+        let row = |n: usize, state: &str| {
+            json!({"job":format!("improve-main-mean-{n}"),"area":"mean","angle":"defect","at":n,
+                "state":state,"judged_by":"bob","commit":"0".repeat(40),"why":"Its test failed."})
+        };
+        let mut tried = row(1000, "nothing");
+        tried["repairs"] = log[0]["job"].clone();
+        log.push(tried);
+        log.extend((1001..1501).map(|n| row(n, "landed")));
+        old["serial"] = json!(2000);
+    });
+    let counts =
+        |done: &Value| ["landed", "nothing", "refused"].map(|state| done[state].as_u64().unwrap());
+    let done = f.pass();
+    assert_eq!(counts(&done), [501, 1, 0]);
+    assert_eq!(done["faults"]["open"], 1, "{done}");
+    f.remember(|kept| {
+        let kept = kept["log"].as_array().unwrap();
+        let first = [1, 1000, 1101, 1102].map(|n| format!("improve-main-mean-{n}"));
+        let jobs: Vec<_> = kept.iter().map(|c| c["job"].as_str().unwrap()).collect();
+        assert_eq!(
+            (kept.len(), &jobs[..4]),
+            (402, &first.each_ref().map(|j| &**j)[..])
+        );
+    });
+    // Somebody has its file again. One try is left, and then the change is taken back.
+    areas("code_.py");
+    f.json(&["improve", "continue"]);
+    f.fails("Count the rows.");
+    f.turns(1);
+    f.json(&["improve", "pause"]);
+    f.pass();
+    let done = f.pass();
+    assert_eq!(counts(&done), [501, 2, 0]);
+    assert_eq!(done["taken_back"], 1, "{done}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
 }
 
 #[test]
@@ -6433,6 +6541,23 @@ fn a_plan_says_at_once_that_the_project_has_no_checks() {
     }
 }
 
+#[test]
+fn a_plan_says_at_once_what_is_wrong_with_the_checks() {
+    let f = Factory::new();
+    fs::write(
+        f.root().join("app/checks.json"),
+        r#"{"version":1,"groups":[]}"#,
+    )
+    .unwrap();
+    f.commit("Checks without a group");
+    for options in [&["--plan"][..], &[]] {
+        let out = f.run(&[&["improve", "run", "improve.json"], options].concat());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{options:?}");
+        assert!(said.contains("checks.json needs"), "{options:?}: {said}");
+    }
+}
+
 /// Replay of #408: two jobs rewrite the same lines, and the second undoes the first.
 #[cfg(unix)]
 #[test]
@@ -6476,6 +6601,111 @@ fn a_change_that_undoes_one_from_the_last_days_needs_a_reason() {
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
     let week = f.json(&["analytics"])["way"]["week"].clone();
     assert_eq!(week["undone"], 1, "{week}");
+}
+
+/// A Git that also writes down how many commits each question about the lines of a file
+/// makes it read.
+#[cfg(unix)]
+const COUNTING_GIT: &str = r#"#!/bin/sh
+case " $* " in *" blame "*)
+    cat > "ROOT/lines"
+    (
+        for a; do
+            shift
+            case $a in
+                --incremental | --line-porcelain) ;;
+                blame) set -- "$@" blame --show-stats ;;
+                *) set -- "$@" "$a" ;;
+            esac
+        done
+        "GIT" "$@" < "ROOT/lines" | sed -n 's/^num commits: //p' >> "ROOT/walked"
+    )
+    exec "GIT" "$@" < "ROOT/lines" ;;
+esac
+exec "GIT" "$@"
+"#;
+
+#[cfg(unix)]
+#[test]
+fn who_wrote_a_line_lately_is_asked_without_the_history_before_that() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Factory::new();
+    let code = f.root().join("app/code_.py");
+    let days = |ago: u64, message: &str| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let at = format!("{} +0000", now - ago * 86_400);
+        let out = Command::new("git")
+            .current_dir(f.root().join("app"))
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false", "commit", "-qam", message])
+            .env("GIT_COMMITTER_DATE", at)
+            .status();
+        assert!(out.unwrap().success());
+    };
+    let mut lines = vec![CODE.to_owned()];
+    for n in 0..30 {
+        lines.push(format!("# Old line {n}.\n"));
+        fs::write(&code, lines.concat()).unwrap();
+        days(60 - n, "Grow");
+    }
+    for ago in [10, 5, 2] {
+        lines.push(format!("# From {ago} days ago.\n"));
+        fs::write(&code, lines.concat()).unwrap();
+        let said = format!("Say {ago}. It was not said.\n\nSpool-Job: improve-main-mean-9{ago}\n");
+        days(ago, &said);
+    }
+    let path = std::env::var_os("PATH").unwrap();
+    let git = std::env::split_paths(&path).map(|dir| dir.join("git"));
+    let git = git.into_iter().find(|git| git.is_file()).unwrap();
+    let text = COUNTING_GIT
+        .replace("ROOT", f.root().to_str().unwrap())
+        .replace("GIT", git.to_str().unwrap());
+    let bin = f.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("git"), text).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let walked = || -> Vec<usize> {
+        let file = f.root().join("walked");
+        let said = fs::read_to_string(&file).unwrap_or_default();
+        fs::write(file, "").unwrap();
+        said.lines().map(|n| n.parse().unwrap()).collect()
+    };
+
+    // It takes back what each of them wrote, and does not say why.
+    f.change(FIXED, "Return zero for an empty list.");
+    f.turns(1);
+    let goal = f.asked(false)[0]["goal"].as_str().unwrap().to_owned();
+    assert!(goal.contains("Say 2") && !goal.contains("Say 5"), "{goal}");
+    let done = f.pass();
+    let why = done["recent"][0]["why"].as_str().unwrap_or("");
+    assert!(why.contains("\"Say 2"), "{done}");
+    f.remember(|kept| {
+        let jobs = json!(["improve-main-mean-95", "improve-main-mean-92"]);
+        assert_eq!(kept["log"][0]["undoes"], jobs);
+    });
+    // The code and its test before each of two requests, and the code once more for the
+    // answer to the first. None of them goes back to where the file began.
+    let walked = walked();
+    assert_eq!(walked.len(), 5, "{walked:?}");
+    assert!(walked.iter().all(|commits| *commits < 6), "{walked:?}");
+}
+
+#[test]
+fn what_landed_lately_is_found_in_a_long_file_too() {
+    let f = Factory::new();
+    let long = |code: &str| code.to_owned() + &"#\n".repeat(12_000);
+    fs::write(f.root().join("app/code_.py"), long(CODE)).unwrap();
+    f.commit("Grow");
+    f.change(&long(FIXED), "Return zero for an empty list.");
+    assert_eq!(f.round()["landed"], 1);
+    // The next one writes that line anew. All of the test it was proven with stays.
+    let test = "assert mean([]) == 0\nassert str(mean([])) == '0.0'\n";
+    let decimal = FIXED.replace("else 0", "else 0.0");
+    f.changes(&long(&decimal), test, "Return a decimal number.");
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done}");
+    let why = done["recent"][0]["why"].as_str().unwrap_or("");
+    assert!(why.contains("does not say why"), "{done}");
 }
 
 fn writing(done: &Value) -> Vec<String> {
