@@ -1056,6 +1056,14 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["cloud"])
         self.assertEqual(self.calls, [("--version",), ("--help",)])
 
+    def test_supported_option_groups_share_one_flag_scan(self):
+        text = "Usage: codex exec [OPTIONS]\n" + "".join(
+            f"Group {i}:\n  --flag-{i} <value>\n" for i in range(16))
+        with patch.object(cloud.re, "findall", wraps=cloud.re.findall) as findall:
+            flags, _ = cloud.help_fields(text, "codex exec")
+        self.assertEqual(flags, {f"flag-{i}" for i in range(16)})
+        self.assertEqual(findall.call_count, 1)
+
     def test_long_flags_with_trailing_short_aliases_are_parsed(self):
         flags, _ = cloud.help_fields(
             "Usage: claude [OPTIONS]\nOptions:\n  --print, -p  Print response\n  --cloud, -c  Cloud\n",
