@@ -490,7 +490,9 @@ def observe(argv):
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
-    require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
+        raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
+                       "underscores and retry.")
     require_option(_valid_label(args.label))
     require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     def check_reset(at):

@@ -1363,12 +1363,18 @@ class VisibleTests(unittest.TestCase):
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
-        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)"),
-                             (7, "../private")):
+        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)")):
             previous = self.args[index]
             self.args[index] = value
             self.observe(error=INVALID_OPTIONS)
             self.args[index] = previous
+        self.spawn.assert_not_called()
+
+    def test_invalid_window_explains_the_name_format(self):
+        for name in ("", "This week", "../private", "café", "a" * 97):
+            self.args[7] = name
+            self.observe(error=("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
+                                "underscores and retry.\n"))
         self.spawn.assert_not_called()
 
     def test_grant_and_percentage_rounding(self):
