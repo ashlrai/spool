@@ -115,9 +115,9 @@ impl Listed {
     }
 }
 
-/// Gone pulls and jobs, in one GraphQL call. `{owner}` and `{repo}` are filled by `gh`.
-fn heard(dir: &Path, pulls: &[u64], jobs: &[u64]) -> Result<Value> {
-    if pulls.is_empty() && jobs.is_empty() {
+/// How all pulls stand, in one GraphQL call. `{owner}` and `{repo}` are filled by `gh`.
+fn heard(dir: &Path, pulls: &[u64]) -> Result<Value> {
+    if pulls.is_empty() {
         return Ok(Value::Null);
     }
     let mut ask =
@@ -125,11 +125,6 @@ fn heard(dir: &Path, pulls: &[u64], jobs: &[u64]) -> Result<Value> {
     for id in pulls {
         ask.push_str(&format!(
             "p{id}:pullRequest(number:{id}){{state headRefOid mergeCommit{{oid}}}}"
-        ));
-    }
-    for n in jobs {
-        ask.push_str(&format!(
-            "i{n}:issue(number:{n}){{state labels(first:100){{nodes{{name}}}}}}"
         ));
     }
     ask.push_str("}}");
@@ -179,14 +174,14 @@ pub fn look(p: &mut Round, proof: &mut Option<Proof>, hub: &Hub, held: bool) -> 
         }
     }
     let numbers: Vec<_> = jobs.keys().copied().collect();
-    // Gone pulls and jobs are read once, not once each.
+    // Those that are gone are read once, not once each.
     let mut ids: Vec<u64> = answers.values().flat_map(|m| m.keys().copied()).collect();
     for id in jobs.values().flat_map(|offer| offer.pulls.keys().copied()) {
         if !ids.contains(&id) {
             ids.push(id);
         }
     }
-    let heard = heard(&p.tree.dir, &ids, &numbers)?;
+    let heard = heard(&p.tree.dir, &ids)?;
     let mut desk = Desk {
         p,
         hub,
@@ -229,6 +224,19 @@ enum Stand {
     Merges,
 }
 use Stand::{Merges, Say, Wait};
+
+/// Which checks failed.
+fn fails(bad: &[&Value]) -> String {
+    let bad = list(bad.iter().map(|c| code(named(c))).collect());
+    format!("These checks fail on GitHub: {bad}.")
+}
+
+fn runs(open: &Value) -> Stand {
+    Wait(format!(
+        "The check {} still runs on GitHub.",
+        code(named(open))
+    ))
+}
 
 /// Nobody approves of the job any more.
 fn withdrawn(number: u64) -> Stand {
@@ -283,6 +291,14 @@ impl Desk<'_, '_> {
         {
             offer.merged = None;
         }
+        // GitHub merges this one as soon as it can. Until that is over, no other one is.
+        let mut asked = offer.pulls.iter().filter(|(id, pull)| {
+            let same = open
+                .get(id)
+                .is_some_and(|there| there.head_ref_oid == pull.head);
+            same && pull.status == MERGES
+        });
+        let asked = asked.next().map(|(id, _)| *id);
         // What is no longer open was merged, or it is nobody's concern any more.
         let gone = offer.pulls.keys().filter(|id| !open.contains_key(id));
         for id in gone.copied().collect::<Vec<_>>() {
@@ -304,6 +320,9 @@ impl Desk<'_, '_> {
             offer.pulls.remove(&id);
         }
         for (id, there) in open {
+            if asked.is_some_and(|asked| asked != *id) {
+                continue;
+            }
             let mut pull = offer.pulls.remove(id).unwrap_or_default();
             // The longer nothing comes, the less often it is looked at. So many
             // of them do not use up what GitHub answers in an hour.
@@ -462,20 +481,18 @@ impl Desk<'_, '_> {
         }
         let open = seen.checks.iter().find(|c| running(c));
         let over = open.is_none() && self.hub.over(pull.since, &seen)?;
-        let bad: Vec<_> = seen.bad().into_iter().map(|c| code(named(c))).collect();
+        let bad = seen.bad();
         if over && !bad.is_empty() {
-            let bad = list(bad);
-            fit.lacks
-                .push(format!("These checks fail on GitHub: {bad}."));
+            fit.lacks.push(fails(&bad));
         }
         if !fit.lacks.is_empty() {
             return Ok(missing(&fit.lacks));
         }
         if !over {
-            return Ok(Wait(match open {
-                Some(open) => format!("The check {} still runs on GitHub.", code(named(open))),
-                None => "Its checks have not all ended on GitHub.".into(),
-            }));
+            return Ok(match open {
+                Some(open) => runs(open),
+                None => Wait("Its checks have not all ended on GitHub.".into()),
+            });
         }
         if pull.fork {
             self.judge(offer, &area, fit, pull)?;
@@ -494,8 +511,8 @@ impl Desk<'_, '_> {
             Some(Err(why)) => return Ok(missing(std::slice::from_ref(why))),
             Some(Ok(())) => {}
         }
-        if offer.over.is_none() && !self.stands(number)? {
-            return Ok(withdrawn(number));
+        if let Some(changed) = self.changed(number, offer, id, pull)? {
+            return Ok(changed);
         }
         let id = id.to_string();
         // With a merge queue GitHub merges it some minutes later.
@@ -518,16 +535,39 @@ impl Desk<'_, '_> {
         })
     }
 
-    /// Whether the job is still open with its label. The issues are not read
-    /// often enough to know.
-    fn stands(&self, number: u64) -> Result<bool> {
-        let job = &self.heard["data"]["repository"][format!("i{number}")];
-        let labels = job["labels"]["nodes"]
-            .as_array()
-            .or(job["labels"].as_array())
-            .context("missing labels")?;
-        let label = self.p.program.issues.as_deref();
-        Ok(job["state"] == "OPEN" && labels.iter().any(|l| l["name"].as_str() == label))
+    /// What keeps this one back after all. The list was read for all of them at once,
+    /// before others were merged, and it has 100 checks of each at most.
+    fn changed(&self, number: u64, offer: &Offer, id: u64, pull: &Pull) -> Result<Option<Stand>> {
+        let argv = ["gh", "pr", "view", &id.to_string(), "--json"];
+        let argv = [&argv[..], &["state,headRefOid,statusCheckRollup"]].concat();
+        let said = self.hub.hub(&argv, &[])?;
+        if said["state"] == "MERGED" {
+            return Ok(Some(Merges));
+        }
+        let seen = self.hub.seen(&said)?;
+        if seen.head != pull.head {
+            return Ok(Some(Wait("Somebody added to it just now.".into())));
+        }
+        if let Some(open) = seen.checks.iter().find(|c| running(c)) {
+            return Ok(Some(runs(open)));
+        }
+        let bad = seen.bad();
+        if !bad.is_empty() {
+            return Ok(Some(missing(&[fails(&bad)])));
+        }
+        if offer.over.is_some() {
+            return Ok(None);
+        }
+        let argv = ["gh", "issue", "view", &number.to_string(), "--json"];
+        let job = self
+            .hub
+            .hub(&[&argv[..], &["state,labels"]].concat(), &[])?;
+        let labels = job["labels"].as_array().context("missing labels")?;
+        // GitHub takes upper and lower case in a label for the same.
+        let wanted = self.p.program.issues.as_ref().map(|l| l.to_lowercase());
+        let named = |l: &Value| l["name"].as_str().map(str::to_lowercase) == wanted;
+        let stands = job["state"] == "OPEN" && labels.iter().any(named);
+        Ok((!stands).then(|| withdrawn(number)))
     }
 
     /// Try to merge it, in no branch and in no folder, and see what changes.
