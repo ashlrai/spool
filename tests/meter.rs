@@ -503,6 +503,44 @@ fn a_slow_source_is_asked_once_in_a_while_and_work_goes_on_without_it() {
     assert_eq!(polls(), "busy\nok\n");
 }
 
+/// A clock can be wrong for a moment, for example until a computer that has just started
+/// hears the right time.
+#[test]
+fn a_failure_that_was_noted_for_tomorrow_closes_nothing_today() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(600);
+    let path = f.dir.path().join(".spool/capacity.json");
+    let tomorrow = || {
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for id in ["account", "day"] {
+            let at = &mut ledger["failures"][id]["at"];
+            *at = json!(at.as_u64().unwrap() + 86400);
+        }
+        let at = &mut ledger["asked"]["provider"][0];
+        *at = json!(at.as_u64().unwrap() + 86400);
+        fs::write(&path, ledger.to_string()).unwrap();
+    };
+    let open = |usage: Value| {
+        for id in ["account", "day"] {
+            assert_eq!(usage["windows"][id]["error"], Value::Null, "{usage}");
+        }
+    };
+    // The source is asked again, and its answer counts.
+    f.mode("offline");
+    f.cli(&["usage", "--refresh"], "", 1);
+    tomorrow();
+    f.mode("ok");
+    open(f.cli(&["usage", "--refresh"], "", 0));
+
+    // The same for a reading that somebody brings.
+    let failed = json!({"version":1,"observed_at":now(),"windows":["account","day"]});
+    f.cli(UNAVAILABLE, &failed.to_string(), 0);
+    tomorrow();
+    f.sample["observed_at"] = json!(now());
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    open(f.usage());
+}
+
 #[test]
 fn a_call_that_began_after_a_reading_does_not_close_its_account() {
     let mut f = Fixture::new();

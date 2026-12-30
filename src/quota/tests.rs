@@ -555,3 +555,28 @@ fn many_charges_cannot_pass_a_shared_limit() -> Result<()> {
     assert_eq!(restarted.remaining(&p, "cap", 100)?, 6);
     Ok(())
 }
+
+/// A page can take half a minute to read, and the limit starts over meanwhile.
+#[test]
+fn a_reading_that_was_on_its_way_at_the_reset_starts_the_next_period() -> Result<()> {
+    let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});
+    let mut p = pool(window);
+    p.groups.get_mut("cpu").unwrap().billing = "subscription".into();
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 5000, 1000, 900, 900)?;
+    u.charge(&p, "a", 950)?;
+    u.observe(&p, "cap", 10_000, 19_000, 999, 1001)?;
+    assert_eq!(u.report(&p, 1001)["cap"]["remaining"], 10);
+    u.charge(&p, "a", 1002)?;
+    u.observe(&p, "cap", 9000, 19_000, 1060, 1060)?;
+    assert_eq!(u.report(&p, 1060)["cap"]["remaining"], 8);
+
+    // What an older Spool kept in that case: the period before, seen after its end.
+    let mut kept = Usage::default();
+    kept.observe(&p, "cap", 5000, 1000, 900, 900)?;
+    kept.0.get_mut("cap").unwrap().last_at = 1001;
+    assert!(kept.charge(&p, "a", 1002).is_err());
+    kept.observe(&p, "cap", 9000, 19_000, 1060, 1060)?;
+    assert_eq!(kept.report(&p, 1060)["cap"]["remaining"], 9);
+    Ok(())
+}
