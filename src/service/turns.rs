@@ -119,6 +119,7 @@ impl Turns {
             parts: Parts::default(),
             back: None,
             sent: None,
+            asked: 0,
         };
         thread::spawn(move || side.run());
         turns
@@ -174,6 +175,9 @@ struct Side {
     back: Option<Instant>,
     /// The parts that the lease has, and their head without its time.
     sent: Option<(BTreeMap<String, String>, String)>,
+    /// When the last question was asked that has an answer. This computer can sleep in between,
+    /// so the answer says nothing about the moment at which it is read.
+    asked: u64,
 }
 
 impl Side {
@@ -241,13 +245,16 @@ impl Side {
     fn beat(&mut self) -> Result<(Value, bool)> {
         let wanted = self.turns.lock().wanted;
         let beat = self.turns.beat(wanted);
-        Ok((self.line.ask(&self.turns.lease, &beat)?, wanted))
+        let at = now();
+        let book = self.line.ask(&self.turns.lease, &beat)?;
+        self.asked = at;
+        Ok((book, wanted))
     }
 
     /// Work may start here for a while.
     fn allow(&self) {
         let mut shared = self.turns.lock();
-        let at = now();
+        let at = self.asked;
         (shared.from, shared.until) = if self.kept.shared {
             // The clock can be set right by a second or two in between.
             (at.saturating_sub(TRUST), at + TRUST / u64::from(pace()))
@@ -269,7 +276,8 @@ impl Side {
         ensure!(book["epoch"] == *epoch, "the other computer took over");
         let mut shared = self.turns.lock();
         if shared.until > 0 {
-            shared.until = shared.until.max(now() + TRUST / u64::from(pace()));
+            let until = self.asked + TRUST / u64::from(pace());
+            shared.until = shared.until.max(until);
         }
         Ok(())
     }
@@ -500,5 +508,77 @@ impl Side {
             (self.kept.works, self.kept.says) = (works, says);
             let _ = save(&Kept::path(&self.state), &self.kept);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+
+    /// A lease that says each time that the laptop has it, so many seconds after it was asked.
+    fn late(answers: usize, seconds: u64) -> String {
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", door.local_addr().unwrap());
+        thread::spawn(move || {
+            for _ in 0..answers {
+                let (mut stream, _) = door.accept().unwrap();
+                let mut asked = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut long) = (String::new(), 0);
+                while asked.read_line(&mut line).unwrap() > 2 {
+                    if let Some(size) = line.strip_prefix("Content-Length: ") {
+                        long = size.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                asked.read_exact(&mut vec![0; long]).unwrap();
+                thread::sleep(Duration::from_secs(seconds));
+                let book = r#"{"holder":"laptop","epoch":1,"at":9,"last_beat":9,"other":9}"#;
+                let size = book.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n{book}"
+                )
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    /// A computer can sleep while an answer is on its way, and by then the other one works.
+    #[test]
+    fn an_answer_that_comes_late_allows_no_work_beyond_what_was_asked() {
+        let state = tempfile::tempdir().unwrap();
+        let lease =
+            json!({"url": late(2, 3), "token": "made-up", "factory": "one", "host": "laptop"});
+        let turns = Turns {
+            shared: Arc::default(),
+            lease: serde_json::from_value(lease).unwrap(),
+        };
+        let mut side = Side {
+            state: state.path().to_owned(),
+            turns,
+            kept: Kept {
+                epoch: 1,
+                shared: true,
+                ..Kept::default()
+            },
+            line: Line::default(),
+            parts: Parts::default(),
+            back: None,
+            sent: None,
+            asked: 0,
+        };
+        let asked = now();
+        side.step().unwrap();
+        let until = side.turns.lock().until;
+        assert!((asked + TRUST..asked + TRUST + 2).contains(&until));
+        let asked = now();
+        side.still(&json!(1)).unwrap();
+        let until = side.turns.lock().until;
+        assert!((asked + TRUST..asked + TRUST + 2).contains(&until));
     }
 }
