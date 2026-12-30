@@ -1,5 +1,6 @@
 """Offline worker contract tests. Fake CLI PATH, mock HTTPS and real loopback HTTP."""
 
+from contextlib import suppress
 import errno
 import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1896,6 +1897,54 @@ HTTPServer((host, int(port)), Handler).serve_forever()
             time.sleep(0.01)
         self.assertFalse(worker.answers(port))
 
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time(self):
+        self.fake_cli("ollama", f"""
+import json, os, pathlib, socket, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+socket.getfqdn = str  # A real lookup takes seconds on some Macs.
+home = pathlib.Path(os.environ["HOME"])
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if b"SLOW" in self.rfile.read(int(self.headers["Content-Length"])):
+            (home / "asked").touch()
+            time.sleep(60)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(done=True, message=dict(content={json.dumps(ANSWER)!r}))).encode())
+    def log_message(self, *_): pass
+with open(home / "started", "a") as log:
+    print(os.getppid(), file=log)
+host, port = os.environ["OLLAMA_HOST"].split(":")
+ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
+""")
+        port, args = self.models()
+        self.env["TMPDIR"] = str(self.home)
+
+        def keepers():
+            return [int(pid) for pid in (self.home / "started").read_text().split()]
+
+        def end():
+            for pid in keepers():
+                with suppress(OSError):
+                    os.kill(pid, signal.SIGTERM)
+
+        self.addCleanup(end)
+        with subprocess.Popen([sys.executable, worker.__file__, *args, "m:7b", "--timeout", "60"], env=self.env, start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as first:
+            first.stdin.write(json.dumps(dict(REQUEST, goal="SLOW")).encode())
+            first.stdin.close()
+            until = time.monotonic() + 30
+            while not (self.home / "asked").exists():
+                self.assertLess(time.monotonic(), until)
+                time.sleep(0.02)
+            first.send_signal(signal.SIGALRM)  # As its clock does.
+            self.assertIn(b'"stage":"deadline"', first.stdout.read())
+        self.expect_ok(self.invoke(*args, "m:7b"))
+        (keeper,) = keepers()
+        if sys.platform == "linux":  # By this folder, a call around this one would take it for its own.
+            self.assertNotIn(b"TMPDIR=", Path(f"/proc/{keeper}/environ").read_bytes())
+
     def test_ollama_that_somebody_else_started_is_used_and_never_ended(self):
         port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}})
         _, args = self.models()
@@ -2677,6 +2726,7 @@ def load_tests(loader, tests, pattern):
             "test_ollama_generation_flags_are_provider_specific",
             # Another test could get the port that this one found free.
             "test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too",
+            "test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time",
             "test_a_server_ends_after_three_looks_without_a_model",
             "test_a_server_of_its_own_needs_ollama_and_another_port",
             "test_mock_org_apis",
