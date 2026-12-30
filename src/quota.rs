@@ -418,7 +418,6 @@ impl Usage {
                 ensure!(
                     counter.events.is_empty()
                         && o.observed_at <= counter.last_at
-                        && counter.last_at < o.reset_at
                         && o.remaining_bps.is_none_or(|bps| bps <= 10_000)
                         && (!o.full_since_reset || o.remaining_bps == Some(10_000))
                         && o.last_charge_at.is_none_or(|t| t <= counter.last_at)
