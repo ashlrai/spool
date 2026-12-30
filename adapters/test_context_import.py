@@ -329,6 +329,13 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_plain_headings_skip_the_closing_mark_scan(self):
+        lines = [f"# Topic {i}" for i in range(200)] + ["# Summary ##  ", ANS]
+        with mock.patch.object(converter.re, "sub", wraps=converter.re.sub) as sub:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[-2:])
+        self.assertEqual(sub.call_count, 1)
+
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \
