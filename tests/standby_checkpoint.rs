@@ -924,6 +924,36 @@ fn a_laptop_takes_back_what_the_standby_did() {
     assert_eq!((calls(standby), spent(standby)), (3, json!(5)));
 }
 
+fn copy(from: &Path, to: &Path) {
+    if from.is_dir() {
+        fs::create_dir_all(to).unwrap();
+        for item in fs::read_dir(from).unwrap().map(Result::unwrap) {
+            copy(&item.path(), &to.join(item.file_name()));
+        }
+    } else {
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// As after a move to a new computer. Nothing says that the two ever had something in common.
+#[test]
+fn a_queue_that_was_copied_by_hand_takes_what_the_other_one_did_since() {
+    let (old, new) = (working(), working());
+    let (old, new) = (old.path(), new.path());
+    add(old, "before", 10);
+    work(old);
+    add(old, "next", 10);
+    copy(&state(old), &state(new));
+    work(old);
+    assert_eq!(hand_over(old, new)["jobs"], 1);
+    assert_eq!(work(new)["counts"], json!({"verified":2}));
+    assert_eq!(
+        (calls(new), spent(new)),
+        (0, json!(2)),
+        "each call counts once"
+    );
+}
+
 #[test]
 fn what_happened_on_both_sides_stays_with_the_better_end() {
     let (laptop, standby) = both();

@@ -68,7 +68,7 @@ export async function put(storage, {parts}) {
 }
 
 /** Takes a checkpoint once all of its parts are here. Until then it names the missing ones, and the last one stays. */
-export async function save(storage, {host, epoch, records}) {
+export async function save(storage, {host, epoch, computer, records}) {
   const names = Object.keys(records ?? {})
   const key = names.find(name => !known.test(name))
   if (key) return refuse(400, 'refused', {key})
@@ -77,7 +77,7 @@ export async function save(storage, {host, epoch, records}) {
   const wanted = new Set(Object.values(records))
   const missing = [...wanted].filter(hash => !Object.hasOwn(there, hash))
   if (missing.length) return {status: 200, body: {stored: false, missing}}
-  await keep(storage, 'checkpoint', {host, epoch, records})
+  await keep(storage, 'checkpoint', {host, epoch, computer, records})
   // Until here the last checkpoint counted, with all of its texts.
   const old = Object.entries(there).filter(([hash]) => !wanted.has(hash))
   const keys = old.flatMap(([hash, pieces]) => keysOf(`part:${hash}`, pieces))

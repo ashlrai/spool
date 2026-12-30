@@ -65,12 +65,12 @@ class Computer:
         return {**kept, "HOME": str(self.root / "home"), "XDG_CONFIG_HOME": str(self.root / "config"),
                 "SPOOL_TEST_TURNS": str(PACE), **self.more, **more}
 
-    def spool(self, *args, **more):
+    def spool(self, *args, refused=False, **more):
         out = subprocess.run([SPOOL, "--pool", str(self.pool), "--json", *args], cwd=self.root,
                              env=self.environment(**more), capture_output=True, text=True, timeout=30)
-        assert out.returncode == 0, out.stderr
+        assert refused == (out.returncode != 0), out.stdout + out.stderr
         assert TOKEN not in out.stdout + out.stderr
-        return json.loads(out.stdout)
+        return out.stderr if refused else json.loads(out.stdout)
 
     def add(self, name):
         folder = self.root / name
@@ -295,6 +295,59 @@ class StandbyTests(unittest.TestCase):
         self.until("both jobs", lambda: laptop.jobs().get("third") == "verified")
         self.assertEqual(laptop.jobs()["second"], "verified")
         self.assertEqual(standby.calls(), ["second"])
+
+    def test_a_second_standby_waits_until_the_first_is_gone(self):
+        laptop, first, second = self.laptop, self.standby, Computer(self)
+        laptop.add("one")
+        laptop.on()
+        self.until("the first job", lambda: laptop.jobs()["one"] == "verified")
+        first.on()
+        self.until("both to be there", lambda: "goes on once it is quiet" in first.says())
+        join = ["cloud", "standby", self.url, "--for", self.name]
+        said = second.spool(*join, refused=True, SPOOL_LEASE_TOKEN=TOKEN)
+        self.assertIn("another computer is the standby of this queue", said)
+
+        # The first one is off for a while, and its place is free.
+        first.off()
+        time.sleep(30 / PACE)
+        second.spool(*join, SPOOL_LEASE_TOKEN=TOKEN)
+        second.on()
+        self.until("the second standby", lambda: "goes on once it is quiet" in second.says())
+        first.on()
+        self.until("the word of it", lambda: "another computer is the standby" in first.says())
+        (laptop.root / "hold").touch()
+        laptop.add("two")
+        self.until("the next job", lambda: "two" in laptop.calls())
+        time.sleep(3 * 5 / PACE)
+        laptop.tell(signal.SIGSTOP)
+        self.until("the work of the second standby", lambda: second.jobs().get("two") == "verified")
+        self.assertEqual((first.calls(), second.calls()), ([], ["two"]))
+
+    def test_a_new_computer_with_a_copy_goes_on_once_the_old_one_is_gone(self):
+        old, new = self.laptop, Computer(self)
+        old.add("one")
+        old.on()
+        self.until("the first job", lambda: old.jobs()["one"] == "verified")
+        # What somebody copies who moves: the queue, and what is kept about the lease.
+        for part in ("queue", "runs", "capacity.json"):
+            kept = old.root / ".spool" / part
+            (shutil.copytree if kept.is_dir() else shutil.copy)(kept, new.root / ".spool" / part)
+        new.spool("cloud", "standby", self.url, SPOOL_LEASE_TOKEN=TOKEN)
+        [mine], [theirs] = [list((one.root / "config/spool").glob("lease-*")) for one in (new, old)]
+        shutil.copy(theirs, mine)
+        old.add("two")
+        self.until("the second job", lambda: old.jobs()["two"] == "verified")
+        new.on()
+        self.until("the word of it", lambda: "another computer is the laptop" in new.says())
+        self.assertFalse(new.spool("service", "status")["turn"]["works"])
+        new.add("three")
+        time.sleep(30 / PACE)
+        self.assertEqual(new.calls(), [])
+
+        old.spool("service", "stop")
+        self.until("the new computer", lambda: new.jobs().get("three") == "verified")
+        self.assertEqual(new.jobs(), {"one": "verified", "two": "verified", "three": "verified"})
+        self.assertEqual((old.calls(), new.calls()), (["one", "two"], ["three"]))
 
     def test_who_only_signed_in_waits_for_nobody(self):
         alone = Computer(self)

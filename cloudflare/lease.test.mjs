@@ -26,6 +26,36 @@ test('a stale epoch cannot dispatch, and a job starts once', () => {
   assert.equal(again.error, 'the same job is not started twice for one epoch')
 })
 
+test('each role belongs to one computer, until that is quiet', () => {
+  const says = (book, op, host, computer, at) => apply(book, {op, host, computer}, at)
+  let book = says(empty(), 'beat', 'laptop', 'old', 100).book
+  for (const op of ['status', 'beat', 'claim']) {
+    assert.equal(says(book, op, 'laptop', 'new', 124).error, 'another computer has this role', op)
+  }
+  book = says(book, 'beat', 'standby', 'mini', 125).book
+  assert.equal(says(book, 'beat', 'standby', 'studio', 126).error, 'another computer has this role')
+
+  // The mini takes over. Then it is gone too, and the studio goes on from what it left.
+  book = says(book, 'claim', 'standby', 'mini', 126).book
+  assert.deepEqual([book.holder, book.epoch], ['standby', 2])
+  assert.equal(says(book, 'status', 'standby', 'studio', 150).ok, false)
+  book = says(book, 'beat', 'standby', 'studio', 151).book
+  assert.deepEqual([book.holder, book.epoch, book.last_beat], ['standby', 3, 151])
+  assert.equal(says(book, 'beat', 'standby', 'mini', 152).ok, false, 'now that one waits')
+  assert.equal(says(book, 'beat', 'standby', 'studio', 156).book.epoch, 3)
+})
+
+test('a computer that does not say which one it is goes on as before', () => {
+  let book = apply(empty(), {op: 'beat', host: 'laptop', computer: 'one'}, 100).book
+  book = apply(book, {op: 'beat', host: 'laptop'}, 101).book
+  assert.deepEqual([book.epoch, book.last_beat], [1, 101])
+  // Nor does a lease that kept its book before there were such names.
+  const {computers, ...older} = book
+  assert.deepEqual(computers, {laptop: {id: 'one', at: 100}})
+  book = apply(older, {op: 'beat', host: 'laptop', computer: 'one'}, 102).book
+  assert.deepEqual([book.epoch, book.last_beat], [1, 102])
+})
+
 /** One factory at the lease as it is deployed. */
 function factory() {
   const {fetch, storages} = standIn('secret')
@@ -106,6 +136,8 @@ test('a checkpoint counts once all of its parts are there, and only what is new 
   const {checkpoint} = await ask({op: 'load_checkpoint'})
   const back = await ask({op: 'get_parts', hashes: Object.values(checkpoint.records)})
   assert.deepEqual(back.parts, parts(second))
+  await ask({op: 'save_checkpoint', ...mine, computer: 'one', records: records(second)})
+  assert.equal((await ask({op: 'load_checkpoint'})).checkpoint.computer, 'one')
   assert.equal([...kept().keys()].some(key => key.startsWith('part:' + hash(first['jobs/fix']))), false)
 })
 

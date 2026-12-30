@@ -268,7 +268,16 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
     let ours = collect(&root)?;
     let alone = ours.jobs.is_empty();
     let before = common_of(&root)?;
-    let known: Vec<&Common> = checkpoint.common.iter().chain(&before).collect();
+    let mut known: Vec<&Common> = checkpoint.common.iter().chain(&before).collect();
+    // Of two that never met, one can still be a copy that somebody made by hand. Then some jobs
+    // are the same to the letter, and what the accounts used until then is counted on both.
+    let mut copied = Common::of(&ours)?;
+    copied
+        .marks
+        .retain(|key, mark| key.starts_with("jobs/") && marks.marks.get(key) == Some(mark));
+    if known.is_empty() && !copied.marks.is_empty() {
+        known.push(&copied);
+    }
     if let Some(before) = &before {
         ensure!(
             before.made_at <= checkpoint.made_at,

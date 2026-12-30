@@ -391,7 +391,9 @@ issue 563 requires.
 Two hosts may be linked: `laptop` and `standby`. Only one holds the writer
 lease. The lease has a monotonic `epoch`. A write to the queue ledger names
 the epoch it believes. A stale epoch is refused, so a laptop that wakes after
-failover cannot open a second pull request for the same job.
+failover cannot open a second pull request for the same job. Each computer
+sends an ID with its beat, so a second one in the same role is refused until
+the first is quiet, and then begins a new epoch.
 
 Timing, all in seconds, overridable only in tests:
 

@@ -158,7 +158,8 @@ impl Turns {
     }
 
     fn beat(&self, works: bool) -> Value {
-        json!({"op": "beat", "host": self.lease.host, "works": works})
+        let Lease { host, computer, .. } = &self.lease;
+        json!({"op": "beat", "host": host, "computer": computer, "works": works})
     }
 }
 
@@ -186,13 +187,17 @@ impl Side {
                 return self.turns.end();
             }
             if let Err(err) = self.step() {
+                let says = format!("{err:#}");
                 let mut works = self.kept.works;
-                if !self.kept.shared {
+                if says == self.turns.lease.taken() {
+                    self.rest();
+                    works = false;
+                } else if !self.kept.shared {
                     // Nobody else is there as far as this computer knows.
                     self.allow();
                     works = self.turns.lock().wanted;
                 }
-                self.say(works, format!("{err:#}"));
+                self.say(works, says);
             }
             let next = Instant::now() + Duration::from_secs(BEAT) / pace();
             let over = || {
@@ -229,6 +234,7 @@ impl Side {
     fn ask(&mut self, op: &str, epoch: &Value, mut more: Value) -> Result<Value> {
         let lease = &self.turns.lease;
         (more["op"], more["host"], more["epoch"]) = (op.into(), json!(lease.host), epoch.clone());
+        more["computer"] = json!(lease.computer);
         self.line.ask(lease, &more)
     }
 
@@ -278,7 +284,9 @@ impl Side {
             let at = |key: &str| book[key].as_u64().unwrap_or(0);
             at("at").saturating_sub(at(key))
         };
-        if !self.kept.shared && (!self.laptop() || book["other"].as_u64() > Some(0)) {
+        // A later turn than the first one means that somebody else had this queue.
+        let met = book["other"].as_u64() > Some(0) || book["epoch"].as_u64() > Some(1);
+        if !self.kept.shared && (!self.laptop() || met) {
             self.kept.shared = true;
             save(&Kept::path(&self.state), &self.kept)?;
         }
@@ -378,7 +386,10 @@ impl Side {
         let checkpoint = self.ask("load_checkpoint", epoch, json!({}))?["checkpoint"].take();
         let names: BTreeMap<String, String> =
             serde_json::from_value(checkpoint["records"].clone()).unwrap_or_default();
-        let own = checkpoint["host"] == self.turns.lease.host.as_str();
+        let Lease { host, computer, .. } = &self.turns.lease;
+        // An older program does not say which computer it was.
+        let same = checkpoint["computer"].is_null() || checkpoint["computer"] == json!(computer);
+        let own = checkpoint["host"] == host.as_str() && same;
         let some = names.keys().any(|name| name.starts_with("jobs/"));
         let jobs = fs::read_dir(self.state.join("queue/jobs"));
         let here = jobs.is_ok_and(|mut jobs| jobs.next().is_some());

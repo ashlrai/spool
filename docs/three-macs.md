@@ -221,8 +221,11 @@ spool service start queue work --all-in --live
   gets what was done last.
 - A computer that cannot reach the lease starts nothing new after 20 seconds, because the other
   one may work by then. That holds from the day on which both were there once.
-- Jobs, results and the code they work on go to the lease, in parts as they change. Keys and
-  sign-ins do not. Whoever has the token can read them.
+- One computer is the laptop and one is the standby. A third one that joins, or a new Mac with a
+  copy of your home folder, hears that its place is taken, and does nothing until the one that has
+  it is quiet for 25 seconds. Then it takes over what that one did.
+- Jobs, results and the code they work on go to the lease, in parts as they change, and a hash
+  that tells your computers apart. Keys and sign-ins do not. Whoever has the token can read them.
 - This is about commands that `spool service` keeps going. A shift that you start by hand asks
   nobody.
 

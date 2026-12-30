@@ -68,6 +68,37 @@ pub(crate) struct Lease {
     /// It is asked through the site, by an account that is signed in.
     #[serde(skip)]
     pub site: bool,
+    /// Which computer this is, for a lease that hears of two in one role.
+    #[serde(skip)]
+    pub computer: Option<String>,
+}
+
+/// What tells this computer from one that has a copy of its home folder, as after a move to a new
+/// one: macOS asks the hardware, Linux keeps a file, and Windows has a name. Only a hash of that
+/// goes out, together with the folder of the factory.
+fn computer(state: &Path) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let mut about = {
+        let (mut id, wait) = (
+            [0u8; 16],
+            libc::timespec {
+                tv_sec: 1,
+                tv_nsec: 0,
+            },
+        );
+        // SAFETY: both live as long as the call, and it writes 16 bytes.
+        if unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) } != 0 {
+            return None;
+        }
+        id.to_vec()
+    };
+    #[cfg(windows)]
+    let mut about = env::var_os("COMPUTERNAME")?.into_encoded_bytes();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let mut about = fs::read("/etc/machine-id").unwrap_or_default();
+    about.push(0);
+    about.extend(state.as_os_str().as_encoded_bytes());
+    Some(digest(&about)[..32].to_owned())
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -454,9 +485,11 @@ fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Va
         factory,
         host,
         site: false,
+        computer: computer(state),
     };
-    // Better to hear now that it is out of reach than from the service later.
-    let book = lease.ask(&json!({"op": "status"}))?;
+    // Better to hear now that it is out of reach, or that its place is taken, than from the service later.
+    let who = json!({"op": "status", "host": lease.host, "computer": lease.computer});
+    let book = lease.ask(&who)?;
     ensure!(
         book["at"].is_u64(),
         "the cloud lease runs an older program. Deploy it again"
@@ -488,9 +521,10 @@ impl Lease {
         if !direct && let Ok(path) = lease_path(state) {
             match fs::read(path) {
                 Ok(raw) => {
-                    return serde_json::from_slice(&raw)
-                        .context("what is kept about the cloud lease is unreadable")
-                        .map(Some);
+                    let mut lease: Self = serde_json::from_slice(&raw)
+                        .context("what is kept about the cloud lease is unreadable")?;
+                    lease.computer = computer(state);
+                    return Ok(Some(lease));
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(err.into()),
@@ -517,7 +551,17 @@ impl Lease {
             factory: saved.factory_id,
             host: HOSTS[0].into(),
             site: !direct,
+            computer: computer(state),
         }))
+    }
+
+    /// What a person hears while another computer is what this one wants to be.
+    pub(crate) fn taken(&self) -> String {
+        format!(
+            "another computer is the {} of this queue, and two would do the same jobs. End the work \
+             there with `spool service stop`, and this one can go on {OFFLINE} seconds later",
+            self.host
+        )
     }
 
     /// What the lease answers. A refusal is an error in its own words.
@@ -562,6 +606,7 @@ impl Line {
                 bail!("nobody is signed in any more. Sign in again with spool cloud login")
             }
             Some("signed_out") => bail!("the cloud lease does not take this token"),
+            Some("another computer has this role") => bail!(lease.taken()),
             Some("unavailable") => bail!("the cloud has no lease now"),
             Some("lease_timeout") => bail!("the cloud lease did not answer"),
             Some("unlinked") => bail!("this factory is not linked yet. Say spool cloud link"),
