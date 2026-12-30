@@ -3023,7 +3023,8 @@ if (root / "hold").exists():
     (root / "started").touch()
     while not (root / "release").exists():
         pass
-edits = {name: "ok\n" for name in req["writable"]}
+text = (root / "text").read_text() if (root / "text").exists() else "ok\n"
+edits = {} if (root / "idle").exists() else {name: text for name in req["writable"]}
 print(json.dumps(dict(brief="done", edits=edits)))
 "#;
 
@@ -3160,6 +3161,79 @@ fn an_already_blocked_oversized_job_splits_once_across_restarts() {
             .count(),
         3
     );
+}
+
+/// One shift, which has to end by itself.
+fn shift_ends(q: &Queue) {
+    let mut shift = q
+        .command(&["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(end) = shift.try_wait().unwrap() {
+            assert!(end.success());
+            return;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            shift.kill().unwrap();
+            shift.wait().unwrap();
+            panic!("the shift goes on: {} {}", q.calls(), q.all());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
+    let q = oversized_queue(393_216);
+    // Each part changes its file, as it was asked, and the whole stays wrong and too large.
+    fs::write(q.root().join("text"), "z".repeat(220_000)).unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    let ids = ["wide", "wide-join", "wide-s1", "wide-s2"];
+    let mut found = job_ids(&q);
+    found.sort();
+    assert_eq!(found, ids);
+    assert_eq!(q.calls().lines().count(), 2, "{}", q.calls());
+    let parent = q.json(&["status", "wide"]);
+    assert_eq!(parent["status"], "blocked", "{parent}");
+    let why = parent["why"].as_str().unwrap();
+    assert!(why.contains("the original checks do not pass yet"), "{why}");
+    shift_ends(&q);
+    assert_eq!(q.calls().lines().count(), 2, "nothing is asked twice");
+
+    // Somebody with room for all of it can still finish the job.
+    fs::remove_file(q.root().join("text")).unwrap();
+    q.edit_pool(|pool| pool["resources"]["a"]["context_bytes"] = json!(700_000));
+    shift_ends(&q);
+    q.status("wide", "verified", 3);
+}
+
+#[test]
+fn a_shift_ends_while_a_smaller_job_has_to_wait() {
+    let q = oversized_queue(393_216);
+    q.edit_pool(|pool| {
+        let group = pool["resources"]["a"]["group"].as_str().unwrap().to_owned();
+        pool["groups"][&group]["limit"] = json!(1);
+    });
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    assert_eq!(q.calls().lines().count(), 1, "{}", q.calls());
+    assert_eq!(q.json(&["status", "wide"])["status"], "blocked");
+}
+
+#[test]
+fn a_shift_ends_after_a_smaller_job_failed() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("idle"), "").unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    let parent = q.json(&["status", "wide"]);
+    assert_eq!(parent["status"], "failed", "{parent}");
+    assert_eq!(parent["why"], "a smaller job did not finish");
 }
 
 #[test]
