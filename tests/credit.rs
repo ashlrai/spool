@@ -17,6 +17,9 @@ role = json.load(sys.stdin)["role"]
 if "gone" in sys.argv:
     print(json.dumps(dict(version=1, status="uncertain", stage="transport")))
     sys.exit(70)
+if (root / "refuses").exists():
+    print(json.dumps(dict(version=1, status="quota_paused")))
+    sys.exit(75)
 with (root / "calls").open("a") as log:
     print("call", file=log)
 print((root / "used").read_text(), file=sys.stderr)
@@ -234,6 +237,19 @@ fn what_a_call_did_not_need_comes_back_also_when_another_one_is_lost() {
     assert!(!fine && said.to_string().contains("gone"), "{said}");
     assert_eq!(f.calls(), 1, "{said}");
     assert_eq!(f.left(), 1_000_000 - 14_000);
+}
+
+#[test]
+fn a_refusal_without_a_time_does_not_put_a_credit_aside_until_it_ends() {
+    let f = Fixture::new();
+    f.enter("180", now() + 20 * DAY, &[]);
+    let refuses = f.0.path().join("refuses");
+    fs::write(&refuses, "").unwrap();
+    assert!(!f.run("refused").0);
+    let (_, usage) = f.cli(&["usage"]);
+    let until = usage["groups"]["anthropic"]["paused_until"].as_u64();
+    let until = until.unwrap_or_else(|| panic!("{usage}"));
+    assert!((now()..=now() + 300).contains(&until), "{until}");
 }
 
 #[test]

@@ -83,8 +83,10 @@ fn most(r: &Resource, at: u64) -> Result<u64> {
     let input = Some(r.input_limit() as u64 + INSTRUCTIONS + (calls - 1) * answer);
     // Claude Code keeps what it sends in the cache, which costs more.
     let kept = input.filter(|_| calls > 1);
+    // One that a person picked for this call takes the place of the usual one.
+    let picked = r.pick.as_ref().and_then(|pick| pick.exact.model.clone());
     let used = Used {
-        model: r.argument(|a| a == "--model").map(str::to_owned),
+        model: picked.or_else(|| r.argument(|a| a == "--model").map(str::to_owned)),
         input: input.filter(|_| kept.is_none()),
         written: kept,
         written_long: kept,
@@ -484,6 +486,12 @@ mod tests {
         cli.command.splice(2..5, words.map(str::to_owned));
         let one = (8192 + INSTRUCTIONS + 3 * 1000) * 4 + 1000 * 10;
         assert_eq!(super::most(&cli, at).unwrap(), 4 * one);
+        // A person picked a dearer one for this call.
+        let exact = json!({"model":"claude-opus-5-6"});
+        cli.pick = serde_json::from_value(json!({"uses":exact,"exact":exact})).unwrap();
+        let dearer = (8192 + INSTRUCTIONS + 3 * 1000) * 8 + 1000 * 20;
+        assert_eq!(super::most(&cli, at).unwrap(), 4 * dearer);
+        cli.pick = None;
         cli.command.truncate(3);
         let why = credit.take("it", &cli, at).unwrap_err().to_string();
         assert!(why.starts_with("nothing bounds"), "{why}");
