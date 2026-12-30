@@ -766,6 +766,38 @@ fn a_failed_call_of_gh_is_told_and_puts_off_the_next_look_by_ten_minutes() {
 }
 
 #[test]
+fn a_shift_that_ends_its_calls_in_a_version_that_was_left_can_still_go_back() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    let left = f.candidate();
+    f.change(|row| {
+        row["stage"] = json!("back");
+        row["bad"] = json!([row["commit"]]);
+        row["looked"] = json!(0);
+    });
+    fs::write(f.root().join("repo/src/queue/work.rs"), "// Another one\n").unwrap();
+    f.git(&["commit", "-qam", "Change it again"]);
+    f.git(&["push", "-q", "origin", "main"]);
+    fs::remove_file(f.root().join("built")).unwrap();
+    let shift = File::open(f.root().join(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let note = ".spool/again/queue.json";
+    let mut run = f.read(note);
+    run["program"] = json!(left);
+    f.save(note, run);
+    success(f.run("3"));
+    assert!(!f.root().join("built").exists());
+
+    // One in a terminal leaves no note. So the file it runs stays in any case.
+    fs::remove_file(f.root().join(note)).unwrap();
+    f.run_until_built();
+    assert!(left.is_file() && f.candidate().is_file() && left != f.candidate());
+    let former = f.read(".spool/newest/record.json")["former"].to_string();
+    assert!(former.contains(left.to_str().unwrap()), "{former}");
+}
+
+#[test]
 fn a_loop_with_nothing_left_to_improve_finishes_its_build() {
     let f = Factory::new();
     f.config(true);

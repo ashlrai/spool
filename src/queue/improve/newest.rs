@@ -553,6 +553,12 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     if watch.0.is_some() || !(open || stuck) || off || record.looked + every > now() {
         return Ok(());
     }
+    // The shift still ends its calls in the version that Spool went back from. It goes back
+    // itself before there is another one.
+    let left = || crate::again::at_work(state)?.canonicalize().ok();
+    if record.stage == Stage::Back && left().is_some_and(|works| works == record.to) {
+        return Ok(());
+    }
     // Whatever goes wrong now is tried again soon.
     let mut looked = soon(every);
     change(state, |record| record.looked = looked)?;
