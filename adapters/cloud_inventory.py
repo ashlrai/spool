@@ -427,13 +427,16 @@ def report():
             "computer_use": computer_use()}
 
 
+def stdout_failed(reason):
+    return f"cloud inventory could not write its report because {reason} and run it again."
+
+
 def check_stdout():
     if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
         sys.exit(STDOUT_ERROR)
     writable = getattr(sys.stdout, "writable", None)
     if callable(writable) and not writable():
-        sys.exit("cloud inventory could not write its report because stdout is read-only. "
-                 "Redirect stdout to a writable file and run it again.")
+        sys.exit(stdout_failed("stdout is read-only. Redirect stdout to a writable file"))
 
 
 def write_report(data):
@@ -444,17 +447,13 @@ def write_report(data):
         sys.stdout.flush()
     except OSError as error:
         if error.errno == errno.ENOSPC:
-            message = ("cloud inventory could not write its report because the disk is full. "
-                       "Free space or redirect stdout to another disk and run it again.")
+            message = stdout_failed("the disk is full. Free space or redirect stdout to another disk")
         elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
-            message = ("cloud inventory could not write its report because the disk quota was exceeded. "
-                       "Free space or redirect stdout to another disk and run it again.")
+            message = stdout_failed("the disk quota was exceeded. Free space or redirect stdout to another disk")
         elif error.errno == errno.EFBIG:
-            message = ("cloud inventory could not write its report because the file size limit "
-                       "was reached. Raise the limit or redirect stdout to a new file and run it again.")
+            message = stdout_failed("the file size limit was reached. Raise the limit or redirect stdout to a new file")
         elif isinstance(error, BlockingIOError):
-            message = ("cloud inventory could not write its report because stdout would block. "
-                       "Let the reader catch up or redirect stdout to a file and run it again.")
+            message = stdout_failed("stdout would block. Let the reader catch up or redirect stdout to a file")
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
