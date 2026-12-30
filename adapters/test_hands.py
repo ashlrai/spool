@@ -294,6 +294,26 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
 
+    def test_only_a_writer_with_edits_looks_for_other_changes(self):
+        git, scans = self.bin / "git", self.home / "scans"
+        git.write_text(f"""#!/bin/sh
+case " $* " in *" ls-files "*) echo scan >> "$HOME/scans" ;; esac
+exec "{shutil.which('git')}" "$@"
+""")
+        git.chmod(0o755)
+        cases = [
+            ("reader", "pass", 0),
+            ("writer", "text = 'Ask the operator: Which file?'", 0),
+            ("writer", "pathlib.Path('sum.py').write_text('b')", 1),
+        ]
+        for role, do, count in cases:
+            with self.subTest(role=role, do=do):
+                scans.write_text("")
+                code, reply = self.work("pathlib.Path('tool.py').write_text('x'); " + do, role=role)
+                self.assertEqual(code, 0)
+                self.assertEqual(len(scans.read_text().splitlines()), count)
+                self.assertEqual("Also changed, but not kept: tool.py" in reply["brief"], bool(count))
+
     def test_an_agent_that_needs_a_person_can_ask_and_leave_all_as_it_is(self):
         ask = "**Ask the operator:** May it be negative? I would say no.\n- yes\n- no"
         do = f"text = 'I looked.\\n\\n' + {ask!r}"
