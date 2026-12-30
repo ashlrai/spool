@@ -376,7 +376,8 @@ impl Usage {
             let (_, end) = c.window.period(c.last_at).ok()?;
             let limit = c.window.limit().max(1);
             let left = u128::from(limit.saturating_sub(c.used)) * 10_000 / u128::from(limit);
-            Some((id.clone(), Level::new(c.last_at, left as u64, end)))
+            let level = Level::new(c.last_at, left as u64, end);
+            Some((id.clone(), level.limit(limit)))
         })
     }
 
