@@ -275,7 +275,7 @@ pub(crate) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     used: Option<name::Use>,
     pub(crate) handoffs: u64,
-    binding: Option<String>,
+    pub(crate) binding: Option<String>,
     pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
     #[serde(default)]
@@ -653,7 +653,7 @@ impl Queue<'_> {
     pub(crate) fn speaks(&self) -> bool {
         self.dir.join("worker.json").exists()
     }
-    fn stopping(&self) -> Result<bool> {
+    pub(crate) fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
     /// Read one snapshot: another shift can publish or clear the flag.
@@ -940,7 +940,7 @@ impl Queue<'_> {
         Ok(ids)
     }
 
-    fn active_entries(&self) -> Result<Vec<Entry>> {
+    pub(crate) fn active_entries(&self) -> Result<Vec<Entry>> {
         let ids = self.active_ids(true)?;
         let found = spread(&ids, |id| self.get(id));
         let mut entries = Vec::new();
@@ -1578,6 +1578,7 @@ impl Queue<'_> {
         // What stopped it is repaired, as far as anybody knows.
         e.why = None;
         self.save_receipt(&old, &e)?;
+        advance::inbox::expect(self, e.plan.as_deref().into_iter())?;
         Ok(serde_json::to_value(e)?)
     }
 

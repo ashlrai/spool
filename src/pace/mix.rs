@@ -1,6 +1,6 @@
 //! An hourly mix of standalone subscription and credit writers. Each worker
 //! estimate is an upper bound. Shared balances fund the mix only once.
-use super::{Pace, Source, Window, demand, hourly};
+use super::{Demand, Pace, Source, Window, hourly};
 use crate::spec::{Map, Pool};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -48,6 +48,17 @@ struct LastUse {
     windows: Map<u64>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static DEMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn demand(pool: &Pool, readers: &[String], writer: &str) -> (Map<Demand>, Map<u64>) {
+    #[cfg(test)]
+    DEMANDS.with(|count| count.set(count.get() + 1));
+    super::demand(pool, readers, writer)
+}
+
 // A balance with a distant reset can be spent sooner if every consumer
 // loses access before that reset. Include teams and temporarily unavailable
 // workers here: a busy slot or an empty renewable window can recover.
@@ -55,28 +66,36 @@ struct LastUse {
 // window whose full limit is below the cost of one attempt.
 fn last_use(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> LastUse {
     let source = Source::Report(data);
-    let consumers = pool
-        .actions
-        .values()
-        .filter(|a| {
-            let mut keys = a.readers.iter().chain([&a.writer]);
-            keys.all(|id| workers.contains_key(id))
-        })
-        .map(|a| demand(pool, &a.readers, &a.writer))
-        .filter(|(groups, windows)| {
-            groups.iter().all(|(id, d)| {
-                let slots: u64 = pool.groups[id].slots.into();
-                source.group(pool, id, at).0 >= d.units && slots >= d.slots()
-            }) && windows.iter().all(|(id, units)| {
-                let most = match pool.windows[id] {
-                    Window::Expires { .. } => source.window(pool, id, at).0,
-                    _ => data["windows"][id]["limit"].as_u64().unwrap_or(u64::MAX),
-                };
-                most >= *units
-            })
-        });
+    // Actions that repeat a writer and the same ordered reader list need
+    // the same demand. Compute it once per distinct list.
+    let mut demands = BTreeMap::new();
+    for action in pool.actions.values() {
+        let mut keys = action.readers.iter().chain([&action.writer]);
+        if keys.all(|id| workers.contains_key(id)) {
+            demands
+                .entry((action.readers.as_slice(), action.writer.as_str()))
+                .or_insert_with(|| demand(pool, &action.readers, &action.writer));
+        }
+    }
     let mut last = LastUse::default();
-    for (groups, windows) in consumers {
+    for action in pool.actions.values() {
+        let Some((groups, windows)) =
+            demands.get(&(action.readers.as_slice(), action.writer.as_str()))
+        else {
+            continue;
+        };
+        if !(groups.iter().all(|(id, d)| {
+            let slots: u64 = pool.groups[id].slots.into();
+            source.group(pool, id, at).0 >= d.units && slots >= d.slots()
+        }) && windows.iter().all(|(id, units)| {
+            let most = match pool.windows[id] {
+                Window::Expires { .. } => source.window(pool, id, at).0,
+                _ => data["windows"][id]["limit"].as_u64().unwrap_or(u64::MAX),
+            };
+            most >= *units
+        })) {
+            continue;
+        }
         // A team stops at the first expiry among all its members.
         let until = windows
             .keys()
@@ -87,12 +106,12 @@ fn last_use(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> LastUse 
             .chain(groups.keys().filter_map(|id| pool.groups[id].expires_at))
             .min()
             .unwrap_or(u64::MAX);
-        for id in groups.into_keys() {
-            let end = last.groups.entry(id).or_default();
+        for id in groups.keys() {
+            let end = last.groups.entry(id.clone()).or_default();
             *end = (*end).max(until);
         }
-        for id in windows.into_keys() {
-            let end = last.windows.entry(id).or_default();
+        for id in windows.keys() {
+            let end = last.windows.entry(id.clone()).or_default();
             *end = (*end).max(until);
         }
     }
@@ -139,6 +158,9 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
             target,
             expiring: pace.expiring_windows,
         });
+    }
+    if writers.is_empty() {
+        return json!({"calls":{},"groups":{},"windows":{}});
     }
     writers.sort_unstable_by_key(|w| {
         (
@@ -281,6 +303,53 @@ mod tests {
                 "groups":{"g":{"budget":3,"planned":3}},"windows":{}
             })
         );
+    }
+
+    #[test]
+    fn an_empty_mix_does_not_compute_demand() {
+        let account = json!({"billing":"subscription","limit":19,"slots":1,"expires_at":604800});
+        let mut pool = json!({"version":1,"default":"a",
+            "groups":{"g":account},
+            "resources":{"a":resource("g",5),"b":resource("g",3),"c":resource("g",3),
+                         "reader":resource("g",1),"team_only":resource("g",1),"off":resource("g",1)},
+            "actions":{"a":{"writer":"a"},"b":{"writer":"b"},"c":{"writer":"c"},
+                       "duplicate":{"writer":"b"},"off":{"writer":"off"},
+                       "team":{"readers":["reader"],"writer":"team_only"}}
+        });
+        let mut groups = json!({"g":{"remaining":19,"active":0}});
+        for id in ["paused", "busy", "api", "local", "empty", "undated"] {
+            pool["groups"][id] = account.clone();
+            pool["resources"][id] = resource(id, 1);
+            pool["actions"][id] = json!({"writer":id});
+            groups[id] = groups["g"].clone();
+        }
+        groups["paused"]["paused_until"] = json!(500);
+        groups["busy"]["active"] = json!(1);
+        groups["empty"]["remaining"] = json!(0);
+        pool["groups"]["undated"]["expires_at"] = Value::Null;
+        for id in ["api", "local"] {
+            pool["groups"][id]["billing"] = json!(id);
+        }
+        for resource in pool["resources"].as_object_mut().unwrap().values_mut() {
+            resource["disabled"] = json!(true);
+        }
+        let mut pool: Pool = serde_json::from_value(pool).unwrap();
+        pool.validate().unwrap();
+        let windows = crate::quota::Usage::default().report(&pool, 0);
+        let mut data = json!({"as_of":0,"groups":groups,"windows":windows});
+        DEMANDS.with(|count| count.set(0));
+        crate::pace::add_report(&pool, &mut data);
+        assert_eq!(
+            data["pace"]["mix"],
+            json!({"calls":{},"groups":{},"windows":{}})
+        );
+        assert_eq!(DEMANDS.with(|count| count.get()), 0);
+        pool.resources.get_mut("b").unwrap().disabled = false;
+        crate::pace::add_report(&pool, &mut data);
+        assert_eq!(data["pace"]["mix"]["calls"]["b"], json!(1));
+        // `b` and `duplicate` share one writer and reader list, so their
+        // demand is computed once.
+        assert_eq!(DEMANDS.with(|count| count.get()), 1);
     }
 
     #[test]

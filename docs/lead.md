@@ -244,8 +244,8 @@ It takes only agents that are on and that the job's mission permits. Plans
 first, then paid calls, own computers last.
 
 It reads the goal and the files of each job. That was written by others, so all
-its other steps stay offers. Only two things happen at once: an answer to the
-job that asked, and passing a question on.
+its other steps stay offers. They stand in the inbox for a day. Only two things
+happen at once: an answer to the job that asked, and passing a question on.
 
 Only what is the person's reaches [the inbox](inbox.md#when-the-leader-answers):
 money, accounts, keys, people outside, direction, and what nobody can take back.
@@ -253,6 +253,7 @@ It is one decision in the leader's own words, with what it would do and up to
 three choices, and never the raw text of the agent.
 
 If no leader could answer after three tries, the agent decides itself, as before.
+What a teammate sends to the operator comes to you.
 When nothing waits, Home says so in one line and shows what came out since the
 person left, with what the leader decided below it and **Undo**. Undo asks the
 person the question and tells the job that the answer no longer holds.
@@ -276,8 +277,9 @@ It takes only agents that are on and that the failed job's mission permits. Plan
 first, then paid calls, own computers last.
 
 What it reads is only Spool's own facts: the job, the agent, the reason, and how many
-failed that way. No text of agents or checks. Its steps stay offers. An agent's
-process still answers nothing: `SPOOL_WORKER` cannot take a step.
+failed that way. No text of agents or checks. Its steps stay offers, which stand in
+the inbox for a day. An agent's process still answers nothing: `SPOOL_WORKER` cannot
+take a step.
 
 ## When it asks you
 

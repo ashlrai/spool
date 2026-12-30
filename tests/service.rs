@@ -1178,6 +1178,8 @@ fn a_yes_to_other_projects_is_kept_going_until_it_is_taken_back() {
     let mut pool: Value =
         serde_json::from_slice(&fs::read(place.at("pool.json")).unwrap()).unwrap();
     pool["resources"]["solo"]["command"] = json!(["python3", "worker.py", "claude"]);
+    // No check runs here, and not every computer has a sandbox.
+    pool["check_inside"] = json!(["env"]);
     fs::write(place.at("pool.json"), pool.to_string()).unwrap();
     let yes = place.at(".spool/leftovers.json");
     // Without --accounts, only plans would take part, and there is none.

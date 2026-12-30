@@ -91,6 +91,15 @@ class Requests(unittest.TestCase):
                 found = sr.load_templates(self.templates, self.drafts)["fix-bug"]["root"]
                 self.assertEqual((self.drafts / found).resolve(), (self.templates / root).resolve())
 
+    @unittest.skipUnless(os.name == "posix", "links")
+    def test_a_draft_names_the_project_of_its_template_when_its_folder_is_behind_a_link(self):
+        # Every temporary folder of a Mac is.
+        link = self.drafts.parent / "far" / "link"
+        link.parent.mkdir()
+        link.symlink_to(self.drafts)
+        found = sr.load_templates(self.templates, link)["fix-bug"]["root"]
+        self.assertEqual((link / found).resolve(), self.templates.resolve())
+
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real queue")
     def test_the_queue_takes_every_draft(self):
         pool = Path(self.home.name) / "pool.json"

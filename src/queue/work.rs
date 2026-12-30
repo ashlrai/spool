@@ -866,9 +866,7 @@ impl Blocked {
             if engine.allowed(key).is_err() {
                 continue;
             }
-            if resource.probe
-                && let Some(rest) = crate::rests::until(ledger, key, at)
-            {
+            if let Some(rest) = crate::rests::until(ledger, key, at) {
                 latest = latest.min(rest.until);
             }
             let id = &resource.group;

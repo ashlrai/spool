@@ -1366,7 +1366,10 @@ fn the_leader_answers_a_persistent_agent_and_a_person_hears_only_what_is_theirs(
     );
     let id = entries[0]["id"].as_str().unwrap();
     asks.0.run(&["inbox", "answer", id, "1"]).unwrap();
-    assert!(asks.file("scripts").contains("The answer: Keep it"));
+    let told = asks.file("scripts");
+    let read = told.find("The operator read: “May the dot drop Windows?”");
+    let answer = told.find("The answer: Keep it").unwrap();
+    assert!(read.unwrap() < answer, "{told}");
 
     // Whoever goes on by itself needs no answer any more.
     asks.put("leads", &json!({}));
@@ -1375,6 +1378,27 @@ fn the_leader_answers_a_persistent_agent_and_a_person_hears_only_what_is_theirs(
     asks.says("Taking this.", 0);
     asks.work();
     assert_eq!((asks.sent(), asks.entries()), (3, vec![]));
+}
+
+#[test]
+fn an_agent_gets_the_same_answer_again_after_undo() {
+    let asks = Asks::new();
+    asks.put("leads", &json!({"text":"Take quiet."}));
+    asks.says(
+        "Waiting for the name of the option, quiet or silent?",
+        5 * MINUTE,
+    );
+    asks.work();
+    let decided = asks.0.run(&["inbox"]).unwrap()["decided"][0].take();
+    let (turn, n) = decided["id"].as_str().unwrap().rsplit_once('.').unwrap();
+    asks.0.run(&["lead", "--id", turn, "--undo", n]).unwrap();
+    let id = asks.entries()[0]["id"].as_str().unwrap().to_owned();
+    asks.0
+        .run(&["inbox", "answer", &id, "Take quiet."])
+        .unwrap();
+    let sent = asks.file("scripts");
+    let last = sent.rfind("The answer: Take quiet.").unwrap();
+    assert!(last > sent.find("no longer holds").unwrap(), "{sent}");
 }
 
 #[test]
