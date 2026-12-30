@@ -223,7 +223,8 @@ _BUTTONS = r"""
             ((b.tagName || '').toUpperCase() === 'A' &&
              /(?:^|\s)(?:next|prev|previous)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        if (name === null) return '';
+        // Partly hidden text rejects only a button in view. An unseen one is skipped below.
+        if (name === null && visible(b)) return '';
         const paging = [name, label.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.

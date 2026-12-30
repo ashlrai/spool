@@ -712,6 +712,37 @@ if (capture(String.fromCodePoint(0x1F600).repeat(257)) !== "") process.exit(2);
 """
         self.node(harness, body)
 
+    def test_unseen_button_does_not_stop_the_account_read(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "rows.push(['ok']);" + visible._BUTTONS)
+        harness = r"""
+function capture(y, opacity) {
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const element = (innerText, y, kids = []) => {
+        const rect = {left:0, top:y, right:90, bottom:y + 16};
+        const el = {parentElement:null, opacity:"1", innerText, closest:()=>null,
+            getBoundingClientRect:()=>rect, contains:hit=>hit===el || kids.includes(hit),
+            getAttribute:()=>null, querySelector:()=>null, querySelectorAll:()=>kids};
+        for (const kid of kids) kid.parentElement = el;
+        return el;
+    };
+    const org = element("Selected Org", 0), span = element("Save", y);
+    span.opacity = opacity;
+    const other = element("Save", y, [span]);
+    const getComputedStyle = el => ({visibility:"visible", display:"block", opacity:el.opacity, color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true,
+        querySelectorAll:()=>[org, other], elementFromPoint:(x, at)=>at < 16 ? org : span};
+    const result = BODY;
+    return result;
+}
+// The other button is below the window, so it cannot name the account.
+if (capture(200, "1") !== '{"rows":[["ok"]],"accounts":["Selected Org"]}') process.exit(1);
+// In view, a button with partly hidden text still rejects the reading.
+if (capture(40, "0") !== "") process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_dashboard_element_without_inner_text_does_not_crash(self):
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "rows.push(['ok']);" + visible._BUTTONS)
