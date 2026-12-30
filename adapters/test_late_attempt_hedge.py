@@ -57,6 +57,15 @@ class LateAttemptHedge(unittest.TestCase):
         self.assertEqual(self.plan(data)["hedges"],
                          [{"job": "late", "attempt": "late-2", "route": "spare"}])
 
+    def test_fractional_seconds_keep_both_thresholds_exact(self):
+        data = snapshot(job("equal", started_at=0.7, last_progress_at=1),
+                        job("stuck", started_at=0.8, last_progress_at=0.8),
+                        now=1, stuck_timeout=0.2, durations={"build": [0.1, 0.15, 0.2]})
+        self.assertEqual(self.plan(data), {
+            "hedges": [{"job": "stuck", "attempt": "stuck-2", "route": "spare"}],
+            "skipped": [{"job": "equal", "reason": "within limits"}],
+        })
+
     def test_with_fewer_than_three_samples_only_the_progress_timeout_applies(self):
         data = snapshot(job("moving", started_at=1, last_progress_at=71),
                         job("stuck", started_at=1, last_progress_at=70),
@@ -93,16 +102,20 @@ class LateAttemptHedge(unittest.TestCase):
         })
 
     def test_a_repeated_plan_gives_the_same_fresh_attempt_id(self):
-        data = snapshot(job("a", attempts=[{"id": "a-2"}]))
+        data = snapshot(job("a", attempts=[{"id": "a-2"}]),
+                        job("b", attempts=[{"id": "a-3"}]))
         plan = self.plan(data)
-        self.assertNotEqual(plan["hedges"][0]["attempt"], "a-2")
+        self.assertEqual(plan["hedges"], [{"job": "a", "attempt": "a-4", "route": "spare"}])
         self.assertEqual(self.plan(data), plan)
 
     def test_malformed_input_never_returns_a_partial_plan(self):
+        repeated_key = json.dumps(snapshot(job("a"))).replace('"now": 100', '"now": 0, "now": 100')
         for data in (
-            b"{", b"\xff", [], {}, snapshot(job("a"), job("a")),
+            b"{", b"\xff", [], {}, repeated_key.encode(), snapshot(job("a"), job("a")),
             snapshot(job("a"), job("b", last_progress_at=101)),
             snapshot(job("a", started_at=100)), snapshot(job("a", attempts=[])),
+            snapshot(job("a", attempts=[{"id": "x"}, {"id": "x"}])),
+            snapshot(job("a", kind=" ")), snapshot(job("a"), stuck_timeout=0),
             snapshot(job("a", repeatable=1)), snapshot(job("a", state="unknown")),
             snapshot(job("a"), stuck_timeout=-1), snapshot(job("a"), now=True),
             snapshot(job("a"), durations={"build": [1, -1]}),
