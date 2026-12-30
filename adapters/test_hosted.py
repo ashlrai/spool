@@ -716,6 +716,19 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(KEY, out.getvalue())
         return json.loads(out.getvalue())
 
+    def test_a_job_read_error_is_answered_in_json(self):
+        for action, state in (("start", "refused"), ("look", "unknown"), ("stop", "unknown")):
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["hosted.py", "grok", action]), redirect_stdout(out), \
+                    patch.object(sys, "stdin") as stream:
+                stream.read.side_effect = OSError(5, "Input/output error")
+                hosted.main()
+            said = json.loads(out.getvalue())
+            self.assertEqual(said["state"], state)
+            self.assertIn("could not be read", said["why"])
+            self.assertIn("Input/output error", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_malformed_job_is_answered_in_json(self):
         out = io.StringIO()
         with patch.object(sys, "argv", ["hosted.py", "grok", "start"]), redirect_stdout(out), \

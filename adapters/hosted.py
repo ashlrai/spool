@@ -413,8 +413,10 @@ def answer(args):
         job = json.load(sys.stdin)
         if not isinstance(job, dict):
             raise ValueError("expected a JSON object")
-    except ValueError as failed:
+    except (OSError, ValueError) as failed:
         state = "refused" if args.action == "start" else "unknown"
+        if isinstance(failed, OSError):
+            return dict(state=state, why=f"The job could not be read: {failed}.")
         return dict(state=state, why=f"The job is not valid JSON: {failed}.")
     act = ACTIONS[args.maker].get(args.action)
     if args.action == "start":
