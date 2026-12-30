@@ -1493,6 +1493,23 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(reply["status"], "error")
         self.assertNotIn("PRIVATE_RAW_DATA", json.dumps(reply))
 
+    def test_sweep_only_removes_old_caches_and_transactions_in_their_own_folders(self):
+        app = self.app()
+        beside = app.destination.parent
+        cache = "cache-" + "a" * 32
+        transaction = ".spool-update-" + "b" * 32
+        for parent in (app.base, beside):
+            for name in (cache, transaction):
+                folder = parent / name
+                folder.mkdir(parents=True)
+                (folder / "data").write_bytes(b"saved")
+                os.utime(folder, (1, 1))
+        updater.Keeper(self.home, self.target).sweep(app)
+        self.assertFalse((app.base / cache).exists())
+        self.assertFalse((beside / transaction).exists())
+        self.assertEqual((beside / cache / "data").read_bytes(), b"saved")
+        self.assertEqual((app.base / transaction / "data").read_bytes(), b"saved")
+
     def test_a_failed_update_is_retried_after_a_day_without_manual_intervention(self):
         self.release("v1.1.0")
         folder = self.home / ".local/bin"
