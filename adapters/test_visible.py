@@ -460,6 +460,8 @@ const usage = [["Usage: 0% used", true]];
 const busy = capture(usage, '[aria-busy="true"]');
 if (busy.result !== "[]" || busy.reads !== 0) process.exit(5);
 if (capture(usage, '[aria-busy="false"]').result !== '[["Usage","0% used"]]') process.exit(6);
+const offer = capture([["Credits: $50", true]], '[role="button"]');
+if (offer.result !== "[]" || offer.reads !== 0) process.exit(7);
 """
         self.node(harness, body)
 
