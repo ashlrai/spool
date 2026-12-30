@@ -975,6 +975,14 @@ class UpkeepTests(unittest.TestCase):
                     "manager": "app", "current": "1.14.0", "available": "1.15.0",
                     "state": "available", "detail": "restart_to_update", "since": 1000})
                 self.assertEqual((rows["claude-duet"]["available"], rows["claude-duet"]["since"]), ("1.261220", 2000))
+            marker = duet.parent / ".spool-recovery-claude-duet"
+            marker.mkdir()
+            with patch.object(u, "restart") as restart:
+                for mode in ((), ("--check",), ("--apply", "--now")):
+                    row = self.cli("--tool", "claude-duet", *mode)["claude-duet"]
+                    self.assertEqual((row["state"], row["detail"]), ("blocked", "recovery_required"))
+                restart.assert_not_called()
+            marker.rmdir()
             # Once they have ended, their own updaters go to work.
             images = ["/usr/bin/true"]
             self.assertEqual({row["state"] for row in self.cli(*look).values()}, {"installed"})
