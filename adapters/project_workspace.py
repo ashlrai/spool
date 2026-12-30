@@ -8,8 +8,9 @@ base commit, never from changes a worker made, and prints what it would do.
 Only --submit --expect SHA256, a hash of the configuration and the commit,
 makes a Git worktree on a new branch spool/NAME in a folder outside the
 checkout, copies the files within a size limit and runs the setup there,
-never through a shell. A failed setup is reported and the worktree stays for
-inspection; the adapter never removes a worktree.
+never through a shell. A failure after the branch is there, such as a failed
+setup, is reported and what was made stays for inspection; the adapter never
+removes a worktree.
 """
 
 import argparse
@@ -122,6 +123,16 @@ def copy_of(repo, path):
     return dict(path=path, bytes=size_of(repo, source))
 
 
+def overlap(paths):
+    """Whether one of the paths is another, or inside it. The second copy would find it there."""
+    parts = sorted(Path(os.path.normpath(path)).parts for path in paths)
+    return any(inner[:len(outer)] == outer for outer, inner in zip(parts, parts[1:]))
+
+
+def exists(repo, branch):
+    return git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
+
+
 def plan(repo, commit, name, folder):
     """Everything a preview prints and a submit needs, checked before anything changes."""
     repo = Path(os.path.realpath(repo))
@@ -132,12 +143,12 @@ def plan(repo, commit, name, folder):
     require(isinstance(name, str) and NAME.fullmatch(name), "branch_name_invalid")
     branch = f"spool/{name}"
     require(git(repo, "check-ref-format", "--branch", branch).returncode == 0, "branch_name_invalid")
-    require(git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode != 0,
-            "branch_exists")
+    require(not exists(repo, branch), "branch_exists")
     folder = Path(os.path.realpath(folder))
     require(not within(repo, folder), "folder_inside_checkout")
     require(not os.path.lexists(folder), "folder_exists")
     entries = [copy_of(repo, path) for path in copies]
+    require(not overlap(copies), "copies_overlap")
     require(sum(entry["bytes"] for entry in entries) <= COPY_LIMIT, "too_many_bytes")
     checksum = digest(encode(["spool-workspace-v1", resolved, digest(raw)]))
     return dict(repo=repo, commit=resolved, branch=branch, folder=folder,
@@ -164,18 +175,37 @@ def run_setup(plan):
         return None, ""
 
 
+def copy(source, target, path):
+    if os.path.lexists(target):
+        raise FileExistsError(f"{path} is there already")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir() and not source.is_symlink():
+        shutil.copytree(source, target, symlinks=True)
+    else:
+        shutil.copy2(source, target, follow_symlinks=False)
+
+
+def unfinished(plan, reason, output):
+    """What was made stays where it is, for inspection, and another try is refused as long as it does."""
+    return dict(describe(plan, "failed"), reason=reason, output=output[-OUTPUT_TAIL:])
+
+
 def submit(plan):
     done = git(plan["repo"], "worktree", "add", "-q", "-b", plan["branch"],
                str(plan["folder"]), plan["commit"])
-    require(done.returncode == 0, "worktree_refused")
+    if done.returncode != 0:
+        # Git makes the branch first, then the files, and runs the hook of the repository last.
+        # Only a failure at the start leaves nothing.
+        require(exists(plan["repo"], plan["branch"]), "worktree_refused")
+        said = done.stderr.decode("utf-8", "replace")
+        return unfinished(plan, "worktree_failed", said.strip() or f"Git ended with {done.returncode}")
     for entry in plan["copies"]:
-        source, target = plan["repo"] / entry["path"], plan["folder"] / entry["path"]
-        require(not os.path.lexists(target), "copy_target_exists")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir() and not source.is_symlink():
-            shutil.copytree(source, target, symlinks=True)
-        else:
-            shutil.copy2(source, target, follow_symlinks=False)
+        try:
+            copy(plan["repo"] / entry["path"], plan["folder"] / entry["path"], entry["path"])
+        except OSError as exc:
+            # Of a folder, all that failed comes in one list: from, to and why.
+            why = exc.args[0][-1][-1] if isinstance(exc.args[0], list) else str(exc)
+            return unfinished(plan, "copy_failed", re.sub(r"\A\[Errno \d+\] ", "", why))
     result = describe(plan, "ready")
     if plan["setup"]:
         code, output = run_setup(plan)
