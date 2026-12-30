@@ -29,6 +29,8 @@ use super::{
 use crate::{checks, cores, engine::billing, flow, pace, transport};
 pub(crate) use issues::{ready, ready_issues};
 pub(crate) use issues::{seen, unlinked};
+#[cfg(test)]
+pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(crate) use ship::Hub;
 pub(crate) use ship::verify as check_delivery;
@@ -390,7 +392,8 @@ impl Program {
                 && (1..=8).contains(&p.attempts)
                 && (1000..=1_800_000).contains(&p.timeout_ms)
                 && p.aim.len() <= 4096,
-            "a program needs 1–256 areas, a backlog of 1–32, an at_once of 1–64 or auto, and 1–8 attempts"
+            "a program needs 1–256 areas, a backlog of 1–32, an at_once of 1–64 or auto, 1–8 attempts, \
+             a timeout_ms of 1000–1800000 and an aim of at most 4096 bytes"
         );
         if let Some(ship) = &p.ship {
             ship.check()?;
@@ -537,6 +540,9 @@ struct Progress {
     /// repaired or taken back.
     #[serde(default)]
     faults: (usize, usize),
+    /// How many changes were taken back, of those that the log no longer has.
+    #[serde(default)]
+    undone: usize,
     /// Accounts whose calls ended before they had read what they were to judge.
     /// Until then, others are asked.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -766,11 +772,14 @@ impl Change {
         self.at = now();
     }
 
+    /// Whether this took a change back. It is on the branch then, and nothing new landed.
+    fn undone(&self) -> bool {
+        self.angle == look::UNDO && self.state == State::Landed
+    }
+
     /// Whether this took the change of that job back.
     fn takes_back(&self, job: &str) -> bool {
-        self.angle == look::UNDO
-            && self.state == State::Landed
-            && self.repairs.as_deref() == Some(job)
+        self.undone() && self.repairs.as_deref() == Some(job)
     }
 
     /// Write down how long each part of its way took. `sent` is the request that
@@ -2442,6 +2451,41 @@ fn blocked_context(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Va
         .map(context_rows)
 }
 
+/// The log says what a job is for until the loop looks again, which can be hours later.
+/// Nobody works on one that has ended.
+fn tell_ended(report: &mut Value, q: &Queue, progress: &Progress) {
+    let phases = [State::Writing, State::Judging];
+    let open = || progress.log.iter().filter(|c| phases.contains(&c.state));
+    // Like the look at blocked ones, this one reads only so many.
+    let Some(rows) = report["open"]
+        .as_array_mut()
+        .filter(|_| open().count() <= 32)
+    else {
+        return;
+    };
+    for change in open() {
+        let judging = change.state == State::Judging;
+        let job = if judging {
+            change.judge.as_ref()
+        } else {
+            Some(&change.job)
+        };
+        let entry = job.and_then(|job| q.get(job).ok());
+        let Some(entry) = entry.filter(|entry| entry.status.finished()) else {
+            continue;
+        };
+        if let Some(row) = rows.iter_mut().find(|row| row["job"] == *change.job) {
+            row["state"] = json!("ended");
+            row["queue_status"] = json!(entry.status);
+            row["why"] = json!(match entry.status {
+                _ if judging => "Its review is over and waits for the loop.",
+                Status::Verified => "It is written and waits for the loop.",
+                _ => "Its job ended without a change and waits for the loop.",
+            });
+        }
+    }
+}
+
 fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool: &Pool) {
     let rows = blocked_routes(q, progress, pool);
     // The improvement phase is still writing, but it is not an active writer.
@@ -2498,7 +2542,9 @@ fn view(
 ) -> Result<Value> {
     let log = &progress.log;
     let past = |s: State| progress.past.get(&s).map_or(0, |(n, _)| *n);
-    let count = |s: State| past(s) + log.iter().filter(|c| c.state == s).count();
+    let ended = |c: &&Change, s: State| c.state == s && !c.undone();
+    let count = |s: State| past(s) + log.iter().filter(|c| ended(c, s)).count();
+    let undone = progress.undone + log.iter().filter(|c| c.undone()).count();
     let lines = log.iter().filter_map(|c| c.lines);
     let lines = lines.chain(progress.past.values().map(|(_, lines)| *lines));
     let mut recent: Vec<_> = log.iter().filter(|c| !c.state.open()).collect();
@@ -2567,11 +2613,11 @@ fn view(
         "waiting":waiting(dir, progress)?,
         "landed":count(State::Landed), "refused":count(State::Refused),
         "nothing":count(State::Nothing), "broke":count(State::Broke),
-        "overtaken":count(State::Overtaken), "granted_units":progress.granted,
+        "overtaken":count(State::Overtaken), "taken_back":undone, "granted_units":progress.granted,
         "lines":lines.sum::<i64>(),
         "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min(),
             "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
-        "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty.len()},
+        "faults":{"found":progress.faults.0, "repaired":progress.faults.1.saturating_sub(undone), "open":faulty.len()},
         "open_faults":faulty,
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "nothing_because":reasons.iter().map(|(why, changes)| json!({"changes":changes, "why":why})).collect::<Vec<_>>(),
@@ -2589,12 +2635,19 @@ fn view(
             let changes = log.iter().filter(|c| c.state == state);
             report[key] = changes.map(row).collect();
         }
-        report["areas"] = progress.areas.iter().map(|(id, t)| json!({
-            "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
-            "landed":log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
-            "closed":log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
-            "missing":t.missing, "resting":resting(t),
-        })).collect();
+        let own: Vec<_> = log.iter().filter(|c| !c.undone()).collect();
+        report["areas"] = progress
+            .areas
+            .iter()
+            .map(|(id, t)| {
+                json!({
+                    "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
+                    "landed":own.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
+                    "closed":own.iter().filter(|c| c.area == *id && !c.state.open()).count(),
+                    "missing":t.missing, "resting":resting(t),
+                })
+            })
+            .collect();
         if let Some(rows) = report["areas"].as_array_mut() {
             for (row, (_, t)) in rows.iter_mut().zip(&progress.areas) {
                 if let Some(failing) = &t.failing {
@@ -2900,6 +2953,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let mut progress = load(&dir)?;
             keep_reasons(&mut progress, &Queue::new(state));
             let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
+            tell_ended(&mut out, &Queue::new(state), &progress);
             tell_blocked_context(&mut out, &Queue::new(state), &progress, pool);
             if progress.serial == 0 && out["running"] == false && out["paused"] == false {
                 out["summary"] = json!(FIRST);
@@ -3220,8 +3274,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             |c: &Change| !c.state.open() && !c.unread() && !look::faulty(log, c) && c.lot.is_none();
         if old.iter().all(ended) {
             for change in p.progress.log.drain(..old.len()) {
+                let undone = usize::from(change.undone());
+                p.progress.undone += undone;
                 let (count, lines) = p.progress.past.entry(change.state).or_default();
-                *count += 1;
+                *count += 1 - undone;
                 *lines += change.lines.unwrap_or(0);
             }
         }

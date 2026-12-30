@@ -133,7 +133,7 @@ test('the canonical mobile hero refreshes GitHub stars without a newer work rece
 })
 
 const says = architecture => `Object.defineProperty(navigator, 'userAgentData', {value:
-  ${architecture && `{getHighEntropyValues: async () => ({architecture: '${architecture}'})}`}})`
+  ${architecture && `{getHighEntropyValues: async () => ({architecture: '${architecture}', bitness: '64'})}`}})`
 
 const wait = ms => new Promise(done => setTimeout(done, ms))
 const phone = { viewport: { width: 390, height: 664 } }
@@ -214,6 +214,22 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
     }, `Object.defineProperty(navigator,'userAgentData',{value:{getHighEntropyValues:${hint}}})`))
 
+  for (const [caseName, architecture, bitness] of [['32-bit x86', 'x86', '32'], ['32-bit Arm', 'arm', '32'], ['empty', 'x86', ''], ['missing', 'x86', undefined]])
+    test(`A ${caseName} bitness hint keeps both installers and the chooser`, () => withPage({ userAgent: macUA }, async page => {
+      await expect.poll(() => page.evaluate(() => typeof window.processorHint)).toBe('function')
+      await page.evaluate(async reading => {
+        window.processorHint(reading)
+        await Promise.resolve()
+      }, {architecture, bitness})
+      await expect(page.getByLabel('macOS')).toBeChecked()
+      await expect(page.locator('#download')).toHaveText('Choose installer')
+      await expect(page.locator('#download')).toHaveAttribute('href', '#get')
+      await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
+      assert.deepEqual(await page.evaluate(() => window.processorKeys), ['architecture', 'bitness'])
+    }, `Object.defineProperty(navigator,'userAgentData',{value:{
+      getHighEntropyValues: keys => new Promise(resolve => { window.processorKeys = keys; window.processorHint = resolve })
+    }})`))
+
   for (const changed of [false, true]) test(`A late processor hint ${changed ? 'does not undo another platform choice' : 'offers the known file only when ready'}`, () => withPage({
     viewport: { width: 393, height: 844 }, userAgent: macUA,
   }, async page => {
@@ -226,7 +242,7 @@ describe('site pages', { concurrency: 6 }, () => {
       await page.locator('.systems label', { hasText: 'Windows' }).click()
       await expect(page.getByLabel('Windows')).toBeChecked()
     }
-    await page.evaluate(() => window.processorHint({architecture:'x86'}))
+    await page.evaluate(() => window.processorHint({architecture:'x86', bitness:'64'}))
     if (changed) {
       await expect(hero).toHaveAttribute('href', '#get')
       await expect(page.getByLabel('Windows')).toBeChecked()

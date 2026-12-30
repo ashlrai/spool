@@ -436,7 +436,7 @@ impl Desk<'_, '_> {
         if (at_once || late) && pull.said.as_ref() != Some(&text) {
             let argv = ["gh", "pr", "review", &id.to_string(), "--comment"];
             let argv = [&argv[..], &["--body-file", "-"]].concat();
-            let body = format!("{text}\n\nThis is an automatic answer from Spool.");
+            let body = format!("{text}\n\n{}", crate::contribute::AUTOMATIC);
             // What GitHub did not take is said again the next time.
             if self.hub.text(&argv, body.as_bytes()).is_ok() {
                 pull.said = Some(text);

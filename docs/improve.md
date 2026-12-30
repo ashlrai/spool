@@ -108,7 +108,8 @@ for another try. Without `at_once` the loop keeps the pace above.
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
 with `git log main..spool/improve`, or see what was refused and why with
-`spool improve status`. It shows what is open and the last 20 changes that ended.
+`spool improve status`. It shows what is open and the last 20 changes that ended. A change
+that is `ended` waits for the loop, because its job is over and the loop has not looked yet.
 `--all` shows every one, and how far each area is. `nothing_because` counts the changes that
 came to nothing by their reason, the most frequent first: which of their own tests failed, or
 that no agent answered, the calls broke off or somebody cancelled the job. Every such change
@@ -261,8 +262,10 @@ signed in to it. Then another account is asked.
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
 count. `given_up` counts those that nobody will judge any more. `faults` says how many
-were found, repaired or taken back, and are still open. `open_faults` lists these with their
-area and when a judge found them, the oldest first.
+were found, how many of them a later change repaired, and how many are still open.
+`open_faults` lists these with their area and when a judge found them, the oldest first.
+`taken_back` counts the changes that were taken back. The commit that does it is no part of
+`landed`.
 
 Where one fault would cost more than a slower start, have each change judged before it
 may land:
