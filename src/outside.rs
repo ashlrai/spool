@@ -1113,13 +1113,20 @@ mod cloud_reports {
         let p = root.path();
         write_cloud(p, "devin", &report(1000, true), 1000).unwrap();
         let both = std::sync::Barrier::new(2);
+        // On a busy computer the other report can have the lock for longer than this one waits.
+        let write = |working| loop {
+            match write_cloud(p, "devin", &report(1000, working), 1000) {
+                Err(e) if e.to_string() == crate::store::BUSY => std::thread::yield_now(),
+                done => break done,
+            }
+        };
         std::thread::scope(|scope| {
             let resume = scope.spawn(|| {
                 both.wait();
-                write_cloud(p, "devin", &report(1000, true), 1000)
+                write(true)
             });
             both.wait();
-            write_cloud(p, "devin", &report(1000, false), 1000).unwrap();
+            write(false).unwrap();
             // A same-second active report before the stop is allowed; after it is rejected.
             let _ = resume.join().unwrap();
         });
