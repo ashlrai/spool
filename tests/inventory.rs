@@ -1889,6 +1889,34 @@ fn a_failed_account_reader_keeps_its_last_answer() {
 
 #[cfg(unix)]
 #[test]
+fn a_grok_that_is_slow_or_says_nothing_readable_is_told_as_that() {
+    let p = Pool::new();
+    let known = providers(p.now);
+    write(&p.cache("providers", "local"), known.to_string());
+    let read = |said: &Value| {
+        p.stub("python3", said);
+        let mut report = p.ok(&["providers", "--refresh", "--cloud"]);
+        report["machines"]["local"].take()
+    };
+    for (cli, usage) in [
+        ("timeout", "timeout"),
+        ("ok", "timeout"),
+        ("ok", "invalid_response"),
+        ("ok", "missing_home"),
+    ] {
+        let mut grok = known["grok"].clone();
+        (grok["cli"], grok["usage"]) = (json!(cli), json!(usage));
+        assert_eq!(read(&grok)["grok"], grok);
+    }
+    for state in ["timeout", "invalid_response", "offline"] {
+        let cloud = json!({"version":1,"observed_at":p.now,"cloud_key":true,"state":state,
+            "models":[],"billing":"unknown"});
+        assert_eq!(read(&cloud)["cloud"], cloud);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_cloud_list_outside_the_reading_window_keeps_the_saved_models() {
     let p = Pool::new();
     let mut known = providers(p.now);
