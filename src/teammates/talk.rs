@@ -423,9 +423,14 @@ fn send_app(
         )));
     };
     let pool_path = state.parent().unwrap_or(state).join("pool.json");
-    match hands::talk_to(&pool_path, state, worker, name, app, text) {
-        Ok(_) => Ok(Ok(())),
-        Err(error) => Ok(Err(error.to_string())),
+    let Err(error) = hands::talk_to(&pool_path, state, worker, name, app, text) else {
+        return Ok(Ok(()));
+    };
+    match hands::went_out(state, name, app, text) {
+        // Its answer can come later, and is read then.
+        Some(Some(true)) => Ok(Ok(())),
+        Some(None) => Err(error),
+        _ => Ok(Err(error.to_string())),
     }
 }
 
@@ -747,17 +752,7 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
         } else {
             continue;
         };
-        let text = show::plain(&text);
-        if text.is_empty() {
-            continue;
-        }
-        let asks = super::waits(&text).or_else(|| {
-            text.to_ascii_lowercase()
-                .contains("needs input")
-                .then(|| "Needs input".into())
-        });
-        heard.last.insert(name.clone(), (now(), asks));
-        keep_heard(state, name, &text)?;
+        hear_page(state, name, &show::plain(&text), false, heard)?;
     }
     Ok(())
 }
@@ -788,7 +783,7 @@ fn hear_devin(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
             continue;
         }
         let mut text = String::new();
-        let mut asks = None;
+        let (mut works, mut needs) = (false, None);
         for row in &rows {
             let status = row["status"]
                 .as_str()
@@ -798,38 +793,79 @@ fn hear_devin(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
             if !title.is_empty() || !status.is_empty() {
                 text.push_str(&format!("{title} {status}\n"));
             }
-            if status.to_ascii_lowercase().contains("need") {
-                asks = Some(status.to_owned());
+            let says = |word| status.to_ascii_lowercase().contains(word);
+            works |= says("running") || says("working");
+            if says("need") {
+                needs = Some(status.to_owned());
             }
         }
-        if text.is_empty() {
-            continue;
+        hear_page(state, name, text.trim(), works, heard)?;
+        if let Some((_, asks)) = heard.last.get_mut(name) {
+            *asks = needs;
         }
-        heard.last.insert(name.clone(), (now(), asks));
-        keep_heard(state, name, text.trim())?;
     }
     Ok(())
 }
 
-fn keep_heard(state: &Path, name: &str, text: &str) -> Result<()> {
+/// What stands on a page for the first time. A page is read whole, with all that was said before
+/// and with what Spool wrote there itself. Digits do not count, as in "2 minutes ago".
+fn news(lines: &[Line], page: &str) -> String {
+    let plain = |text: &str| -> String {
+        let text: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let mut known = Map::<usize>::new();
+    let kept = lines.iter().filter(|l| l.guid.is_none());
+    for part in kept.flat_map(|l| l.text.lines()) {
+        *known.entry(plain(part)).or_default() += 1;
+    }
+    let mut new = |part: &&str| {
+        let part = plain(part);
+        match known.get_mut(&part) {
+            _ if part.is_empty() => false,
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                false
+            }
+            _ => true,
+        }
+    };
+    let new: Vec<_> = page.lines().filter(|part| new(part)).collect();
+    new.join("\n")
+}
+
+/// Keeps what a page says that is new. One that stays as it is gives no sign of life, unless it
+/// shows that somebody `works` there.
+fn hear_page(state: &Path, name: &str, page: &str, works: bool, heard: &mut Heard) -> Result<()> {
     let mut all = talks(state)?;
     let lines = all.entry(name.into()).or_default();
-    if lines.last().is_some_and(|l| l.by == name && l.text == text) {
-        return Ok(());
+    let new = news(lines, page);
+    if !new.is_empty() {
+        lines.push(Line {
+            at: now(),
+            by: name.into(),
+            text: new,
+            issue: None,
+            project: None,
+            step: Step::default(),
+            sent: None,
+            why: None,
+            guid: None,
+        });
+        let old = lines.len().saturating_sub(KEPT);
+        lines.drain(..old);
     }
-    lines.push(Line {
-        at: now(),
-        by: name.into(),
-        text: text.into(),
-        issue: None,
-        project: None,
-        step: Step::default(),
-        sent: None,
-        why: None,
-        guid: None,
-    });
-    let old = lines.len().saturating_sub(KEPT);
-    lines.drain(..old);
+    let Some(last) = lines.iter().rfind(|l| l.by == name) else {
+        return Ok(());
+    };
+    let needs = |text: &str| {
+        let input = || text.to_ascii_lowercase().contains("needs input");
+        super::waits(text).or_else(|| input().then(|| "Needs input".into()))
+    };
+    // What it asked for can be gone from there since.
+    let asks = needs(&last.text).filter(|_| page.lines().any(|part| needs(part).is_some()));
+    let at = if works { now() } else { last.at };
+    heard.last.insert(name.into(), (at, asks));
     save(&state.join("talks.json"), &all)
 }
 
@@ -890,7 +926,8 @@ pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
     names.sort_by_key(|name| rank(pool, state, &pool.teammates[name]));
     for name in names {
         let of = &pool.teammates[&name];
-        answer_confirmation(pool, state, &mut all, &name, of)?;
+        // It stands in the talk, and one of them keeps nobody else waiting.
+        let _ = answer_confirmation(pool, state, &mut all, &name, of);
         // What nobody could look at a moment ago says nothing.
         let seen = seen
             .get(&name)
@@ -902,7 +939,6 @@ pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
             if let Some(feed) = of.feed() {
                 let _ = keep(pool, state, &mut all, &name, of, feed, seen);
             } else if let Some(work) = of.work() {
-                // It stands in the talk, and one of them keeps nobody else waiting.
                 let _ = supply(pool, state, &mut all, &name, of, work, seen);
             }
         }
@@ -1278,7 +1314,8 @@ fn keep(
             let sent = post_with(state, all, name, line, |text| {
                 send_on(pool, state, of, name, text)
             });
-            if handed && sent.is_err() {
+            let refused = |lines: &Vec<Line>| lines.last().is_some_and(|l| l.sent == Some(false));
+            if handed && sent.is_err() && all.get(name).is_none_or(refused) {
                 let mut job = jobs(state).get(name).cloned().unwrap_or_default();
                 job.issue = issue.unwrap_or(0);
                 job.status = "released".into();

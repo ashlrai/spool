@@ -110,12 +110,22 @@ pub enum Command {
     Notes { id: String },
     /// Send a verified change back. A new job makes it again as you ask.
     ///
-    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list.
+    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list. There,
+    /// "notes" can hold notes on lines of the change, each like {"file":"src/a.py","side":"new",
+    /// "first":3,"last":5,"text":"…"}. The side is "old" for the lines before the change.
     Revise {
         job: String,
         /// ID of the new job.
         #[arg(long)]
         id: String,
+        /// The pull request with this change. Its agent hears which checks failed there and
+        /// what people of the project still ask for on the files of the job. This reads GitHub
+        /// through `gh`. Words of your own come first.
+        #[arg(long, value_name = "NUMBER")]
+        pull: Option<u64>,
+        /// Where that pull request is, if not in the repository of the job.
+        #[arg(long, value_name = "OWNER/NAME", requires = "pull")]
+        repo: Option<String>,
         text: Option<String>,
     },
     /// Print the verified change of a job as a Git diff.
@@ -347,7 +357,7 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
-    // The shift goes on as another version once its calls have ended.
+    // The shift goes on as another version, or in its next round, once its calls have ended.
     changing: AtomicBool,
     // Runs whose agent works on another job just now. They get its next place.
     waiting: std::sync::Mutex<BTreeSet<String>>,
@@ -1941,6 +1951,11 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);
             view["stopping"] = json!(active && queue.stopping()?);
+            if let Some(parts) = split::parts(&queue, &id)? {
+                let used = parts.values().filter_map(|part| part["units"].as_u64());
+                view["units"] = json!(used.sum::<u64>());
+                view["parts"] = json!(parts);
+            }
             if view["status"] == "failed" {
                 // Only its log says what went wrong.
                 view["more"] = json!(format!("spool trace q-{id}"));
@@ -2008,8 +2023,22 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     }
                     Ok(job)
                 }
-                Command::Revise { job, id, text } => {
-                    queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
+                Command::Revise {
+                    job,
+                    id,
+                    pull: Some(number),
+                    repo,
+                    text,
+                } => {
+                    let text = text.unwrap_or_default();
+                    let asked = queue.asked(&job, number, repo.as_deref(), &text)?;
+                    let mut row = queue.revise(&job, id, &asked.text, &pool)?;
+                    row["pull"] = asked.told;
+                    Ok(row)
+                }
+                Command::Revise { job, id, text, .. } => {
+                    let text = text.map_or_else(|| queue.said(&job), Ok)?;
+                    queue.revise(&job, id, &text, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(
                     Snapshot::capture(&mission, &pool)?.identity,

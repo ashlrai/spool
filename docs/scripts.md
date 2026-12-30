@@ -85,6 +85,9 @@ its check and its workers. Without `--submit` you only see it.
 | Reviewers left comments on the pull request | `python3 $A/pr_review_repairs.py JOB --fetch --repo owner/repo --pr 12` |
 | A check of the pull request failed | `python3 $A/pr_check_repairs.py --fetch --repo owner/repo --pr 12 --job JOB --mission mission.json --hints hints.json` |
 
+The comments and the names of failed checks also go along with
+[`spool queue revise JOB --id NEW --pull 12`](queue.md#send-a-patch-back).
+
 `hints.json` says which checks count and what an agent hears when one fails. The output of a
 check never gets there, since anybody could have written it. After two repairs of one pull
 request the program stops and says so.

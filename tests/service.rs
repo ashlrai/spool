@@ -84,6 +84,13 @@ def keep(name, argv, again):
             signal.pause()
         time.sleep(0.5)
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
 def unload(name, how=signal.SIGTERM):
     here = jobs / name
     if not here.exists():
@@ -98,6 +105,11 @@ def unload(name, how=signal.SIGTERM):
             os.kill(child, how)
         except ProcessLookupError:
             pass
+        # A process that is killed still ends the write it is in. So nothing
+        # may change its files before it is gone.
+        for pid in (keeper, child):
+            while alive(pid):
+                time.sleep(0.01)
 
 if args[0] == "keep":
     keep(args[1], *json.loads(args[2]))
@@ -772,6 +784,52 @@ fn a_schedule_is_kept_going_beside_the_shift() {
     });
     place.json(&["queue", "stop"]);
     place.until("end of both", || place.entries().is_empty());
+    place.end();
+}
+
+#[test]
+fn a_round_ends_after_the_call_that_runs_and_the_next_one_goes_on_with_the_job() {
+    let place = Place::new();
+    // The first answer does not pass the check. Each one waits until the test wants it.
+    executable(
+        &place.0.path().join("agents/helper"),
+        &HELPER
+            .replace(
+                "json.load(sys.stdin)",
+                "json.load(sys.stdin)\nturn = len(list(root.glob('call-*'))) + 1",
+            )
+            .replace(r#"(root / "started")"#, r#"(root / f"call-{turn}")"#)
+            .replace(
+                r#"(root / "hold").exists()"#,
+                r#"not (root / f"go-{turn}").exists()"#,
+            )
+            .replace(r#""fixed\n""#, r#""fixed\n" if turn > 1 else "worse\n""#),
+    );
+    let mission = fs::read(place.at("m.json")).unwrap();
+    let mut mission: Value = serde_json::from_slice(&mission).unwrap();
+    mission["attempts"] = json!(2);
+    fs::write(place.at("m.json"), mission.to_string()).unwrap();
+    place.json(&["queue", "add", "m.json", "--id", "job"]);
+    place.start("queue work --live --for-seconds 5");
+    let starts = || {
+        let row = &place.status()["commands"]["queue"];
+        row["starts"].as_u64().unwrap()
+    };
+    place.until("the first call", || place.at("call-1").exists());
+    let first = starts();
+    // By now the time of that round is over.
+    thread::sleep(Duration::from_secs(6));
+    fs::write(place.at("go-1"), "").unwrap();
+    place.until("the second call", || place.at("call-2").exists());
+    assert!(
+        starts() > first,
+        "all other places waited for the whole job"
+    );
+    let row = &place.status()["commands"]["queue"];
+    assert!(row["failed_at"].is_null(), "{row}");
+    fs::write(place.at("go-2"), "").unwrap();
+    place.until("the job", || place.job() == "verified");
+    assert!(!place.at("call-3").exists(), "it began anew");
     place.end();
 }
 
@@ -1576,11 +1634,10 @@ exec "$here/real" "$@"
     executable(&new, noisy);
     fs::rename(new, place.program()).unwrap();
 
-    assert!(kill(place.pid("usage"), libc::SIGKILL));
-    place.until_status("usage", "failed");
-    place.hurry();
-    place.until_status("usage", "running");
-    place.until("json output", || place.tools().join("printed").exists());
+    // The supervisor sees the new program and starts it by itself.
+    place.until("json output", || {
+        place.tools().join("printed").exists() && place.events("started").len() == 2
+    });
 
     assert!(kill(place.pid("usage"), libc::SIGKILL));
     let row = place.until_status("usage", "failed");

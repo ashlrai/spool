@@ -1,8 +1,10 @@
 /** Connect stores a sealed grant for the signed-in user. The token never leaves in a reply. */
 import {randomBytes} from 'node:crypto'
 import {currentSession} from '../../lib/account.mjs'
-import {kmsKey, seal} from './grants.mjs'
-import {accountStore, grantStore, resetAccounts, resetState} from './state.mjs'
+import {equal, sha256} from '../../lib/cloud.mjs'
+import {answered} from './device.mjs'
+import {Invalid, grantShape, kmsKey, open, seal} from './grants.mjs'
+import {cloudStore} from './state.mjs'
 
 const json = (body, status) => new Response(JSON.stringify(body), {
   status,
@@ -13,27 +15,11 @@ const json = (body, status) => new Response(JSON.stringify(body), {
   },
 })
 
-export function resetStore() {
-  resetAccounts()
-  resetState()
-}
-
-export function putSession() {}
-
-export async function sessionOf(request) {
-  const store = accountStore()
-  const secret = process.env.SESSION_SECRET
-  if (!store || !secret) return null
-  await store.ready()
-  const current = await currentSession(request, store, Date.now(), secret)
-  if (!current) return null
-  const user = current.user
-  return {id: user.user_id ?? user.id, login: user.login, name: user.name}
-}
-
-export async function grantsOf(userId) {
-  const store = await grantStore()
-  return store.grants(userId)
+/** Who is signed in on the web, and the store that says so. */
+export async function signedIn(request) {
+  const store = await cloudStore()
+  const current = await currentSession(request, store, Date.now(), process.env.SESSION_SECRET ?? '')
+  return {store, user: current?.user ?? null}
 }
 
 function hostsOf(body, provider) {
@@ -42,9 +28,11 @@ function hostsOf(body, provider) {
 }
 
 export function handler() {
-  return async function POST(request) {
+  return request => answered(async () => {
     if (request.method !== 'POST') return json({error: 'Method not allowed'}, 405)
-    const user = await sessionOf(request)
+    const origin = request.headers.get('origin')
+    if (origin !== null && origin !== new URL(request.url).origin) return json({error: 'Forbidden'}, 403)
+    const {store, user} = await signedIn(request)
     if (!user) return json({error: 'signed_out'}, 401)
     let body
     try {
@@ -64,18 +52,33 @@ export function handler() {
     const kind = body.kind === 'computer' ? 'computer' : 'plan'
     const grantId = 'gr_' + randomBytes(12).toString('hex')
     const scope = kind + '.' + provider
-    const ciphertext = seal(key, {
-      userId: user.id, grantId, scope,
-      grant: {secret: token, hosts: hostsOf(body, provider)},
-    })
-    const store = await grantStore()
+    let grant, ciphertext
+    try {
+      grant = grantShape({secret: token, hosts: hostsOf(body, provider)})
+      ciphertext = seal(key, {userId: user.user_id, grantId, scope, grant})
+    } catch (error) {
+      if (error instanceof Invalid) return json({error: 'Invalid connect'}, 400)
+      throw error
+    }
+    const wanted = sha256(grant.secret)
+    for (const row of await store.grants(user.user_id)) {
+      if (row.scope !== scope) continue
+      let prior
+      try {
+        prior = open(key, {userId: user.user_id, grantId: row.grant_id, scope: row.scope, ciphertext: row.ciphertext})
+      } catch { continue }
+      const seen = new Set(prior.hosts)
+      if (seen.size === grant.hosts.length && grant.hosts.every(host => seen.has(host)) && equal(wanted, sha256(prior.secret))) {
+        return json({id: row.grant_id, provider, stored: true, duplicate: true}, 200)
+      }
+    }
     await store.saveGrant({
-      user_id: user.id, grant_id: grantId, ciphertext, scope,
+      user_id: user.user_id, grant_id: grantId, ciphertext, scope,
       name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : provider,
       kind, provider,
     })
     return json({id: grantId, provider, stored: true}, 200)
-  }
+  })
 }
 
 export const POST = handler()
