@@ -101,6 +101,42 @@ pub fn export(state: &Path) -> Result<Value> {
     Ok(serde_json::to_value(collect(state)?)?)
 }
 
+/// Each folder of a checkpoint whose parts can travel one by one.
+const SPLIT: [&str; 4] = ["jobs", "runs", "plans", "registered"];
+/// All the rest of it.
+pub(crate) const HEAD: &str = "head";
+
+/// A checkpoint in parts: one for each job, run and plan, and `head`. Little of it changes from
+/// one time to the next, so only that has to be sent.
+pub(crate) fn parts(state: &Path) -> Result<BTreeMap<String, String>> {
+    let mut whole = export(state)?;
+    let mut parts = BTreeMap::new();
+    for folder in SPLIT {
+        for row in whole[folder].take().as_array().into_iter().flatten() {
+            let id = row["id"].as_str().context("a part without a name")?;
+            parts.insert(format!("{folder}/{id}"), row.to_string());
+        }
+    }
+    parts.insert(HEAD.into(), whole.to_string());
+    Ok(parts)
+}
+
+/// Makes one checkpoint of its parts again.
+pub(crate) fn joined(parts: &BTreeMap<String, String>) -> Result<Vec<u8>> {
+    let head = parts.get(HEAD).context("a checkpoint without its head")?;
+    let mut whole: Value = serde_json::from_str(head).context("invalid checkpoint")?;
+    for folder in SPLIT {
+        whole[folder] = json!([]);
+    }
+    for (name, text) in parts.iter().filter(|(name, _)| *name != HEAD) {
+        let (folder, _) = name.split_once('/').context("invalid checkpoint")?;
+        ensure!(SPLIT.contains(&folder), "invalid checkpoint");
+        let part = serde_json::from_str(text).context("invalid checkpoint")?;
+        whole[folder].as_array_mut().unwrap().push(part);
+    }
+    Ok(serde_json::to_vec(&whole)?)
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Checkpoint> {
     let checkpoint: Checkpoint = serde_json::from_slice(bytes).context("invalid checkpoint")?;
     check(&checkpoint)?;
@@ -116,7 +152,11 @@ pub fn read_file(path: &Path) -> Result<Value> {
 /// from the same one. After an error the same checkpoint can be tried again.
 pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
-    let checkpoint = parse(&bytes)?;
+    take(state, &bytes)
+}
+
+pub(crate) fn take(state: &Path, bytes: &[u8]) -> Result<Value> {
+    let checkpoint = parse(bytes)?;
     let marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
         .capacity
