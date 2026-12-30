@@ -1,7 +1,10 @@
 //! One table of agents, with a line for each. Those of the kind `acp` or `command`
 //! need nothing else: `--connect NAME --project REPOSITORY` writes their worker from
 //! it. A persistent one has a computer of its own, and nothing here starts it.
-use crate::spec::{Action, Group, Pool, Resource, find, unlimited};
+use crate::{
+    spec::{Action, Group, Pool, Resource, find, unlimited},
+    transport,
+};
 use anyhow::{Context, Result, bail, ensure};
 use clap::builder::PossibleValuesParser;
 use serde::Deserialize;
@@ -79,6 +82,25 @@ pub fn described(ids: &[String]) -> Vec<&'static Agent> {
     found.filter(|agent| agent.kind.is_some()).collect()
 }
 
+/// The top folder of the repository that a folder lies in. Every job begins with a copy
+/// of its last commit.
+fn repository(folder: &Path) -> Result<PathBuf> {
+    let ask = |args: &[&str]| transport::project_git(folder, args, &[], None);
+    let up = ask(&["rev-parse", "--show-cdup"])?;
+    ensure!(
+        up.success,
+        "{} is in no Git repository. An agent works in a copy that Git makes",
+        folder.display()
+    );
+    let top = find(&folder.join(String::from_utf8(up.stdout)?.trim()))?;
+    ensure!(
+        ask(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.success,
+        "{} has no commit yet, and each job begins with a copy of the last one. Make one first",
+        top.display()
+    );
+    Ok(top)
+}
+
 /// Write a worker for each. Returns what a person has to know about them.
 pub fn connect(
     pool: &mut Pool,
@@ -91,7 +113,7 @@ pub fn connect(
         cfg!(unix),
         "--connect with --project needs macOS or Linux. Use WSL2 on Windows"
     );
-    let project = find(project)?;
+    let project = repository(&find(project)?)?;
     let project = project.to_str().context("expected a UTF-8 project path")?;
     let home = PathBuf::from(env::var_os("HOME").context("HOME is not set")?);
     let (read, unread): (Vec<_>, Vec<_>) =

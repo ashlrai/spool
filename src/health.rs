@@ -130,6 +130,7 @@ impl Observation {
                     | "signed_out"
                     | "settings_missing"
                     | "workspace_invalid"
+                    | "project_invalid"
                     | "placeholder"
             ) | ("unknown", "inventory_unknown")
         );
@@ -174,6 +175,9 @@ impl Observation {
             "signed_out" => ". Sign in to its program.",
             "placeholder" => ". Fill in what its command in pool.json leaves open.",
             "workspace_invalid" => ". Its workspace has to be an empty folder.",
+            "project_invalid" => {
+                ". Its project has to be the top folder of a Git repository with a commit."
+            }
             "billing_mismatch" => ". Check its group billing in pool.json.",
             "settings_missing" => {
                 ". This page names its keys and settings: \
