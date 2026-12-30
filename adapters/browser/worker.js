@@ -162,8 +162,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         owned.delete(tab.id);
         return null;
       }
-      const offer = offers && source === 'claude' ? entry.result?.offer : undefined;
-      const rows = offers ? entry.result?.rows : entry.result;
+      const { rows, offer } = offers ? entry.result ?? {} : { rows: entry.result };
       if (rows == null) {
         previous = undefined;
         continue;
@@ -231,7 +230,7 @@ async function sample(profile, ticket) {
     observed_at: reading?.observed_at ?? Math.floor(Date.now() / 1000),
     rows: reading?.rows ?? null,
   };
-  if (reading?.offer && profile.offers && profile.source === "claude") payload.offer = reading.offer;
+  if (reading?.offer) payload.offer = reading.offer;
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
     if (open) return paused;
