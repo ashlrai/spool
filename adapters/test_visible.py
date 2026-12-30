@@ -1338,6 +1338,13 @@ class VisibleTests(unittest.TestCase):
         self.clock.side_effect = [NOW, RESET]
         self.observe(error=EXPIRED_RESET)
 
+    def test_clock_order_within_one_second(self):
+        self.clock.side_effect = [NOW + 0.25, NOW + 0.75]
+        self.observe(expected=246)
+        self.clock.side_effect = [NOW + 0.75, NOW + 0.25]
+        self.observe(error=("The system clock moved backward during the browser read. "
+                            "Check the system clock and retry.\n"))
+
     def test_backward_clock_during_a_read_says_to_check_the_clock(self):
         self.clock.side_effect = [NOW, NOW - 1]
         self.observe(error=("The system clock moved backward during the browser read. "
