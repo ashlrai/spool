@@ -111,10 +111,10 @@ struct Reader {
         guard depth <= 10 else { throw Unavailable.layout }
         let name = role(node)
         if name == "AXList" && marker(node, "sand-agents-list__list") { return [(node, false)] }
-        if name == "AXGroup" && marker(node, "sand-pinned-grid__tiles") { return [(node, true)] }
         guard ["AXGroup", "AXScrollArea", "AXSplitGroup"].contains(name),
               ["", "AXLandmarkComplementary", "AXLandmarkRegion", "AXApplicationGroup"].contains(subrole(node))
         else { return [] }
+        if name == "AXGroup" && marker(node, "sand-pinned-grid__tiles") { return [(node, true)] }
         return try children(node).flatMap { try sections($0, depth: depth+1) }
     }
 

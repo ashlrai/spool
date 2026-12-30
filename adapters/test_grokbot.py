@@ -116,6 +116,8 @@ precondition(read() == nil)
 body.items = [main]
 precondition(read() == nil)
 body.items = [sidebar, main]
+region.items = [list, Node("AXGroup", sub: "AXLandmarkMain", css: "sand-pinned-grid__tiles")]
+precondition(read()!.ids.count == 2)
 region.items = [list]
 list.items = (1...257).map { button("Generated \($0)") }
 let bounded = read()!
