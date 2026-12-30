@@ -130,10 +130,11 @@ pub fn run(state: &Path, options: Options) -> Result<Value> {
         Action::Beat { host } => {
             host_ok(&host)?;
             // A beat from the holder keeps the lease. The other host only says it is here.
-            if book.holder == host || book.last_beat == 0 {
-                book.holder = host;
-                book.last_beat = at;
+            if book.holder != host && book.last_beat != 0 {
+                return Ok(book.view());
             }
+            book.holder = host;
+            book.last_beat = at;
         }
         Action::Claim { host } => {
             host_ok(&host)?;
@@ -164,6 +165,9 @@ pub fn run(state: &Path, options: Options) -> Result<Value> {
                 book.holder == "standby",
                 "only the standby confirms a checkpoint"
             );
+            if book.checkpoint {
+                return Ok(book.view());
+            }
             book.checkpoint = true;
         }
         Action::Handback { host } => {
