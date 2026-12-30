@@ -97,7 +97,7 @@ fn order_with(
     let row = offer.line.to_owned();
     let asked = serde_json::to_vec(&Asked { row, day, text })?;
     fs::write(dir.join(PAGE), asked)?;
-    let exe = crate::upkeep::program()?;
+    let exe = crate::upkeep::spool()?;
     let words = |path: &Path| Ok::<_, anyhow::Error>(path.to_str().context("UTF-8")?.to_owned());
     let mission = Mission {
         family: FAMILY.into(),
