@@ -382,6 +382,7 @@ pub fn hello(path: &Path) -> Result<Value> {
 const EXAMPLES: &str = r#"spool up
 spool up trial --model qwen3:4b
 spool init factory --all-in --track claude-cli,codex --connect claude,codex
+spool init factory --all-in --connect claude --limit claude=12/5h
 spool init factory --model qwen3:4b
 spool init factory --connect opencode --project /absolute/path/to/repository
 spool docs

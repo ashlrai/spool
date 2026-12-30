@@ -11,6 +11,9 @@ import json, sys
 root = Path(__file__).parent.parent
 with (root/"asked").open("a") as out:
     out.write("\n".join(sys.argv[1:]) + "\n")
+if any("/pulls/" in word and word.endswith("/files") for word in sys.argv):
+    print((root/"files").read_text() if (root/"files").exists() else "")
+    sys.exit()
 if any(word.startswith("repos/") for word in sys.argv):
     print((root/"state").read_text())
     sys.exit()
@@ -1419,4 +1422,195 @@ fn one_that_has_its_answer_is_asked_again_when_it_does_not_go_on() {
         asks.0.run(&["teammates", "--go-on"]).unwrap();
         assert_eq!(asks.sent() - before, more, "{lines}");
     }
+}
+
+fn unlimited(channel: &str) -> Value {
+    json!({"kind":"instinct","project":"acme/app","messages":"+15550100000",
+        "answers":true,"unlimited":true,"channel":channel,"idle":60})
+}
+
+#[test]
+fn an_unlimited_teammate_needs_a_channel_and_stays_out_of_reports() {
+    for (of, why) in [
+        (
+            json!({"kind":"instinct","project":"acme/app","unlimited":true}),
+            "channel",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","unlimited":true,"channel":"messages"}),
+            "messages",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","unlimited":true,"channel":"app"}),
+            "app",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","channel":"messages"}),
+            "unlimited",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","unlimited":true,"channel":"messages",
+                "messages":"+15550100000","idle":10}),
+            "idle",
+        ),
+    ] {
+        let error = Place::new(json!({"one": of}))
+            .run(&["teammates"])
+            .unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    let mut persistent = unlimited("messages");
+    persistent.as_object_mut().unwrap().remove("unlimited");
+    persistent["persistent"] = json!(true);
+    let place = Place::new(json!({"instinct": persistent}));
+    let seen = place.run(&["teammates"]).unwrap();
+    assert_eq!(seen["teammates"]["instinct"]["unlimited"], true);
+    assert_eq!(seen["teammates"]["instinct"]["channel"], "messages");
+    assert!(!seen.to_string().contains("+1555"), "{seen}");
+}
+
+#[test]
+fn an_unlimited_teammate_gets_free_work_and_skips_busy_files() {
+    let place = Place::new(json!({"instinct": unlimited("messages")}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    );
+    put("state", "open");
+    let mut busy = labeled(12, "Yes.");
+    busy["bodyText"] = json!("Change src/busy.rs.");
+    let mut free = labeled(13, "Yes.");
+    free["bodyText"] = json!("Change src/free.rs.");
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[busy, free]},"refs":none}).to_string(),
+    );
+    fs::create_dir_all(place.root().join(".spool/queue/jobs/job1")).unwrap();
+    put(
+        ".spool/queue/jobs/job1/receipt.json",
+        &json!({"status":"running"}).to_string(),
+    );
+    put(
+        ".spool/queue/jobs/job1/mission.json",
+        &json!({"writable":["src/busy.rs"]}).to_string(),
+    );
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let talk = place.run(&["teammates", "--talk", "instinct"]).unwrap();
+    assert_eq!(talk["lines"][0]["issue"], 13, "{talk}");
+    assert_eq!(talk["lines"][0]["step"], "hand");
+    let status = place.run(&["status"]).unwrap();
+    assert_eq!(status["teammates"]["instinct"]["assignment"], 13);
+    assert!(!status.to_string().contains("+1555"), "{status}");
+    let scripts = fs::read_to_string(place.root().join("scripts")).unwrap();
+    assert!(scripts.contains("tell application"), "{scripts}");
+    assert_eq!(
+        place.run(&["teammates", "--go-on"]).unwrap()["teammates"]["instinct"]["assignment"],
+        13
+    );
+}
+
+#[test]
+fn an_unlimited_teammate_is_nudged_once_and_then_the_lease_is_released() {
+    let place = Place::new(json!({"instinct": unlimited("messages")}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    );
+    put("state", "open");
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    );
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let path = place.root().join(".spool/talks.json");
+    let rewind = |seconds: u64| {
+        let mut all: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for line in all["instinct"].as_array_mut().unwrap() {
+            line["at"] = json!(line["at"].as_u64().unwrap() - seconds);
+        }
+        fs::write(&path, all.to_string()).unwrap();
+    };
+    rewind(30);
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let steps = |place: &Place| {
+        let talk = place.run(&["teammates", "--talk", "instinct"]).unwrap();
+        talk["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["step"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(steps(&place), ["hand"]);
+    rewind(40);
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(steps(&place), ["hand", "again"]);
+    rewind(70);
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(steps(&place), ["hand", "again", "back"]);
+    let status = place.run(&["status"]).unwrap();
+    assert!(status["teammates"]["instinct"]["assignment"].is_null());
+}
+
+#[test]
+fn a_reply_from_an_unlimited_teammate_is_kept_on_the_job_and_in_status() {
+    let place = Place::new(json!({"instinct": unlimited("messages")}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    );
+    put("state", "open");
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    );
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let path = place.root().join(".spool/talks.json");
+    let mut talks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    talks["instinct"][0]["at"] = json!(talks["instinct"][0]["at"].as_u64().unwrap() - 60);
+    fs::write(&path, talks.to_string()).unwrap();
+    messages(&place, &[("+15550100000", "On it.", 5)]);
+    place.run(&["teammates", "--refresh"]).unwrap();
+    let status = place.run(&["status"]).unwrap();
+    assert_eq!(status["teammates"]["instinct"]["assignment"], 12);
+    assert_eq!(status["teammates"]["instinct"]["reply"], "On it.");
+    let job: Value =
+        serde_json::from_slice(&fs::read(place.root().join(".spool/teammate-jobs.json")).unwrap())
+            .unwrap();
+    assert_eq!(job["instinct"]["reply"], "On it.");
+    assert_eq!(job["instinct"]["status"], "running");
+    assert!(!status.to_string().contains("+1555"));
+}
+
+#[test]
+fn an_app_channel_is_named_without_a_real_window() {
+    let mut of = unlimited("app");
+    of["messages"] = Value::Null;
+    of["answers"] = json!(false);
+    of["app"] = json!("Chat");
+    let mut place = Place::new(json!({"duet": of}));
+    place.pool["resources"]["one"]["apps"] = json!(["/Apps/Chat.app"]);
+    let seen = place.run(&["teammates"]).unwrap();
+    assert_eq!(seen["teammates"]["duet"]["channel"], "app");
+    let none = json!({"nodes":[]});
+    fs::write(
+        place.root().join("answer"),
+        json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    fs::write(
+        place.root().join("ready"),
+        json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    )
+    .unwrap();
+    // Linux has no Hands desk, so the talk is refused and nothing is sent twice.
+    let _ = place.run(&["teammates", "--go-on"]);
+    assert!(!place.root().join("scripts").exists());
 }

@@ -292,12 +292,13 @@ impl Queue {
     }
 
     fn wait(&self, signal: &str) {
+        self.until(signal, || self.root().join(signal).exists());
+    }
+
+    fn until(&self, what: &str, happened: impl Fn() -> bool) {
         let start = Instant::now();
-        while !self.root().join(signal).exists() {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "missing {signal}"
-            );
+        while !happened() {
+            assert!(start.elapsed() < Duration::from_secs(10), "missing {what}");
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -1140,6 +1141,32 @@ fn a_hosted_session_gives_its_place_back_during_a_shift() {
     assert_eq!(q.calls(), "hold a\nwaiting s\n");
     let ledger: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(ledger["spent"]["s"], 2);
+}
+
+#[test]
+fn who_waited_for_a_worker_gets_it_in_the_round_that_sees_it_ready_again() {
+    let q = Queue::new();
+    let away = |worker: &str| q.root().join(format!("{worker}.offline"));
+    for worker in ["a", "b"] {
+        fs::write(away(worker), "").unwrap();
+    }
+    q.add("first", &["a"], 0);
+    q.add("second", &["a"], 0);
+    q.add("elsewhere", &["b"], 0);
+    let calls = "first a\nsecond a\nlast a\n";
+    q.shift(&["--live"], || {
+        for id in ["first", "second", "elsewhere"] {
+            q.until(id, || q.json(&["status", id])["status"] == "blocked");
+        }
+        // The new job is what makes the shift ask the worker again.
+        fs::remove_file(away("a")).unwrap();
+        q.add("last", &["a"], 0);
+        q.until("three calls", || q.calls().lines().count() == 3);
+        assert_eq!(q.calls(), calls);
+    });
+    // Nobody works on what only a worker that is still away may do.
+    q.status("elsewhere", "blocked", 0);
+    assert_eq!(q.calls(), calls);
 }
 
 #[test]
