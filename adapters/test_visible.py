@@ -981,13 +981,19 @@ const node = (text, ...kids) => {
     for (const kid of kids) kid.parentElement = self;
     return self;
 };
-const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+const meter = () => Object.assign(node(""), {meter:true,
+    getAttribute(name) {
+        if (name !== "aria-valuetext") return null;
+        reads++;
+        return "38% used";
+    }});
 const card = (name, reset) => node("", node(name), meter(), node(reset));
-let panel, loading = false, scans;
+let panel, loading = false, scans, reads;
 function project(...cards) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
     const group = node("", ...cards), scan = group.querySelectorAll;
     scans = 0;
+    reads = 0;
     group.querySelectorAll = s => { scans++; return scan(s); };
     panel = node("", group);
     node("", panel).busy = loading;
@@ -1004,6 +1010,7 @@ if (project(card("Extra usage", ""), week()) !== read) process.exit(2);
 const incomplete = Array.from({length:20}, () => card("Extra usage", ""));
 if (project(...incomplete, week()) !== read) process.exit(6);
 if (scans !== 1) process.exit(7);
+if (reads !== 1) process.exit(9);
 // A reset beside another meter says nothing about a card that is still loading.
 if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "[]") process.exit(3);
 // A native meter or a non-div ARIA meter also makes the reset ambiguous.

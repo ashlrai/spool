@@ -2176,7 +2176,7 @@ def project_copy(args, request, room, agent_env):
     return changed
 
 
-HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need, run the project's own tools and tests, and edit files in place. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
+HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need and run the project's own tools and tests. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
 """
 
 
@@ -2200,7 +2200,7 @@ def hands_prompt(request, args, apps):
     parts = [request["goal"].strip(), HANDS, *([apps] if apps else []), *([SHELL] if args.shell else [])]
     if request["role"] == "writer":
         names = "\n".join(f"- {name}" for name in request["writable"])
-        parts.append(f"Only changes to these files are kept:\n{names}")
+        parts.append(f"Edit files in place. Only changes to these files are kept:\n{names}")
         end = "Finish with a few plain sentences: what you changed, why, and how you know it works."
     else:
         end = "Change nothing. Finish with what you found, naming files and lines."

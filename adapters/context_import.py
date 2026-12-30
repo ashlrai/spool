@@ -156,11 +156,9 @@ def source_file(path, limit, member=None):
 
 
 def archive_entries(stream):
-    stream.seek(0, os.SEEK_END)
-    size = stream.tell()
+    size = stream.seek(0, os.SEEK_END)
     width = min(size, 65535 + 22)
-    base = size - width
-    stream.seek(base)
+    base = stream.seek(size - width)
     tail = stream.read(width)
     start, span = 0, size
     entries = None

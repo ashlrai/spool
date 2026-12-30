@@ -125,6 +125,7 @@ class HandsTests(unittest.TestCase):
                 self.assertNotIn("XAI_API_KEY", self.seen["env"])
                 self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
                 self.assertIn("- sum.py", self.seen["said"])
+                self.assertIn("edit files in place", self.seen["said"].lower())
                 self.assertNotIn("a - b", " ".join(self.seen["argv"]))
                 self.assertFalse(Path(self.seen["cwd"]).exists())
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
@@ -295,6 +296,7 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
+        self.assertNotIn("edit files in place", self.seen["said"].lower())
 
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
