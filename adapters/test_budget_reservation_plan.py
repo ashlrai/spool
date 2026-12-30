@@ -63,7 +63,7 @@ class BudgetReservationTests(unittest.TestCase):
         })
 
     def test_expiry_releases_the_amount_and_job_id_at_now(self):
-        held = reservation("retry", 60, expires_at=101)
+        held = dict(job_id="retry", amount_cents=60, expires_at=101)
         self.assertEqual(self.plan(reservations=[held])["remaining_cents"], 20)
         plan = self.plan(now=101, reservations=[held], requests=[request("retry", 70)])
         self.assertEqual(plan["existing_reservations"], [])
@@ -88,6 +88,18 @@ class BudgetReservationTests(unittest.TestCase):
         self.assertEqual(plan["deferred"], [])
         self.assertEqual(plan["remaining_cents"], 0)
 
+    def test_replay_does_not_use_the_rest_of_the_balance(self):
+        jobs = [request("job", 25), request("job", 25)]
+        first = self.plan(requests=jobs)
+        self.assertEqual(first["new_reservations"], [reservation("job", 25)])
+        self.assertEqual(first["remaining_cents"], 55)
+        saved = [dict(row, expires_at=200) for row in first["new_reservations"]]
+        replay = self.plan(reservations=saved, requests=jobs)
+        self.assertEqual(replay["new_reservations"], [])
+        self.assertEqual(replay["existing_reservations"], saved)
+        self.assertEqual(replay["deferred"], [])
+        self.assertEqual(replay["remaining_cents"], 55)
+
     def test_only_a_higher_supplied_cap_admits_the_deferred_job(self):
         jobs = [request("job", 81)]
         low = self.plan(requests=jobs)
@@ -103,7 +115,8 @@ class BudgetReservationTests(unittest.TestCase):
         plan = self.plan(requests=[
             request("own", 0), request("paid", 80), request("late", 0),
         ])
-        self.assertEqual(plan["new_reservations"], [reservation("own", 0), reservation("paid", 80)])
+        self.assertEqual(plan["new_reservations"],
+                         [reservation("own", 0), reservation("paid", 80)])
         self.assertEqual(plan["deferred"], [{"job_id": "late", "reason": "spend_cap"}])
         self.assertEqual(plan["remaining_cents"], 0)
         over = self.plan(settled_cents=101, requests=[request("own", 0)])
@@ -117,6 +130,8 @@ class BudgetReservationTests(unittest.TestCase):
         active = reservation("job", 10, expires_at=200)
         for data in [
             "{", "[]", {}, batch(requests={}), batch(reservations=[None]),
+            '{"cap_cents": 0, ' + json.dumps(batch())[1:],
+            batch(cap_cents=float("nan")),
             batch(now=-1), batch(period=" "), batch(cap_cents=True),
             batch(settled_cents=-1), batch(reservations=[dict(active, expires_at=None)]),
             batch(reservations=[dict(active, amount_cents="10")]),
