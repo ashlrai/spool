@@ -1432,7 +1432,7 @@ def committed_imports(root, ecosystem):
 
 
 def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None, own_module=None,
-                           cargo_renames=None):
+                           cargo_renames=None, top_levels_from=" using top_level.txt from Pipfile.lock"):
     names = set(names)
     if not names:
         return {}
@@ -1473,7 +1473,7 @@ def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None
         elif ecosystem == "PyPI":
             if top_levels and (locked := top_levels.get(name)):
                 aliases = locked
-                label += " using top_level.txt from Pipfile.lock"
+                label += top_levels_from
             else:
                 aliases = (name.replace("-", "_"),)
                 label += " using the normalized distribution name as a guess (the lockfile has no top_level.txt)"
@@ -2502,6 +2502,21 @@ def uv_options(packages, name):
     return [part for option in options for part in option]
 
 
+def installed_imports(place, name):
+    """The names under which code can import an installed package, by the list of its files."""
+    for info in Path(place).glob("[Ll]ib*/**/site-packages/*.dist-info"):
+        if pypi_name(info.name.split("-")[0]) != name:
+            continue
+        try:
+            files = (info / "RECORD").read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            return ()
+        tops = {file.strip('"').split(",")[0].split("/")[0] for file in files}
+        return tuple(sorted({top.split(".")[0] for top in tops
+                             if re.fullmatch(r"[^\W\d]\w*(?:\.py|\.[\w.-]*(?:so|pyd))?", top) and top != "__pycache__"}))
+    return ()
+
+
 def uv_test_fix(clone, relative, name, fixed):
     root, workspace = clone / relative, clone.parent
     before = uv_files(root)
@@ -2521,6 +2536,9 @@ def uv_test_fix(clone, relative, name, fixed):
     installed = uv_command(root, workspace, ["sync", *options], check=False)
     if installed.returncode:
         raise ValueError(f"uv sync exited {installed.returncode}")
+    names = installed_imports(workspace / "venv", name)
+    evidence = pinned_import_evidence(root, [name], "PyPI", top_levels={name: names},
+                                      top_levels_from=" using the files of the installed package")[name] if names else {}
     report = workspace / "pytest.xml"
     run = ["run", *options, "python", "-m", "pytest"]
     result = uv_command(root, workspace, [*run, f"--junitxml={report}"], check=False)
@@ -2531,7 +2549,7 @@ def uv_test_fix(clone, relative, name, fixed):
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
     return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8"),
-            "test_command": " ".join(["uv", *run])}
+            "test_command": " ".join(["uv", *run]), **evidence}
 
 
 def uv_repair(project, name, advisory, fixed):

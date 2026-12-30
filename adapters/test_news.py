@@ -454,6 +454,11 @@ class UvRepairTests(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, b"")
             return subprocess.CompletedProcess(args, 1, "  × No solution found\n  ╰─▶ Because middle==1.0.0 depends on\n"
                                                "      deep>=1,<2 and your project depends on middle==1.0.0\n".encode())
+        if args[1] == "sync":
+            place = Path(options["env"]["UV_PROJECT_ENVIRONMENT"]) / "lib" / "python3.13" / "site-packages" / "direct-1.0.1.dist-info"
+            place.mkdir(parents=True)
+            (place / "RECORD").write_text("../../../bin/direct,,\n_c_part.cpython-313-x86_64-linux-gnu.so,,\n"
+                                          "straight/__init__.py,,\ndirect-1.0.1.dist-info/RECORD,,\n", encoding="utf-8")
         if args[1] == "run":
             self.ran.append(" ".join(args[1:-1]))
             Path(args[-1].partition("=")[2]).write_text("<testsuite><testcase name='one'/></testsuite>", encoding="utf-8")
@@ -499,6 +504,13 @@ test = [
         self.assertEqual(self.ran, ["run --locked --group test python -m pytest"])
         subprocess.run(["git", "apply"], cwd=self.root, input=repair["patch"].encode(), check=True)
         self.assertTrue((self.root / "pyproject.toml").read_text(encoding="utf-8").endswith(text % "2.0.1"))
+
+    def test_the_installed_package_says_under_which_name_code_imports_it(self):
+        (self.root / "app.py").write_text("import straight.way\n", encoding="utf-8")
+        self.project('dependencies = [\n    "direct>=1",\n]\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual((repair["reached"], repair["reachability_location"]), ("imported", {"file": "app.py", "line": 1}))
+        self.assertNotIn("guess", repair["reachability_method"])
 
     def test_a_limit_of_the_project_stays(self):
         self.fixes["direct"] = ["2.0.1"]
