@@ -223,7 +223,6 @@ _METERS = r"""
     const shared = new Set();
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
         if (meter.closest('form,[role="dialog"]') !== dialog || !visible(meter)) continue;
-        const percent = clean(meter.getAttribute('aria-valuetext') || '');
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
@@ -239,6 +238,7 @@ _METERS = r"""
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
             if (names.length === 1 && resets.length === 1) {
+                const percent = clean(meter.getAttribute('aria-valuetext') || '');
                 if (!percent) return '';
                 rows.push([names[0], percent, resets[0]]);
                 break;
