@@ -1010,6 +1010,49 @@ fn packages_are_installed_once_and_again_when_their_files_change() {
 }
 
 #[test]
+fn a_new_member_of_a_workspace_makes_no_check_fail() {
+    let test =
+        "for of in $(cat members); do cmp members \"$of/node_modules/made\" || exit 1; done\n";
+    let group = |id: &str, keep: &[&str]| {
+        json!({"id":id,"run":["sh",format!("{id}.sh")],"needs":["members",format!("{id}.sh")],
+            "first":["fetch"],"first_needs":["members"],"keep":keep})
+    };
+    let plan = |keep: &[&str]| json!([group("a", keep), group("b", keep)]);
+    let old = plan(&["node_modules", "one/node_modules"]);
+    let repo = Repo::new(
+        old,
+        &[("members", ". one\n"), ("a.sh", test), ("b.sh", test)],
+    );
+    let count = repo.0.path().join("installs");
+    let fetch = format!(
+        "#!/bin/sh\necho x >> '{}'\nfor of in $(cat members); do mkdir -p $of/node_modules\n\
+         cp members $of/node_modules/made; done\n",
+        count.display()
+    );
+    repo.program("fetch", &fetch);
+    let run = || {
+        let (ok, said) = repo.check(&["--all"]);
+        assert!(ok && said["unsteady"] == json!([]), "{said}");
+        let told = said["told"].as_str().unwrap().to_owned();
+        (told.contains("makes two/node_modules."), installs(&repo))
+    };
+    assert_eq!(run(), (false, folders(2)));
+    assert_eq!(run(), (false, 0));
+    repo.write("members", ". one two\n");
+    for _ in 0..2 {
+        assert_eq!(run(), (true, 2));
+    }
+    // What is there now is not what the old list had.
+    repo.write("members", ". one\n");
+    assert_eq!(run(), (false, if SHARED { 0 } else { 2 }));
+    let new = json!({"version":1,"groups":plan(&["node_modules", "one/node_modules", "two/node_modules"])});
+    repo.write("checks.json", &new.to_string());
+    repo.write("members", ". one two\n");
+    assert_eq!(run(), (false, folders(2)));
+    assert_eq!(run(), (false, 0));
+}
+
+#[test]
 fn files_of_an_install_need_an_install_that_keeps_something() {
     for (field, value) in [("first", json!(["true"])), ("keep", json!(["out"]))] {
         let mut group = json!({"id":"a","run":["true"],"needs":["*"],"first_needs":["lock"]});
@@ -1426,6 +1469,29 @@ fn what_a_group_can_repair_is_repaired_first_when_asked() {
     let (ok, said) = repo.check(&["--fix"]);
     assert!(ok, "{said}");
     assert!(said["told"].as_str().unwrap().contains("✗ tidy: fix 0."));
+}
+
+#[test]
+fn a_repair_finds_the_packages_that_its_group_shares() {
+    let group = |id: &str, run: &str, fix: Value| {
+        json!({"id":id,"run":["sh","-c",run],"needs":["*.txt"],"fix":fix,"first":["sh","-c",
+            "mkdir -p node_modules && echo 'echo good > a.txt' > node_modules/tool"],"keep":["node_modules"]})
+    };
+    let repo = Repo::new(
+        json!([
+            group("lint", "test -f node_modules/tool", json!([])),
+            group(
+                "format",
+                "grep -q good a.txt",
+                json!(["sh", "node_modules/tool"])
+            ),
+        ]),
+        &[("a.txt", "bad\n")],
+    );
+    assert!(!repo.check(&[]).0);
+    let (ok, said) = repo.check(&["--fix"]);
+    assert!(ok, "{said}");
+    assert!(!repo.root().join("node_modules").exists());
 }
 
 #[test]
@@ -2055,6 +2121,21 @@ fn a_first_plan_prepares_node_packages_for_direct_js_tools() {
     assert_eq!(ids(&said), ["eslint", "vitest-run", "pytest"]);
     assert_eq!(said["checks"][0]["first"], "npm ci");
     assert_eq!(said["checks"][1]["first"], "npm ci");
+}
+
+#[test]
+fn a_first_plan_knows_that_the_members_of_a_pnpm_workspace_have_packages() {
+    let repo = Repo::plain(&[
+        (
+            "package.json",
+            "{\"scripts\":{\"test\":\"pnpm -r test\"}}\n",
+        ),
+        ("pnpm-lock.yaml", "\n"),
+        ("pnpm-workspace.yaml", "packages:\n  - web\n"),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(said["checks"][0]["first"], "pnpm install --frozen-lockfile");
 }
 
 #[test]

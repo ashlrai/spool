@@ -131,6 +131,10 @@ the packages can be the reason. On macOS and Linux, groups that install the same
 a copy of the same packages, which takes about a second. On most Linux disks each copy
 takes its full room. On Windows each group installs them once for itself.
 
+In a workspace, `keep` needs the `node_modules` of each member that has one. A new member
+can bring another one. Then `spool check` names it, and `first` runs each time until you
+add it.
+
 Name every file that `first` reads, also a `package.json` in a workspace and a script
 that runs after the install. Spool does not notice one that is missing here. The list
 that `spool check --write` makes has every file that the disk saw it read. Leave
