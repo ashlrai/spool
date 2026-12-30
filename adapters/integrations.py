@@ -386,7 +386,7 @@ def server(child, found):
                 if frame["error"].get("code") == -32601:
                     raise Unsupported()
                 raise MethodFailed()
-            if not isinstance(frame["result"], dict):
+            if not isinstance(frame.get("result"), dict):
                 raise MethodFailed()
             return frame["result"]
         raise ValueError()

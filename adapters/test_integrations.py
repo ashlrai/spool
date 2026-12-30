@@ -716,6 +716,7 @@ class Integrations(unittest.TestCase):
             ),
             (dict(id=3, error=dict(code=-32601, message=PRIVATE)), "unsupported"),
             (dict(id=3, error=dict(code=-32000, message=PRIVATE)), "failed"),
+            (dict(id=3), "failed"),
             (dict(id=3, result=None), "failed"),
             (dict(id=3, result=[PRIVATE]), "failed"),
         ]:
