@@ -1039,6 +1039,8 @@ if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM"))
 for (const selector of ["meter", '[role="meter"]']) {
     const other = node("", Object.assign(meter(), {selector}), node("Resets Monday 3:30 PM"));
     if (project(card("This week", ""), other) !== "[]") process.exit(8);
+    other.text = "This week";
+    if (project(other) !== read) process.exit(10);
 }
 // A page that says it is loading can show 0% before the real number.
 if (project(week(), Object.assign(card("Extra usage", ""), {busy:true})) !== "") process.exit(4);
