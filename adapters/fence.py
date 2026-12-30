@@ -445,45 +445,31 @@ def serve(folders, room):
                     if rest:
                         say(None, error={"code": -32700, "message": "Parse error"})
                     break
-                if overlong:
-                    at = said.find(b"\n")
-                    if at < 0:
+                lines = said.split(b"\n")
+                tail = lines.pop()  # Only the last part can be unfinished.
+                for line in lines:
+                    if overlong:  # We already reported this line.
+                        overlong = False
                         continue
-                    said, overlong = said[at + 1:], False
-                    if not said:
-                        continue
-                if b"\n" not in said:
-                    rest_size += len(said)
+                    try:
+                        if rest_size + len(line) > LONGEST_LINE:
+                            raise ValueError(line)
+                        if rest:
+                            rest.append(line)
+                            line = b"".join(rest)
+                        take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
+                    except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
+                        say(None, error={"code": -32700, "message": "Parse error"})
+                    rest.clear()
+                    rest_size = 0
+                if tail and not overlong:
+                    rest_size += len(tail)
                     if rest_size > LONGEST_LINE:
                         say(None, error={"code": -32700, "message": "Parse error"})
                         rest.clear()
                         rest_size, overlong = 0, True
                     else:
-                        rest.append(said)
-                    continue
-                first, *lines, tail = said.split(b"\n")
-                if rest:
-                    if rest_size + len(first) > LONGEST_LINE:
-                        first = None
-                    else:
-                        rest.append(first)
-                        first = b"".join(rest)
-                    rest.clear()
-                    rest_size = 0
-                for line in (first, *lines):
-                    try:
-                        if line is None or len(line) > LONGEST_LINE:
-                            raise ValueError(line)
-                        take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
-                    except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
-                        say(None, error={"code": -32700, "message": "Parse error"})
-                if tail:
-                    if len(tail) > LONGEST_LINE:
-                        say(None, error={"code": -32700, "message": "Parse error"})
-                        overlong = True
-                    else:
                         rest.append(tail)
-                        rest_size = len(tail)
     for call in calls:
         call.stop()
     for call in calls:
