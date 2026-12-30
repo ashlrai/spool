@@ -398,6 +398,42 @@ def release_downloads(releases, observed):
             "platforms": by_system, "assets": [assets[aid] for aid in sorted(assets)]}
 
 
+def red_main(issues, start, now):
+    """Seconds each UTC day that `main` was red, from issues titled Repair main."""
+    kept, spans = [], []
+    for issue in issues:
+        if not isinstance(issue, dict) or issue.get("pull_request") or issue.get("title") != "Repair main":
+            continue
+        try:
+            opened = seconds(issue["created_at"])
+            closed_at = issue.get("closed_at")
+            closed = seconds(closed_at) if closed_at else now
+            number = issue["number"]
+        except (KeyError, TypeError, ValueError, OverflowError, OSError, AttributeError):
+            continue
+        if type(number) is not int or closed < opened:
+            continue
+        kept.append({"number": number, "created_at": issue["created_at"], "closed_at": closed_at})
+        spans.append((opened, min(closed, now)))
+    kept.sort(key=lambda one: (one["created_at"], one["number"]))
+    merged = []
+    for opened, closed in sorted(spans):
+        if merged and opened <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], closed)
+        else:
+            merged.append([opened, closed])
+    days, day, last = [], start - start % DAY, now - now % DAY
+    while day <= last:
+        red, end = 0, day + DAY
+        for opened, closed in merged:
+            lo, hi = max(opened, day), min(closed, end)
+            if hi > lo:
+                red += hi - lo
+        days.append([stamp(day)[:10], red])
+        day += DAY
+    return {"kind": "repair_main_issues", "issues": kept, "days": days}
+
+
 def count(repo, options, agents, now):
     if git("rev-parse", "--is-shallow-repository") == "true":
         raise Stop("this clone has only the newest commits. Run git fetch --unshallow first")
@@ -443,6 +479,8 @@ def count(repo, options, agents, now):
         "history": curve(landed[0], now, landed, sound, None),
         "star_history": star_receipt(repo, branch, stars, stars_at),
         "pace": pace(landed, sound),
+        # Counted here so a missing bench/red_main.py does not hold the public receipt.
+        "red_main": red_main(github(f"repos/{repo}/issues?state=all&per_page=100"), landed[0], now),
     }
     if repo == SPOOL_REPO and branch == "main":
         downloads = release_downloads(releases, stamp(int(time.time())))

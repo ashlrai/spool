@@ -30,19 +30,29 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
     invoke_git(&argv, cwd, input, 15_000, 8 * MAX)
 }
 
+fn room(files: &Map<String>) -> bool {
+    files.values().map(String::len).sum::<usize>() <= MAX
+}
+
 /// Round-trip a change on private copies, including a sequence of verified
 /// changes to the same source set. Never let map keys escape those copies.
+/// A later snapshot may add a file. It may not drop one, leave the folder, or
+/// grow past the same 2 MiB that a mission may hold.
 pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
     ensure!(before != after, "no change to export");
     ensure!(
-        before.keys().eq(after.keys()) && before.keys().all(|name| source_path(name)),
+        before
+            .keys()
+            .all(|name| after.contains_key(name) && source_path(name))
+            && after.keys().all(|name| source_path(name)),
         "expected a single set of relative source paths"
     );
+    ensure!(room(before) && room(after), "patch exceeds 2 MiB");
     // Leave out unchanged files, so their number adds no work for Git.
     let changed = |files: &Map<String>| -> Map<String> {
         files
             .iter()
-            .filter(|(name, _)| before[*name] != after[*name])
+            .filter(|(name, _)| before.get(*name) != after.get(*name))
             .map(|(name, text)| (name.clone(), text.clone()))
             .collect()
     };
@@ -51,8 +61,12 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     let base = root.join("a");
+    let next = root.join("b");
+    // A change that only adds a file leaves `before` empty. Git still needs both folders.
+    fs::create_dir_all(&base)?;
+    fs::create_dir_all(&next)?;
     materialize(&base, before)?;
-    materialize(&root.join("b"), after)?;
+    materialize(&next, after)?;
     // The directory names supply exactly one a/ or b/ prefix. Let Git quote
     // filenames itself so even tabs and newlines survive git apply.
     let patch = git(
@@ -84,6 +98,7 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
         applied.success && tree_hash(&base)? == expected,
         "patch did not reproduce the verified result"
     );
+    ensure!(patch.stdout.len() <= 8 * MAX, "patch exceeds 2 MiB");
     Ok(patch.stdout)
 }
 
@@ -354,5 +369,35 @@ mod tests {
         after.remove("lib/b");
         assert!(diff(&before, &after).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_new_file_survives_the_way_through_git() -> Result<()> {
+        let before = Map::from([("lib/a".to_owned(), "original\n".to_owned())]);
+        let mut after = before.clone();
+        after.insert("lib/added".into(), "fresh\n".into());
+        let patch = String::from_utf8(diff(&before, &after)?)?;
+        assert!(patch.contains("fresh\n"), "{patch}");
+        assert!(patch.contains("lib/added"), "{patch}");
+        let only = Map::from([("added".to_owned(), "fresh\n".to_owned())]);
+        assert!(String::from_utf8(diff(&Map::new(), &only)?)?.contains("+fresh\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_patch_outside_the_folder_or_over_the_limit_is_refused() {
+        let before = Map::from([("a".to_owned(), "old\n".to_owned())]);
+        let mut outside = before.clone();
+        outside.insert("../outside".into(), "no\n".into());
+        assert!(diff(&before, &outside).is_err());
+        let mut linked = before.clone();
+        linked.insert("a/../../outside".into(), "no\n".into());
+        assert!(diff(&before, &linked).is_err());
+        let mut huge = before.clone();
+        huge.insert("added".into(), "x".repeat(MAX + 1));
+        assert!(diff(&before, &huge).is_err());
+        let mut grown = before.clone();
+        grown.insert("a".into(), "x".repeat(MAX + 1));
+        assert!(diff(&before, &grown).is_err());
     }
 }

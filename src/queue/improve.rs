@@ -9,6 +9,7 @@
 //! Your checkout is never touched. Nothing leaves your computer unless the
 //! program says `ship`, and then nobody is asked again. With `issues` it also
 //! looks up on GitHub what people ask for.
+mod areas;
 mod cloud;
 mod issues;
 mod longest;
@@ -99,6 +100,8 @@ const BROKE_OFF: &str = "Its calls broke off before an answer came.";
 const STOPPED: &str = "An error stopped it, and nobody tried it again.";
 const OPTIONS: &str = "It had begun in a shift with other options.";
 const CANCELLED: &str = "It was cancelled.";
+/// A change that came to nothing always keeps a reason, even when the job is gone.
+const NO_REASON: &str = "Its job ended without a recorded reason.";
 const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
 const LOG: usize = 400;
 /// Changes at once, if the program does not say.
@@ -794,6 +797,10 @@ struct Round<'a> {
     q: &'a Queue<'a>,
     pool: &'a Pool,
     program: Program,
+    /// Areas as the program listed them, before missing files are repaired.
+    listed: Vec<Area>,
+    /// The commit whose files `program.areas` was fitted to.
+    fitted: String,
     tree: Tree,
     dir: PathBuf,
     progress: Progress,
@@ -873,7 +880,19 @@ impl Round<'_> {
         Ok((idle.values().sum::<u64>() as usize).saturating_sub(waits.count()))
     }
 
+    /// Fit listed areas to the files this commit still has.
+    fn fit(&mut self) -> Result<()> {
+        let head = self.tree.head()?;
+        if self.fitted == head {
+            return Ok(());
+        }
+        self.program.areas = areas::fit(&self.listed, &self.tree)?;
+        self.fitted = head;
+        Ok(())
+    }
+
     fn next(&mut self) -> Result<Option<Next>> {
+        self.fit()?;
         // What only waits to land keeps nobody busy.
         let out = |c: &&Change| matches!(c.state, State::Writing | State::Judging);
         let out = self.progress.log.iter().filter(out).count();
@@ -1471,6 +1490,9 @@ impl Round<'_> {
                             }
                             change.why = why;
                         }
+                        if change.why.as_deref().unwrap_or("").is_empty() {
+                            change.why = Some(NO_REASON.into());
+                        }
                         change.turn(State::Nothing);
                     } else {
                         change.why = Some(UNFINISHED.into());
@@ -1485,47 +1507,7 @@ impl Round<'_> {
 
     /// Who wrote it, and why it failed, in Spool's own words.
     fn ended(&self, job: &str, held: Option<String>) -> (Option<String>, Option<String>) {
-        let Ok(entry) = self.q.get(job) else {
-            return (None, Some("The job is gone.".into()));
-        };
-        let hints = self
-            .q
-            .record(&entry)
-            .and_then(|rec| {
-                rec.hint_ids
-                    .values()
-                    .rev()
-                    .find(|ids| !ids.is_empty())
-                    .cloned()
-            })
-            .unwrap_or_default();
-        let known = crate::prove::hints();
-        let told: Vec<_> = hints
-            .iter()
-            .filter_map(|id| known.get(id).cloned())
-            .collect();
-        let why = if !told.is_empty() {
-            told.join(" ")
-        } else if let Some(reason) = held.as_deref().or(entry.reason.as_deref()) {
-            match reason {
-                "no_new_change" => "It made no new change.".into(),
-                "earlier_patch_did_not_fit" => "The earlier patch did not fit.".into(),
-                "lost_calls" => BROKE_OFF.into(),
-                "execution_error" => STOPPED.into(),
-                "requires_original_mode" => OPTIONS.into(),
-                other => other.into(),
-            }
-        } else {
-            match entry.status {
-                Status::Abandoned => "Its agent stopped.".into(),
-                Status::Cancelled => CANCELLED.into(),
-                Status::Unanswered => "No agent gave an answer that could be used.".into(),
-                Status::AlreadyPassing => "It already passed and left no change.".into(),
-                Status::Held => "It was held.".into(),
-                _ => "No attempt passed its own test.".into(),
-            }
-        };
-        (entry.writer, Some(line(&why, 600)))
+        ended(self.q, job, held)
     }
 
     /// When several failed for one reason, the leader hears Spool's own facts.
@@ -1789,6 +1771,64 @@ impl Round<'_> {
     }
 }
 
+/// Who wrote it, and why it failed, in Spool's own words.
+fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<String>) {
+    let Ok(entry) = q.get(job) else {
+        return (None, Some("The job is gone.".into()));
+    };
+    let hints = q
+        .record(&entry)
+        .and_then(|rec| {
+            rec.hint_ids
+                .values()
+                .rev()
+                .find(|ids| !ids.is_empty())
+                .cloned()
+        })
+        .unwrap_or_default();
+    let known = crate::prove::hints();
+    let told: Vec<_> = hints
+        .iter()
+        .filter_map(|id| known.get(id).cloned())
+        .collect();
+    let why = if !told.is_empty() {
+        told.join(" ")
+    } else if let Some(reason) = held.as_deref().or(entry.reason.as_deref()) {
+        match reason {
+            "no_new_change" => "It made no new change.".into(),
+            "earlier_patch_did_not_fit" => "The earlier patch did not fit.".into(),
+            "lost_calls" => BROKE_OFF.into(),
+            "execution_error" => STOPPED.into(),
+            "requires_original_mode" => OPTIONS.into(),
+            other => other.into(),
+        }
+    } else {
+        match entry.status {
+            Status::Abandoned => "Its agent stopped.".into(),
+            Status::Cancelled => CANCELLED.into(),
+            Status::Unanswered => "No agent gave an answer that could be used.".into(),
+            Status::AlreadyPassing => "It already passed and left no change.".into(),
+            Status::Held => "It was held.".into(),
+            _ => "No attempt passed its own test.".into(),
+        }
+    };
+    (entry.writer, Some(line(&why, 600)))
+}
+
+/// Fill a missing reason from the job, or keep one that says the job is gone.
+fn keep_reasons(progress: &mut Progress, q: &Queue) {
+    for change in &mut progress.log {
+        if change.state != State::Nothing {
+            continue;
+        }
+        if change.why.as_deref().is_some_and(|why| !why.is_empty()) {
+            continue;
+        }
+        let (_, why) = ended(q, &change.job, None);
+        change.why = Some(why.unwrap_or_else(|| NO_REASON.into()));
+    }
+}
+
 // A blocked job is retryable: a larger permitted route might become available.
 // An observation cannot be permission to cancel or replace its frozen request.
 const CONTEXT_WAIT: &str = "The request is frozen and still reserves its area. A running improvement loop reads its program once. A narrower program only affects new requests; review the old job and preserve its checks and intent before replacing it.";
@@ -2005,7 +2045,11 @@ fn view(
     }
     let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
     for change in log.iter().filter(|c| c.state == State::Nothing) {
-        let why = change.why.as_deref().unwrap_or("No reason was kept.");
+        let why = change
+            .why
+            .as_deref()
+            .filter(|why| !why.is_empty())
+            .unwrap_or(NO_REASON);
         *reasons.entry(why).or_default() += 1;
     }
     let mut reasons: Vec<_> = reasons.into_iter().collect();
@@ -2285,7 +2329,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let opts = match action {
         Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
-            let progress = load(&dir)?;
+            let mut progress = load(&dir)?;
+            keep_reasons(&mut progress, &Queue::new(state));
             let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
             tell_blocked_context(&mut out, &Queue::new(state), &progress, pool);
             if progress.serial == 0 && out["running"] == false && out["paused"] == false {
@@ -2339,11 +2384,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = dir.canonicalize()?;
     let _guard = lock(&dir.join("lock")).context("this program is already running")?;
     let queue = Queue::new(state);
-    let progress = load(&dir)?;
+    let mut progress = load(&dir)?;
+    keep_reasons(&mut progress, &queue);
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
     tree.follow(&repo)?;
+    let listed = program.areas.clone();
     let mut p = Round {
         q: &queue,
         pool,
@@ -2351,10 +2398,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         progress,
         dir,
         program,
+        listed,
+        fitted: String::new(),
         flight: None,
         grounded: None,
         others: Default::default(),
     };
+    p.fit()?;
+    p.save()?;
     p.progress.trials.follow(p.program.trial);
     if opts.plan {
         // It asks nobody, and it still says what would stop the loop at once.
