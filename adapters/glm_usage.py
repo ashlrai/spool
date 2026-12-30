@@ -16,6 +16,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 
 import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import ExitStack
 from decimal import Decimal
 from functools import lru_cache
 import http.client
@@ -111,11 +112,14 @@ def fetch(connections=None, key=None):
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
     if connections is not None:
         connections.append(connection)
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(connection.close)
         connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
+        # With Connection: close, the response owns the socket.
+        cleanup.callback(response.close)
         if response.status != 200:
             refuse(response.status)
         size = response.length
@@ -133,8 +137,6 @@ def fetch(connections=None, key=None):
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
         return raw
-    finally:
-        connection.close()
 
 
 def unique(pairs):

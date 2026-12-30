@@ -254,6 +254,16 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_fetch_closes_an_unread_response_on_refusal(self):
+        stream = io.BytesIO(b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\nbusy")
+        self.connection.sock.makefile.return_value = stream
+        response = glm_usage.http.client.HTTPResponse(self.connection.sock)
+        response.begin()
+        self.connection.getresponse.return_value = response
+        self.invoke(b"", "--fetch", reason="rate limited")
+        self.assertTrue(stream.closed)
+        self.connection.close.assert_called_once_with()
+
     def test_fetch_names_the_host_when_dns_lookup_fails(self):
         self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
         self.invoke(envelope(SHORT), "--fetch", reason="Could not resolve api.z.ai. Check DNS")
