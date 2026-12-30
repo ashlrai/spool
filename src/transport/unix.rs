@@ -144,9 +144,47 @@ impl Drop for Group {
 pub(crate) fn ended(note: &Path) -> bool {
     let group = std::fs::read_to_string(note).ok();
     let group = group.and_then(|id| id.parse().ok()).filter(|id| *id > 1);
+    let Some(id) = group else {
+        return false;
+    };
     // SAFETY: signal 0 only asks whether the group is there.
-    group.is_some_and(|id| unsafe { libc::killpg(id, 0) } < 0)
-        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    if unsafe { libc::killpg(id, 0) } < 0 {
+        return io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
+    // Whoever started another one and ended during the first look is seen in the second.
+    cfg!(target_os = "linux") && (0..2).all(|_| only_ended(id).unwrap_or(false))
+}
+
+/// Whether nothing in this group works any more. A program that has ended stays in the
+/// group until whoever started it takes note, and in a container nobody may ever do so.
+fn only_ended(group: i32) -> io::Result<bool> {
+    let group = group.to_string();
+    let mut seen = false;
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        if !entry.file_name().as_encoded_bytes()[0].is_ascii_digit() {
+            continue;
+        }
+        let stat = match std::fs::read(entry.path().join("stat")) {
+            Ok(stat) => stat,
+            // It is gone since.
+            Err(err) if matches!(err.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
+            Err(err) => return Err(err),
+        };
+        // Its name stands in brackets and can hold anything. After it come its state, who
+        // started it and its group, and much later how many threads it has.
+        let stat = String::from_utf8_lossy(&stat);
+        let fields: Vec<_> = stat.rsplit(')').next().unwrap_or("").split(' ').collect();
+        if fields.get(3) != Some(&group.as_str()) {
+            continue;
+        }
+        // The first thread can end before the others do.
+        if !matches!(fields[1], "Z" | "X") || fields.get(18) != Some(&"1") {
+            return Ok(false);
+        }
+        seen = true;
+    }
+    Ok(seen)
 }
 
 /// End the group that was noted there, if it still runs.

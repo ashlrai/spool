@@ -207,8 +207,12 @@ pub(super) fn talk(
         "no teammate {teammate}"
     );
     ensure!(
-        !message.is_empty() && message.len() <= LONG && !message.chars().any(char::is_control),
-        "a message is one line of at most {LONG} letters"
+        !message.is_empty()
+            && message.len() <= LONG
+            && !message
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
+        "a message is at most {LONG} letters"
     );
     fs::create_dir_all(state)?;
     let _lock = lock(&state.join(LOCK))?;

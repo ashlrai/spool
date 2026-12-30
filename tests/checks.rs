@@ -651,6 +651,70 @@ fn shares_deal_out_the_long_checks_and_move_no_other() {
 }
 
 #[test]
+fn since_a_commit_only_what_is_not_the_same_there_runs() {
+    let plan = |more: &str| {
+        json!({"version":1,"groups":[
+            {"id":"red","run":["grep","-q","yes","red"],"needs":["red"]},
+            {"id":"code","run":["grep","-q","code","code"],"needs":["code"]},
+            {"id":"tests","each":"{name}.test","run":["sh","{name}.test"],"needs":["*.test","part*"]}
+        ]})
+        .to_string()
+            + more
+    };
+    let repo = Repo::plain(&[
+        ("checks.json", &*plan("")),
+        ("red", "no\n"),
+        ("code", "code\n"),
+        ("a.test", "true\n"),
+        ("b.test", "test \"$(cat part*)\" = 1\n"),
+        ("part1", "1\n"),
+    ]);
+    let since = |commit: &str| {
+        let (ok, out) = repo.check(&["--list", "--since", commit]);
+        assert!(ok, "{out}");
+        let ids: Vec<_> = out["run"].as_array().unwrap().iter().collect();
+        let ids = ids.iter().map(|r| r["id"].as_str().unwrap().to_owned());
+        (ids.collect::<Vec<_>>(), out["same"].as_u64().unwrap())
+    };
+    assert_eq!(since("HEAD"), (vec![], 4));
+
+    // What was red before is not this change's fault, and is not said to pass either.
+    repo.write("code", "more code\n");
+    assert_eq!(since("HEAD"), (vec!["code".into()], 3));
+    let (ok, out) = repo.check(&["--since", "HEAD"]);
+    assert!(ok && out["ran"] == 1, "{out}");
+    let (ok, out) = repo.check(&[]);
+    assert!(!ok && out["failed"][0]["id"] == "red", "{out}");
+
+    // By now it is known that `b` reads what it does not name, and that `a` does not.
+    repo.git(&["commit", "-qam", "Code"]);
+    repo.write("part1", "2\n");
+    assert_eq!(since("HEAD"), (vec!["tests/b".into()], 3));
+    // Without that memory, either of them could.
+    let fresh = repo.0.path().join("fresh");
+    let fresh = [
+        "--list",
+        "--since",
+        "HEAD",
+        "--memory",
+        fresh.to_str().unwrap(),
+    ];
+    assert_eq!(repo.check(&fresh).1["same"], 2);
+    repo.git(&["checkout", "-q", "part1"]);
+
+    // Another command is another check.
+    repo.write("checks.json", &plan("").replace("\"yes\"", "\"no\""));
+    assert_eq!(since("HEAD"), (vec!["red".into()], 3));
+    // Nothing could be checked at a commit whose list was broken.
+    repo.write("checks.json", &plan("}"));
+    repo.git(&["commit", "-qam", "Broken"]);
+    repo.write("checks.json", &plan(""));
+    assert_eq!(since("HEAD").1, 0);
+    let out = repo.start(&["--since", "gone"]).wait().unwrap();
+    assert!(!out.success());
+}
+
+#[test]
 fn a_second_try_uses_the_build_that_is_there() {
     let build = json!(["sh", "-c", "mkdir out && echo yes > out/built"]);
     let repo = Repo::new(

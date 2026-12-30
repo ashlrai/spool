@@ -160,10 +160,20 @@ impl Place {
         }
     }
 
-    fn until(&self) -> u64 {
+    fn ledger(&self) -> Value {
         let path = self.path("pool/.spool/capacity.json");
-        let ledger: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    fn until(&self) -> u64 {
+        let ledger = self.ledger();
         ledger["pending"]["q-job"]["until"].as_u64().expect("until")
+    }
+
+    fn ends(&self, at: u64) {
+        let mut ledger = self.ledger();
+        ledger["pending"]["q-job"]["until"] = json!(at);
+        self.write("pool/.spool/capacity.json", ledger.to_string());
     }
 
     fn left(&self) -> u64 {
@@ -234,17 +244,20 @@ fn a_call_over_ssh_whose_shift_is_gone_frees_its_place_after_a_minute() {
         thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(place.status()["pending"], true);
+    kill_shift(&mut next);
 
+    // As if all but a second of that minute had passed.
+    place.ends(now() + 1);
+    let mut last = place.work();
     let start = Instant::now();
     while place.status()["pending"] == true {
         assert!(
-            start.elapsed() < Duration::from_secs(75),
+            start.elapsed() < Duration::from_secs(15),
             "the place stayed taken"
         );
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(start.elapsed() < Duration::from_secs(75));
-    kill_shift(&mut next);
+    kill_shift(&mut last);
 }
 
 #[test]
