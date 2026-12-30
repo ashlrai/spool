@@ -2174,14 +2174,15 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     repo,
                     text,
                 } => {
-                    let text = text.unwrap_or_default();
+                    let text = crate::words::heard(&text.unwrap_or_default(), state);
                     let asked = queue.asked(&job, number, repo.as_deref(), &text)?;
                     let mut row = queue.revise(&job, id, &asked.text, &pool)?;
                     row["pull"] = asked.told;
                     Ok(row)
                 }
                 Command::Revise { job, id, text, .. } => {
-                    let text = text.map_or_else(|| queue.said(&job), Ok)?;
+                    let heard = |text: String| Ok(crate::words::heard(&text, state));
+                    let text = text.map_or_else(|| queue.said(&job), heard)?;
                     queue.revise(&job, id, &text, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(
