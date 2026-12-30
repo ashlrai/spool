@@ -414,11 +414,11 @@ def show(line, out, err):
         line += "\n"
         require(out.write(line) == len(line))
         out.flush()
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         try:
             if err is not None:  # print(file=None) would write to stdout.
                 print("Could not write the quota result to standard output.", file=err)
-        except (OSError, ValueError):
+        except (OSError, TypeError, ValueError):
             pass
         return False
     return True

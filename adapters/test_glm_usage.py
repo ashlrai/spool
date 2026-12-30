@@ -969,6 +969,16 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_binary_output_streams_do_not_raise(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        with redirect_stdout(io.BytesIO()) as out, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertIn("standard output", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+            with redirect_stderr(io.BytesIO()):
+                self.assertEqual(glm_usage.main([]), 1)
+        self.assertEqual(out.getvalue(), b"")
+
     def test_closed_text_streams_do_not_raise(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         out, err = io.StringIO(), io.StringIO()
