@@ -3239,7 +3239,7 @@ def poetry_packages(raw):
 
 
 def poetry_asks(manifest):
-    """Where pyproject.toml asks for a package in the way of Poetry: its name, the range, and its place in the text."""
+    """Where pyproject.toml asks for a package in the way of Poetry: its name, the range, its place in the text and the table."""
     text, table, key, asks = manifest.decode("utf-8"), "", "", []
     for token in TOML_TOKEN.finditer(text):
         word = token[0].strip()
@@ -3252,18 +3252,38 @@ def poetry_asks(manifest):
             # "1.0", { version = "1.0" }, or a table of its own.
             alone = key == "version" if match[1] else re.search(r"(?:^|[{,\s])version\s*=\s*$|^[^={\[]*=\s*$", before)
             if alone and (match[1] or key) != "python":
-                asks.append((pypi_name(match[1] or key), token[0][1:-1], token.start() + 1, token.end() - 1))
+                asks.append((pypi_name(match[1] or key), token[0][1:-1], token.start() + 1, token.end() - 1, table))
     return asks
 
 
+def poetry_allows(asked, version):
+    """Whether a range of Poetry such as "^1.2" or ">=1.0,<2.0 || 3.*" takes this version."""
+    def plain(part):
+        match = re.fullmatch(r"(\^|~(?!=)|)\s*v?([0-9]+(?:\.[0-9]+)*)(\S*)", part)
+        if part == "*" or not match:
+            return ">=0" if part == "*" else part
+        sign, release, rest = match.groups()
+        if not sign:
+            return f"=={release}{rest}"
+        line = release.split(".")
+        # What follows the first number that is not 0 may change, or what follows the second one.
+        kept = next((n for n, number in enumerate(line) if int(number)), len(line) - 1) if sign == "^" else min(1, len(line) - 1)
+        return f">={release}{rest},<{'.'.join([*line[:kept], str(int(line[kept]) + 1)])}"
+
+    return any(pypi_allows(",".join(plain(part) for part in re.split(r"\s*,\s*", one.strip()) if part), version)
+               for one in re.split(r"\|\|?", asked))
+
+
 def poetry_moved(manifest, name, fixed):
-    """pyproject.toml with the fixed version wherever it asks for this package. Every other byte stays."""
+    """pyproject.toml with the fixed version where its range leaves that out. Every other byte stays."""
     text, last, result = manifest.decode("utf-8"), 0, []
-    for asked, spec, start, end in poetry_asks(manifest):
-        if asked != name:
+    asks = [ask for ask in poetry_asks(manifest) if ask[0] == name]
+    for _, spec, start, end, table in asks:
+        if poetry_allows(spec, fixed):
             continue
         form = re.fullmatch(r"(\s*(?:\^|~=|~|==|)\s*)v?[0-9][^\s*,|]*(\s*)", spec)
-        if not form:
+        # One package can have a range for each version of Python.
+        if not form or [ask[4] for ask in asks].count(table) > 1:
             raise ValueError(f"{OUTSIDE}: pyproject.toml asks for {spec}")
         version = fixed
         if "~=" in form[1] and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", fixed):

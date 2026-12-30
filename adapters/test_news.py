@@ -728,6 +728,24 @@ class PoetryRepairTests(unittest.TestCase):
         self.project('direct = ">=1,<2"\n', direct="1.0.0")
         repair, = self.repairs()
         self.assertEqual(repair["attempts"][0]["reason"], "the fixed version is outside of a range: pyproject.toml asks for >=1,<2")
+        moved = lambda text: news.poetry_moved(("[tool.poetry.dependencies]\n" + text).encode(), "direct", "2.0.1").decode()
+        with self.assertRaisesRegex(ValueError, "asks for \\^1.0"):
+            moved('direct = [\n  { version = "^1.0", python = "<3.12" },\n  { version = "^2.0", python = ">=3.12" },\n]\n')
+        # A range that takes the fix stays.
+        more = '\n[tool.poetry.group.dev.dependencies]\nDirect = "%s"\n\n[tool.poetry.group.docs.dependencies.direct]\nversion = "*"\n'
+        self.assertTrue(moved('direct = "^1.0"\n' + more % ">=1").endswith('direct = "^2.0.1"\n' + more % ">=1"))
+        self.assertTrue(moved('direct = ">1"\n' + more % "~1.0").endswith('direct = ">1"\n' + more % "~2.0.1"))
+        project = '[project]\ndependencies = ["direct (>=1.0,<3)", "direct~=1.0"]\n'
+        self.assertEqual(news.poetry_moved(project.encode(), "direct", "2.0.1").decode(), project.replace("~=1.0", "~=2.0"))
+
+    def test_ranges_of_poetry_are_read_as_it_reads_them(self):
+        for asked, takes, leaves in (
+                ("^1.2.3", "1.2.3 1.9", "1.2.2 2.0"), ("^0.2.3", "0.2.9", "0.3.0"), ("^0.0.3", "0.0.3", "0.0.4"), ("^0", "0.9", "1.0"),
+                ("^0.0", "0.0.9", "0.1"), ("~1.2.3", "1.2.9", "1.3"), ("~1", "1.9", "2.0"), ("1.2", "1.2.0", "1.2.1"), ("1.2.*", "1.2.9", "1.3"),
+                ("*", "9.0", ""), (">=1.0,<2.0", "1.5", "2.0"), (">=1.0, !=1.5", "1.6", "1.5"), ("^1.0 || ^3.0", "1.1 3.2", "2.0")):
+            with self.subTest(asked):
+                self.assertTrue(all(news.poetry_allows(asked, version) for version in takes.split()))
+                self.assertFalse(any(news.poetry_allows(asked, version) for version in leaves.split()))
 
     def test_files_that_came_since_to_a_version_that_stays_are_no_change(self):
         self.project('direct = "^1.0"\nmiddle = "1.0.0"\n', direct="1.0.0", middle="1.0.0", deep="1.0.1")
