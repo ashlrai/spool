@@ -544,16 +544,16 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         source
     };
     ensure!(!ids.is_empty(), "no followed tools, use --all or --source");
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    let mut script = transport::Script::new(SCRIPT)?;
     // Where the last look was long ago, the reader has to go back further than usual.
     let before = News::load(state)?;
-    child.args(ids.iter().map(|id| match before.sources.get(id) {
-        Some(feed) if feed.read_at > 0 => format!("{id}@{}", feed.since(now())),
-        _ => id.clone(),
-    }));
-    let out = transport::run(child, b"", 40_000, 16 * 1024 * 1024)?;
+    script
+        .child
+        .args(ids.iter().map(|id| match before.sources.get(id) {
+            Some(feed) if feed.read_at > 0 => format!("{id}@{}", feed.since(now())),
+            _ => id.clone(),
+        }));
+    let out = script.run(b"", 40_000, 16 * 1024 * 1024)?;
     ensure!(out.success, "the changelogs could not be read");
     let mut fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
@@ -1111,11 +1111,9 @@ fn security_report(
     limit: usize,
     unfinished: &'static str,
 ) -> Result<Value> {
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    args(&mut child);
-    let out = transport::run(child, b"", timeout, limit).context(unfinished)?;
+    let mut script = transport::Script::new(SCRIPT)?;
+    args(&mut script.child);
+    let out = script.run(b"", timeout, limit).context(unfinished)?;
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
     if let Some(error) = report["error"].as_str() {
@@ -1128,12 +1126,11 @@ fn security_report(
 /// What DeepWiki, a public service, says about a public repository on GitHub. Somebody
 /// else wrote all of it.
 pub(crate) fn wiki(repository: &str, question: &str) -> Result<String> {
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child.arg("--wiki");
+    let mut script = transport::Script::new(SCRIPT)?;
+    script.child.arg("--wiki");
     let asked = json!({"repository":repository,"question":question}).to_string();
-    let out = transport::run(child, asked.as_bytes(), 120_000, 1024 * 1024)
+    let out = script
+        .run(asked.as_bytes(), 120_000, 1024 * 1024)
         .context("DeepWiki did not answer")?;
     ensure!(out.success, "DeepWiki did not answer");
     let said: Value = transport::object(&out.stdout).context("DeepWiki did not answer")?;
@@ -1335,6 +1332,16 @@ mod tests {
                 .map(|(id, e)| (id, e.text.is_some()))
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// Windows checks no other test of the news.
+    #[test]
+    fn the_reader_starts_on_every_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("package-lock.json");
+        fs::write(&lock, r#"{"lockfileVersion":3,"packages":{}}"#).unwrap();
+        let report = advisories(&lock, false).unwrap();
+        assert_eq!(report["checked"], 0, "{report}");
     }
 
     #[test]
