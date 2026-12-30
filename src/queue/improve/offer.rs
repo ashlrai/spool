@@ -600,7 +600,18 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
         done = done.and(there).and(close(p, &hub));
     }
     if !held {
-        done = done.and(open(p, watch, &hub));
+        // Each call keeps to the same rules; a round fills at most three of
+        // what is missing, so free places do not wait for the next round.
+        for _ in 0..3 {
+            let jobs = p.progress.tracker.offers.jobs.len();
+            let made = open(p, watch, &hub);
+            let offers = &p.progress.tracker.offers;
+            let more = made.is_ok() && offers.opening.is_none() && offers.jobs.len() > jobs;
+            done = done.and(made);
+            if !more {
+                break;
+            }
+        }
     }
     done = done.and(cloud::step(p, watch, &hub, held));
     let offers = &mut p.progress.tracker.offers;
