@@ -136,6 +136,11 @@ pub(crate) struct Choice<'a> {
     pub(crate) hear: Option<&'a (dyn Fn(Value) + Sync)>,
 }
 
+/// Says what is wrong with a `checks.json` that Spool cannot use.
+pub(crate) fn readable(raw: &[u8]) -> Result<()> {
+    Plan::parse(raw).map(drop)
+}
+
 /// `checks.json`, at the top of the repository.
 #[derive(schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -150,12 +155,27 @@ pub struct Plan {
     groups: Vec<Group>,
 }
 
-#[derive(Clone, Copy, schemars::JsonSchema, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, schemars::JsonSchema, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum System {
     Linux,
     Macos,
     Windows,
+    /// One that Spool does not know.
+    #[schemars(skip)]
+    Other,
+}
+
+/// By the names that people and other programs give them.
+fn systems<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<System>, D::Error> {
+    let names = Vec::<String>::deserialize(from)?;
+    let system = |name: &String| match name.to_lowercase().as_str() {
+        "linux" => System::Linux,
+        "macos" | "darwin" | "osx" | "mac" => System::Macos,
+        "windows" | "win32" | "win" => System::Windows,
+        _ => System::Other,
+    };
+    Ok(names.iter().map(system).collect())
 }
 
 #[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
@@ -180,7 +200,11 @@ struct Group {
     /// folders, and a leading `!` leaves files out again.
     needs: Vec<String>,
     /// Systems the group is for. The default is all of them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "systems",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     on: Vec<System>,
     /// A build the whole group shares. It runs once, before the checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -284,8 +308,13 @@ impl Group {
             System::Linux => cfg!(target_os = "linux"),
             System::Macos => cfg!(target_os = "macos"),
             System::Windows => cfg!(windows),
+            System::Other => false,
         };
         self.on.is_empty() || self.on.iter().any(here)
+    }
+    /// It is for a system that Spool does not know, so nobody can say whether it runs here.
+    fn astray(&self) -> bool {
+        self.on.contains(&System::Other) && !self.here()
     }
     /// Its checks share one folder that outlives them.
     fn built(&self) -> bool {
@@ -540,6 +569,13 @@ impl Source<'_> {
 
     fn tree(&self, commit: Option<&str>) -> Result<String> {
         if let Some(commit) = commit {
+            let name = format!("{commit}^{{commit}}");
+            let there = self.git(&["rev-parse", "--verify", "--quiet", &name], &[], 1 << 16);
+            ensure!(
+                there.is_ok(),
+                "there is no commit {commit} here. A checkout in CI often has only its newest \
+                 one. `git fetch origin` brings the others, or `fetch-depth: 0` in actions/checkout"
+            );
             return Ok(format!("{commit}^{{tree}}"));
         }
         // The files as they are: those that the project tracks, whatever ignores them now,
@@ -957,6 +993,8 @@ struct Check<'a> {
     known: bool,
     /// Seconds it may take.
     limit: u64,
+    /// Why it would pass without having looked at anything. It fails then.
+    idle: Option<String>,
 }
 
 struct Outcome {
@@ -1440,6 +1478,16 @@ impl Room<'_> {
             first: None,
             error: Some(error),
             log,
+        }
+    }
+
+    /// The same for one that has nothing to look at. Here the project is to blame.
+    fn idle(&self, check: &Check, why: &str) -> Outcome {
+        let why = anyhow::anyhow!("{why}");
+        let outcome = self.broke(check.id.clone(), &why, false, Instant::now());
+        Outcome {
+            error: None,
+            ..outcome
         }
     }
 
@@ -2090,6 +2138,13 @@ impl<'a> Shared<'a, '_> {
     }
 }
 
+/// What looks at nothing would pass. That is wrong with this check and with no other.
+fn idle(checks: &mut [Check], why: &str) {
+    let check = checks.last_mut().expect("it was just added");
+    (check.build, check.base, check.known) = (None, None, false);
+    check.idle = Some(format!("{why} in {}", check.group.id));
+}
+
 fn plan_checks<'a>(
     room: &Room,
     plan: &'a Plan,
@@ -2121,23 +2176,29 @@ fn plan_checks<'a>(
                 made_of: made_of.clone(),
                 key: String::new(),
                 known: false,
+                idle: None,
             };
             check.key = room.key(&check, &check.files)?;
             check.known = room.pass(&check.key).exists();
             checks.push(check);
             Ok::<_, anyhow::Error>(())
         };
+        if group.astray() {
+            add(group.id.clone(), group.run.clone(), Files::new(), None)?;
+            let why = "`on` names no system that Spool knows, which are linux, macos and windows,";
+            idle(&mut checks, why);
+            continue;
+        }
         // Tests of the same kind need each other only where one names another.
         let shared = group.common(files);
         let Some(each) = &group.each else {
-            // What looks at nothing would pass.
             let any = |gets: &Files| gets.values().any(|id| id.1 != MODULE);
-            ensure!(
-                any(&shared) || base.as_ref().is_some_and(any),
-                "no file matches `needs` in {}",
-                group.id
-            );
-            add(group.id.clone(), group.run.clone(), shared, None)?;
+            if any(&shared) || base.as_ref().is_some_and(any) {
+                add(group.id.clone(), group.run.clone(), shared, None)?;
+            } else {
+                add(group.id.clone(), group.run.clone(), Files::new(), None)?;
+                idle(&mut checks, "no file matches `needs`");
+            }
             continue;
         };
         let names: Vec<_> = files
@@ -2145,7 +2206,11 @@ fn plan_checks<'a>(
             .filter(|(_, id)| id.1 != MODULE)
             .filter_map(|(p, _)| Some((p, varying(each, p)?)))
             .collect();
-        ensure!(!names.is_empty(), "no file matches `each` in {}", group.id);
+        if names.is_empty() {
+            add(group.id.clone(), group.run.clone(), Files::new(), None)?;
+            idle(&mut checks, "no file matches `each`");
+            continue;
+        }
         // With a build, each of them gets all that is shared anyway.
         let ids = shared
             .values()
@@ -2442,7 +2507,7 @@ fn run_on(
     }
     let mut chosen: Vec<_> = plan.groups.iter().collect();
     chosen.retain(|g| {
-        g.here()
+        (g.here() || g.astray())
             && (only.is_empty() || only.iter().any(|id| of(id, g)))
             && !except.contains(&g.id)
             && !(light && (g.from.is_some() || !g.first.is_empty()))
@@ -2490,6 +2555,21 @@ fn run_on(
     // By name, so that a new check moves no other away from the computer that
     // remembers it.
     if let Some((k, n)) = choice.part {
+        let any = !checks.is_empty();
+        // It may belong to an older list, or be a slip that leaves its check where it was.
+        let vain = |id: &&String| !checks.iter().any(|c| c.id == **id);
+        let vain: Vec<_> = choice
+            .long
+            .iter()
+            .filter(vain)
+            .map(String::as_str)
+            .collect();
+        if !vain.is_empty() {
+            eprintln!(
+                "No check here is called {}, so `--long` moves none",
+                vain.join(", ")
+            );
+        }
         checks.retain(|c| {
             let share = match choice.long.iter().position(|id| *id == c.id) {
                 // There and back again. Otherwise the first would get the longer one each time.
@@ -2502,6 +2582,12 @@ fn run_on(
             };
             share == k - 1
         });
+        if checks.is_empty() && any {
+            eprintln!(
+                "{k}/{n} has no check, because their names decide where each goes. `--long` deals \
+                 out those that you name in turn"
+            );
+        }
     }
     if let Some(end) = until {
         for check in &mut checks {
@@ -2735,6 +2821,12 @@ fn run_on(
                     let (id, began) = (task.id(), Instant::now());
                     let second = matches!(task, Task::Again(..));
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
+                        Task::Check(
+                            check @ Check {
+                                idle: Some(why), ..
+                            },
+                            _,
+                        ) => Ok((vec![room.idle(check, why)], vec![])),
                         Task::Check(check, kept) => {
                             let ready = match kept.as_deref().filter(|_| check.group.built()) {
                                 Some(kept) => kept.ready(&room, check.group, false),
@@ -3116,7 +3208,12 @@ pub fn run(opts: Options, pool: &Path, person: bool) -> Result<Value> {
     let out = out?;
     // In a terminal it goes to `text`.
     if out["status"] == "failed" && !person {
-        println!("{}", serde_json::to_string_pretty(&out)?);
+        // A reader such as `head` may leave early. The answer is the same.
+        let said = writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&out)?);
+        said.or_else(|err| match err.kind() {
+            std::io::ErrorKind::BrokenPipe => Ok(()),
+            _ => Err(err),
+        })?;
         std::process::exit(1);
     }
     Ok(out)

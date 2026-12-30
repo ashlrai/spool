@@ -72,8 +72,10 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | --- | --- |
 | A question of an agent | One of its choices, **You decide**, or your own words |
 | Work that somebody [asked for](requests.md) on GitHub, or in Linear, Jira or Slack | Give it to an agent, no, or read it there |
+| Such work that no agent did, because its [check passed already](requests.md#the-check-has-to-be-able-to-fail) | Try it again with a changed check, or leave it |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
-| A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
+| A job whose check broke or cannot start | Try it again, or cancel it. The question says what broke |
+| A job that needs a file as it was | Try it again, cancel it, or see which file it is |
 | A job whose [sandbox](sandbox.md#what-spool-tries-first) does not start | Repair it, then try the job again, or cancel it |
 | A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |
 | A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
@@ -139,9 +141,11 @@ in front or closed.
 The [improvement loop](improve.md) takes care of its own jobs, so they are never in the
 list. With all-in, a call that broke off is not there either: its job goes on by itself.
 
-This happens while the queue runs. The second try comes after ten minutes, the third
-after an hour. What still does not work comes to you. Nothing else has such a switch:
-sign-ins, keys, spending, messages to others and what may run are always yours.
+This happens while the queue runs. Once it has stopped, the list asks you to start the
+agents, also when nothing waits but a job that broke off or a question. The second try comes
+after ten minutes, the third after an hour. What still does not work comes to you. Nothing
+else has such a switch: sign-ins, keys, spending, messages to others and what may run are
+always yours.
 
 ## When the leader answers
 
@@ -220,7 +224,9 @@ Ask the operator: Which name should the option get? I would take quiet.
 ```
 
 An agent that gave no change along with its question gets the job again once you
-answered. With a change, its job goes on, and your answer comes with the next attempt.
+answered. With a change, its job goes on, and your answer comes with the next attempt. Once
+that job is done, an answer starts it again, unless you choose what the agent said it would
+take. Then it is done already.
 Behind the first words there has to be a question. "None" or "No questions" asks nothing.
 
 ```sh

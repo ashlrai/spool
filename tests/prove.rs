@@ -452,10 +452,16 @@ fn held_receipt(job: &Value, stage: Option<&str>) {
     match stage {
         Some(stage) => assert_eq!(
             why,
-            format!("verifier infrastructure failure: Some(2) {stage}"),
+            format!(
+                "the check ended with code 2, and only 0 and 1 are answers. What broke is its {stage}"
+            ),
             "{job}"
         ),
-        None => assert_eq!(why, "verifier infrastructure failure: Some(2)", "{job}"),
+        None => assert_eq!(
+            why,
+            "the check ended with code 2, and only 0 and 1 are answers. Run it yourself to see what it says",
+            "{job}"
+        ),
     }
     assert!(!why.contains('/'), "{why}");
 }
