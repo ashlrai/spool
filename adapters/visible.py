@@ -107,7 +107,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
-        if (hidden(el)) continue;
+        if (hidden(el)) {
+            excluded.set(el, true);
+            continue;
+        }
         if (!match) {
             previous = {text:name, el:el, rect:r};
             continue;
@@ -206,8 +209,8 @@ _BUTTONS = r"""
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&
-            !b.closest('form,table,[role="menu"],[role="listbox"]') &&
-            !b.querySelector('input,textarea,select,[contenteditable]');
+            !b.closest('form,table,[role="menu"],[role="listbox"],[aria-busy="true"]') &&
+            !b.querySelector('input,textarea,select,[contenteditable],[aria-busy="true"]');
         if (!paging && !candidate) continue;
         if (!visible(b)) continue;
         if (paging) return '';
@@ -471,7 +474,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 def remaining(value, args):
     if args.limit_cents is not None:
-        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.([0-9]{2}))?", value)
+        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
         require(match)
         cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
         if cents > args.limit_cents:

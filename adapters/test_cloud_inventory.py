@@ -89,9 +89,11 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["cloud"])
 
     def test_flagless_codex_exec_help_still_proves_local_execution(self):
-        row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
-            ("exec", "--help"): "Usage: codex exec <prompt>\n",
-        })
+        with patch.object(cloud.re, "findall", wraps=cloud.re.findall) as findall:
+            row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
+                ("exec", "--help"): "Usage: codex exec <prompt>\n",
+            })
+        findall.assert_not_called()
         self.assertTrue(row["local"])
         self.assertEqual(row["evidence"], ["codex_exec"])
         self.assertIn(("exec", "--help"), self.calls)
@@ -609,6 +611,15 @@ class InventoryTests(unittest.TestCase):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_unavailable_stdout_skips_cli_probes(self):
+        background = Mock()
+        runtime = {"READY": True, "WINDOWS": cloud.WINDOWS, "background": background}
+        for stdout in (None, Mock(closed=True)):
+            with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout):
+                with self.assertRaisesRegex(SystemExit, "open stdout"):
+                    runpy.run_path(cloud.__file__, init_globals=runtime, run_name="__main__")
+        background.assert_not_called()
+
     def test_missing_stdout_reports_the_interrupted_write(self):
         with patch.object(sys, "stdout", None):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
@@ -780,6 +791,15 @@ class InventoryTests(unittest.TestCase):
                     patch.object(Path, "is_file", lambda file: file == app):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
+
+    def test_nested_usage_accepts_spaces_and_tabs_between_commands(self):
+        _, commands = cloud.help_fields(
+            "Usage: devin  cloud\tdrs [OPTIONS]\nCommands:\n  blueprint-list  List blueprints",
+            "devin cloud drs",
+        )
+        self.assertEqual(commands, {"blueprint-list"})
+        with self.assertRaises(cloud.Invalid):
+            cloud.help_fields("Usage: devin cloud\ndrs [OPTIONS]", "devin cloud drs")
 
     def test_windows_usage_line_with_extension_is_parsed(self):
         with patch.object(cloud, "WINDOWS", True):

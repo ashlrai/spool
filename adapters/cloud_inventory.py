@@ -30,6 +30,7 @@ DEADLINE = 18
 CLEANUP = 3  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
+STDOUT_ERROR = "cloud inventory could not write its report; run it again with an open stdout"
 WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
 IDENTITIES = {
@@ -266,11 +267,13 @@ def help_fields(text, usage):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
     if "\r\n" in plain:
         plain = plain.replace("\r\n", "\n")
-    tool, *rest = usage.split(" ", 1)
+    tool, *rest = usage.split()
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
-    tail = re.escape(" " + rest[0]) if rest else ""
+    tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
     require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
-    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
+    flags = set()
+    if "--" in plain:
+        flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
         if not line or line.isspace():
@@ -422,10 +425,14 @@ def report():
             "computer_use": computer_use()}
 
 
-def write_report(data):
-    message = "cloud inventory could not write its report; run it again with an open stdout"
+def check_stdout():
     if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
-        sys.exit(message)
+        sys.exit(STDOUT_ERROR)
+
+
+def write_report(data):
+    check_stdout()
+    message = STDOUT_ERROR
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
@@ -450,4 +457,5 @@ def write_report(data):
 if __name__ == "__main__":
     if len(sys.argv) != 1:
         sys.exit("cloud inventory takes no arguments; run it again without any")
+    check_stdout()
     write_report(report())

@@ -2154,7 +2154,10 @@ def project_copy(args, request, room, agent_env):
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
-    commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    try:
+        commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    except subprocess.CalledProcessError:
+        raise Refusal("Git could not resolve --at to a commit in --project") from None
     source = ["."]
     if trusted:
         # A clone starts a program that looks again at whose folder it is, without these
@@ -2382,7 +2385,7 @@ def filled(program, model=None, effort=None):
     the pool leaves open goes away with the option before it."""
     places, words = {"{model}": model, "{effort}": effort}, []
     for word in program:
-        if places.get(word, word):
+        if word not in places or places[word]:
             words.append(places.get(word, word))
         else:
             words.pop()
@@ -2442,7 +2445,7 @@ def run_any(args, task, room, env, tmp):
         done = False
         try:
             if speaks:
-                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch), None
+                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch, steps=args.steps), None
             else:
                 for _ in lines():
                     pass
@@ -2524,7 +2527,7 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
-def acp_reply(stdin, lines, task, room, scratch):
+def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     """One turn. The agent gets no servers, and no methods for files or
     terminals: it has tools of its own, and those run inside the fence."""
     said, before, calls = "", "", {}
@@ -2559,6 +2562,9 @@ def acp_reply(stdin, lines, task, room, scratch):
             message = decode(line)
             method = message.get("method")
             if method == "session/update":
+                if steps and not steps.on:  # With a trace, follow() counts these already.
+                    with suppress(Exception):
+                        steps.spend(message)
                 update(message["params"]["update"])
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})

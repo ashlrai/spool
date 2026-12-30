@@ -384,16 +384,19 @@ def downloaded(install):
             and app.resolve(strict=True).is_relative_to(order.parent)
         ):
             apps.append((app, order, order.parent))
+    if not apps:
+        return None
     ready = {}
+    convert = cache(number)
     installed = None
     with suppress(Exception):
-        installed = number(install.current)
+        installed = convert(install.current)
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
             require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(root))
             _, new = bundle_info(app, install.tool)
-            newer = number(new)
+            newer = convert(new)
             if installed is not None and newer > installed:
                 ready.setdefault((newer, new), []).append(mark)
     # An update can disappear. Among copies of the same version, keep the latest.
@@ -1978,6 +1981,8 @@ def parse(argv):
         action="store_true",
         help=(
             "Let --apply restart a Mac app while it is in use. "
+            f"For person_at_work, retry after {REST // 60} minutes "
+            "without keyboard or pointer input. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),
