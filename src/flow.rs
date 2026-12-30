@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -198,6 +198,32 @@ fn unique<'a>(all: impl IntoIterator<Item = &'a Arrival>) -> Vec<&'a Arrival> {
     all.into_iter().filter(|a| seen.insert(&a.job)).collect()
 }
 
+fn undo_times<'a>(all: impl IntoIterator<Item = &'a Arrival>) -> HashMap<&'a str, Vec<u64>> {
+    let mut times = HashMap::<_, Vec<_>>::new();
+    for a in all {
+        #[cfg(test)]
+        UNDO_CHECKS.set(UNDO_CHECKS.get() + 1 + a.undoes.len());
+        for job in &a.undoes {
+            times.entry(job.as_str()).or_default().push(a.at);
+        }
+    }
+    times
+}
+
+// Each retained job is unique, so each undo time is checked at most once.
+fn undone_within(a: &Arrival, times: &HashMap<&str, Vec<u64>>, window: u64) -> bool {
+    #[cfg(test)]
+    UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
+    let Some(times) = times.get(a.job.as_str()) else {
+        return false;
+    };
+    times.iter().any(|&at| {
+        #[cfg(test)]
+        UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
+        at >= a.at && at - a.at <= window
+    })
+}
+
 /// Nearest rank among sorted durations in seconds.
 fn percentile_ms(sorted: &[u64], p: usize) -> u64 {
     sorted[(sorted.len() * p).div_ceil(100) - 1] * 1000
@@ -300,20 +326,15 @@ impl From<&Path> for Fortnight {
 pub(crate) fn week(history: impl Into<Fortnight>) -> Value {
     let Fortnight { at, all } = history.into();
     let all = unique(&all);
+    let times = undo_times(all.iter().copied());
     let since = at.saturating_sub(WEEK);
     let landed: Vec<_> = all
-        .iter()
+        .into_iter()
         .filter(|a| a.at > since && !take_back(&a.job))
         .collect();
     let undone = landed
         .iter()
-        .filter(|a| {
-            all.iter().any(|b| {
-                #[cfg(test)]
-                UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
-                b.undoes.iter().any(|job| job == &a.job) && b.at >= a.at && b.at - a.at <= WEEK
-            })
-        })
+        .filter(|a| undone_within(a, &times, WEEK))
         .count() as u64;
     let n = landed.len() as u64;
     json!({
@@ -329,15 +350,9 @@ pub(crate) fn week(history: impl Into<Fortnight>) -> Value {
 pub(crate) fn verified(state: &Path, window: u64) -> usize {
     let arrivals = load(state, 0);
     let all = unique(&arrivals);
-    let stayed = |a: &Arrival| {
-        !all.iter().any(|b| {
-            #[cfg(test)]
-            UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
-            take_back(&b.job) && b.undoes.contains(&a.job) && b.at >= a.at && b.at - a.at <= window
-        })
-    };
+    let times = undo_times(all.iter().copied().filter(|a| take_back(&a.job)));
     let made = all.iter().filter(|a| a.passed && !take_back(&a.job));
-    let requests = made.filter(|a| a.request.is_some() && stayed(a));
+    let requests = made.filter(|a| a.request.is_some() && !undone_within(a, &times, window));
     let requests: BTreeSet<_> = requests.map(|a| &a.request).collect();
     requests.len()
 }
