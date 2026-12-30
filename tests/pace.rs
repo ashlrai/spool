@@ -120,6 +120,37 @@ fn handoff_preview_expires_with_the_first_required_reading() {
 }
 
 #[test]
+fn handoff_preview_recommends_the_cheapest_included_writer() {
+    let mut f = Fleet::new();
+    f.pool["windows"]["week"]["max_age_seconds"] = json!(120);
+    f.pool["groups"]["a"]["windows"] = json!(["short"]);
+    f.pool["resources"]["a"]["windows"] = json!(["week"]);
+    f.pool["actions"]["alias"] = json!({"writer":"a"});
+    // A worker that bills each call is in the plan, but a subscription that
+    // is paid anyway is the one named to take over.
+    f.pool["groups"]["api"] = json!({"billing":"api","slots":1,"limit":100});
+    f.pool["resources"]["api"] = json!({"command":["sh","-c","true"],
+        "group":"api","probe":true,"units":1,"context_bytes":8192});
+    f.pool["actions"]["api"] = json!({"writer":"api"});
+    f.cli(&["observe"]);
+    let file = f.root.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    job["budget"] = json!(5);
+    fs::write(&file, job.to_string()).unwrap();
+    let preview = |f: &Fleet| f.cli(&["plan", "job.json", "--forecast", "--all-in"]);
+    let plan = preview(&f);
+    let handoff = &plan["forecast"]["handoff"];
+    assert_eq!(handoff["alternatives"]["a"]["reasons"], json!([]));
+    assert_eq!(handoff["recommended"], json!("a"));
+    assert_ne!(handoff["recommended"], json!("api"));
+
+    // Only the recommended action remains, so nobody can take over.
+    f.pool["actions"] = json!({"a":{"writer":"a"}});
+    let alone = preview(&f);
+    assert_eq!(alone["forecast"]["handoff"]["recommended"], json!(null));
+}
+
+#[test]
 fn all_in_plan_and_queue_prefer_the_earliest_binding_balance() {
     let f = Fleet::new();
     f.cli(&["observe"]);
