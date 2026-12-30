@@ -16,6 +16,7 @@ const env = {
   SESSION_SECRET: 'test'.repeat(8), SPOOL_TEST_STORE: 'memory', STRIPE_SECRET_KEY: 'sk', STRIPE_WEBHOOK_SECRET: 'wh',
   STRIPE_PRICE_TEAM_MONTHLY: 'team_month', STRIPE_PRICE_TEAM_ANNUAL: 'team_year', STRIPE_PRICE_PRO_MONTHLY: 'pro_month',
 }
+const bought = { mode: 'subscription', payment_status: 'paid', client_reference_id: 'u1', customer: 'cus_1', subscription: 'sub_1' }
 const day = 86_400, updated = 'customer.subscription.updated', created = 'customer.subscription.created'
 
 /** A subscription as Stripe tells it. The period is over in a month, whether it is paid or not. */
@@ -71,6 +72,8 @@ async function customer(t) {
 test('a team gets the units, the bill and the cap of the seats that it pays for', async t => {
   const { clock, store, told, page, mac } = await customer(t)
   await told(created, subscription(clock.now, 'active', 5))
+  // The checkout does not say how many, and can come after it.
+  await told('checkout.session.completed', { ...bought, metadata: { plan_id: 'team' } })
   const period = new Date(clock.now * 1000).toISOString().slice(0, 7)
   const runs = (sequence, units) => store.recordUsage([{ user_id: 'u1', meter: 'agent_run', period, sequence, units }])
   await runs(1, 1900)
@@ -104,6 +107,11 @@ test('a number of seats that nobody knows is the least that the plan sells, and 
   await told(updated, subscription(clock.now, 'active', 1, 'pro_month'))
   month = await page(usage, '/api/billing/usage')
   assert.deepEqual([month.plan, month.seats, month.seats_estimated], ['pro', 1, false])
+  const { comparison } = await page(entitlements, '/api/account/entitlements?compare=1')
+  const seats = comparison.estimates.map(row => [row.plan, row.seats, row.seats_estimated]).sort()
+  assert.deepEqual(seats, [['pro', 1, false], ['team', 2, true]])
+  await told('customer.subscription.deleted', subscription(clock.now, 'canceled', 1, 'pro_month'))
+  assert.equal((await page(entitlements, '/api/account/entitlements')).seats, 0)
 })
 
 test('a change of the plan keeps the seats unless the customer names a number', async t => {
@@ -141,4 +149,15 @@ test('the grace after a failed payment begins when it failed, and a later try be
   await told(updated, subscription(clock.now, 'active', 2))
   assert.equal((await mac(claim, { epoch: 3 }))[0], 200)
   assert.equal('control' in (await mac(beat, {}))[1], false)
+  await told(updated, subscription(clock.now, 'unpaid', 2))
+  assert.equal((await mac(beat, {}))[1].control.reason, 'past_due')
+})
+
+test('a grace that was kept with the end of the period, or with no time, gets the right one', async t => {
+  const { clock, store, told } = await customer(t)
+  for (const until_at of [0, clock.now + 20 * day]) {
+    await store.saveEntitlement({ user_id: 'u1', plan: 'team', status: 'past_due', until_at, stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1' })
+    await told(updated, subscription(clock.now, 'past_due', 2))
+    assert.equal((await store.entitlement('u1')).until_at, clock.now)
+  }
 })
