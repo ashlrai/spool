@@ -163,6 +163,11 @@ with the maker's own updater, or, on a Mac, as an app whose signature it can che
 never installs a new program and never asks for an administrator. With `DISABLE_UPDATES=1`
 in its environment it updates none of them, and not itself.
 
+On a Mac and on Linux, npm can also have put Codex or Gemini CLI in a folder below your
+home, as nvm, fnm or a prefix of your own do. Spool then uses the npm of that folder, or else
+the one in your `PATH`. It has to be npm 11 or newer. For an older one **Detail** is `npm_too_old`,
+and `npm install --global npm@11` helps. What mise or asdf installed stays with them.
+
 Every hour Spool looks by itself, on this computer and on those that your workers run on.
 The app does that for the others only with all-in access. The page **Updates** and `spool
 upkeep status` show what waits, and `since` says since when.
