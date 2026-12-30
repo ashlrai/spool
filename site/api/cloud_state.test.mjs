@@ -59,6 +59,7 @@ async function ready() {
   shared.beat = (userId, factoryId) => { kept.beat = userId + ':' + factoryId; return beat(userId, factoryId) }
   shared.saveCheckpoint = row => { kept.checkpoint = row; return saveCheckpoint(row) }
   const owner = await signIn(shared, {user_id: 'usr_owner', github_id: '1', login: 'octocat', name: 'The Octocat'})
+  await shared.saveEntitlement({user_id: 'usr_owner', plan: 'pro', status: 'active'})
   const other = await signIn(shared, {user_id: 'usr_other', github_id: '2', login: 'hubot', name: 'Hubot'})
   return {kept, owner, other}
 }
