@@ -166,6 +166,7 @@ spool queue work --all-in --live
 ```
 
 - What was done stays done, and a job that waited is next.
+- A shift that already waits there begins with it at once.
 - A call that was under way keeps its place until its time is over. Then its job is asked
   for again.
 - A [plan](advance.md) and what a [check of yours](discovery.md) found go on only with the
@@ -176,8 +177,8 @@ Back at the laptop, do the same the other way round: end the shift on the other 
 write a checkpoint there, and restore it on the laptop. Of each job it takes what changed on
 the other side, and what came to the laptop meanwhile stays. If both did the same job, the
 one that passed stays, and `changed_on_both` names it. Every call counts, wherever it was
-made. You can go on like this, back and forth, and also bring a standby up to date again
-while the laptop still works.
+made, also in the [limits](usage.md#limits-of-your-own) of an account. You can go on like this, back and
+forth, and also bring a standby up to date again while the laptop still works.
 
 Start only one of the two, or both do the same jobs. While they share the work,
 `spool lease status` says who may write. A blip does not move that lease.

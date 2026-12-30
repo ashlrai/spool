@@ -107,7 +107,9 @@ pub enum Command {
     Notes { id: String },
     /// Send a verified change back. A new job makes it again as you ask.
     ///
-    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list.
+    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list. There,
+    /// "notes" can hold notes on lines of the change, each like {"file":"src/a.py","side":"new",
+    /// "first":3,"last":5,"text":"…"}. The side is "old" for the lines before the change.
     Revise {
         job: String,
         /// ID of the new job.
@@ -302,7 +304,7 @@ impl Entry {
     }
 
     /// Whether something can still become of it.
-    fn open(&self) -> bool {
+    pub(crate) fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
     }
 
@@ -805,6 +807,24 @@ impl Queue<'_> {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Says that these jobs and plans are about to come. The caller holds edit.lock until
+    /// they are there. Without a list of what is open the next shift makes one of all.
+    pub(crate) fn expect<'a>(
+        &self,
+        jobs: impl Iterator<Item = &'a str>,
+        plans: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        advance::inbox::expect(self, plans)?;
+        if !self.has_active_dir()? {
+            return Ok(());
+        }
+        let dir = self.active_dir();
+        for id in jobs {
+            Self::mark_active(&dir, id)?;
+        }
+        sync_directory(&dir)
     }
 
     // The caller holds edit.lock, so a publisher cannot miss the rebuild.
@@ -2032,7 +2052,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     Ok(row)
                 }
                 Command::Revise { job, id, text, .. } => {
-                    queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
+                    let text = text.map_or_else(|| queue.said(&job), Ok)?;
+                    queue.revise(&job, id, &text, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(
                     Snapshot::capture(&mission, &pool)?.identity,

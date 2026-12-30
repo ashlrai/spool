@@ -17,6 +17,7 @@ const WEEK: u64 = 7 * 86_400;
 
 mod reading;
 mod refund;
+mod together;
 pub(crate) use reading::{CLOSE, Reading, users};
 use reading::{Doubt, GrantAnchor};
 pub(crate) use refund::Debit;
