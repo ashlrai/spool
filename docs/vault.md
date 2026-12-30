@@ -132,6 +132,11 @@ It works for MCP servers as well. Put `spool` in front of the server's command:
   account has its own: `--ssh-key ~/.ssh/work`. If the server refuses that key,
   an `IdentityFile` for the same host in `~/.ssh/config` is tried next. Git over
   HTTPS has a password for github.com only, from the account's `gh`.
+- With an account, Git takes no sign-in from your own files and settings: not from
+  `~/.netrc`, `http.extraHeader`, `http.cookieFile` or another credential helper. Of an
+  address in `url.*.insteadOf`, it uses all but the name and password. You can give one
+  command something else: `spool as -- git -c http.extraHeader=...`. A password in the
+  address of the repository's own remote and a certificate in `http.sslCert` still count.
 - `gh` keeps its tokens in the keychain of the whole computer, by user name.
   Before the first `gh auth login` in an account, `gh auth token` answers with
   the sign-in from outside it.

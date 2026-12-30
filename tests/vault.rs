@@ -825,6 +825,135 @@ fn nobody_elses_sign_in_gets_through() {
     );
 }
 
+/// A server that lets nobody in and writes down who asked.
+fn doorkeeper() -> (u16, std::sync::mpsc::Receiver<String>) {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (says, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for client in server.incoming() {
+            let mut client = client.unwrap();
+            let lines = BufReader::new(&client).lines().map_while(Result::ok);
+            let head: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+            let _ = client.write_all(
+                b"HTTP/1.1 401 No\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            if says.send(head.join("\n")).is_err() {
+                return;
+            }
+        }
+    });
+    (port, heard)
+}
+
+#[test]
+fn git_takes_no_password_from_files_and_settings_outside_the_account() {
+    let (port, heard) = doorkeeper();
+    let place = format!("http://localhost:{port}/");
+    let (mine, work) = ("Basic bWU6bWluZQ==", "Basic d29yazp3b3Jr");
+    // Each has the password of somebody else, in one of the ways Git knows.
+    for (way, settings) in [
+        ("a netrc file", String::new()),
+        (
+            "a netrc file and a setting for one address",
+            format!("[http \"{place}\"]\n emptyAuth = false\n"),
+        ),
+        (
+            "an address in place of another",
+            format!(
+                "[url \"http://me:mine@localhost:{port}/\"]\n insteadOf = {place}\n insteadOf = \"mine:\"\n pushInsteadOf = {place}\n"
+            ),
+        ),
+        (
+            "a header for one address",
+            format!("[http \"{place}\"]\n extraHeader = Authorization: {mine}\n"),
+        ),
+        (
+            "a header for all",
+            format!("[http]\n extraHeader = Authorization: {mine}\n"),
+        ),
+        ("a cookie", "[http]\n cookieFile = ~/cookies\n".to_owned()),
+        (
+            "a helper for one address",
+            format!(
+                "[credential \"{place}\"]\n helper = \"!echo username=me; echo password=mine;:\"\n"
+            ),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::write(home.join(".gitconfig"), settings).unwrap();
+        fs::write(
+            home.join("cookies"),
+            "localhost\tFALSE\t/\tFALSE\t0\tid\tmine\n",
+        )
+        .unwrap();
+        if way.starts_with("a netrc") {
+            let netrc = "machine localhost login me password mine\n";
+            fs::write(home.join(".netrc"), netrc).unwrap();
+        }
+        let asked = |mut command: Command| {
+            command
+                .current_dir(home)
+                .env_clear()
+                .env("XDG_CONFIG_HOME", home.join("config"))
+                .env("PATH", std::env::var("PATH").unwrap())
+                .env("HOME", home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TERMINAL_PROMPT", "0");
+            let said = text(command.output().unwrap());
+            (heard.try_iter().collect::<Vec<_>>().join("\n"), said)
+        };
+        let git = |args: &[&str]| {
+            let mut command = Command::new("git");
+            command.args(args);
+            command
+        };
+        let origin = format!("{place}acme/site.git");
+        asked(git(&["init", "-q"]));
+        asked(git(&["remote", "add", "origin", &origin]));
+        asked(spool(home, &["account", "add", "work", "--owner", "acme"]));
+        let is_mine = |seen: &str| seen.contains(mine) || seen.contains("id=mine");
+        // Without an account it goes there, so this test would see it.
+        let (seen, said) = asked(git(&["fetch"]));
+        assert!(is_mine(&seen), "{way}: {seen}\n{said}");
+        let (seen, said) = asked(spool(home, &["as", "--", "git", "fetch"]));
+        assert!(seen.contains("GET /acme/site.git"), "{way}: {seen}\n{said}");
+        assert!(!is_mine(&seen), "{way}: {seen}\n{said}");
+        assert!(!said.contains("mine"), "{way}: {said}");
+        let (_, said) = asked(spool(
+            home,
+            &["as", "--", "git", "remote", "get-url", "--push", "origin"],
+        ));
+        assert_eq!(said.trim(), origin, "{way}");
+        // The one of the account still does.
+        let helper = "credential.helper=!echo username=work; echo password=work;:";
+        let mut fetch = vec!["as", "--", "git", "-c", helper, "fetch", &origin];
+        if way.starts_with("an address") {
+            // A short name for the place goes on to work, without the password.
+            fetch[6] = "mine:acme/site.git";
+        }
+        let (seen, said) = asked(spool(home, &fetch));
+        assert!(seen.contains("GET /acme/site.git"), "{way}: {seen}\n{said}");
+        assert!(
+            seen.contains(work) && !is_mine(&seen),
+            "{way}: {seen}\n{said}"
+        );
+    }
+}
+
+#[test]
+fn an_account_works_on_a_computer_without_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let add = ["account", "add", "work", "--owner", "acme"];
+    good(spool(home, &add).output().unwrap());
+    let mut command = spool(home, &["as", "work", "--", "/bin/sh", "-c", "echo here"]);
+    command.env("PATH", home).env("HOME", home);
+    assert_eq!(text(command.output().unwrap()), "here\n");
+}
+
 #[test]
 fn an_account_added_again_unchanged_writes_no_list() {
     let dir = tempfile::tempdir().unwrap();
@@ -1067,6 +1196,7 @@ fn ambient_git_config_entries_do_not_reach_an_account() {
         ],
     );
     command
+        .env("HOME", home)
         .env("GIT_CONFIG_COUNT", "3")
         .env("GIT_CONFIG_KEY_2", "http.extraHeader")
         .env("GIT_CONFIG_VALUE_2", "Authorization: Basic secret");
