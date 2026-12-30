@@ -1807,6 +1807,163 @@ fn the_same_words_go_out_through_the_app_again_on_another_day() {
     }
 }
 
+/// One that is read in its app, which is a file.
+struct App {
+    place: Place,
+    desk: std::path::PathBuf,
+}
+
+impl App {
+    fn new(file: &str) -> Self {
+        let place = Place::new(
+            json!({"duet":{"kind":"claude-duet","app":"Chat","worker":"one",
+            "file":"/nowhere/sign","answers":true}}),
+        );
+        let root = place.root().canonicalize().unwrap();
+        fs::create_dir_all(root.join("Apps/Chat.app")).unwrap();
+        let mut pool = place.pool.clone();
+        pool["resources"]["one"]["apps"] = json!([root.join("Apps/Chat.app")]);
+        fs::write(root.join(file), pool.to_string()).unwrap();
+        let desk = root.join("desk.json");
+        let app = Self { place, desk };
+        app.put(&json!({"running":true,"reply":"","texts":["Ready."]}));
+        app
+    }
+
+    fn put(&self, app: &Value) {
+        fs::write(&self.desk, app.to_string()).unwrap();
+    }
+
+    fn app(&self) -> Value {
+        serde_json::from_slice(&fs::read(&self.desk).unwrap()).unwrap()
+    }
+
+    fn says(&self, texts: &[String]) {
+        let mut app = self.app();
+        app["texts"]
+            .as_array_mut()
+            .unwrap()
+            .extend(texts.iter().map(|t| json!(t)));
+        self.put(&app);
+    }
+
+    fn spool(&self, pool: &str, args: &[&str]) -> (bool, Value) {
+        let root = self.place.root();
+        fs::write(
+            root.join("input"),
+            r#"{"text":"Please look at the check."}"#,
+        )
+        .unwrap();
+        let path = format!(
+            "{}:{}",
+            root.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["--pool", pool])
+            .args(args)
+            .current_dir(root)
+            .env("HOME", root)
+            .env("PATH", path)
+            .env("SPOOL_HANDS_DESK", &self.desk)
+            .env_remove("SPOOL_WORKER")
+            .stdin(fs::File::open(root.join("input")).unwrap())
+            .output()
+            .unwrap();
+        let said = match out.stdout.is_empty() {
+            true => out.stderr,
+            false => out.stdout,
+        };
+        (out.status.success(), serde_json::from_slice(&said).unwrap())
+    }
+
+    /// The last thing that it said there, and what it wants.
+    fn heard(&self) -> (String, Value) {
+        let (good, all) = self.spool("pool.json", &["teammates", "--refresh"]);
+        assert!(good, "{all}");
+        let (_, talk) = self.spool("pool.json", &["teammates", "--talk", "duet"]);
+        let last = talk["lines"].as_array().unwrap().last().unwrap()["text"].clone();
+        (
+            last.as_str().unwrap().into(),
+            all["teammates"]["duet"]["asks"].clone(),
+        )
+    }
+}
+
+#[test]
+fn a_teammate_is_heard_in_its_app_however_much_stands_there() {
+    let app = App::new("pool.json");
+    let old: Vec<_> = (0..300)
+        .map(|n: u32| {
+            let letter = |n: u32| char::from_u32('a' as u32 + n % 26).unwrap();
+            format!("What it said on day {}{}", letter(n), letter(n / 26))
+        })
+        .collect();
+    app.says(&old);
+    app.heard();
+    app.says(&["The check fails in line 12.".into()]);
+    assert_eq!(app.heard().0, "The check fails in line 12.");
+
+    // What Spool or a person writes there is no answer.
+    let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+    assert!(good, "{said}");
+    let mut now = app.app();
+    now["texts"].as_array_mut().unwrap().retain(|t| t != "");
+    now["field"] = json!("Waiting for your confirmation");
+    app.put(&now);
+    assert_eq!(
+        app.heard(),
+        ("Please look at the check.".into(), json!(null))
+    );
+    app.says(&["Waiting for your confirmation to delete the branch.".into()]);
+    let (last, asks) = app.heard();
+    assert_eq!(last, "Waiting for your confirmation to delete the branch.");
+    assert!(
+        asks.as_str().unwrap().contains("delete the branch"),
+        "{asks}"
+    );
+    let (_, all) = app.spool("pool.json", &["teammates"]);
+    assert_eq!(all["teammates"]["duet"]["seen"], "Answered in its app");
+}
+
+#[test]
+fn an_app_that_a_person_quit_stays_closed_while_spool_listens() {
+    let app = App::new("pool.json");
+    app.heard();
+    let mut now = app.app();
+    now["running"] = json!(false);
+    app.put(&now);
+    let (good, said) = app.spool("pool.json", &["teammates", "--refresh"]);
+    assert!(good, "{said}");
+    assert_eq!(app.app()["running"], false);
+    assert_eq!(app.app()["log"], json!([]));
+    // A message still opens it.
+    let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+    assert!(good, "{said}");
+    assert_eq!(app.app()["log"][0], "Start hidden");
+}
+
+/// Only the pool of this command says which app may be used.
+#[test]
+fn a_pool_with_another_name_decides_about_its_apps() {
+    let app = App::new("factory.json");
+    let write = || app.spool("factory.json", &["teammates", "--write", "duet"]);
+    let (good, said) = write();
+    assert!(good, "{said}");
+
+    let root = app.place.root();
+    let pool = fs::read(root.join("factory.json")).unwrap();
+    fs::write(root.join("pool.json"), &pool).unwrap();
+    let mut closed: Value = serde_json::from_slice(&pool).unwrap();
+    closed["resources"]["one"]["disabled"] = json!(true);
+    fs::write(root.join("factory.json"), closed.to_string()).unwrap();
+    fs::remove_file(root.join(".spool/talks.json")).unwrap();
+    let before = app.app()["log"].clone();
+    let (good, said) = write();
+    assert!(!good, "{said}");
+    assert_eq!(app.app()["log"], before);
+}
+
 /// One on the web with work, and a page that is a file.
 fn on_the_web(page: &Value) -> Place {
     let place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
