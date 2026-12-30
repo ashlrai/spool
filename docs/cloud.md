@@ -434,8 +434,10 @@ and `CLOUDFLARE_API_TOKEN` from the environment, and the Worker refuses a
 request that does not carry `SPOOL_LEASE_TOKEN`. The hosted brain in
 `adapters/cloud_brain.py` pulls queued jobs from a checkpoint and starts
 each job only while the standby holds that lease. A laptop that is still
-beating keeps the lease. Containers need the Workers Paid plan; the lease
-Worker does not.
+beating keeps the lease. If the laptop stays quiet for 25 seconds, the
+Durable Object alarm claims the lease for the standby and keeps beating.
+`adapters/cloud_brain_loop.py` is one turn of that brain. Containers need
+the Workers Paid plan; the lease Worker does not.
 
 Provider keys the person allowed are stored as ciphertext. The laptop vault
 is not uploaded. The person adds a cloud grant for each key the standby may
