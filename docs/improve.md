@@ -396,6 +396,8 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
 Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
+When changes of one area came to nothing twice for the same reason, an issue with that reason
+comes first.
 
 ## Find out what helps a request
 

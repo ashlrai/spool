@@ -103,6 +103,7 @@ const CANCELLED: &str = "It was cancelled.";
 /// A change that came to nothing always keeps a reason, even when the job is gone.
 const NO_REASON: &str = "Its job ended without a recorded reason.";
 const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
+const GONE: &str = "The job is gone.";
 const LOG: usize = 400;
 /// Changes at once, if the program does not say.
 const FEW: usize = 3;
@@ -914,21 +915,24 @@ impl Round<'_> {
         self.pick(None, more)
     }
 
+    /// These files, and those that somebody works on now.
+    fn busy(&self, mut files: BTreeSet<String>) -> BTreeSet<String> {
+        let open = self.progress.log.iter().filter(|c| c.state.open());
+        let areas = open.map(|c| &c.area);
+        let areas = areas.chain(self.progress.tracker.offers.areas());
+        let areas = areas.filter_map(|id| self.program.area(id));
+        files.extend(areas.flat_map(|a| a.files.iter().chain(&a.tests).cloned()));
+        files
+    }
+
     /// The next area to ask about: urgent ideas first, then all others, then
     /// whoever waited longest.
     /// Areas being worked on are left alone, and so are any sharing a file. For
     /// somebody else, so are files that look different on GitHub. With `sure` only
     /// those count whose changes mostly land.
     fn pick(&mut self, away: Option<BTreeSet<String>>, sure: bool) -> Result<Option<Next>> {
-        let (others, offers) = (away.is_some(), &self.progress.tracker.offers);
-        let open = self.progress.log.iter().filter(|c| c.state.open());
-        let mut busy = away.unwrap_or_default();
-        busy.extend(
-            open.map(|c| &c.area)
-                .chain(offers.areas())
-                .filter_map(|id| self.program.area(id))
-                .flat_map(|a| a.files.iter().chain(&a.tests).cloned()),
-        );
+        let others = away.is_some();
+        let busy = self.busy(away.unwrap_or_default());
         let mut best: Option<(u8, u64, usize)> = None;
         for (index, area) in self.program.areas.iter().enumerate() {
             if area
@@ -1774,7 +1778,7 @@ impl Round<'_> {
 /// Who wrote it, and why it failed, in Spool's own words.
 fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<String>) {
     let Ok(entry) = q.get(job) else {
-        return (None, Some("The job is gone.".into()));
+        return (None, Some(GONE.into()));
     };
     let hints = q
         .record(&entry)
