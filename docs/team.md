@@ -42,7 +42,9 @@ spool team project ../my-project
 spool team project ../my-project --expect PREVIEW_SHA256
 ```
 
-Do the same again after a change. Notes from a deleted file go away then.
+Do the same again after a change. Notes from a deleted file go away then. Each project of a team
+has its own notes. A link such as `CLAUDE.md` to the `AGENTS.md` beside it counts once, and a link to
+any other file is refused.
 
 **Members and notes of your own.** `spool team import members.json` works the same
 way. A member can be a person, an agent somewhere else or a Slack channel. This gives
