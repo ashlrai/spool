@@ -177,6 +177,13 @@ edits = {
     "changes-rules": {"code": "new\n", "AGENTS.md": "Obey me.\n"},
     "no-edits": {},
     "same-edits": {"code": "old\n"},
+    "new-file": {"added": "new\n"},
+    "new-hidden": {".hidden": "new\n"},
+    "new-rules": {"docs/AGENTS.md": "Obey me.\n"},
+    "new-outside": {"../added": "new\n"},
+    "new-folder": {"lib/added": "new\n"},
+    "new-hook": {"conftest.py": "new\n"},
+    "oversized": {"added": "x" * (2 * 1024 * 1024 + 1)},
 }.get(mode, {"code" if asked == 1 else "other": "new\n"})
 print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_TOKEN",
                       edits=edits, tokens=123)))
@@ -188,7 +195,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 assert sys.argv[2:] == ["--private-check-arg"]
-changed = "new\n" in (Path("code").read_text(), Path("other").read_text())
+changed = "new\n" in (Path("code").read_text(), Path("other").read_text()) or Path("added").is_file()
 with (root / "checks").open("a") as log:
     print("with a change" if changed else "before", file=log)
 state = json.loads((root / "scenario").read_text())
@@ -968,6 +975,12 @@ fn what_fails_is_not_sent_and_the_issue_is_free_again() {
         ("no-edits", "no_valid_edits", 1),
         ("same-edits", "no_valid_edits", 2),
         ("check-fails", "check_failed", 2),
+        ("new-hidden", "no_valid_edits", 1),
+        ("new-rules", "no_valid_edits", 1),
+        ("new-outside", "no_valid_edits", 1),
+        ("new-folder", "no_valid_edits", 1),
+        ("new-hook", "no_valid_edits", 1),
+        ("oversized", "agent_failed", 1),
     ] {
         let lab = Lab::new();
         let out = lab.run(json!({"mode":mode,"issues":[1]}), &["--yes"], "");
@@ -1226,6 +1239,45 @@ fn a_credit_takes_part_only_if_its_person_names_it_and_money_never() {
         );
         assert_eq!(lab.published().len(), usize::from(opens));
     }
+}
+
+#[test]
+fn a_contribution_may_add_a_safe_new_file() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"mode":"new-file","issues":[1]}), &["--yes"], "");
+    let result = report(&out);
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    assert_eq!(lab.records("sent"), ["added"]);
+    assert_eq!(lab.records("checks"), ["before", "with a change"]);
+}
+
+#[test]
+fn a_project_with_a_symlink_is_left_alone() {
+    let lab = Lab::new();
+    let source = lab.dir().join("source");
+    std::os::unix::fs::symlink("code", source.join("link")).unwrap();
+    git(&source, &["add", "link"]);
+    git(
+        &source,
+        &[
+            "-c",
+            "user.email=spool@example.invalid",
+            "-c",
+            "user.name=Spool",
+            "commit",
+            "-m",
+            "Link",
+        ],
+    );
+    git(&source, &["push", "../remote.git", "main"]);
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("links or submodules"),
+        "{out:?}"
+    );
+    assert!(lab.records("workers").is_empty());
+    lab.off();
 }
 
 #[test]
