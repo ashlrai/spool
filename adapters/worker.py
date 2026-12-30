@@ -2779,7 +2779,7 @@ def project_ready(args):
     from its top folder only, and with the same settings as here."""
     env, trusted = project_git()
     done = subprocess.run(
-        ["git", "-C", str(args.project), *trusted, "rev-parse", "--show-prefix", args.at + "^{commit}"],
+        ["git", "-C", str(args.project), *trusted, "rev-parse", "--show-prefix", "--verify", "--end-of-options", args.at + "^{commit}"],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
     return done.returncode == 0 and done.stdout.startswith(b"\n")
 

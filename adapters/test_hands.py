@@ -550,6 +550,11 @@ pathlib.Path('new.py').write_text('x')
                 self.assertEqual((done.returncode, done.stderr), (1, why))
                 self.assertIsNone(self.seen)
 
+    def test_a_project_probe_rejects_a_range_of_commits(self):
+        done = self.start("pass", options=("--at", "HEAD..HEAD", "--probe"))
+        reply = json.loads(done.stdout)
+        self.assertEqual((reply["state"], reply["evidence"]), ("unavailable", "project_invalid"))
+
     def test_project_accepts_a_path_under_home(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n')", options=("--project", "~/repo"))
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
