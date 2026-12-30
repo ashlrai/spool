@@ -9,8 +9,16 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Running groups that end with Spool. A signal handler may only read this and kill.
+/// Running groups that end with Spool, each with what is said of it below. A signal
+/// handler may only read this and kill.
 const SLOTS: usize = 512;
+/// A check of `spool check`. It is asked to end before it is killed, because what it started
+/// in a group of its own, such as a server or a browser, ends only by its hand.
+const CHECK: i32 = 1 << 29;
+/// It was asked already. To many programs a second time says that they shall not wait.
+const ASKED: i32 = 1 << 28;
+/// How long a check may take to end what it started.
+const GRACE: Duration = Duration::from_secs(3);
 static GROUPS: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
 /// Commands that will be one of them but have no slot yet.
 static STARTING: AtomicUsize = AtomicUsize::new(0);
@@ -48,17 +56,17 @@ impl Drop for Starting {
     fn drop(&mut self) {
         STARTING.fetch_sub(1, Ordering::SeqCst);
         if interrupted() {
-            stop_running();
+            stop_running(false);
         }
         leave_if_interrupted();
     }
 }
 
-fn remember(id: u32) {
-    let id = id as i32;
+fn remember(id: u32, check: bool) {
+    let row = id as i32 | if check { CHECK } else { 0 };
     for slot in &GROUPS {
         if slot
-            .compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(0, row, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
             return;
@@ -66,23 +74,63 @@ fn remember(id: u32) {
     }
 }
 
+/// The group in a slot.
+fn number(row: i32) -> i32 {
+    row & !(CHECK | ASKED)
+}
+
 fn forget(id: u32) {
-    let id = id as i32;
     for slot in &GROUPS {
-        let _ = slot.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let row = slot.load(Ordering::SeqCst);
+        if number(row) == id as i32 {
+            slot.store(0, Ordering::SeqCst);
+        }
     }
 }
 
-/// End every command that ends with Spool. Same signal as a timeout: they cannot ignore it.
-fn stop_running() {
+/// Ask a check to end, once.
+fn ask(slot: &AtomicI32, row: i32) {
+    let asked = row | ASKED;
+    if asked != row
+        && slot
+            .compare_exchange(row, asked, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        // SAFETY: as below.
+        unsafe { libc::killpg(number(row), libc::SIGTERM) };
+    }
+}
+
+/// End every command that ends with Spool. No command can ignore this signal. Where
+/// somebody stays to do that later, a check is only asked for now.
+fn stop_running(now: bool) {
     for slot in &GROUPS {
-        let id = slot.load(Ordering::SeqCst);
-        if id > 1 {
+        let row = slot.load(Ordering::SeqCst);
+        if !now && row & CHECK != 0 {
+            ask(slot, row);
+        } else if number(row) > 1 {
             // SAFETY: the group was started with process_group(0), and its
             // leader is not forgotten until after wait.
-            unsafe { libc::killpg(id, libc::SIGKILL) };
+            unsafe { libc::killpg(number(row), libc::SIGKILL) };
         }
     }
+}
+
+/// Wait until nothing in these groups works any more, but not for long.
+fn give_time(groups: impl Fn() -> Vec<i32>) {
+    let end = Instant::now() + GRACE;
+    while groups().into_iter().any(works) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether a program of this group still works. One that has ended is there until whoever
+/// started it takes note.
+fn works(group: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the group is there. A Mac does not count those
+    // that have ended.
+    let there = unsafe { libc::killpg(group, 0) } == 0;
+    there && !(cfg!(target_os = "linux") && only_ended(group).unwrap_or(false))
 }
 
 pub(super) fn interrupted() -> bool {
@@ -103,7 +151,12 @@ pub(super) fn leave_if_interrupted() {
     while STARTING.load(Ordering::SeqCst) > 0 {
         std::thread::sleep(Duration::from_millis(1));
     }
-    stop_running();
+    stop_running(false);
+    give_time(|| {
+        let rows = GROUPS.iter().map(|slot| slot.load(Ordering::SeqCst));
+        rows.filter(|row| row & CHECK != 0).map(number).collect()
+    });
+    stop_running(true);
     if WATCHING.load(Ordering::SeqCst) {
         std::process::exit(128 + signal);
     }
@@ -131,8 +184,9 @@ extern "C" fn on_signal(signal: libc::c_int) {
     let again = SIGNAL.swap(signal, Ordering::SeqCst) != 0;
     // Asked before the slots are read, or one that gets its slot meanwhile is missed.
     let starting = STARTING.load(Ordering::SeqCst) > 0;
+    let stays = WATCHING.load(Ordering::SeqCst) || LINGERS.load(Ordering::SeqCst) > 0;
     // A terminal that closes can send two at once, so the second one kills too.
-    stop_running();
+    stop_running(again || !stays);
     if again {
         // SAFETY: async-signal-safe, as everything here.
         unsafe { libc::_exit(128 + signal) };
@@ -224,6 +278,7 @@ pub(super) fn unwatch() {
 
 struct Group {
     child: Child,
+    check: bool,
     stopped: bool,
 }
 
@@ -248,20 +303,31 @@ impl Group {
         }
     }
 
-    fn stop(&mut self) {
+    /// End what is left of it. `done` says that its first program ended by itself.
+    fn stop(&mut self, done: bool) {
         if self.stopped {
             return;
         }
+        let id = self.child.id() as i32;
+        if self.check && (!done || interrupted()) {
+            for slot in &GROUPS {
+                let row = slot.load(Ordering::SeqCst);
+                if number(row) == id {
+                    ask(slot, row);
+                }
+            }
+            give_time(|| vec![id]);
+        }
         // SAFETY: process_group(0) created this dedicated group at spawn.
         // The child has not been reaped, so the ID cannot be reused yet.
-        unsafe { libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL) };
+        unsafe { libc::killpg(id, libc::SIGKILL) };
         self.stopped = true;
     }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
-        self.stop();
+        self.stop(false);
         let _ = self.child.wait();
         forget(self.child.id());
     }
@@ -399,6 +465,7 @@ pub(super) fn run(
     command.process_group(0);
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
+    let check = matches!(look, Some(Look::Log(_)));
     let ends = CHECKS.get() || WATCHING.load(Ordering::SeqCst);
     let starting = ends.then(Starting::now);
     let mut group = Group {
@@ -414,10 +481,11 @@ pub(super) fn run(
             let what = format!("could not start command {}{hint}", program.display());
             anyhow::Error::new(e).context(what)
         })?,
+        check,
         stopped: false,
     };
     if ends {
-        remember(group.child.id());
+        remember(group.child.id(), check);
     }
     drop(starting);
     started(group.child.id());
@@ -462,7 +530,7 @@ pub(super) fn run(
             look.check(start.elapsed(), end.as_ref())?;
         }
         if exited {
-            group.stop();
+            group.stop(true);
         }
         // Interleave both pipe directions so a worker can start emitting
         // output before it finishes reading a large request.
@@ -501,6 +569,8 @@ pub(super) fn run(
         if ends {
             // Killed by that signal, it has no result.
             leave_if_interrupted();
+            // One that was only asked can take its time.
+            ensure!(exited || !check || !interrupted(), "stopped");
         }
         if exited {
             break;

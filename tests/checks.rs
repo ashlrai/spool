@@ -3024,6 +3024,50 @@ fn ctrl_c_ends_what_writing_a_plan_started() {
 }
 
 #[test]
+fn a_check_that_is_stopped_can_end_what_it_started_in_a_group_of_its_own() {
+    // As a test runner does with its server and its browser. The second one does not listen,
+    // and is killed a little later.
+    let check = "import os, signal, subprocess, sys, time\n\
+        kind, pids = sys.argv[1:]\n\
+        own = subprocess.Popen(['sleep', '60'], start_new_session=kind == 'ends')\n\
+        def end(*_):\n    time.sleep(0.3); own.kill(); sys.exit(1)\n\
+        signal.signal(signal.SIGTERM, end if kind == 'ends' else signal.SIG_IGN)\n\
+        open(pids, 'a').write(f'{os.getpid()}\\n{own.pid}\\n')\n\
+        time.sleep(60)\n";
+    let repo = Repo::new(json!([]), &[("check.py", check)]);
+    let file = repo.0.path().join("pids");
+    let pids = || {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        text.lines()
+            .filter_map(|n| n.parse().ok())
+            .collect::<Vec<i32>>()
+    };
+    for kind in ["ends", "stays"] {
+        let run = json!(["python3", "check.py", kind, file]);
+        let group = json!({"id":"e2e","run":run,"needs":["*"],"seconds":2});
+        let plan = json!({"version":1,"groups":[group]});
+        repo.write("checks.json", &plan.to_string());
+        if kind == "ends" {
+            // Its time is up, both times.
+            assert!(!repo.check(&[]).0);
+            assert_eq!(pids().len(), 4);
+            pids().chunks(2).for_each(|both| gone(both[0], both[1]));
+        }
+        // Ctrl-C.
+        let _ = fs::remove_file(&file);
+        let mut spool = repo.start(&[]);
+        let began = Instant::now();
+        while pids().len() < 2 {
+            assert!(began.elapsed() < Duration::from_secs(30));
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop(&mut spool, libc::SIGINT);
+        assert_eq!(spool.wait().unwrap().code(), Some(130));
+        pids().chunks(2).for_each(|both| gone(both[0], both[1]));
+    }
+}
+
+#[test]
 fn a_second_ctrl_c_does_not_wait() {
     let repo = Repo::new(
         json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
