@@ -3383,6 +3383,8 @@ if (root / "hold").exists():
         pass
 text = (root / "text").read_text() if (root / "text").exists() else "ok\n"
 edits = {} if (root / "idle").exists() else {name: text for name in req["writable"]}
+if (root / "only").exists():
+    edits = {name: text for name, text in edits.items() if name == (root / "only").read_text()}
 print(json.dumps(dict(brief="done", edits=edits)))
 "#;
 
@@ -3692,13 +3694,50 @@ fn a_shift_ends_after_a_smaller_job_failed() {
     shift_ends(&q);
     let parent = q.json(&["status", "wide"]);
     assert_eq!(parent["status"], "failed", "{parent}");
-    assert_eq!(parent["why"], "a smaller job did not finish");
-    q.status("wide-s2", "cancelled", 0);
-    assert_eq!(
-        q.calls().lines().count(),
-        1,
-        "the others would be for nothing"
-    );
+    assert_eq!(parent["why"], "the smaller jobs changed nothing together");
+    // One that changes nothing may be right, so the other one was asked too, and nobody else.
+    q.status("wide-s2", "already_passing", 1);
+    assert_eq!(q.calls().lines().count(), 2, "{}", q.calls());
+}
+
+#[test]
+fn a_file_that_needs_no_change_does_not_fail_a_split_job() {
+    let only_a = "from pathlib import Path; raise SystemExit(Path('a').read_text() != 'ok\\n')";
+    for (only, status, calls) in [("a", "verified", 2), ("b", "failed", 3)] {
+        let q = oversized_queue(393_216);
+        fs::write(q.root().join("only"), only).unwrap();
+        add_checked_job(&q, "wide", [220_000, 220_000], only_a);
+        shift_ends(&q);
+        // The checks of the whole have the last word.
+        assert_eq!(q.json(&["status", "wide"])["status"], status, "{}", q.all());
+        let asked = q.calls().matches("Make both files ok.").count();
+        assert_eq!(asked, calls, "{} {}", q.calls(), q.all());
+        let same = if only == "a" { "wide-s2" } else { "wide-s1" };
+        let piece = q.json(&["status", same]);
+        assert_eq!(piece["status"], "already_passing", "{piece}");
+        assert!(
+            piece["why"]
+                .as_str()
+                .unwrap()
+                .contains("The checks of wide say"),
+            "{piece}"
+        );
+        // A person hears once about a job that failed.
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(q.root())
+            .args(["--pool", "fleet.json", "inbox"])
+            .output()
+            .unwrap();
+        let inbox: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let about = inbox["entries"].as_array().unwrap().iter();
+        let about: Vec<_> = about.map(|entry| entry["id"].as_str().unwrap()).collect();
+        let asked: &[&str] = if status == "failed" {
+            &["failed-wide"]
+        } else {
+            &[]
+        };
+        assert_eq!(about, asked);
+    }
 }
 
 /// Its own check only says that one of its files changed.
