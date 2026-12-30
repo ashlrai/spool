@@ -1059,6 +1059,10 @@ fn answer_confirmation(
     })
 }
 
+/// What one of them hears when a person takes an answer back.
+pub(crate) const TAKEN_BACK: &str =
+    "This is Spool. The answer I sent you no longer holds. Wait for the next one.";
+
 /// Send these words once, as they are. They are about no issue, so nothing that Spool
 /// hands over depends on them.
 pub(super) fn write(
@@ -1088,8 +1092,12 @@ pub(super) fn write(
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
     // Also one of which nobody knows whether it went out.
     let same = |l: &Line| l.text == text && l.sent != Some(false) && l.at + DAY > now();
+    // What was taken back since then can be said again.
+    let since = lines
+        .iter()
+        .rposition(|l| l.text == TAKEN_BACK && text != TAKEN_BACK);
     ensure!(
-        !lines.iter().any(same),
+        !lines[since.unwrap_or(0)..].iter().any(same),
         "{name} was sent just that within the last day"
     );
     let line = Line {

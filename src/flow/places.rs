@@ -3,8 +3,10 @@
 //! nobody can tell why a free place got no job.
 use super::DAY;
 use crate::{
+    health,
+    queue::{Queue, Status},
     spec::{Map, Pool, read},
-    store::{Ledger, now, save},
+    store::{Ledger, now, run_dir, save},
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -306,6 +308,98 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
     all.into_iter()
         .map(|((id, what), n)| (id, what, n))
         .collect()
+}
+
+/// What each idle worker does now, by the same keys as `now_do`. A worker at
+/// work is left out. The phrases stay in `DOES`.
+pub(crate) fn told(
+    pool: &Pool,
+    state: &Path,
+    ledger: &Ledger,
+    permissions: &crate::Permissions,
+) -> Result<Map<String>> {
+    let queue = Queue::new(state);
+    let entries = queue.active_entries().unwrap_or_default();
+    let waiting = entries.iter().filter(|e| {
+        matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
+            && !ledger.pending.contains_key(&e.run)
+    });
+    let waiting = waiting.map(|e| {
+        let team = e.binding.as_ref().and(e.action.as_ref());
+        let own =
+            team.and_then(|id| Some(&pool.resources.get(&pool.actions.get(id)?.writer)?.group));
+        Waiting {
+            groups: own.map(|group| vec![group.clone()]),
+            on_purpose: false,
+        }
+    });
+    let used: Vec<_> = pool
+        .resources
+        .iter()
+        .filter(|(id, r)| !r.disabled && health::authorize(pool, permissions, id).is_ok())
+        .map(|(id, _)| id)
+        .collect();
+    let group = |id: &String| &pool.resources[id].group;
+    let accounts: BTreeSet<_> = used.iter().map(|id| group(id)).collect();
+    let running: BTreeSet<_> = ledger
+        .pending
+        .keys()
+        .filter(|run| {
+            entries.iter().any(|e| e.run == **run)
+                || run_dir(state, run).is_ok_and(|dir| crate::activity::alive(&dir))
+        })
+        .collect();
+    let at = now();
+    let busy = entries.iter().any(|e| {
+        matches!(e.status, Status::Running | Status::Uncertain)
+            || ledger.pending.contains_key(&e.run)
+    });
+    let full = busy && ledger.pending.len() >= crate::extra::all(ledger, pool, at);
+    let seen = now_do(Look {
+        pool,
+        ledger,
+        silent: BTreeSet::new(),
+        accounts,
+        running,
+        waiting: waiting.collect(),
+        issues: crate::queue::improve::still::waiting_issues(state),
+        paused: queue.paused().unwrap_or(false),
+        over: if queue.hold().ok().flatten().is_some() {
+            Some(NEW_VERSION)
+        } else if queue.stopping().unwrap_or(false) {
+            Some(SHIFT_ENDS)
+        } else {
+            None
+        },
+        full,
+    });
+    let mut why = Map::new();
+    for (id, worker) in &pool.resources {
+        if worker.disabled || ledger.off.contains(id) {
+            why.insert(id.clone(), "off".into());
+            continue;
+        }
+        let works = entries.iter().any(|e| {
+            e.writer.as_deref() == Some(id.as_str())
+                && (matches!(e.status, Status::Running | Status::Uncertain)
+                    || ledger.pending.contains_key(&e.run))
+        });
+        if works {
+            continue;
+        }
+        let idle = |what: &&str| !matches!(*what, WORKS | "starts" | "lost");
+        let rows = seen
+            .iter()
+            .filter(|(group, what, _)| group == &worker.group && idle(what));
+        let pick = rows
+            .clone()
+            .find(|(_, what, _)| *what == OPEN_ISSUE)
+            .or_else(|| rows.max_by_key(|(_, _, n)| *n));
+        if let Some((_, what, _)) = pick {
+            why.insert(id.clone(), (*what).into());
+        }
+    }
+    Ok(why)
 }
 
 /// Why jobs waited for an agent in the last day, where no code of a project can change
