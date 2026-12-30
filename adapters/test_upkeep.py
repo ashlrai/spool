@@ -165,6 +165,12 @@ class UpkeepTests(unittest.TestCase):
         for args, problem in (
             (["--tool", "PRIVATE"], "The --tool value is not one of the supported tool names."),
             (["--app"], "An option or positional value is not part of this command."),
+            (["--check=true"], "The --check option takes no value."),
+            (["--now=PRIVATE"], "The --now option takes no value."),
+            (
+                ["--apply=false", "--tool", "codex"],
+                "The --apply option takes no value. Include it for true or omit it for false.",
+            ),
             (
                 ["--claude-channel", "beta"],
                 "The --claude-channel value is neither latest nor stable.",
