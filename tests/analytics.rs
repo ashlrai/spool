@@ -931,6 +931,52 @@ fn what_a_waiting_job_took_is_in_the_cost_of_those_that_passed() {
 }
 
 #[test]
+fn a_change_costs_its_tries_from_before_the_report_too() {
+    let p = Fleet::new();
+    let told = json!({"used":[{"model":"claude-haiku-4-5","input":M}]});
+    let good = paid("late", p.now, json!({}), ("reply", told), Some(true));
+    let mut late = good.clone();
+    let events = late["events"].as_array_mut().unwrap();
+    // The same call once more, but two days ago, and its change did not pass.
+    let mut first = events[2..].to_vec();
+    first[3]["detail"]["passed"] = json!(false);
+    first.append(&mut events.split_off(2));
+    events.append(&mut first);
+    for (seq, event) in events.iter_mut().enumerate() {
+        event["seq"] = json!(seq);
+        event["at"] = json!(p.now - if seq < 6 { 2 * DAY } else { 0 });
+    }
+    late["units"] = json!(2);
+    p.save("late", &late);
+    let spend = |days: &str| p.analytics(&["--days", days])["spend"].take();
+    let (today, week) = (spend("1"), spend("7"));
+    // What today took is what today took.
+    assert_eq!(today["total"]["included_micro_usd"], M);
+    assert_eq!(week["total"]["included_micro_usd"], 2 * M);
+    // And the change took both calls, whatever days somebody asks for.
+    let each = &today["per_finished_change"]["fix"];
+    assert_eq!(each["included_micro_usd"], 2 * M, "{today}");
+    assert_eq!(*each, week["per_finished_change"]["fix"]);
+}
+
+#[test]
+fn a_question_to_the_person_is_not_for_nothing() {
+    let p = Fleet::new();
+    let told = json!({"used":[{"model":"claude-haiku-4-5","input":M}]});
+    let mut asked = paid("asks", p.now, json!({}), ("asked", told), None);
+    asked["status"] = json!("paused");
+    p.save("asks", &asked);
+    let spend = p.analytics(&[])["spend"].take();
+    assert_eq!(
+        spend["outcomes"]["asked"]["included_micro_usd"], M,
+        "{spend}"
+    );
+    assert!(spend["total"]["lost_micro_usd"].is_null(), "{spend}");
+    let summary = spend["summary"].as_str().unwrap();
+    assert!(!summary.contains("For nothing"), "{summary}");
+}
+
+#[test]
 fn a_call_without_a_price_says_why_and_is_in_no_average() {
     let p = Fleet::new();
     let own = json!({"model":"claude-haiku-4-5","input":M});
