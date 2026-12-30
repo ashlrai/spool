@@ -698,6 +698,21 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual({tool: row["state"] for tool, row in rows.items()}, states)
             self.assertEqual(scan.call_count, 1)
 
+    def test_stopped_app_with_a_download_checks_the_process_list_once(self):
+        self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        images = [f"/usr/bin/worker-{i}" for i in range(50)]
+        with (
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
+            patch.object(u, "release", return_value="1.15.0"),
+            patch.object(u, "process_images", return_value=images),
+            patch.object(u, "ensure_stopped", wraps=u.ensure_stopped) as check,
+            patch.object(u, "mac_policy"),
+            patch.object(u, "verify"),
+        ):
+            row = self.cli("--check", "--tool", "grok-bot")["grok-bot"]
+        self.assertEqual((row["state"], row["detail"]), ("available", "newer_release"))
+        check.assert_called_once()
+
     def test_shared_process_scan_converts_each_process_image_once(self):
         def lookup(tool, _):
             return u.Install(tool, "1.0.0", "homebrew-cask", self.brew / "bin" / tool, self.brew)

@@ -1859,7 +1859,9 @@ def inspect(tool, args, scan):
                 raise Refusal("plan_changed")
             if not supported(install):
                 return install, report("manual", "use_vendor_updater", install, target)
-            ensure_stopped(install, cwd, scan)
+            # A stopped app with a download already passed this check on the same list.
+            if not ready:
+                ensure_stopped(install, cwd, scan)
             if native_package(install):
                 mac_policy(install, cwd, allow_disabled=not args.apply)
                 if install.app:
