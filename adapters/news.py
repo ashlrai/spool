@@ -1293,7 +1293,7 @@ def go_literal_imports(source):
 
 def rust_literal_imports(source):
     tokens, complete = import_tokens(source, RUST_IMPORT_TOKENS)
-    found, used = [], 0
+    found, used = [], -1
     # A module of the file itself hides a crate of the same name.
     own = {name for (token, _), (name, _) in zip(tokens, tokens[1:]) if token == "mod"}
     for i, (token, line) in enumerate(tokens):

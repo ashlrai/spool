@@ -110,6 +110,9 @@ class RepairImportEvidenceTests(unittest.TestCase):
         self.assertEqual(news.rust_literal_imports("use {foo::{decoy, bar}, r#good::x};\nextern crate another;"),
                          ([("foo", 1), ("good", 1), ("another", 2)], True))
 
+    def test_a_rust_path_at_the_start_of_a_file_reaches_its_crate(self):
+        self.assertEqual(news.rust_literal_imports("foo::bar::define!();"), ([("foo", 1)], True))
+
     def test_a_rust_path_reaches_a_crate_without_a_use(self):
         source = ("use foo::{bar::baz, qux};\n"
                   "#[tokio::main]\nasync fn main() {\n    let found = regex::Regex::new(r\"a::b\");\n"
