@@ -249,6 +249,8 @@ class Telegram:
         yield from messages_or_cursor(found, str(high), True)
 
     def send(self, chat, text, _reply):
+        if isinstance(chat, bool):
+            raise ValueError("bad recipient")
         chat = int(chat)
         if chat <= 0:
             raise ValueError("bad recipient")
@@ -257,6 +259,8 @@ class Telegram:
             link_preview_options={"is_disabled": True}))
 
     def typing(self, chat):
+        if isinstance(chat, bool):
+            raise ValueError("bad recipient")
         chat = int(chat)
         if chat <= 0:
             raise ValueError("bad recipient")

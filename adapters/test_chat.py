@@ -1503,10 +1503,11 @@ class ChatTests(unittest.TestCase):
         wire, on = through((200, dict(ok=True, result={})))
         bot = chat.Telegram(TELEGRAM)
         with on:
-            with self.assertRaises(ValueError):
-                bot.send("-70", "hi", "")
-            with self.assertRaises(ValueError):
-                bot.typing("-70")
+            for bad in ("-70", True):
+                with self.assertRaises(ValueError):
+                    bot.send(bad, "hi", "")
+                with self.assertRaises(ValueError):
+                    bot.typing(bad)
         self.assertEqual(wire.sent, [])
 
         wire, on = through((200, {}))
