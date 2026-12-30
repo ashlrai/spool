@@ -384,6 +384,10 @@ pub struct Mission {
     /// Where GitHub is asked whether `public` is still true.
     #[serde(skip)]
     pub(crate) source: Source,
+    /// Those of its files that can be started, as they were when the files were read. A
+    /// check may start them. No part of the hash, so a job keeps its identity.
+    #[serde(skip)]
+    pub(crate) programs: OnceLock<BTreeSet<String>>,
 }
 
 /// The repository of a public mission, and what GitHub last said about it.
@@ -777,6 +781,7 @@ impl Mission {
         );
         let root = base.join(&self.root).canonicalize()?;
         ensure!(root.is_dir(), "invalid mission root");
+        let mut programs = BTreeSet::new();
         let mut checked = Vec::with_capacity(self.files.len());
         let mut bytes = 0;
         let mut names = BTreeSet::new();
@@ -790,8 +795,12 @@ impl Mission {
                 find(&path)? == path && path.is_file(),
                 "input file {name} must be a regular file without symlinks. Replace it or remove it from files"
             );
-            bytes += fs::metadata(&path)?.len();
+            let meta = fs::metadata(&path)?;
+            bytes += meta.len();
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
+            if starts(&meta) {
+                programs.insert(name.clone());
+            }
             checked.push((name, path));
         }
         let mut files = Map::new();
@@ -801,8 +810,40 @@ impl Mission {
             crate::io_counts::read(body.len());
             files.insert(name.clone(), body);
         }
+        // A job that was made from another one has those already.
+        let _ = self.programs.set(programs);
         Ok(files)
     }
+
+    /// Put its files in a new folder, where its programs can be started as in the project.
+    pub(crate) fn place(&self, dir: &Path, files: &Map<String>) -> Result<()> {
+        materialize(dir, files)?;
+        #[cfg(unix)]
+        for name in self.programs.get().into_iter().flatten() {
+            use std::os::unix::fs::PermissionsExt;
+            if files.contains_key(name) {
+                let path = dir.join(name);
+                let mode = fs::metadata(&path)?.permissions().mode();
+                // Whoever may read it, as Git does it.
+                let mode = fs::Permissions::from_mode(mode | (mode & 0o444) >> 2);
+                fs::set_permissions(path, mode)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether its owner can start this file as a program.
+#[cfg(unix)]
+fn starts(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o100 != 0
+}
+
+/// Windows goes by the name alone, and that is kept anyway.
+#[cfg(not(unix))]
+fn starts(_: &fs::Metadata) -> bool {
+    false
 }
 
 #[derive(schemars::JsonSchema, Serialize, Deserialize, Debug, Clone)]

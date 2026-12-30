@@ -915,6 +915,7 @@ impl Snapshot {
             limits: Map::new(),
             revision: None,
             source: Default::default(),
+            programs: Default::default(),
         })
     }
 
@@ -1280,6 +1281,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1525,6 +1527,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,

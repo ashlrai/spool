@@ -291,22 +291,38 @@ impl<'a> GitHub<'a> {
             )?
         };
         let clone = clone.to_str().context("expected a UTF-8 path")?;
+        let git = [
+            "git",
+            "-C",
+            clone,
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.helper=!gh auth git-credential",
+        ];
+        // A request that was closed leaves its branch behind, and that one is not touched.
         let send = || {
-            self.command(
-                &[
-                    "git",
-                    "-C",
-                    clone,
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    "credential.helper=!gh auth git-credential",
-                    "push",
-                    &to.clone_url,
-                    branch,
-                ],
-                "could not send the branch",
-            )
+            let all = format!("refs/heads/{branch}*");
+            let list = [&git[..], &["ls-remote", &to.clone_url, &all]].concat();
+            let there = self.command(&list, "could not look for the branch")?;
+            let there = String::from_utf8(there)?;
+            let used = |name: &String| {
+                let name = format!("refs/heads/{name}");
+                there
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some(&name))
+            };
+            let mut names = (2..)
+                .map(|n| format!("{branch}-{n}"))
+                .take(20)
+                .collect::<Vec<_>>();
+            names.insert(0, branch.into());
+            let name = names.into_iter().find(|name| !used(name));
+            let name = name.context("too many branches for this issue")?;
+            let refs = format!("{branch}:refs/heads/{name}");
+            let push = [&git[..], &["push", &to.clone_url, &refs]].concat();
+            self.command(&push, "could not send the branch")?;
+            anyhow::Ok(name)
         };
         let mut sent = send();
         // A new fork takes a moment before it can be written to.
@@ -317,11 +333,10 @@ impl<'a> GitHub<'a> {
             std::thread::sleep(Duration::from_secs(5));
             sent = send();
         }
-        sent?;
-        Ok(if ours {
-            branch.into()
-        } else {
-            format!("{}:{branch}", to.owner.login)
+        let name = sent?;
+        Ok(match ours {
+            true => name,
+            false => format!("{}:{name}", to.owner.login),
         })
     }
 }
@@ -405,6 +420,18 @@ impl Issue {
     fn branch(&self) -> String {
         format!("spool/issue-{}", self.number)
     }
+
+    /// Whether Spool names a branch for this issue like that. A later one has a number
+    /// behind it.
+    fn names(&self, branch: &str) -> bool {
+        let rest = branch.strip_prefix(&self.branch());
+        rest.is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('-')
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -438,7 +465,7 @@ impl Pull {
             name.and_then(|r| r.name_with_owner.as_deref())
                 .is_none_or(|name| name.eq_ignore_ascii_case(repo))
         };
-        self.head_ref_name == issue.branch()
+        issue.names(&self.head_ref_name)
             || self
                 .closing_issues_references
                 .iter()
@@ -1333,7 +1360,10 @@ fn visit(
             continue;
         };
         report.attempted += 1;
-        tried.insert(key.clone(), text);
+        // Something else than the issue can go wrong once. The second time it is over too,
+        // because each try asks an agent.
+        let again = format!("again {text}");
+        let last = tried.insert(key.clone(), text).as_ref() == Some(&again);
         let account = &pool.resources[worker].group;
         let before = weekly::left(pool, state, account);
         let done = store::save(&kept, &tried).and_then(|()| job.work(&issue, worker, end));
@@ -1341,10 +1371,12 @@ fn visit(
             gh.release(claim);
         }
         // This says nothing about the issue, so it can have another try.
-        if matches!(done, Err(_) | Ok(Err(LIMIT | OPEN_PR_LIMIT))) {
-            tried.remove(&key);
-            let _ = store::save(&kept, &tried);
+        match &done {
+            Ok(Err(LIMIT | OPEN_PR_LIMIT)) => drop(tried.remove(&key)),
+            Err(_) if !last => drop(tried.insert(key, again)),
+            _ => {}
         }
+        let _ = store::save(&kept, &tried);
         // What it took shows only once the plan is read again.
         let read = look(pool, state);
         let after = weekly::left(pool, state, account);

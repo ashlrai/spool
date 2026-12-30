@@ -1318,6 +1318,44 @@ fn resume_names_the_run_with_a_missing_or_mismatched_checkpoint() {
 }
 
 #[test]
+fn a_batch_that_ended_before_a_job_was_planned_goes_on() {
+    let batch = Batch::new(&[("one", "a"), ("two", "b")]);
+    batch.run(&[], 0);
+    let state = batch.root().join(".spool");
+    let manifest = fs::read(state.join("batches/tasks/manifest.json")).unwrap();
+    let mut calls = 2;
+    for left in [&[][..], &["lock"], &["lock", ".tmpAb12Cd"]] {
+        // The manifest names both. One got as far as its folder, and two not even there.
+        fs::remove_dir_all(&state).unwrap();
+        let run = state.join("runs/tasks-one");
+        for dir in [&run, &state.join("batches/tasks")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(state.join("batches/tasks/manifest.json"), &manifest).unwrap();
+        for name in left {
+            fs::write(run.join(name), "").unwrap();
+        }
+        for _ in 0..2 {
+            let done = batch.run(&["--resume"], 0);
+            assert_eq!(
+                (&done["status"], &done["units"]),
+                (&json!("verified"), &json!(2))
+            );
+        }
+        calls += 2;
+        assert_eq!(batch.calls().lines().count(), calls);
+    }
+    // Somebody was asked in this one, whatever is left of it.
+    let run = state.join("runs/tasks-two");
+    fs::remove_file(run.join("record.json")).unwrap();
+    fs::remove_dir_all(run.join("candidate")).unwrap();
+    batch.run(&["--resume"], 2);
+    fs::remove_dir_all(&run).unwrap();
+    batch.run(&["--resume"], 2);
+    assert_eq!(batch.calls().lines().count(), calls);
+}
+
+#[test]
 fn preflight_names_the_duplicate_job_id() {
     let mut batch = Batch::new(&[("one", "a"), ("two", "b")]);
     batch.jobs[1]["id"] = json!("ONE");
