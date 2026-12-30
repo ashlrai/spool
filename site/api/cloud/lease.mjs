@@ -10,9 +10,8 @@ export async function handler(request) {
   if (process.env.VERCEL === '1' && process.env.DATABASE_URL) {
     const store = openStore()
     await store.ready()
-    const current = await store.lease(who.user.id, body.factory_id)
-    if (current && body.epoch <= Number(current.epoch)) return json({error: 'stale_epoch'}, 409)
-    await store.saveLease({user_id: who.user.id, factory_id: body.factory_id, holder: who.user.id, epoch: body.epoch})
+    const row = {user_id: who.user.id, factory_id: body.factory_id, holder: who.user.id, epoch: body.epoch}
+    if (!await store.takeLease(row)) return json({error: 'stale_epoch'}, 409)
     return json({holder: who.user.id, epoch: body.epoch})
   }
   const current = memory().leases.get(body.factory_id)
