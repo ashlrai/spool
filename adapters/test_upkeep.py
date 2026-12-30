@@ -340,6 +340,25 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.probed("claude", self.claude.path, self.root)
 
+    def test_bounded_skips_oversized_local_metadata(self):
+        path = self.root / "package.json"
+        data = b"x" * u.LIMIT
+        path.write_bytes(data)
+        self.assertEqual(u.bounded(path), data)
+        at_limit = path.stat()
+        path.write_bytes(data + b"x")
+        with (
+            path.open("rb") as file,
+            patch.object(Path, "open", return_value=contextlib.nullcontext(file)),
+        ):
+            with self.assertRaisesRegex(u.Refusal, "identity_mismatch"):
+                u.bounded(path)
+            self.assertEqual(file.tell(), 0)
+            # The file can grow between the size check and the read.
+            with patch.object(os, "fstat", return_value=at_limit), self.assertRaises(u.Refusal):
+                u.bounded(path)
+            self.assertEqual(file.tell(), u.LIMIT + 1)
+
     def test_metadata_skips_a_body_known_to_exceed_the_limit(self):
         class Response(io.BytesIO):
             @property
