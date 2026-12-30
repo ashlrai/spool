@@ -100,6 +100,8 @@ Messages. It is not required for GitHub work; leave it off if you do not want th
 - Spool reads only your talk with that number or address, only what the other side wrote, and
   only since its first handoff or a confirmed message sent through `spool teammates --write`.
   A failed or unconfirmed manual send does not open the history. Groups and all other talks stay unread.
+  The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
+  A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
 - It opens the database of Messages for reading alone, and changes nothing there.
 - An answer is a sign that the agent is there. If it begins with "Waiting for", it stands in
   your inbox, as on GitHub.
@@ -128,6 +130,26 @@ out for manual handoffs:
   the label was set.
 - [The loop](improve.md) sees a handed-over issue as taken by that agent in the same
   project until Spool hands it back or the agent finishes it.
+
+## Keep an unlimited teammate productive
+
+A teammate that is always there, such as one you use only for this factory, can
+be marked `unlimited` (or `persistent`). Spool then writes to it whenever it is
+idle: no reply and no pull request for `idle` seconds, 45 minutes by default.
+It takes the next `agent ready` issue whose files no open pull request, running
+job or other lease touches, reads the reply into the job, asks once when it is
+quiet, and lets the issue go if it stays silent. Unlimited teammates get work
+before a metered worker. Put the address or the app in the pool file only:
+
+```json
+"instinct": {"kind": "instinct", "project": "OWNER/REPO", "messages": "+15550100000",
+  "answers": true, "unlimited": true, "channel": "messages"},
+"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "unlimited": true,
+  "channel": "app", "app": "Chat"}
+```
+
+`spool status` shows each one's current assignment and last reply. The address
+is not in that report.
 
 This does the same once, without a queue. **It can send a message to each agent with a label:**
 

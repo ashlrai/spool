@@ -10,6 +10,7 @@ use crate::{
     spec::hash,
     store::{home as settings, now, save, saved},
     teammates::seconds,
+    transport,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -378,6 +379,7 @@ fn look(at: u64) -> Vec<Session> {
     all.extend(look.codex(&place("CODEX_HOME", ".codex")));
     all.extend(look.grok(&place("GROK_HOME", ".grok")));
     all.extend(look.antigravity(&home.join(".gemini/antigravity-cli")));
+    all.extend(look.devin());
     all.retain(|s| s.agents > 0 || look.fresh(s.seen, HOUR));
     all.sort_by_key(|s| Reverse(s.seen));
     if let Some(steered) = all.iter_mut().max_by_key(|s| s.asked)
@@ -399,6 +401,8 @@ struct Place {
 
 /// Apps that run the agents of others, each in a copy of the project below one folder.
 const WORKBENCHES: &str = include_str!("../adapters/workbenches.json");
+/// Devin keeps every session in one SQLite store. Python's sqlite3 reads it; no new crate.
+const DEVIN: &str = include_str!("../adapters/outside_devin.py");
 
 struct Look<'a> {
     at: u64,
@@ -776,6 +780,52 @@ impl Look<'_> {
             }
         }
         all.into_iter().map(|(_, s)| s).collect()
+    }
+
+    /// Devin's command line keeps sessions of the person and of Spool in one database.
+    /// A folder that Spool made for a call is left out, as with the other tools.
+    fn devin(&self) -> Vec<Session> {
+        let Some(mut cmd) = transport::isolated_python(DEVIN) else {
+            return vec![];
+        };
+        for name in ["XDG_DATA_HOME", "APPDATA"] {
+            if let Some(value) = env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        let Ok(out) = cmd.arg(self.home).output() else {
+            return vec![];
+        };
+        if !out.status.success() {
+            return vec![];
+        }
+        let Ok(rows) = serde_json::from_slice::<Vec<Value>>(&out.stdout) else {
+            return vec![];
+        };
+        let mut all = vec![];
+        for row in rows {
+            let (Some(id), Some(cwd), Some(seen)) =
+                (name(&row["id"]), row["cwd"].as_str(), row["seen"].as_u64())
+            else {
+                continue;
+            };
+            if made_by_spool(cwd) || !self.fresh(seen, HOUR) {
+                continue;
+            }
+            all.push(Session {
+                id: Some(id.into()),
+                tool: "Devin",
+                mark: "devin",
+                app: Some("terminal"),
+                place: self.place(cwd),
+                title: title(&row["title"]),
+                since: row["since"].as_u64().unwrap_or(seen),
+                seen,
+                working: self.fresh(seen, LATELY),
+                ..Session::default()
+            });
+        }
+        all
     }
 }
 
