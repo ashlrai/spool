@@ -372,7 +372,14 @@ class Readiness(unittest.TestCase):
 
         with patch.object(access.re, "search", side_effect=search):
             self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
-        self.assertEqual(len(searches), 2)
+        self.assertEqual(len(searches), 1)
+
+    def test_devin_sign_out_checks_extra_lines_once(self):
+        lines = ["Not logged in.", *[f"  Detail {i}: ok" for i in range(40)], "Failed to read keychain"]
+        with patch.object(access.re, "search", wraps=access.re.search) as search:
+            with self.assertRaises(access.Unavailable):
+                access.classify("devin", 0, "\n".join(lines))
+        search.assert_called_once()
 
     def test_devin_status_strips_log_warnings_in_one_pass(self):
         lines = ["Warning: could not open log file PRIVATE: Operation not permitted (os error 1).",
