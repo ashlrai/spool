@@ -81,7 +81,7 @@ function rackDollars(s:Snapshot,id:string,r:Reading,left:number,now:number){
   return (!readingValid(r,now)||l.state==='old'?(l.estimated?'Last estimate ':'Last known '):l.estimated?'About ':'')+amount+' left'
 }
 
-type Shelf={maker:string;thread:string;rows:Row[]}
+type Shelf={maker:string;thread:string;confirmed:boolean;rows:Row[]}
 
 export function SpoolRack({s,now}:{s:Snapshot;now:number}){
   // The order of the pool, so that nothing moves while limits start over.
@@ -104,13 +104,13 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
       continue
     }
     const account=owners.get(id),key=account?'account:'+account.id:'window:'+id
-    const shelf=shelves.get(key)??{maker:account?.name??label(id).owner+' · account unconfirmed',
+    const shelf=shelves.get(key)??{maker:account?.name??label(id).owner,confirmed:!!account,
       thread:(account?(brandKey(account.mark??account.id)??brandKey(id)):brandKey(id))??label(id).owner,rows:[]}
     shelf.rows.push(row)
     shelves.set(key,shelf)
   }
   return <div className="rack">
-    {shelves.size>0&&<ul className="shelves" aria-label="Allowance left by provider">{[...shelves].map(([key,{maker,thread,rows}])=>{
+    {shelves.size>0&&<ul className="shelves" aria-label="Allowance left by provider">{[...shelves].map(([key,{maker,thread,confirmed,rows}])=>{
       return <li key={key} className="shelf" data-thread={thread}>
         <ul>{rows.map(([id,r])=>{
           const used=lastUsed(r,now)!,left=100-used,clockAhead=r.kind==='observed'&&r.observed_at!=null&&r.observed_at>now,timeUnknown=r.kind==='observed'&&(!Number.isFinite(r.observed_at)||r.observed_at!<=0),old=!readingValid(r,now)||clockAhead||timeUnknown||!!r.doubt,end=r.reset_at??r.expires_at
@@ -133,6 +133,7 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
           </li>
         })}</ul>
         <h3><ResourceName id={thread}>{maker}</ResourceName></h3>
+        {!confirmed&&<p className="rackOwnerNote">account unconfirmed</p>}
       </li>})}</ul>}
     {[...blank].map(([why,rows])=><p key={why} className="unreadNote"><SpoolGauge left={null}/><span><b>{rows.map(([id])=>meterName(id)).join(', ')}</b>: {why[0].toLowerCase()+why.slice(1)}</span></p>)}
     {!shelves.size&&!blank.size&&<p className="caption">No agent here draws from a plan or a credit.</p>}
