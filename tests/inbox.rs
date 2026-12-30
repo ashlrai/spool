@@ -1966,6 +1966,38 @@ fn what_waits_is_told_once_together_and_only_to_who_turned_it_on() {
 }
 
 #[test]
+fn a_job_that_breaks_off_again_is_told_again() {
+    let f = Factory::new(&["codex"]);
+    let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
+    let news = || f.json(&["inbox"])["tell"]["news"] == true;
+    let breaks = |at: u64| {
+        f.became("one", "held", "execution_error");
+        let receipt = ".spool/queue/jobs/one/receipt.json";
+        f.change(receipt, |receipt| receipt["updated_at"] = json!(at));
+    };
+    let told = || {
+        assert!(news());
+        next();
+        later(&f, 61);
+        let notice = next();
+        assert_eq!(notice["body"], "A job that broke off. 1 job waits for it.");
+    };
+    f.add("one", json!({}));
+    f.json(&["inbox", "tell", "--app", "on"]);
+    breaks(now() - 7200);
+    told();
+    later(&f, 3600);
+    assert_eq!((next(), news()), (Value::Null, false), "it is the same one");
+
+    // Somebody lets it go on, and it breaks off once more under its old name.
+    f.answer(&f.entry("held"), "Try again");
+    assert!(!f.kinds().contains(&"held".into()));
+    breaks(now());
+    told();
+    assert_eq!((next(), news()), (Value::Null, false));
+}
+
+#[test]
 fn a_person_chooses_what_they_are_told_and_when_not() {
     let f = Factory::new(&["codex"]);
     let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();

@@ -40,6 +40,24 @@ spool queue patch empty-mean > empty-mean.patch
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
 
+If the project keeps `.spool-workspace.json`, `--workspace DIR` only shows the working
+copy it describes. The same command with the hash that it printed makes that copy, on a
+branch `spool/ID`, in a folder outside the checkout, and adds the job:
+
+```sh
+spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy
+spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy --expect-workspace HASH
+```
+
+A change that spans several repositories is planned with `--group`. The answer
+names the landing order. `--results` checks that every mission was verified on
+the recorded base. Nothing is added and nothing is merged:
+
+```sh
+spool queue add --group change.json
+spool queue add --group change.json --results results.json
+```
+
 In the app a press on a job shows the same:
 
 <picture>

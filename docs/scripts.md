@@ -96,14 +96,37 @@ request the program stops and says so.
 
 | You want to | Command |
 | --- | --- |
-| Get a working copy with the project's own setup | `python3 $A/project_workspace.py ../my-project main --name try --dir ../try` |
-| See what a pack of missions from somebody else would run and write | `python3 $A/template_packs.py ../pack` |
-| Know whether one change over several repositories can land, and in which order | `python3 $A/repo_groups.py change.json results.json` |
+| Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
+| See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
+| Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
-The first two change nothing until you name the hash that they printed. The first reads
-`.spool-workspace.json` from that commit, for example
+The first two show every command and every file first, and make nothing. If you agree, give
+the same command again with the hash that it printed. The pack then goes into `factory/pack`:
+
+```sh
+spool init factory --pack ../pack
+spool init factory --pack ../pack --expect HASH
+```
+
+And the working copy is made, and the job added:
+
+```sh
+spool queue add ../my-project/mission.json --id try --workspace ../try
+spool queue add ../my-project/mission.json --id try --workspace ../try --expect-workspace HASH
+```
+
+It reads `.spool-workspace.json` from that commit, for example
 `{"setup": ["npm", "ci"], "copy": ["fixtures"]}`.
+
+A change over several repositories is only planned. `--results` says whether
+every mission was verified on the base commit the change named. Nothing is
+added and nothing is merged:
+
+```sh
+spool queue add --group change.json
+spool queue add --group change.json --results results.json
+```
 
 ## Answers for a plan
 
@@ -112,25 +135,10 @@ of yours can use them before it decides. The first lines of each show such an ob
 
 | Question | Program |
 | --- | --- |
-| Which waiting jobs can run now without touching the same files? | `disjoint_job_batches.py` |
 | Which cloud sessions should start, stop or take the next job? | `cloud_scale_plan.py` |
-| Which jobs should use up a plan before it starts again? | `expiring_plan_allocation.py` |
-| How long did workers wait although there was work? | `idle_capacity.py` |
-| Which way of working brings the most proven results in an hour? | `routing_outcome_review.py` |
-| Which of several attempts at one job should stay? | `parallel_attempts.py` |
-| Which checks does a change need, and on which computer should each run? | `check_shards.py` |
-| Which change of a failed merge batch is to blame? | `failed_batch_bisect.py` |
-| Which failure came back within a day and deserves an issue? | `repeated_failure_issues.py` |
 | Which proven results were taken back, and what is owed for them? | `outcome_credit.py` |
 | Which computer should stand by for the first one? | `standby_choice.py` |
 | Does the other computer have to take over? | `standby_heartbeat.py` |
 | What happens to each job when the first computer is back? | `standby_handback.py` |
 | How many seconds did the change take, there and back? | `failover_timeline.py` |
 | Was a job lost, begun twice or done twice in between? | `failover_ledger.py`, `duplicate_dispatch.py` |
-
-```sh
-echo '{"start": 0, "end": 60, "workers": [{"id": "a", "intervals": [
-  {"start": 0, "end": 45, "state": "busy"},
-  {"start": 45, "end": 60, "state": "idle", "reason": "waiting_work"}]}]}' |
-  python3 $A/idle_capacity.py
-```

@@ -12,12 +12,12 @@ mod receipt;
 mod schedule;
 mod split;
 mod tree;
-#[path = "queue/improve/widen.rs"]
-mod widen;
 pub(crate) use forecast::forecast;
+mod group;
 pub(crate) mod notes;
 pub(crate) mod revise;
 mod work;
+mod workspace;
 pub use advance::Plan;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
@@ -142,10 +142,11 @@ pub enum Command {
 #[derive(clap::Args)]
 pub struct Submission {
     /// Mission file. Its checks run on this computer, so trust it first.
-    mission: PathBuf,
+    #[arg(required_unless_present = "group")]
+    mission: Option<PathBuf>,
     /// Stable lowercase identifier, up to 94 characters.
-    #[arg(long)]
-    id: String,
+    #[arg(long, required_unless_present = "group")]
+    id: Option<String>,
     /// Higher values go first, then earlier submissions.
     #[arg(long, default_value_t = 0)]
     priority: u8,
@@ -158,6 +159,18 @@ pub struct Submission {
     /// Add it only with this definition_sha256, which inspect prints.
     #[arg(long)]
     expect_definition: Option<String>,
+    /// Folder outside the checkout for a working copy from `.spool-workspace.json`.
+    #[arg(long, value_name = "DIR")]
+    workspace: Option<PathBuf>,
+    /// The preview_sha256 of that working copy. Without it, the copy is only shown.
+    #[arg(long, requires = "workspace", value_name = "SHA256")]
+    expect_workspace: Option<String>,
+    /// Plan a change that spans several repositories. Nothing is added or merged.
+    #[arg(long, value_name = "CHANGE", conflicts_with_all = ["mission", "id", "workspace"])]
+    group: Option<PathBuf>,
+    /// Results of the missions of that change.
+    #[arg(long, requires = "group", value_name = "RESULTS")]
+    results: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,8 +319,14 @@ impl Entry {
         self.priority == 0 && self.first.is_none()
     }
 
+    /// Whether it leaves the last tenth of a plan to others: nobody waits for it, and it
+    /// had no try yet.
+    pub(crate) fn leaves_last(&self) -> bool {
+        self.ordinary() && self.units == 0 && self.identity.revises.is_none()
+    }
+
     /// Whether something can still become of it.
-    fn open(&self) -> bool {
+    pub(crate) fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
     }
 
@@ -677,7 +696,7 @@ impl Queue<'_> {
             |e: &Entry| matches!(e.status, Status::Queued | Status::Running | Status::Paused);
         Ok(self.consumer_active()? && self.entries_at(None)?.0.iter().any(open))
     }
-    fn get(&self, id: &str) -> Result<Entry> {
+    pub(crate) fn get(&self, id: &str) -> Result<Entry> {
         self.get_at(id, None)
     }
 
@@ -810,6 +829,24 @@ impl Queue<'_> {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Says that these jobs and plans are about to come. The caller holds edit.lock until
+    /// they are there. Without a list of what is open the next shift makes one of all.
+    pub(crate) fn expect<'a>(
+        &self,
+        jobs: impl Iterator<Item = &'a str>,
+        plans: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        advance::inbox::expect(self, plans)?;
+        if !self.has_active_dir()? {
+            return Ok(());
+        }
+        let dir = self.active_dir();
+        for id in jobs {
+            Self::mark_active(&dir, id)?;
+        }
+        sync_directory(&dir)
     }
 
     // The caller holds edit.lock, so a publisher cannot miss the rebuild.
@@ -1073,29 +1110,56 @@ impl Queue<'_> {
     }
 
     fn add(&self, submission: Submission, pool: &Pool) -> Result<Value> {
-        let Submission {
-            mission,
-            id,
-            priority,
-            expect_input,
-            expect_pool,
-            expect_definition,
-        } = submission;
-        validate_id(&id)?;
-        ensure!(!discover::reserved(&id), "reserved discovery ID");
-        let snapshot = Snapshot::capture(&mission, pool)?;
+        let id = submission.id.as_deref().context("missing ID")?;
+        validate_id(id)?;
+        ensure!(!discover::reserved(id), "reserved discovery ID");
+        let mission = submission.mission.as_ref().context("missing mission")?;
+        let snapshot = Snapshot::capture(mission, pool)?;
         let identity = &snapshot.identity;
         for (expected, actual) in [
-            (expect_input, &identity.input_sha256),
-            (expect_pool, &identity.pool_sha256),
-            (expect_definition, &identity.definition_sha256),
+            (&submission.expect_input, &identity.input_sha256),
+            (&submission.expect_pool, &identity.pool_sha256),
+            (&submission.expect_definition, &identity.definition_sha256),
         ] {
             ensure!(
                 expected.as_ref().is_none_or(|e| e == actual),
                 "submission changed after inspection"
             );
         }
-        self.publish(id, priority, snapshot)
+        // Only now, so that a job which is refused leaves no working copy behind.
+        let workspace = if self.has_job(id)? {
+            None
+        } else {
+            workspace::prepare(&submission)?
+        };
+        // A look adds nothing. The hash that it shows is for the same command again.
+        if let Some(shown) = &workspace
+            && submission.expect_workspace.is_none()
+        {
+            let summary = workspace::told(id, shown);
+            return Ok(
+                json!({"version":1, "id":id, "accepted":false, "workspace":shown, "summary":summary}),
+            );
+        }
+        let mut job = self.publish(id.to_owned(), submission.priority, snapshot)?;
+        if job["duplicate"] != true {
+            let next = if self.paused()? {
+                "The queue is paused. `spool queue resume` allows new jobs again."
+            } else if self.consumer_active()? {
+                "The shift that runs takes it."
+            } else {
+                "`spool queue work --all-in --live` starts a shift."
+            };
+            let mut said = format!("{id} is in the queue. {next}");
+            if let Some(made) = &workspace {
+                said += &workspace::made(made);
+            }
+            job["summary"] = json!(said);
+        }
+        if let Some(workspace) = workspace {
+            job["workspace"] = workspace;
+        }
+        Ok(job)
     }
 
     /// An open-ended job from the operator's own mission. Its test command
@@ -1841,9 +1905,6 @@ pub(crate) fn activity(
     let away = improve::away(state).into_iter();
     let away = away.filter(|a| a.status == "running" || a.at() > day);
     report["away"] = away.map(|a| a.view()).collect();
-    let running = counts.get("running").copied().unwrap_or(0);
-    report["widen"] = widen::report(running, units.max(1), running.saturating_add(1), 0, 1);
-    let _ = widen::batches(&[]);
     if since.is_some() && older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
@@ -2008,21 +2069,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     discover::repair::run(&queue, &pool, pool_path, options)
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
-                Command::Add(s) => {
-                    let mut job = queue.add(s, &pool)?;
-                    if job["duplicate"] != true {
-                        let next = if queue.paused()? {
-                            "The queue is paused. `spool queue resume` allows new jobs again."
-                        } else if queue.consumer_active()? {
-                            "The shift that runs takes it."
-                        } else {
-                            "`spool queue work --all-in --live` starts a shift."
-                        };
-                        let id = job["id"].as_str().context("missing ID")?;
-                        job["summary"] = json!(format!("{id} is in the queue. {next}"));
-                    }
-                    Ok(job)
-                }
+                Command::Add(s) if s.group.is_some() => group::plan(&s),
+                Command::Add(s) => queue.add(s, &pool),
                 Command::Revise {
                     job,
                     id,
