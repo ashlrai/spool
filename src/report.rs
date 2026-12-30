@@ -175,7 +175,7 @@ pub fn table(report: &Value) -> String {
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let sum = report["leftover"]["summary"].as_str();
     let sum = sum.map_or(String::new(), |sum| show::wrap(sum) + "\n");
-    let mut sentences = String::new();
+    let (mut sentences, mut resets) = (String::new(), String::new());
     let mut text = format!(
         "{sum}{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
         "Window", "Used", "Left", "Units left", "Reset/end", "Reading"
@@ -183,6 +183,9 @@ pub fn table(report: &Value) -> String {
     for (id, row) in rows {
         if let Some(summary) = row["summary"].as_str() {
             write!(sentences, "\n{id:width$}  {summary}").unwrap();
+        }
+        if let Some(says) = row["at_resets"]["says"].as_str() {
+            write!(resets, "\n{id:width$}  {says}").unwrap();
         }
         let error = row["error"].as_str();
         let expired = row["expired"] == true;
@@ -357,7 +360,7 @@ pub fn table(report: &Value) -> String {
     for (name, says) in chosen {
         write!(uses, "\n{name:width$}  Spool may use: {says}.").unwrap();
     }
-    for lines in [sentences, uses, takes]
+    for lines in [sentences, resets, uses, takes]
         .iter()
         .filter(|lines| !lines.is_empty())
     {
