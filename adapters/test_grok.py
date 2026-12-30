@@ -980,6 +980,23 @@ print(commands[tuple(sys.argv[2:])])
         )
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
 
+    def test_child_exit_wait_uses_remaining_deadline(self):
+        waits = []
+        child = Mock()
+        child.stdout = io.BytesIO(b"grok 1.0.0")
+        child.wait.side_effect = lambda timeout=None: (waits.append(timeout), 0)[1]
+        deadline = time.monotonic() + 5
+        with (
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child"),
+        ):
+            self.assertEqual(
+                grok.local_command("grok", ("--version",), str(self.root), {}, deadline),
+                b"grok 1.0.0",
+            )
+        self.assertEqual(len(waits), 1)
+        self.assertGreater(waits[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
