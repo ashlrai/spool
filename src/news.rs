@@ -133,7 +133,7 @@ pub enum Action {
     },
     /// Look up exact npm, RubyGems, crates.io, PyPI or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// An npm, Bundler, Cargo, uv or Pipenv lockfile, go.mod or go.sum. Sends names and versions to OSV.
+        /// A lockfile of npm, Bundler, Cargo, uv or Pipenv, a requirements.txt, go.mod or go.sum. Sends names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]

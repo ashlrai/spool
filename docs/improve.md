@@ -234,9 +234,9 @@ requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
 For a Python project, use `"pypi_repairs": "dependencies"` with an
-area that allows both `pyproject.toml` and `uv.lock`, or both `Pipfile` and
-`Pipfile.lock`. Add
-`"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
+area that allows both `pyproject.toml` and `uv.lock`, both `Pipfile` and
+`Pipfile.lock`, or `requirements.txt`. Add
+`"pypi_repair_prs": "main"` to open PRs. They record the passing test run
 and the static import evidence, including whether the module name is a guess.
 
 For a Bundler project, use `"rubygems_repairs": "dependencies"`
