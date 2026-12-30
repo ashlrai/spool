@@ -2071,22 +2071,27 @@ def prepare(args, request, room, env):
     steps.flush()
 
 
-def project_copy(args, request, room, agent_env):
-    """The project at one commit, with the request's own files on top. It reads
-    the original's history but cannot change it, and has nowhere to push.
-    Returns what lists the files that changed since."""
+def project_git():
+    """Git settings for checking a project and making its copy."""
     env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     # Git reads no folder of somebody else unless its reader trusts it. So this one of
     # the person's own settings counts. It is asked outside of every repository, because
     # one must not be able to name itself.
     places = ("PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
     told = subprocess.run(
-        ["git", "config", "-z", "--type=path", "--get-all", "safe.directory"], cwd=room.parent,
+        ["git", "config", "-z", "--type=path", "--get-all", "safe.directory"], cwd=os.sep,
         env={**{name: os.environ[name] for name in places if name in os.environ}, "GIT_DIR": os.devnull},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     # An empty one takes back those before it, so the order counts.
     folders = os.fsdecode(told.stdout).split("\0")[:-1] if told.returncode == 0 else []
-    trusted = [word for folder in folders for word in ("-c", "safe.directory=" + folder)]
+    return env, [word for folder in folders for word in ("-c", "safe.directory=" + folder)]
+
+
+def project_copy(args, request, room, agent_env):
+    """The project at one commit, with the request's own files on top. It reads
+    the original's history but cannot change it, and has nowhere to push.
+    Returns what lists the files that changed since."""
+    env, trusted = project_git()
 
     def git(where, *words):
         # A repository can name a program in its own config. Those settings
@@ -2844,9 +2849,9 @@ def console_signed_out(args):
 def project_ready(args):
     """Whether a job can begin with a copy of this commit. Git clones a repository
     from its top folder only, and with the same settings as here."""
-    env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    env, trusted = project_git()
     done = subprocess.run(
-        ["git", "-C", str(args.project), "rev-parse", "--show-prefix", args.at + "^{commit}"],
+        ["git", "-C", str(args.project), *trusted, "rev-parse", "--show-prefix", "--verify", "--end-of-options", args.at + "^{commit}"],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
     return done.returncode == 0 and done.stdout.startswith(b"\n")
 

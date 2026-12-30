@@ -349,7 +349,7 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), *MAPS)
 
     def test_non_json_input_is_named_instead_of_checked(self):
-        for bad in (b"{", b"\xff"):
+        for bad in (b"{", b"\xff", b"NaN", b"Infinity", b"-Infinity"):
             with self.subTest(bad=bad):
                 self.invoke(bad, reason="not valid JSON")
                 self.invoke(bad, "--summary", reason="not valid JSON")
@@ -388,9 +388,14 @@ class GlmTests(unittest.TestCase):
             b"[" * 5000,
             b" " * glm_usage.MAX_BYTES + raw,
             raw.replace(b"12.345", b"1e-99999999999"),
-            raw.replace(b'"percentage":', b'"percentage":0,"percentage":'),
         ):
             self.invoke(malformed)
+
+    def test_duplicate_percentage_reports_duplicate_json_keys(self):
+        raw = json.dumps(envelope(SHORT, WEEK)).encode()
+        bad = raw.replace(b'"percentage":', b'"percentage":0,"percentage":', 1)
+        self.invoke(bad, reason="duplicate JSON keys")
+        self.invoke(bad, "--fetch", *MAPS, reason="duplicate JSON keys")
 
     def test_fetch_reuses_the_tls_context_across_calls(self):
         expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
@@ -570,6 +575,13 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
 
+    def test_integer_percentages_do_not_build_fractions(self):
+        fraction = self.mock("glm_usage.Fraction", wraps=glm_usage.Fraction)
+        for used in range(101):
+            windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
+            self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
+        self.assertEqual(fraction.call_count, 0)
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):
@@ -645,6 +657,17 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_closed_text_streams_do_not_raise(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        out, err = io.StringIO(), io.StringIO()
+        out.close()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertIn("standard output", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+            err.close()
+            self.assertEqual(glm_usage.main([]), 1)
+
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
             def result(self, timeout):
@@ -655,6 +678,16 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--summary", reason="arrived on stdin")
             self.invoke(envelope(SHORT), *MAPS, reason="arrived on stdin")
         self.stdin.buffer.read.assert_not_called()
+
+    def test_delayed_read_does_not_consume_the_next_jobs_stdin(self):
+        start = self.mock("glm_usage.background")
+        start.return_value.result.side_effect = glm_usage.FutureTimeout(PRIVATE)
+        self.invoke(envelope(SHORT), reason="arrived on stdin")
+        read = start.call_args.args[0]
+        with patch.object(glm_usage.sys, "stdin") as other:
+            read()
+            other.buffer.read.assert_not_called()
+        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
 
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
@@ -784,6 +817,10 @@ class GlmTests(unittest.TestCase):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
                 self.invoke(envelope(), *args, reason="No model quota")
+
+    def test_summary_points_to_zai_when_the_only_model_quota_is_disabled(self):
+        data = envelope(MCP, dict(SHORT, disabled=True))
+        self.invoke(data, "--fetch", "--summary", reason="disabled. Check Plan Overview in Z.ai")
 
     def test_only_disabled_rows_report_disabled_not_missing(self):
         for args in ((), ("--summary",), MAPS):

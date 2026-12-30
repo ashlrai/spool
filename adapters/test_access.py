@@ -309,6 +309,7 @@ class Readiness(unittest.TestCase):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         self.assertFalse(access.advertised(text, "codex", "log.n"))
         self.assertFalse(access.advertised(text, "codex", ".*"))
+        self.assertFalse(access.advertised(text.replace("login", "Login"), "codex", "login"))
 
     def test_grok_status_scans_a_model_list_in_one_pass(self):
         lines = ["You are not authenticated.",
@@ -466,7 +467,8 @@ class Readiness(unittest.TestCase):
         exe = self.stub("agy")
         root = "Usage of agy:\nAvailable subcommands:\n  login   Sign in"
         for wrong in ("Examples:\n  --status   Check", "Flags:\n  --status-remote   Check",
-                      "Commands:\n  status    Login", "Flags:\n  --no-browser   Sign in"):
+                      "Commands:\n  status    Login", "Flags:\n  --no-browser   Sign in",
+                      "Flags:\n  --Status   Check"):
             steps = [(0, VERSIONS["agy"]), (0, root), (0, "Usage: agy login [flags]\n" + wrong)]
             with patch.object(access, "run", side_effect=steps) as run:
                 self.assertEqual(access.inspect("agy", 100), UNSUPPORTED)
@@ -846,6 +848,27 @@ class Readiness(unittest.TestCase):
         self.assertLessEqual(len(selects), 5)
 
     @unittest.skipIf(access.WINDOWS, "POSIX pipe")
+    def test_posix_probe_rejects_partial_output_at_the_deadline(self):
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(read_fd, "rb")
+        self.addCleanup(stream.close)
+        os.write(write_fd, b"Not logged in\nError: keychain locked\n")
+        os.close(write_fd)
+        fake = Mock(returncode=1, stdout=stream)
+        fake.wait.return_value = 1
+
+        def read(size):
+            clock.return_value = 2.0
+            return stream.readline(size)
+
+        with patch.object(access.time, "monotonic", return_value=0.0) as clock, \
+                patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(stream, "read1", side_effect=read) as read1:
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "codex", ("login", "status"), self.root, 2.0)
+            read1.assert_called_once()
+
+    @unittest.skipIf(access.WINDOWS, "POSIX pipe")
     def test_posix_probe_drains_output_written_just_before_exit(self):
         read_fd, write_fd = os.pipe()
         stream = os.fdopen(read_fd, "rb")
@@ -878,6 +901,18 @@ class Readiness(unittest.TestCase):
                 patch.object(access.selectors, "DefaultSelector", FakeSelector):
             self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
                              (1, "Not logged in"))
+
+    def test_probe_does_not_start_if_environment_setup_exhausts_the_deadline(self):
+        def slow_environment(folder, status):
+            clock.return_value = 2.0
+            return {}
+
+        with patch.object(access.time, "monotonic", return_value=0.0) as clock, \
+                patch.object(access, "environment", slow_environment), \
+                patch.object(access.subprocess, "Popen", side_effect=access.Unavailable) as start:
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "claude", ("auth", "status"), self.root, 2.0)
+            start.assert_not_called()
 
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
