@@ -82,7 +82,7 @@ ALIASES.update(
 )
 ALIASES.update(
     ("google" + name, "google-" + name)
-    for name in "calendar contacts docs drive sheets slides workspace".split()
+    for name in "calendar contacts docs drive maps sheets slides workspace".split()
 )
 NORMALIZE = str.maketrans(" _", "--")
 PYTHON = {
@@ -338,7 +338,7 @@ def node_sdks(path=None):
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
         appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata) and real_directory(appdata):
+        if appdata and os.path.isabs(appdata) and real_directory(Path(appdata)):
             roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
@@ -386,7 +386,8 @@ def server(child, found):
                 if frame["error"].get("code") == -32601:
                     raise Unsupported()
                 raise MethodFailed()
-            require(isinstance(frame["result"], dict))
+            if not isinstance(frame["result"], dict):
+                raise MethodFailed()
             return frame["result"]
         raise ValueError()
 

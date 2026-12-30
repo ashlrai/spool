@@ -80,6 +80,7 @@ class Integrations(unittest.TestCase):
             ("phantom_secrets_mcp", "phantom-secrets"),
             ("Ashlr Lexicon", "lexicon"),
             ("Frontend Design", "frontend-design"),
+            ("GoogleMaps", "google-maps"),
         ]:
             self.assertEqual(scan.label(alias), expected)
 
@@ -685,6 +686,8 @@ class Integrations(unittest.TestCase):
             ),
             (dict(id=3, error=dict(code=-32601, message=PRIVATE)), "unsupported"),
             (dict(id=3, error=dict(code=-32000, message=PRIVATE)), "failed"),
+            (dict(id=3, result=None), "failed"),
+            (dict(id=3, result=[PRIVATE]), "failed"),
         ]:
             child, found = wire(response(2, apps=[APP]), frame, page(4, SERVER)), {}
             scan.server(child, found)
@@ -1294,10 +1297,12 @@ class Integrations(unittest.TestCase):
             with (
                 patch("integrations.executable", return_value=str(root / "nodejs" / "node.exe")),
                 patch("integrations.WINDOWS", True),
-                patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                patch.dict(os.environ),
                 patch("integrations.os.stat", wraps=os.stat) as check,
             ):
-                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+                for suffix in ("", os.sep, os.sep + "."):
+                    os.environ["APPDATA"] = str(appdata) + suffix
+                    self.assertEqual(scan.node_sdks(), scan.sdks(()))
             checked = {os.fspath(call.args[0]) for call in check.call_args_list}
             self.assertNotIn(os.fspath(appdata / "npm"), checked)
             self.assertNotIn(os.fspath(appdata / "npm" / "node_modules"), checked)

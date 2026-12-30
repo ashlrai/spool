@@ -322,10 +322,11 @@ def cask_receipt(tool, markers, current):
         labels.append(label)
         if label == current:
             matching.append(marker.name)
-    require(len(matching) <= 1, "manager_version_mismatch")
+    require(labels and len(matching) <= 1, "manager_version_mismatch")
     if matching:
         return matching[0]
-    require(labels and all(number(current) > number(label) for label in labels), "manager_version_mismatch")
+    installed = number(current)
+    require(all(installed > number(label) for label in labels), "manager_version_mismatch")
     return None
 
 
@@ -392,13 +393,17 @@ def downloaded(install):
 def https_feed(url):
     if not isinstance(url, str) or len(url) > 512:
         return None
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
     if (
         parts.scheme != "https"
         or not parts.hostname
         or parts.username
         or parts.password
-        or parts.port not in (None, 443)
+        or port not in (None, 443)
         or parts.fragment
     ):
         return None
@@ -942,8 +947,10 @@ def node_script(words):
     for word in words:
         if word in {"-r", "--require", "--import", "--loader"}:
             next(words, None)
+        elif word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
+            # Inline code and its arguments can look like paths.
+            return []
         elif not word.startswith("-"):
-            # What follows `-e` is no path.
             return [os.path.realpath(word)] if os.path.isabs(word) else []
     return []
 

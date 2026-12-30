@@ -451,6 +451,16 @@ class UpkeepTests(unittest.TestCase):
             ("manual", "use_vendor_updater", "app", "0.4.32+3"),
         )
 
+    def test_lmstudio_converts_the_installed_version_once_for_old_receipts(self):
+        self.bundle(u.MAC_APPS / "LM Studio.app", "lm-studio", "0.4.32+3")
+        for index in range(30):
+            (self.brew / f"Caskroom/lm-studio/0.4.{index},2").mkdir(parents=True)
+        with patch.object(u, "number", wraps=u.number) as convert:
+            found = u.mac_app("lm-studio")
+        self.assertEqual(found.manager, "app")
+        calls = [call.args[0] for call in convert.call_args_list]
+        self.assertEqual(calls.count(found.current), 1)
+
     def test_lmstudio_keeps_the_cask_receipt_that_matches_the_app(self):
         self.bundle(u.MAC_APPS / "LM Studio.app", "lm-studio", "0.4.32+3")
         cask = self.brew / "Caskroom/lm-studio"
@@ -893,6 +903,16 @@ class UpkeepTests(unittest.TestCase):
             row = self.cli("--check", "--tool", "cursor")["cursor"]
         read.assert_called_once_with("updates.example", "/cursor/latest-mac.yml")
         self.assertEqual((row["available"], row["detail"]), ("1.3.0", "use_vendor_updater"))
+
+    def test_cursor_skips_malformed_feed_urls(self):
+        app = self.bundle(
+            u.MAC_APPS / "Cursor.app", "cursor", "1.0.0", SUFeedURL="https://[broken/feed"
+        )
+        resources = app / "Contents/Resources"
+        resources.mkdir()
+        (resources / "app-update.yml").write_text("url: https://updates.example:bad/cursor\n")
+        (resources / "product.json").write_text('{"updateUrl":"https://updates.example/latest.json"}')
+        self.assertEqual(u.named_feed(u.mac_app("cursor")), ("updates.example", "/latest.json"))
 
     def test_cursor_reads_the_update_url_in_product_json(self):
         app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
@@ -1713,6 +1733,12 @@ time.sleep(60)"""
                         u.ensure_stopped(gemini, self.root)
                 finally:
                     child.communicate()
+
+    def test_node_inline_code_and_arguments_are_not_script_paths(self):
+        for flag in ("-e", "--eval", "-p", "--print", "-pe"):
+            self.assertEqual(u.node_script([flag, "/PRIVATE/"]), [], flag)
+        for flag in ("--eval=0", "--print=0"):
+            self.assertEqual(u.node_script([flag, str(self.bin / "gemini")]), [], flag)
 
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {
