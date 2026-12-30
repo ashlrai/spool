@@ -175,7 +175,7 @@ def limits(raw):
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
-    require(isinstance(data, dict) and ("code" in data or "success" in data))
+    require(isinstance(data, dict) and ("code" in data or "success" in data or "error" in data))
     if "code" in data:
         code = data["code"]
         require(type(code) is int)

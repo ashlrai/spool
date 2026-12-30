@@ -264,6 +264,13 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
+    def test_error_without_code_or_success_says_to_retry(self):
+        data = {"error": PRIVATE}
+        reason = "service reported an error. Try again later."
+        self.invoke(data, reason=reason)
+        self.invoke(data, "--summary", reason=reason)
+        self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_error_field_in_a_successful_envelope_says_service_reported_error(self):
         data = dict(envelope(SHORT), error=PRIVATE)
         self.invoke(data, reason="service reported an error")
