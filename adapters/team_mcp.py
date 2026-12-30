@@ -139,7 +139,7 @@ def tools(contribute, proposal=None):
 
 
 def visible(text):
-    # Mirror the native text review. Tabs, LF and CRLF are ordinary source whitespace.
+    # Mirror the native text review. Tabs, LF and CRLF are ordinary.
     return isinstance(text, str) and not re.search(
         r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|\r(?!\n)", text)
 
@@ -189,7 +189,7 @@ def arguments(name, fields, actor, proposal=None):
     if op in PUBLIC:
         require(len(fields) < 2)
         return [op, *("--find=" + value if key == "find" else value for key, value in fields.items())], b""
-    # Without its revision, a later inbox page could silently skip a handoff.
+    # Without its revision, a later inbox page could skip a handoff.
     require(op != "inbox" or not fields.get("offset") or "revision" in fields)
     # A forged relay ID would make the recipient reject its whole inbox page.
     require(op != "send" or not matches(fields["id"], RELAY))
@@ -230,7 +230,7 @@ def message(row, actor):
             and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"]))
     require(row.get("reply_to") is None or matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
     value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
-    # Relay bodies are external content; keep the warning on partial responses.
+    # Relay bodies are external; keep the warning on partial responses.
     reserved = matches(row["id"], RELAY)
     if reserved or row.get("relay") is not None:
         relay = row.get("relay")
@@ -244,7 +244,7 @@ def message(row, actor):
 
 
 def project(result, op, actor, scope, offset):
-    # Project known fields only and fail the whole page on a binding mismatch.
+    # Project known fields; a binding mismatch fails the whole page.
     require(isinstance(result, dict) and number(result.get("version"), 1, 1) and result.get("pool_sha256") == scope)
     revision = result["revision"]
     require(number(revision, 1))
@@ -265,7 +265,7 @@ def project(result, op, actor, scope, offset):
         members = result["agents"]
         require(isinstance(members, list) and 1 <= len(members) <= 512)
         if not offset:
-            # Later pages continue this one. Do not repeat the whole roster.
+            # Later pages do not repeat the roster.
             page["agents"] = members = [profile(a) for a in members]
             ids = {a["id"] for a in members}
         else:
@@ -282,12 +282,13 @@ def project(result, op, actor, scope, offset):
     return page
 
 
-def proposal_view(row, actor, proposal, fields):
+def proposal_view(row, actor, proposal, fields, size=0):
     # Never forward a larger envelope, another task or a private path.
     common = {"version", "agent", "id", "request_sha256"}
     require(isinstance(row, dict) and number(row.get("version"), 1, 1)
             and row.get("agent") == actor and row.get("id") == proposal
-            and matches(row.get("request_sha256"), DIGEST) and len(encode(row)) <= PROPOSAL_LIMIT)
+            and matches(row.get("request_sha256"), DIGEST)
+            and (0 < size <= PROPOSAL_LIMIT or len(encode(row)) <= PROPOSAL_LIMIT))
     if fields:
         require(row.keys() == common | {"status", "submission_sha256", "replayed"}
                 and row["request_sha256"] == fields["request_sha256"]
@@ -333,7 +334,7 @@ class Native:
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        # Drain with a byte cap so a stalled CLI cannot block cancellation.
+        # A byte cap keeps a stalled CLI from blocking cancellation.
         output = []
 
         def exchange():
@@ -360,7 +361,7 @@ class Native:
                 return output[0].decode("utf8")
             row = decode(output[0])
             if self.proposal is not None:
-                return proposal_view(row, self.actor, self.proposal, fields)
+                return proposal_view(row, self.actor, self.proposal, fields, len(output[0]))
             page = project(row, command[0], self.actor, self.scope, fields.get("offset", 0))
             require("revision" not in fields or page["revision"] == fields["revision"])
             return page
