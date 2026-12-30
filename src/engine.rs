@@ -48,6 +48,7 @@ enum Dispatch<'a> {
         checked: &'a mut Map<health::Observation>,
     },
     Writer {
+        action: &'a str,
         handoff: Option<serde_json::Value>,
     },
 }
@@ -1579,9 +1580,13 @@ impl Engine<'_> {
             dir, step, queue, ..
         } = attempt;
         let mut fresh = Map::new();
-        let (role, projected_writer, transfer, checked) = match dispatch {
-            Dispatch::Readers { writer, checked } => ("reader", Some(writer), None, checked),
-            Dispatch::Writer { handoff } => ("writer", None, handoff, &mut fresh),
+        let (role, projected_writer, (action, transfer), checked) = match dispatch {
+            Dispatch::Readers { writer, checked } => {
+                ("reader", Some(writer), (None, None), checked)
+            }
+            Dispatch::Writer { action, handoff } => {
+                ("writer", None, (Some(action), handoff), &mut fresh)
+            }
         };
         if keys.is_empty() {
             return Ok(Some(vec![]));
@@ -1709,6 +1714,10 @@ impl Engine<'_> {
         }
         rec.units += units;
         let mut detail = json!({"step":step,"role":role,"workers":keys,"units":units,"input_bytes":input.len(),"request_sha256":digest(input)});
+        // A job that comes back to its first agent hands nothing over, so say whose turn it is.
+        if let Some(action) = action {
+            detail["action"] = json!(action);
+        }
         // Keep attribution intact when a later pool changes a worker's account or cost.
         detail["family"] = json!(self.mission.family);
         detail["groups"] = json!(
