@@ -1047,6 +1047,72 @@ impl<'a> Hub<'a> {
     }
 
     /// Publish a tested change without updating any pull request or enabling merge.
+    /// Whether this Spool pushed what is on a repair branch now, and nobody after it.
+    fn pushed_repair(&self, receipt: &str, seen: &str) -> Result<bool> {
+        let pushed = ["rev-parse", "--verify", "--quiet", receipt];
+        let pushed = self.tree.git(&pushed, &[])?;
+        Ok(pushed.success && pushed.stdout.trim_ascii() == seen.as_bytes())
+    }
+
+    /// Close the open repairs of one project whose vulnerable version is gone from the branch.
+    /// Another repair often takes it along. `wanted` names the ones that are still found, and
+    /// `place` is what the titles of this project end with.
+    pub(super) fn close_repairs(
+        &self,
+        repo: &str,
+        ecosystem: &str,
+        place: &str,
+        wanted: &[String],
+    ) -> Result<Vec<Value>> {
+        let args = ["gh", "pr", "list", "--state", "open", "--limit", "1000"];
+        let fields = "number,title,url,headRefName,headRefOid,isCrossRepository";
+        let of = ["--base", self.target(), "--json", fields, "--repo", repo];
+        let open = self.hub(&[&args[..], &of].concat(), &[])?;
+        let mut closed = Vec::new();
+        for row in open.as_array().context("missing pull requests")? {
+            let text = |key: &str| row[key].as_str().unwrap_or_default();
+            let (title, head) = (text("title"), text("headRefName"));
+            let prefix = format!("spool/{ecosystem}-repair-prs/");
+            let Some(cause) = head.strip_prefix(&prefix) else {
+                continue;
+            };
+            let here = match place {
+                "" => !title.contains(" in "),
+                place => title.ends_with(place),
+            };
+            let id = crate::spec::hash(&(repo, head))?;
+            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
+            if !here
+                || row["isCrossRepository"] != false
+                || wanted.iter().any(|known| known == cause)
+                || !self.pushed_repair(&receipt, text("headRefOid"))?
+            {
+                continue;
+            }
+            let number = row["number"].as_u64().context("missing number")?;
+            let said = format!(
+                "Spool looked at `{}` again and no longer finds this vulnerable version there, so nothing is left to repair here.",
+                self.target()
+            );
+            let number = number.to_string();
+            self.text(
+                &[
+                    "gh",
+                    "pr",
+                    "close",
+                    &number,
+                    "--comment",
+                    &said,
+                    "--repo",
+                    repo,
+                ],
+                &[],
+            )?;
+            closed.push(json!({"status":"closed","title":title,"url":text("url")}));
+        }
+        Ok(closed)
+    }
+
     pub(super) fn offer_repair(
         &self,
         repo: &str,
@@ -1059,11 +1125,6 @@ impl<'a> Hub<'a> {
         let forge = ["--repo", repo];
         let id = crate::spec::hash(&(repo, branch))?;
         let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
-        let ours = |seen: &str| -> Result<bool> {
-            let pushed = ["rev-parse", "--verify", "--quiet", &receipt];
-            let pushed = self.tree.git(&pushed, &[])?;
-            Ok(pushed.success && pushed.stdout.trim_ascii() == seen.as_bytes())
-        };
         let push = |seen: Option<&str>| {
             self.push(branch, commit, seen, &["--no-follow-tags"])?;
             self.tree.text(&["update-ref", &receipt, commit])
@@ -1078,7 +1139,7 @@ impl<'a> Hub<'a> {
             // Nobody else's commit is replaced, and nothing that still fits.
             if open["state"] == "OPEN"
                 && let Some(seen) = self.fetch(branch)?.filter(|seen| seen != commit)
-                && ours(&seen)?
+                && self.pushed_repair(&receipt, &seen)?
                 && self.clashes(&json!("UNKNOWN"), &seen)?
             {
                 let number = open["number"].as_u64().context("missing number")?;
@@ -1095,7 +1156,7 @@ impl<'a> Hub<'a> {
         if seen.as_deref() != Some(commit) {
             if let Some(seen) = &seen {
                 ensure!(
-                    ours(seen)?,
+                    self.pushed_repair(&receipt, seen)?,
                     "remote repair branch {branch} has a different commit"
                 );
             }

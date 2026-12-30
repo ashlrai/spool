@@ -230,8 +230,9 @@ result, and the static import evidence.
 Package import evidence does not prove that the vulnerable code runs.
 Each affected pin has a stable branch on GitHub, so testing against a
 newer commit does not reopen or replace its pull request. If a merge leaves an open
-one in conflict, the next look puts the newly tested repair on its branch, unless
-somebody else has worked on it.
+one in conflict, the next look puts the newly tested repair on its branch. If the
+vulnerable version is gone from the target branch, the next look closes the open one with
+a comment. Spool leaves both alone once somebody else has worked on the branch.
 This command never queues or merges repair pull requests, even with `ship`.
 The patches were tested separately, not together.
 
