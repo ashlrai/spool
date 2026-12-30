@@ -2786,6 +2786,10 @@ fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Facto
     saved["groups"]["cloud"]["limit"] = json!(limit);
     saved["resources"]["cloud"]["disabled"] = json!(setting == "disabled");
     saved["resources"]["peer"] = saved["resources"]["cloud"].clone();
+    let worker = root.join("hosted-fixture.py");
+    for id in ["cloud", "peer"] {
+        saved["resources"][id]["command"] = json!([PYTHON, "-I", "-S", "-B", worker, id]);
+    }
     fs::write(pool, saved.to_string()).unwrap();
     let mut sessions = serde_json::Map::new();
     for n in 1..=active {
@@ -2803,22 +2807,27 @@ fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Facto
     )
     .unwrap();
     fs::write(
-        root.join("hosted-fixture.py"),
+        worker,
         r#"
 import json, sys
 from pathlib import Path
-if sys.argv[-1] == "--probe":
-    root = Path(__file__).parent
+root, name, action = Path(__file__).parent, sys.argv[1], sys.argv[-1]
+with (root / "hosted-calls").open("a") as log:
+    print(name, action, file=log)
+if action == "--probe":
     with (root / "hosted-probes").open("a") as log:
         print("probe", file=log)
-    if (root / "probe-fails").exists():
+    if (root / "probe-fails").exists() or (root / f"{name}.offline").exists():
         sys.exit(1)
+    pool = json.loads((root / "pool.json").read_text())
+    group = pool["resources"][name]["group"]
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready",
-        billing_class="credit", target=dict(kind="hosted_session", provider="devin"))))
+        billing_class=pool["groups"][group]["billing"], target=dict(kind="hosted_session", provider="devin"))))
 else:
     job = json.load(sys.stdin)
-    assert sys.argv[-1] == "start" and job["remote"] == "https://github.com/acme/app.git"
-    with Path(__file__).with_name("hosted-starts").open("a") as log:
+    assert action == "start" and job["remote"] == "https://github.com/acme/app.git"
+    assert Path(job["folder"]).name == name
+    with (root / "hosted-starts").open("a") as log:
         print(job["job"], file=log)
     print(json.dumps(dict(version=1, state="started", id="synthetic-session")))
 "#,
@@ -2847,6 +2856,46 @@ if argv[:2] == ["issue", "comment"]:
     )
     .unwrap();
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_jobs_prefer_included_compute_before_paid_credit() {
+    for (cloud, peer, offline, expected) in [
+        ("credit", "subscription", false, "peer"),
+        ("credit", "subscription", true, "cloud"),
+        ("subscription", "subscription", false, "cloud"),
+        ("api", "credit", false, "cloud"),
+    ] {
+        // One occupied place makes the loop probe for room before opening another offer.
+        let f = hosted_admission(1, 2, 2, "");
+        let root = f.root();
+        let file = root.join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        pool["groups"]["cloud"]["billing"] = json!(cloud);
+        pool["groups"]["peer"] = json!({"billing":peer,"slots":1,"limit":1});
+        pool["resources"]["peer"]["group"] = json!("peer");
+        fs::write(file, pool.to_string()).unwrap();
+        if offline {
+            fs::write(root.join("peer.offline"), "").unwrap();
+        }
+
+        f.hosted_pass();
+        let starts = fs::read_to_string(root.join("hosted-starts")).unwrap();
+        let ledger: Value =
+            serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
+        assert_eq!(
+            ledger["sessions"][starts.trim()][0],
+            expected,
+            "{cloud}/{peer}"
+        );
+        let failed = if offline { "peer --probe\n" } else { "" };
+        assert_eq!(
+            fs::read_to_string(root.join("hosted-calls")).unwrap(),
+            format!("{failed}{expected} --probe\n{expected} start\n"),
+            "{cloud}/{peer}"
+        );
+    }
 }
 
 #[cfg(unix)]
