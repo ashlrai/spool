@@ -263,6 +263,8 @@ def setup(worker_sha256, expected, payload_hex):
             umask = os.umask(0o077)
             try:
                 os.mkdir(FOLDER, mode=0o700, dir_fd=root)
+            except PermissionError:
+                raise Unsafe("no_access", "~")
             finally:
                 os.umask(umask)
         folder, folder_id = directory(FOLDER, root, place())

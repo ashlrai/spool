@@ -452,6 +452,11 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_denied_folder_creation_names_the_home_directory(self):
+        with patch.object(os, "mkdir", side_effect=PermissionError):
+            self.assertEqual(self.call("unsafe", "absent", PAYLOAD), ("no_access", "~"))
+        self.assertFalse(self.folder.exists())
+
     def test_a_refusal_says_what_is_wrong_and_where(self):
         home, folder, worker = "~", "~/spool-home", "~/spool-home/worker.py"
         self.prior()
