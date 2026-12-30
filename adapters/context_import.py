@@ -372,9 +372,9 @@ def section(lines, title):
             match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
-                label = (match[2] or "").strip()
+                label = (match[2] or "").strip(" \t")
                 if label.endswith("#"):
-                    label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip()
+                    label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip(" \t")
                 if label == title:
                     matches.append(i)
                     depth = len(match[1])
