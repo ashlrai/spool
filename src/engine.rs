@@ -1776,6 +1776,8 @@ impl Engine<'_> {
                 crate::trace::note_used(&mut detail, dir, event, key);
                 detail
             };
+            // What one took that still works stays taken.
+            let over = !matches!(result, Outcome::Unknown(..));
             match result {
                 Outcome::Asked(question) => {
                     // Waiting makes no sense if nothing is left for the next call.
@@ -1851,7 +1853,9 @@ impl Engine<'_> {
                     rec.event(dir, "unknown", used(detail))?;
                 }
             }
-            costs.push((key, rec.events.last().and_then(credit::spent)));
+            if over {
+                costs.push((key, rec.events.last().and_then(credit::spent)));
+            }
         }
         let with = rec.pool_sha256.clone();
         let hear = |l: &mut Ledger| {
@@ -1865,6 +1869,12 @@ impl Engine<'_> {
                     l.calls.first_step(key, worker, first_ms);
                 }
             }
+        };
+        let settle = |l: &mut Ledger| {
+            for (key, cost) in costs {
+                l.usage.settle(self.pool, key, sent, cost, now())?;
+            }
+            anyhow::Ok(())
         };
         if let Some(why) = lost {
             rec.status = "uncertain".into();
@@ -1880,7 +1890,7 @@ impl Engine<'_> {
                 if soon && let Some(call) = l.pending.get_mut(&rec.id) {
                     call.until = call.until.map(|until| until.min(now() + LAST_WORDS));
                 }
-                Ok(())
+                settle(l)
             })?;
             let call = Ledger::load(self.state)?.pending.remove(&rec.id);
             return Err(why.context(call.context("lost reservation")?.wait(rec)));
@@ -1897,10 +1907,7 @@ impl Engine<'_> {
             // This also asks how many calls ran at once, and this one is among them.
             hear(l);
             l.pending.remove(&rec.id);
-            for (key, cost) in costs {
-                l.usage.settle(self.pool, key, sent, cost, now())?;
-            }
-            Ok(())
+            settle(l)
         })?;
         sign_ins::look(self.pool, self.state, unexplained.into_iter());
         if asked {
