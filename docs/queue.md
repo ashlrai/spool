@@ -243,7 +243,14 @@ owners, members and collaborators of the project. `pull` in the answer says how 
 along and how many did not. Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
-note. When the new job has ended, it can have one of these reasons:
+note. There, it can also have notes on lines of the change, on the `new` side or the `old`:
+
+```sh
+echo '{"text": "Almost.", "notes": [{"file": "mean.py", "side": "new", "first": 2, "last": 3, "text": "One line is enough."}]}' |
+  spool queue revise empty-mean --id empty-mean-4
+```
+
+In the app, press a line of the patch. When the new job has ended, it can have one of these reasons:
 
 | Reason | What it means |
 | --- | --- |

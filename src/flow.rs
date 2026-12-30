@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
+    collections::BTreeSet,
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -74,6 +75,10 @@ pub(crate) struct Sent<'a> {
     /// left waited for a computer.
     pub(crate) queued: u64,
     pub(crate) merged: u64,
+    /// Where it is. A number alone can be that of another project too.
+    pub(crate) request: Option<&'a str>,
+    /// Whether every check had passed by then. A person can merge it before that.
+    pub(crate) passed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,6 +92,11 @@ struct Arrival {
     /// Jobs this change takes back or whose lines it undoes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     undoes: Vec<String>,
+    /// The pull request that brought it in, and whether its checks had passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    passed: bool,
 }
 
 /// Every second between the idea and the end belongs to exactly one part.
@@ -145,6 +155,8 @@ pub(crate) fn arrived(state: &Path, way: &Way) -> Result<()> {
         at: way.sent.map_or(way.landed, |sent| sent.merged),
         took: parts(way, &events),
         undoes: way.undoes.to_vec(),
+        request: way.sent.and_then(|sent| sent.request).map(Into::into),
+        passed: way.sent.is_some_and(|sent| sent.passed),
     };
     // One write, so that the lines of two loops never mix.
     let line = serde_json::to_string(&arrival)? + "\n";
@@ -171,7 +183,7 @@ fn load(state: &Path, since: u64) -> Vec<Arrival> {
         .filter(|a: &Arrival| a.at > since)
         .collect();
     // A crash can have a change counted twice.
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     all.retain(|a| seen.insert(a.job.clone()));
     all
 }
@@ -247,6 +259,22 @@ pub(crate) fn week(state: &Path) -> Value {
     })
 }
 
+/// How many pull requests were merged after their checks had passed, and still count when
+/// one that was taken back within so many seconds does not. It was taken back once each of
+/// its changes was. One that only takes back is none.
+pub(crate) fn verified(state: &Path, window: u64) -> usize {
+    let all = load(state, 0);
+    let stayed = |a: &Arrival| {
+        !all.iter().any(|b| {
+            take_back(&b.job) && b.undoes.contains(&a.job) && b.at >= a.at && b.at - a.at <= window
+        })
+    };
+    let made = all.iter().filter(|a| a.passed && !take_back(&a.job));
+    let requests = made.filter(|a| a.request.is_some() && stayed(a));
+    let requests: BTreeSet<_> = requests.map(|a| &a.request).collect();
+    requests.len()
+}
+
 /// What a change waited for in the last day, beside the day before.
 pub(crate) fn report(state: &Path) -> Value {
     let at = now();
@@ -303,6 +331,8 @@ mod tests {
             times: &[350, 900, 1500, 2000],
             queued: 60,
             merged: 2400,
+            request: None,
+            passed: true,
         };
         let way = Way {
             idea: Some(40),
