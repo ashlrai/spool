@@ -570,6 +570,13 @@ def works(act):
 Path("made here").write_text("x")
 Path(os.environ.get("TMPDIR", "."), "made in the temp folder").write_text("x")
 link = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+if sys.argv[2:] == ["as root"]:
+    # MS_REMOUNT and MS_BIND, without MS_RDONLY.
+    import ctypes
+    around = Path(sys.argv[1])
+    while not around.is_mount():
+        around = around.parent
+    ctypes.CDLL(None).mount(None, bytes(around), None, 32 | 4096, None)
 wrote = works(lambda: Path(sys.argv[1]).write_text("x"))
 linked = works(lambda: link.connect(("192.0.2.1", 9)))
 sys.exit(3 if wrote or linked else Path("code").read_text() != "new")
@@ -591,6 +598,11 @@ sys.exit(3 if wrote or linked else Path("code").read_text() != "new")
     assert!(outside.exists());
     fs::remove_file(&outside).unwrap();
 
+    // Root also tries to open the sandbox. Never without one: that would change
+    // how this computer has its disk.
+    if cfg!(target_os = "linux") {
+        lab.mission["verify"] = json!([PYTHON, "-c", ESCAPE, outside, "as root"]);
+    }
     lab.pool["check_inside"] = json!(inside);
     let out = run(&lab, "held");
     assert!(out.status.success(), "{out:?}");

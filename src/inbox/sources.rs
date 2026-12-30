@@ -77,7 +77,7 @@ pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 /// Its beginning, in at most so many characters.
-fn excerpt(text: &str, most: usize) -> String {
+pub(super) fn excerpt(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
         None => text.into(),
@@ -270,10 +270,19 @@ impl<'a> See<'a> {
         }
         let mut entry = self.question(id, q)?;
         entry.kind = DECISION;
-        entry.case = DECISION;
         entry.ask = passed.ask.clone();
-        entry.why = passed.why.clone();
         entry.from = Some(crate::lead::LEADER.into());
+        if entry.case == "question.ended" {
+            // No choice of the leader begins a whole job again. The person's own words can.
+            entry.why = format!("{} {}", passed.why, entry.why);
+            entry.answers.drain(..entry.answers.len() - 1);
+            return Some(entry);
+        }
+        entry.why = passed.why.clone();
+        // What waits for it says so. All else goes on meanwhile.
+        if entry.waiting > 0 {
+            entry.case = DECISION;
+        }
         let field = entry.text.clone().unwrap_or(Field {
             label: "Say something else",
             then: "",
@@ -287,7 +296,7 @@ impl<'a> See<'a> {
         let choice = |(at, label): (usize, &String)| Answer {
             run: field.run.clone(),
             says: Some(label.clone()),
-            ..Answer::new(&(at + 1).to_string(), label, &[])
+            ..Answer::new(&format!("choice-{}", at + 1), label, &[])
         };
         entry.answers = passed
             .choices
@@ -1248,41 +1257,43 @@ impl<'a> See<'a> {
                     )
                 });
             }
-            // The loop writes `red` while GitHub checks fail, with the time it began.
+            // The loop writes `red` while the checks of its own request fail, with the time it
+            // began. That says nothing about the branch that the request goes to.
             if let Some(since) = d["red"]["since"].as_u64()
                 && self.at.saturating_sub(since) >= 30 * 60
             {
-                let listed = |key: &str| {
-                    d["red"][key]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .filter(|name| !name.is_empty())
-                        .collect::<Vec<_>>()
+                let listed = |list: &Value, between: &str| {
+                    let names = list.as_array().into_iter().flatten();
+                    let names = names.filter_map(Value::as_str).collect::<Vec<_>>();
+                    Some(names.join(between)).filter(|names| !names.is_empty())
                 };
-                let names = listed("names");
-                let ids = listed("ids");
-                let checks = if names.is_empty() { &ids } else { &names };
-                let checks = if checks.is_empty() {
-                    "a check".into()
-                } else {
-                    checks.join(", ")
+                let request = match d["number"].as_u64() {
+                    Some(number) => format!("pull request {number}"),
+                    None => "the open pull request".into(),
                 };
-                let only = if ids.is_empty() { &names } else { &ids };
-                let command = if only.is_empty() {
-                    "spool check".into()
-                } else {
-                    format!("spool check --only {}", only.join(","))
-                };
+                let checks = listed(&d["red"]["names"], ", ");
+                let checks = checks.or_else(|| listed(&d["red"]["ids"], ", "));
+                let checks = checks.unwrap_or_else(|| "A check".into());
+                let mut why = format!(
+                    "{checks} failed on GitHub. The loop {name} merges nothing before that is repaired."
+                );
+                if let Some(ids) = listed(&row["repeats"], ",") {
+                    write!(why, " Repeat it here with `spool check --only {ids}`.")
+                        .expect("a string");
+                }
                 out.push(Entry {
                     since: Some(since),
+                    case: if row["works"] == true {
+                        "red"
+                    } else {
+                        "red.stopped"
+                    },
                     answers: look("See why"),
                     ..Entry::new(
                         "red",
                         &format!("{name}-{since}"),
-                        format!("Repair {name}: {checks} failed."),
-                        format!("It has been red for half an hour. Repeat it with `{command}`."),
+                        format!("Look at why {request} fails."),
+                        why,
                     )
                 });
             }

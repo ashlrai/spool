@@ -29,11 +29,12 @@ landed changes added or removed.
 What failed, was refused or taken back goes into the next request with the reason, so that
 the same idea does not come back. A job that touches lines another landed job wrote in
 the last three days sees that job's title and reason. If it decides otherwise, it says
-why. Without that reason the change is not written. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
+why. Without that reason the change is not written. A repair needs none for the change that it repairs. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file. A path the project
-deleted is dropped from the area. If the listed tests are gone, the loop uses a test
-file the area's command already runs, or the usual test beside the remaining source.
+deleted is dropped from the area. If the listed tests are gone, or the area's command
+names another test, the loop uses the one that the command names, or the usual test
+beside the remaining source.
 An area left with no files is left out. Before a writer is asked, the area's test
 command runs on the base. If it fails, no change can prove itself there, so the area waits
 and `failing` in `spool improve status` says so. It is tried again on every new commit,

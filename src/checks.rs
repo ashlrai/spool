@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    env::var_os,
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
@@ -403,26 +404,65 @@ pub(crate) struct Source<'a> {
     memory: &'a Path,
 }
 
-fn objects(repo: &Path) -> Result<PathBuf> {
-    let cmd = transport::project_command(repo, &["rev-parse", "--git-common-dir"])?;
+/// Where Git keeps something of this worktree.
+fn place(repo: &Path, what: &[&str]) -> Result<PathBuf> {
+    let cmd = transport::project_command(repo, &[&["rev-parse"], what].concat())?;
     let out = transport::run(cmd, &[], 10_000, 1 << 16)?;
     ensure!(out.success, "not a Git repository");
-    let dir = String::from_utf8(out.stdout)?;
-    Ok(repo.join(dir.trim()).canonicalize()?.join("objects"))
+    Ok(repo.join(String::from_utf8(out.stdout)?.trim()))
+}
+
+fn objects(repo: &Path) -> Result<PathBuf> {
+    let dir = place(repo, &["--git-common-dir"])?;
+    Ok(dir.canonicalize()?.join("objects"))
+}
+
+/// The file with what this person ignores in every project. Only this one of their own
+/// settings has a say here: what they keep out of a commit can be a secret.
+fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
+    let ask = ["git", "config", "--type=path", "--get", "core.excludesFile"];
+    let mut cmd = transport::command(&ask.map(str::to_owned), &transport::for_git(repo), &[])?;
+    let own = [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+    ];
+    cmd.envs(own.iter().filter_map(|key| Some((key, var_os(key)?))));
+    let said = transport::run(cmd, &[], 10_000, 1 << 16)?;
+    if said.success {
+        let at = String::from_utf8(said.stdout)?;
+        return Ok(Some(at.trim_end_matches(['\r', '\n']).into()));
+    }
+    // Without a setting Git looks here.
+    let folder = |key| var_os(key).filter(|at| !at.is_empty()).map(PathBuf::from);
+    let home = || folder("HOME").or_else(|| folder("USERPROFILE"));
+    let config = folder("XDG_CONFIG_HOME").or_else(|| Some(home()?.join(".config")));
+    Ok(config.map(|at| at.join("git").join("ignore")))
 }
 
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
-        let mut cmd = transport::project_command(&self.repo, args)?;
-        cmd.env(
-            "GIT_INDEX_FILE",
-            transport::for_git(&self.memory.join("index")),
-        )
-        .env(
+        self.git_on(&self.memory.join("index"), &[], args, input, limit)
+    }
+
+    /// The same with another index and settings such as `-c`, `name=value`.
+    fn git_on(
+        &self,
+        index: &Path,
+        set: &[&str],
+        args: &[&str],
+        input: &[u8],
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        let mut cmd = transport::project_command(&self.repo, &[set, args].concat())?;
+        cmd.env("GIT_INDEX_FILE", transport::for_git(index)).env(
             "GIT_OBJECT_DIRECTORY",
             transport::for_git(&self.memory.join("objects")),
-        )
-        .env(
+        );
+        cmd.env(
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             transport::for_git(&self.objects),
         );
@@ -435,14 +475,44 @@ impl Source<'_> {
         if let Some(commit) = commit {
             return Ok(format!("{commit}^{{tree}}"));
         }
-        // The files as they are, ignored ones aside, without touching the
-        // operator's own index. Kept between runs, so only changes are read.
+        // The files as they are: those that the project tracks, whatever ignores them now,
+        // and new ones that nothing ignores. The operator's own index knows the first ones,
+        // also those that a sparse checkout left out, and which did not change. Each look
+        // has a copy to itself, so none waits for another or sees its files.
         fs::create_dir_all(self.memory.join("objects"))?;
-        // Agents in other worktrees of this project can begin at the same moment.
-        let _guard = wait(&self.memory.join("index-user"))?;
-        self.git(&["add", "--all", "--", ":/"], &[], 1 << 20)?;
-        let id = String::from_utf8(self.git(&["write-tree"], &[], 1 << 10)?)?;
-        Ok(id.trim().to_owned())
+        let dir = tempfile::tempdir()?;
+        let index = dir.path().join("index");
+        self.copy_index(&index)?;
+        let mut set = vec![
+            // Git would not add what lies where a sparse checkout has nothing.
+            "core.sparseCheckout=false".to_owned(),
+            // It would put half of the copy beside the operator's index.
+            "core.splitIndex=false".to_owned(),
+        ];
+        if let Some(at) = ignored(&self.repo)? {
+            let at = transport::for_git(&at);
+            let at = at.to_str().context("expected a UTF-8 path")?;
+            set.push(format!("core.excludesFile={at}"));
+        }
+        let set: Vec<_> = set.iter().flat_map(|one| ["-c", one]).collect();
+        let git = |args: &[&str]| self.git_on(&index, &set, args, &[], 1 << 20);
+        git(&["add", "--all", "--", ":/"])?;
+        Ok(String::from_utf8(git(&["write-tree"])?)?.trim().to_owned())
+    }
+
+    fn copy_index(&self, to: &Path) -> Result<()> {
+        let mut own = match File::open(place(&self.repo, &["--git-path", "index"])?) {
+            Ok(own) => own,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let written = own.metadata()?.modified()?;
+        let mut copy = File::create(to)?;
+        std::io::copy(&mut own, &mut copy)?;
+        // Git looks again at files as young as its index, because they can have changed
+        // since. With a younger copy it would miss that.
+        copy.set_modified(written)?;
+        Ok(())
     }
 
     pub(crate) fn files(&self, tree: &str) -> Result<Files> {
@@ -2231,6 +2301,20 @@ pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
     let groups = Plan::parse(&plan)?.groups.into_iter();
     let can = groups.filter(|g| !g.fix.is_empty() && ids.contains(&g.id));
     Ok(can.map(|g| g.id).collect())
+}
+
+/// Which of these `spool check` can run there. GitHub has checks of its own.
+pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
+    let plan = fs::read(repo.join(FILE)).ok();
+    let plan = plan.and_then(|plan| Plan::parse(&plan).ok());
+    let groups = plan.map_or_else(Vec::new, |plan| plan.groups);
+    let has = |id: &&String| {
+        groups.iter().any(|g| match id.split_once('/') {
+            Some((group, _)) => g.id == group && g.each.is_some(),
+            None => g.id == **id,
+        })
+    };
+    ids.iter().filter(has).cloned().collect()
 }
 
 /// Let these checks repair what they find.

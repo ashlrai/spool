@@ -28,6 +28,7 @@ ORIGIN = "slack.com"
 LIMIT = 512 * 1024
 STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 SCOPE = r"[0-9a-f]{64}"
+FILE = "(A file came with this. It is only in Slack.)"
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 
 
@@ -256,9 +257,13 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
           and row.get("type") in (None, "message")
           # A reply also sent to the channel is still a reply in this thread.
           and (row.get("subtype") in (None, "bot_message")
-               or reply and row.get("subtype") == "thread_broadcast")
-          and not row.get("files") and not row.get("attachments"))
+               or reply and row.get("subtype") in ("thread_broadcast", "file_share"))
+          # Slack adds a preview to any reply with a link. Its words are not the
+          # sender's, so they stay out, but they must not hold up the thread.
+          and (reply or not row.get("files") and not row.get("attachments")))
     message = row.get("text")
+    if reply and row.get("files") and isinstance(message, str):
+        message = "\n".join(part for part in (message, FILE) if part.strip())
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]

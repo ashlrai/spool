@@ -1474,7 +1474,8 @@ impl Round<'_> {
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
         let (before, after, brief) = self.q.verified(entry)?;
         let writer = entry.writer.clone().context("missing writer")?;
-        let held = look::held(&self.tree, &before, &after, &brief);
+        let repairs = self.progress.log[index].repairs.clone();
+        let held = look::held(&self.tree, &before, &after, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &before, &after);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
@@ -1772,7 +1773,7 @@ impl Round<'_> {
                 }
                 let size = |files| crate::prove::size(files).0 as i64;
                 let lines = size(&after) - size(&before);
-                (patch::diff(&before, &after)?, lines)
+                (self.tree.change(&before, &after)?, lines)
             };
             said.push_str(&format!("\n\nSpool-Job: {}\n", change.job));
             if let Some(writer) = &change.by {
@@ -2330,10 +2331,13 @@ fn load(dir: &Path) -> Result<Progress> {
 pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let folders = fs::read_dir(state.join("improve"));
     let row = |folder: fs::DirEntry| {
-        let (name, p) = (folder.file_name(), load(&folder.path()).ok()?);
-        Some(
-            json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "longest":p.longest.needs()}),
-        )
+        let (name, dir) = (folder.file_name(), folder.path());
+        let p = load(&dir).ok()?;
+        Some(json!({
+            "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery,
+            "repeats":p.delivery.repeats(&dir.join("tree")),
+            "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
+        }))
     };
     let folders = folders.into_iter().flatten().flatten();
     folders.filter_map(row).collect()
@@ -2658,6 +2662,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut looker = crate::still::Looker::new(state);
     let mut context_receipts = BTreeMap::new();
     let mut context_noted = BTreeSet::new();
+    // Until which commit this run has read what merges left out.
+    let mut merges: Option<String> = None;
     let status = loop {
         crate::again::alive();
         // A shift looks at both.
@@ -2849,13 +2855,18 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 p.tree.elsewhere = ship::checked(&p.program, &p.progress);
             }
         }
-        // What the latest merges left out has not landed after all.
-        let left = p.tree.left_out("-9")?;
-        let landed = p.progress.log.iter_mut();
-        for change in landed.filter(|c| c.state == State::Landed) {
-            if change.commit.as_ref().is_some_and(|c| left.contains(c)) {
-                change.state = State::Overtaken;
+        // What merges left out has not landed after all. Many can come at once.
+        let head = p.tree.head()?;
+        if merges.as_ref() != Some(&head) {
+            let since = merges.map_or("-1000".into(), |last| format!("{last}..{head}"));
+            let left = p.tree.left_out(&since)?;
+            let landed = p.progress.log.iter_mut();
+            for change in landed.filter(|c| c.state == State::Landed) {
+                if change.commit.as_ref().is_some_and(|c| left.contains(c)) {
+                    change.state = State::Overtaken;
+                }
             }
+            merges = Some(head);
         }
         // A change that broke the project or had to be repaired was no good
         // result. A judge's word alone says as much about who judges.

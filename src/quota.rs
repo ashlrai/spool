@@ -17,6 +17,7 @@ const WEEK: u64 = 7 * 86_400;
 
 mod reading;
 mod refund;
+mod together;
 pub(crate) use reading::{CLOSE, Reading, users};
 use reading::{Doubt, GrantAnchor};
 pub(crate) use refund::Debit;
@@ -418,7 +419,6 @@ impl Usage {
                 ensure!(
                     counter.events.is_empty()
                         && o.observed_at <= counter.last_at
-                        && counter.last_at < o.reset_at
                         && o.remaining_bps.is_none_or(|bps| bps <= 10_000)
                         && (!o.full_since_reset || o.remaining_bps == Some(10_000))
                         && o.last_charge_at.is_none_or(|t| t <= counter.last_at)
@@ -599,6 +599,16 @@ impl Usage {
     pub(crate) fn windows<'a>(&self, pool: &'a Pool, key: &str) -> Result<BTreeSet<&'a String>> {
         let r = pool.resources.get(key).context("unknown worker")?;
         Ok(pool.limits(r).collect())
+    }
+
+    /// Whether a limit leaves no further call to this worker. A reading can be some
+    /// minutes old, and one call can take more than a hundredth.
+    pub(crate) fn used_up(&self, pool: &Pool, id: &str, key: &str, at: u64) -> bool {
+        self.remaining(pool, id, at).is_ok_and(|left| {
+            let limit = pool.windows[id].limit();
+            let little = matches!(pool.windows[id], Window::Observed { .. }) && left < limit / 100;
+            little || left < u64::from(pool.resources[key].units)
+        })
     }
 
     pub(crate) fn remaining(&self, pool: &Pool, id: &str, at: u64) -> Result<u64> {
