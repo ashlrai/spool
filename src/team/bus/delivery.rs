@@ -540,7 +540,16 @@ fn apply(
             "only a reply in the delivered thread can enter this mailbox"
         );
         if let Some(old) = d.received.get(&data.external_id) {
-            ensure!(t.messages[old].text == data.text, "reply changed");
+            // An older Spool kept these three as Slack writes them.
+            let plain = |text: &str| {
+                let text = text.replace("&lt;", "<").replace("&gt;", ">");
+                text.replace("&amp;", "&")
+            };
+            let kept = &t.messages[old].text;
+            ensure!(
+                *kept == data.text || plain(kept) == data.text,
+                "reply changed"
+            );
             return Ok(Applied {
                 id: old.clone(),
                 incoming: true,
