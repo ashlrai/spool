@@ -179,6 +179,8 @@ impl Queue<'_> {
                      and `--repo OWNER/NAME` names another repository"
                 }
                 "no_threads" | "no_head" | "threads_not_json" => "there is no such pull request",
+                "too_long" => "it has more than 2,000 checks or threads",
+                "changed_meanwhile" => "it got a new commit just now, so ask again",
                 other => other,
             };
             bail!("pull request {number} cannot be read: {why}");
@@ -189,9 +191,10 @@ impl Queue<'_> {
         let [strangers, outside, long] = ["strangers", "outside", "left_over"].map(count);
         ensure!(
             !draft.is_empty(),
-            "pull request {number} asks for nothing that this job can do. No check failed, and no \
-             comment is open from the people of the project on a file of this job. Left out: \
-             {strangers} from others, {outside} on other files, {long} too long"
+            "pull request {number} asks for nothing that this job can do. No check failed, and the \
+             people of the project left no open comment on a file of this job and no words in a \
+             review that asks for changes. Left out: {strangers} from others, {outside} on other \
+             files, {long} too long"
         );
         let mut asked = Asked {
             text: format!("{words}{gap}{draft}"),
@@ -294,7 +297,14 @@ impl Queue<'_> {
     /// The operator's words from standard input, and after them the notes on lines.
     pub(super) fn said(&self, job: &str) -> Result<String> {
         // Beside its text a note has the name of a file and a few numbers.
-        let said: Said = notes::input(notes::MAX_BYTES * 32)?;
+        let mut said: Said = notes::input(notes::MAX_BYTES * 32)?;
+        // Only what the operator says. The lines of the change stand there as they are.
+        said.text = crate::words::heard(&said.text, self.state);
+        for text in said.notes.iter_mut().filter_map(|n| n.get_mut("text")) {
+            if let Some(words) = text.as_str() {
+                *text = json!(crate::words::heard(words, self.state));
+            }
+        }
         if said.notes.is_empty() {
             return Ok(said.text);
         }
@@ -339,7 +349,7 @@ impl Queue<'_> {
     pub(super) fn revise(&self, job: &str, id: String, text: &str, pool: &Pool) -> Result<Value> {
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
-        let text = notes::clean(&crate::words::heard(text, self.state))?;
+        let text = notes::clean(text)?;
         // A taken ID for a different job or comment never matches, so do not read the change for it.
         let taken = self.path(&id);
         if taken.join("receipt.json").exists() {
@@ -357,6 +367,11 @@ impl Queue<'_> {
             );
         }
         let entry = self.get(job)?;
+        if let Some(whole) = entry.piece_of() {
+            bail!(
+                "{job} is one piece of {whole}, and only the whole change can land. Send {whole} back"
+            );
+        }
         let row = serde_json::json!(entry);
         let first = row["revises"].as_str();
         let failed = entry.status == Status::Failed && first.is_none();
