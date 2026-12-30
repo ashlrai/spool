@@ -1025,13 +1025,18 @@ def process_images(cwd):
         for path in PROC.glob("[0-9]*/exe"):
             try:
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
-                if os.path.basename(images[-1]) == "node":
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+            if os.path.basename(images[-1]) == "node":
+                try:
                     with path.with_name("cmdline").open("rb", buffering=0) as file:
                         words = proc_words(file)
                         next(words, None)  # Skip Node itself.
                         images.extend(node_script(map(os.fsdecode, words), resolve))
-            except (FileNotFoundError, PermissionError, ProcessLookupError):
-                continue
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except OSError as exc:
+                    raise Refusal("process_state_unavailable") from exc
         return images
     raw = command(["/bin/ps", "-ww", "-axo", "pid=,comm="], cwd)
     rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]

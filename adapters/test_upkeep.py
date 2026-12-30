@@ -2129,6 +2129,24 @@ time.sleep(60)"""
             resolve.assert_called_once_with("/nowhere/bin/gemini")
             self.assertIn(target, images)
 
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    def test_proc_distinguishes_unreadable_node_arguments_from_an_exit(self):
+        node = self.bin / "node"
+        node.touch()
+        folder = self.root / "100"
+        folder.mkdir()
+        (folder / "exe").symlink_to(node)
+        (self.root / "self").symlink_to("100")
+        gemini = u.Install("gemini", "0.74.0", "npm", self.brew / "bin/gemini", self.brew)
+        with patch.multiple(u, PLATFORM="linux", PROC=self.root):
+            with (
+                patch.object(Path, "open", side_effect=PermissionError("PRIVATE")),
+                self.assertRaisesRegex(u.Refusal, "process_state_unavailable"),
+            ):
+                u.ensure_stopped(gemini, self.root)
+            # The process can exit before its command line is read.
+            u.ensure_stopped(gemini, self.root)
+
     def test_a_failed_node_scan_is_ignored_only_if_all_nodes_exited(self):
         gemini = u.Install("gemini", "0.74.0", "npm", self.brew / "bin/gemini", self.brew)
         rows = b"22 node\n33 /usr/bin/node"
