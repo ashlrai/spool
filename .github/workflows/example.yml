@@ -1,8 +1,11 @@
 name: Example
 on:
+  # It runs the last release, so only the action and the example decide whether it passes.
   push:
     branches: [main]
+    paths: &paths [action/**, action.yml, examples/checks/**, .github/workflows/example.yml]
   pull_request:
+    paths: *paths
 permissions:
   contents: read
 jobs:
