@@ -162,6 +162,7 @@ def constant(_):
     raise QuotaError(INVALID_JSON)
 
 
+@lru_cache(maxsize=32)
 def number(text):
     require(len(text) <= 64)
     value = Decimal(text)
