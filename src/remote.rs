@@ -1435,6 +1435,7 @@ impl Server {
         }
         self.permit(&mut command);
         self.log(&device.id, "start", None);
+        let before = self.waiting()?;
         // It says so if it cannot run.
         let out = command.stdin(Stdio::null()).output()?;
         if !out.status.success() {
@@ -1442,7 +1443,36 @@ impl Server {
             let line = said.lines().find(|l| !l.trim().is_empty());
             bail!("{}", line.unwrap_or("The shift could not start"));
         }
+        // Without hours it ends at once if nothing can start, and that has a reason.
+        if hours == 0 && !self.working()? {
+            let after = self.waiting()?;
+            ensure!(
+                !(before.is_empty() && after.is_empty()),
+                "Nothing waits for an agent. Add a job on your computer"
+            );
+            let done = before.len().saturating_sub(after.len());
+            if let (0, Some(why)) = (done, after.first()) {
+                let jobs = match after.len() {
+                    1 => "the job that waits".to_owned(),
+                    n => format!("any of the {n} jobs that wait"),
+                };
+                bail!("Nobody can take {jobs}: {why}");
+            }
+        }
         Ok(json!({"started":true}))
+    }
+
+    /// Why each open job waits, in words that fit on a line. The one that changed last comes
+    /// first.
+    fn waiting(&self) -> Result<Vec<String>> {
+        let state = self.collect()?;
+        let open = state["jobs"].as_array().into_iter().flatten();
+        let open = open.filter(|job| !queue::finished(job));
+        let why = |job: &Value| {
+            let why = job["reason"].as_str().and_then(crate::words::waiting);
+            why.unwrap_or("No agent is free for it").to_owned()
+        };
+        Ok(open.map(why).collect())
     }
 
     fn turns(&self) -> Result<Value> {
