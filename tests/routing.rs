@@ -612,7 +612,9 @@ fn a_cap_does_not_send_work_to_a_paid_key_before_a_plan() {
     let f = Fleet::new(&["plan", "key"]);
     f.mission("job");
     let day = json!({"kind":"periodic","limit":20,"seconds":86_400});
-    let week = json!({"kind":"periodic","limit":500,"seconds":604_800});
+    // It begins now. Without a beginning it ends each Thursday at midnight in UTC, and in the
+    // hour before that it is the plan that expires first.
+    let week = json!({"kind":"periodic","limit":500,"seconds":604_800,"anchor":now()});
     let grant = json!({"kind":"expires","limit":20,"expires_at":now() + 3600});
     f.change("pool.json", |pool| {
         pool["groups"]["key"]["billing"] = json!("api");
