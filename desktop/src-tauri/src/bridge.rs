@@ -132,6 +132,20 @@ fn queue_work_args<'a>(jobs: Option<&'a str>, duration: &'a str, allowed: &'a st
     ]);
     args
 }
+/// A look for a new Spool that failed says why. The engine writes down most of the
+/// reasons, but not that another look is at work.
+fn tell_why(report: &mut Value, done: &Value) {
+    let told = |why: &str| {
+        let answer = report["spool"]["answer"].as_str();
+        answer.is_some_and(|answer| answer.contains(why))
+    };
+    if done["status"] == "error"
+        && let Some(why) = done["reason"].as_str()
+        && !told(why)
+    {
+        report["spool"]["answer"] = json!(format!("{why}."));
+    }
+}
 fn stamp() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
 }
@@ -511,8 +525,9 @@ impl Bridge {
             }
             Request::UpdateItself { on } => {
                 let turn = on.map_or("update", |on| if on { "on" } else { "off" });
-                self.engine.json(None, &["upkeep", "self", turn], None)?;
+                let done = self.engine.json(None, &["upkeep", "self", turn], None)?;
                 let mut report = self.engine.json(None, &["upkeep", "status"], None)?;
+                tell_why(&mut report, &done);
                 return Ok(report["spool"].take());
             }
             Request::Catalog {} => {
@@ -1200,12 +1215,12 @@ impl Bridge {
                 let checked = if refresh {
                     // Spool itself is made ready at once. Of the others it only
                     // reads the versions.
-                    call(&["upkeep", "self", "update", "--unasked"])?;
+                    let done = call(&["upkeep", "self", "update", "--unasked"])?;
                     let mut check = vec!["upkeep", "check"];
                     if ws.access.all_in {
                         check.push("--fleet")
                     }
-                    Some(call(&check)?)
+                    Some((done, call(&check)?))
                 } else {
                     None
                 };
@@ -1215,7 +1230,8 @@ impl Bridge {
                     ws.maintenance.is_some()
                         && status["policy_sha256"].as_str() == ws.maintenance.as_deref()
                 );
-                if let Some(check) = checked {
+                if let Some((done, check)) = checked {
+                    tell_why(&mut status, &done);
                     status["checked"] = check;
                 }
                 Ok(status)
