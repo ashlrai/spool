@@ -98,8 +98,28 @@ PYTHON = {
     "openai_agents": "openai-agents",
     "xai_sdk": "xai",
 }
+
+
+def python_spellings(name):
+    parts = name.split("_")
+    variants = [parts[0]]
+    for part in parts[1:]:
+        variants = [
+            variant + separator + part
+            for variant in variants
+            for separator in ("-", "_")
+        ]
+    return tuple(variants)
+
+
 # SDK names may use hyphens or underscores after the first component.
-PYTHON_PREFIXES = tuple({name.partition("_")[0] for name in PYTHON})
+PYTHON_PREFIXES = tuple(
+    spelling + "-" + digit
+    for name in PYTHON
+    for spelling in python_spellings(name)
+    for digit in "0123456789"
+)
+
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
     "@anthropic-ai/claude-agent-sdk": "claude-agent",
