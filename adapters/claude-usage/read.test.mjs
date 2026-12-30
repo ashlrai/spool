@@ -327,6 +327,63 @@ test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t
   assert.equal(executable([root, programs], true), realpathSync.native(native));
 });
 
+test("a Windows shim on PATH says why Spool skipped it instead of blaming missing claude", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-win-shim-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const asWindows = "data:text/javascript,Object.defineProperty(process,'platform',{value:'win32'})";
+  const run = (pathEnv) => {
+    const env = {
+      PATH: pathEnv,
+      HOME: root,
+      USERPROFILE: root,
+      TMPDIR: root,
+      TEMP: root,
+      SYSTEMROOT: root,
+    };
+    const end = spawnSync(process.execPath, ["--import", asWindows, join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 1, end.stderr);
+    return JSON.parse(end.stdout);
+  };
+  for (const name of ["claude.cmd", "claude.bat"]) {
+    const shim = join(root, name);
+    writeFileSync(shim, "", { mode: 0o700 });
+    const out = run(root);
+    assert.equal(out.version, 1);
+    assert.match(out.reason, /\.cmd or \.bat shim/);
+    assert.match(out.reason, /native claude\.exe/);
+    assert.ok(!out.reason.includes(root));
+    rmSync(shim);
+  }
+  if (process.platform !== "win32") {
+    const target = join(root, "target.cmd");
+    const link = join(root, "claude.exe");
+    writeFileSync(target, "", { mode: 0o700 });
+    symlinkSync(target, link);
+    const out = run(root);
+    assert.equal(out.version, 1);
+    assert.match(out.reason, /non-\.exe/);
+    assert.match(out.reason, /native claude\.exe/);
+    assert.ok(!out.reason.includes(root));
+    rmSync(link);
+    rmSync(target);
+  }
+  const dirShim = join(root, "claude.cmd");
+  mkdirSync(dirShim);
+  assert.match(run(root).reason, /^Could not start claude\. Check that it is installed/);
+  rmSync(dirShim, { recursive: true });
+  const nativeDir = join(root, "native");
+  mkdirSync(nativeDir);
+  writeFileSync(join(root, "claude.cmd"), "", { mode: 0o700 });
+  writeFileSync(join(nativeDir, "claude.exe"), "", { mode: 0o700 });
+  assert.match(
+    run([root, nativeDir].join(delimiter)).reason,
+    /in the folder of your pool: npm ci --prefix \.\/claude-usage /,
+  );
+});
+
 test("probe and pass each repeated PATH directory only once", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-dedup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
