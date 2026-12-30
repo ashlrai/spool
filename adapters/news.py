@@ -178,7 +178,11 @@ def fetch(url):
         if response.getheader("Content-Encoding", "identity") != "identity":
             raise ValueError("the site sent a compressed reply")
         # Newest entries come first, so a long history can be cut short.
-        return response.read(LIMIT).decode("utf-8", "replace")
+        raw = response.read(LIMIT)
+        # A bounded read can end with bytes still due under Content-Length.
+        if len(raw) < LIMIT and response.length:
+            raise ValueError("the site sent an incomplete reply")
+        return raw.decode("utf-8", "replace")
     finally:
         connection.close()
 

@@ -2302,6 +2302,18 @@ class NewsTests(unittest.TestCase):
                 ("Grok 4", (2027, 1, 11)), ("Ends on November 2", (2026, 12, 31)), ("Older", (2025, 11, 30))])
         self.assertEqual(days(NOW, page)[0], ("Grok 4", (2026, 1, 31)))
 
+    def test_an_interrupted_offer_page_does_not_report_a_missing_amount(self):
+        url = "https://maker.example/offer"
+        with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:
+            for length, expected in ((5, {url: ["$7"]}), (8, {})):
+                sock = Mock()
+                raw = f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nUltra"
+                sock.makefile.return_value = io.BytesIO(raw.encode())
+                with self.subTest(length=length), news.http.client.HTTPResponse(sock) as reply:
+                    reply.begin()
+                    opened.return_value.getresponse.return_value = reply
+                    self.assertEqual(news.offers({url: ["$7"]}), expected)
+
     def test_a_request_names_only_the_page(self):
         reply = Mock(status=200, read=lambda size: b"x" * size, getheader=lambda _, default: default)
         with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:
