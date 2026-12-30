@@ -165,17 +165,12 @@ class UsageScan:
                 continue
             if self.state == 0:
                 self.state = 1 if byte in b" \t" else 5
-            elif self.state == 1:
-                if byte == self.WORD[0]:
-                    self.state = 2
-                    self.at = 1
-                elif byte not in b" \t":
-                    self.state = 5
-            elif self.state == 2:
+            elif self.state in (1, 2):
+                if self.state == 1 and byte in b" \t":
+                    continue
                 if byte == self.WORD[self.at]:
                     self.at += 1
-                    if self.at == len(self.WORD):
-                        self.state = 3
+                    self.state = 3 if self.at == len(self.WORD) else 2
                 else:
                     self.state = 5
             elif self.state == 3:
