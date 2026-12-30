@@ -303,6 +303,10 @@ update("token_usage", model="model-3", usage="much")
     def test_no_change_is_no_proposal(self):
         self.assertEqual(self.work("pass"), (65, {"version": 1, "status": "edit_rejected"}))
 
+    def test_a_change_without_a_word_is_one(self):
+        code, reply = self.work(FIX + "talk = str")
+        self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
+
     @unittest.skipUnless(FENCE, "needs a fence")
     def test_a_killed_worker_leaves_nothing_either(self):
         request = json.dumps({**BASE, "goal": "Fix it. DO:leave(); time.sleep(60)\nEND"})
