@@ -608,6 +608,8 @@ def publish(given, every=0, at_once=False):
         # The source says what is new before its packages are built.
         text = "" if found else given or entry(tag, before)
         newest = newest_main()
+        if newest != head and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{newest}"):
+            return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
         # Something from outside can land while an agent writes.
         if newest != head and not at_once:
             sent = outside(before, newest)
