@@ -761,6 +761,29 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *MAPS, expected=expected)
         self.assertEqual(parse_args.call_count, 1)
 
+    def test_repeated_observations_validate_identical_mappings_once(self):
+        glm_usage.parse_arguments.cache_clear()
+        data = envelope(SHORT, WEEK)
+        expected = {
+            "short": {"remaining_bps": 8765, "reset_at": NOW + 600},
+            "week": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+        }
+
+        class CountingPattern:
+            def __init__(self, pattern):
+                self.pattern = pattern
+                self.calls = 0
+
+            def fullmatch(self, text):
+                self.calls += 1
+                return self.pattern.fullmatch(text)
+
+        pattern = CountingPattern(glm_usage.WINDOW_NAME)
+        with patch.object(glm_usage, "WINDOW_NAME", pattern):
+            for _ in range(10):
+                self.invoke(data, *MAPS, expected=expected)
+        self.assertEqual(pattern.calls, 2)
+
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
