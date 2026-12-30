@@ -540,6 +540,11 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(self.connection.request.call_count, 2)
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_connection_reset_during_body_read_says_it_was_cut_short(self):
+        self.response.read.side_effect = ConnectionResetError(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch", reason="cut short")
+        self.connection.close.assert_called_once_with()
+
     def test_chunked_response_cut_short_says_it_was_cut_short(self):
         incomplete = glm_usage.http.client.IncompleteRead(PRIVATE.encode())
         self.response.read.side_effect = incomplete

@@ -117,7 +117,7 @@ def fetch(connections=None):
         require(size is None or size >= 0)
         try:
             raw = response.read(MAX_BYTES + 1)
-        except http.client.IncompleteRead:
+        except (http.client.IncompleteRead, ConnectionResetError):
             raise QuotaError(CUT_SHORT)
         if size is not None and len(raw) != size:
             # A bounded read returns early without an error when the server hangs up.
