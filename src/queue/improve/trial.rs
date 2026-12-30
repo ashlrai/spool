@@ -381,8 +381,10 @@ mod tests {
         }
         // Nobody waits for a trial that ended.
         p.trials.follow(None);
+        REPAIR_CHECKS.set(0);
         count(&mut p);
         assert!(p.log.iter().all(|c| c.lot.is_none()));
+        assert_eq!(REPAIR_CHECKS.get(), 0);
     }
 
     #[test]
@@ -417,7 +419,10 @@ mod tests {
         }));
         p.log.extend([
             fault("new", Landed, now()),
-            fault("open", Writing, old),
+            Change {
+                repairs: Some("job-1".into()),
+                ..fault("open", Writing, old)
+            },
             fault("overtaken", Overtaken, now()),
         ]);
 
@@ -440,5 +445,7 @@ mod tests {
             (1..=limit).contains(&checks),
             "{checks} repair checks, limit {limit}"
         );
+        // One pass over the log and one lookup per old landed fault.
+        assert_eq!(checks, p.log.len() + 1000);
     }
 }
