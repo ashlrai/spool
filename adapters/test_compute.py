@@ -1268,6 +1268,14 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling failed. "
                                          "Check that system counters are readable and try again.\n")
 
+    def test_missing_or_closed_stderr_preserves_the_error_report(self):
+        closed = io.StringIO()
+        closed.close()
+        for err in (None, closed):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(["--diskonly"]), 1)
+            self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
         closed.close()

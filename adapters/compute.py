@@ -711,6 +711,11 @@ def disk_fields(machine):
                 disk_available_bytes=room, disk_pressure=storage)
 
 
+def explain(message):
+    # print with file=None would mix the diagnostic into the JSON on stdout.
+    optional(lambda: sys.stderr.write(message + "\n"))
+
+
 # These failures have already been explained on stderr.
 class ReportedValueError(ValueError):
     pass
@@ -739,8 +744,8 @@ def sample(machine):
     if not total or total < 1:
         missing.append("total memory")
     if missing:
-        print(f"Compute sampling could not read {' or '.join(missing)}. "
-              "Check that system counters are readable (such as /proc on Linux) and try again.", file=sys.stderr)
+        explain(f"Compute sampling could not read {' or '.join(missing)}. "
+                "Check that system counters are readable (such as /proc on Linux) and try again.")
         raise ReportedValueError
     memory["ram_total_bytes"] = total
     available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
@@ -788,8 +793,8 @@ def collect(disk_only=False):
         machine = Linux()
     else:
         # The fixed reply looks like a failed reading, which invites a retry.
-        print(f"Compute sampling does not support the {sys.platform} system. "
-              "Retrying will not help. Use a macOS, Linux or Windows computer.", file=sys.stderr)
+        explain(f"Compute sampling does not support the {sys.platform} system. "
+                "Retrying will not help. Use a macOS, Linux or Windows computer.")
         raise ReportedOSError
     try:
         return disk_fields(machine) if disk_only else sample(machine)
@@ -819,8 +824,8 @@ def main(argv=()):
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
         elif argv:
-            print("Compute sampling does not understand its arguments. "
-                  "Run it with no arguments, or with --disk-only for only disk data.", file=sys.stderr)
+            explain("Compute sampling does not understand its arguments. "
+                    "Run it with no arguments, or with --disk-only for only disk data.")
             raise ReportedValueError
         else:
             report = {**collect(), **(optional(spool) or {})}
@@ -828,7 +833,7 @@ def main(argv=()):
         status = 0
     except Exception as error:
         if not isinstance(error, (ReportedValueError, ReportedOSError)):
-            print("Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr)
+            explain("Compute sampling failed. Check that system counters are readable and try again.")
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
         print(payload)
@@ -840,7 +845,7 @@ def main(argv=()):
             reason = "the output device is full"
         else:
             reason = "the output is not writable"
-        print(f"Compute sampling could not write its report because {reason}.", file=sys.stderr)
+        explain(f"Compute sampling could not write its report because {reason}.")
         optional(lambda: sys.stdout.close())
         return 1
     return status
