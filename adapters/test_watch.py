@@ -228,12 +228,24 @@ class WatchTests(unittest.TestCase):
         os.link(large, self.source)
         (failure,) = self.once(code=1)
         self.assertEqual(failure["reason"], "input_unstable")
+        # Leave one link so the hardlink check cannot mask a symlinked folder.
+        self.source.unlink()
         pkg = self.source.parent / "pkg"
         pkg.symlink_to(outside)
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, files=["pkg/a b"])))
         (failure,) = self.once(code=1)
         self.assertEqual(failure["reason"], "input_unstable")
+
+        # Simulate pkg becoming a symlink just after poll checks the folder.
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        checks = [watch.directory(outside), watch.directory(pkg, False)]
+        with patch.object(mission, "sample", return_value=None), patch.object(
+            watch, "directory", side_effect=checks
+        ):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
         self.assertFalse(self.calls.exists())
 
     def test_touch_during_inspection_still_submits(self):
