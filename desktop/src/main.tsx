@@ -196,13 +196,15 @@ function Desktop(){
   useEffect(()=>{main.current?.scrollTo(0,0)},[app.page])
   // Before the screen is drawn, so no key pressed on what is shown gets lost.
   useLayoutEffect(()=>{
+    function leaderKey(e:KeyboardEvent){
+      if(e.key.toLowerCase()!=='l'||!(e.ctrlKey||e.metaKey)||e.altKey||!app.session)return
+      // Capture, so a dialog that stops other keys still lets the leader open.
+      e.preventDefault();showLeader()
+    }
     function keyboard(e:KeyboardEvent){
       const key=e.key.toLowerCase()
       if(e.key==='Escape'&&!e.defaultPrevented&&!app.sheet&&(orb||window.innerWidth<1140)&&app.panel)hideLeader()
-      if(!(e.ctrlKey||e.metaKey)||e.altKey||!app.session)return
-      // The leader still opens from a dialog, and takes what that dialog shows.
-      if(key==='l'){e.preventDefault();showLeader();return}
-      if(app.sheet)return
+      if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session||key==='l')return
       if(/^[-+=]$/.test(key)){
         e.preventDefault()
         const next=textSizes[textSizes.findIndex(([size])=>size===app.textSize)+(key==='-'?-1:1)]
@@ -216,7 +218,9 @@ function Desktop(){
       else if(key==='r'){e.preventDefault();void app.pull(true)}
       else if(numbered[Number(key)-1]){e.preventDefault();app.navigate(numbered[Number(key)-1])}
     }
-    window.addEventListener('keydown',keyboard,true);return()=>window.removeEventListener('keydown',keyboard,true)
+    window.addEventListener('keydown',leaderKey,true)
+    window.addEventListener('keydown',keyboard)
+    return()=>{window.removeEventListener('keydown',leaderKey,true);window.removeEventListener('keydown',keyboard)}
   },[app,state])
   // A row of the item in the menu bar opens its place here.
   useEffect(()=>{
