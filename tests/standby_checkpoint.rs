@@ -881,6 +881,68 @@ fn what_a_check_found_is_repaired_at_the_standby() {
     refused(&restore(&laptop, &other), "scan is another campaign here");
 }
 
+#[test]
+fn a_campaign_goes_on_at_the_standby_after_an_edit_of_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let laptop = tmp.path().join("laptop");
+    let made = Command::new(PYTHON)
+        .args(["-I", "-S", "examples/discover/prepare.py"])
+        .arg(&laptop)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    // Nobody knows what stands in a command, so that does not leave the computer.
+    pooled(&laptop, |pool| {
+        let group = pool["groups"].as_object().unwrap().keys().next().unwrap();
+        pool["resources"]["other"] = json!({"group":group,"units":1,"context_bytes":8192,
+            "disabled":true,"command":["true", "--", "--key", VAULT]});
+    });
+    let args = ["discover", "profile.json", "--id", "scan"];
+    assert!(control(&laptop, &args));
+    // An edit that docs/discovery.md allows.
+    pooled(&laptop, |pool| {
+        for group in pool["groups"].as_object_mut().unwrap().values_mut() {
+            group["slots"] = json!(group["slots"].as_u64().unwrap() + 1);
+        }
+    });
+    let checkpoint = export(&laptop);
+    assert_eq!(checkpoint["pools"][0]["id"], "scan");
+    assert!(!checkpoint.to_string().contains(VAULT));
+
+    let standby = tmp.path().join("standby");
+    fs::create_dir(&standby).unwrap();
+    for item in fs::read_dir(&laptop).unwrap().map(Result::unwrap) {
+        if item.file_type().unwrap().is_file() {
+            fs::copy(item.path(), standby.join(item.file_name())).unwrap();
+        }
+    }
+    let out = restore(&standby, &checkpoint);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let first = |root: &Path| -> Value {
+        let path = state(root).join("queue/discovery-pools/scan.json");
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    assert_eq!(first(&standby), first(&laptop));
+    let report = work(&standby);
+    assert_eq!(report["counts"], json!({"verified":2}), "{report}");
+    assert_eq!(hand_over(&standby, &laptop)["jobs"], 2);
+
+    // A computer whose pool has another command there goes on without the campaign.
+    let other = tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::copy(standby.join("pool.json"), other.join("pool.json")).unwrap();
+    pooled(&other, |pool| {
+        pool["resources"]["other"]["command"] = json!(["true"])
+    });
+    assert!(restore(&other, &checkpoint).status.success());
+    assert!(
+        !state(&other)
+            .join("queue/discovery-pools/scan.json")
+            .exists()
+    );
+}
+
 /// A laptop with one finished job and one that waits, and a standby that took over from it.
 fn both() -> (tempfile::TempDir, tempfile::TempDir) {
     let (laptop, standby) = (working(), working());

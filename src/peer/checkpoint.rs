@@ -10,7 +10,7 @@
 use super::common::{self, Common};
 use crate::{
     queue::{ELSEWHERE, Queue},
-    spec::digest,
+    spec::{Pool, digest, hash},
     store::{self, Ledger},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -48,6 +48,8 @@ const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
 const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
 /// Where `spool queue discover` keeps what each of its campaigns may do.
 pub(super) const CAMPAIGNS: &str = "discovery";
+/// And the pool that each of them began with. One goes on after an edit that allows no more.
+const POOLS: &str = "discovery-pools";
 /// Where a factory keeps what it took from another one last.
 const COMMON: &str = "common.json";
 #[derive(Debug, Serialize, Deserialize)]
@@ -70,6 +72,9 @@ pub struct Checkpoint {
     /// What the jobs of each `spool queue discover` were approved for, as a fingerprint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub campaigns: Vec<Named>,
+    /// The pool of each, with the fingerprints of its commands in place of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pools: Vec<Named>,
     pub runs: Vec<Run>,
 }
 
@@ -96,13 +101,47 @@ pub struct Named {
 
 impl Checkpoint {
     /// Each folder of the queue whose files are taken as they are.
-    pub fn named(&self) -> [(&'static str, &Vec<Named>); 3] {
+    pub fn named(&self) -> [(&'static str, &Vec<Named>); 4] {
         [
             ("plans", &self.plans),
             ("registered", &self.registered),
             (CAMPAIGNS, &self.campaigns),
+            (POOLS, &self.pools),
         ]
     }
+}
+
+/// Every command in a pool. A person writes it, so it can hold anything, also a key.
+fn commands(pool: &mut Value) -> Vec<&mut Value> {
+    let mut found = Vec::new();
+    for (key, part) in pool.as_object_mut().into_iter().flatten() {
+        match key.as_str() {
+            "planner" | "check_inside" => found.push(part),
+            "resources" | "collectors" => {
+                let all = part.as_object_mut().into_iter().flatten();
+                found.extend(all.filter_map(|(_, one)| one.get_mut("command")));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A pool from the other computer, with the commands from the one here. Nothing if it has another
+/// one there.
+fn with_commands(mut pool: Value, here: &Path) -> Result<Option<Value>> {
+    let mut own = serde_json::to_value(crate::spec::read::<Pool>(here)?)?;
+    let mut known = BTreeMap::new();
+    for command in commands(&mut own) {
+        known.insert(hash(command)?, command.take());
+    }
+    for command in commands(&mut pool) {
+        match command.as_str().and_then(|print| known.get(print)) {
+            Some(own) => *command = own.clone(),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(pool))
 }
 
 pub fn export(state: &Path) -> Result<Value> {
@@ -235,14 +274,14 @@ pub fn read_file(path: &Path) -> Result<Value> {
 
 /// Put a checkpoint into a factory that has no jobs, or bring two together that went on
 /// from the same one. After an error the same checkpoint can be tried again.
-pub fn restore(state: &Path, file: &Path) -> Result<Value> {
+pub fn restore(state: &Path, pool: &Path, file: &Path) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
-    take(state, &bytes, None)
+    take(state, pool, &bytes, None)
 }
 
 /// The same for a checkpoint that is not in a file. With `over`, the calls that the other
 /// computer had open are over in so many seconds, and not only when their time is.
-pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Value> {
+pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -> Result<Value> {
     let checkpoint = parse(bytes)?;
     let mut marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
@@ -340,8 +379,13 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
         for plan in plans {
             if choice.taken.contains(&format!("{folder}/{}", plan.id)) {
                 let path = dir.join(folder).join(format!("{}.json", plan.id));
-                let text = serde_json::to_string_pretty(&plan.body)?;
-                beside.insert(path, (text, true));
+                let body = match folder {
+                    POOLS => with_commands(plan.body.clone(), pool)?,
+                    _ => Some(plan.body.clone()),
+                };
+                if let Some(body) = body {
+                    beside.insert(path, (serde_json::to_string_pretty(&body)?, true));
+                }
             }
         }
     }
@@ -544,6 +588,10 @@ fn rest(root: &Path) -> Result<Checkpoint> {
         active.sort();
     }
 
+    let mut pools = named_json(root, &root.join("queue").join(POOLS))?;
+    for command in pools.iter_mut().flat_map(|pool| commands(&mut pool.body)) {
+        *command = json!(hash(command)?);
+    }
     Ok(Checkpoint {
         version: VERSION,
         made_at: store::now(),
@@ -555,6 +603,7 @@ fn rest(root: &Path) -> Result<Checkpoint> {
         plans: named_json(root, &root.join("queue").join("plans"))?,
         registered: named_json(root, &root.join("queue").join("registered"))?,
         campaigns: named_json(root, &root.join("queue").join(CAMPAIGNS))?,
+        pools,
         runs: Vec::new(),
     })
 }
@@ -575,11 +624,12 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
     for id in &checkpoint.active {
         job_id(id)?;
     }
-    for plan in checkpoint.plans.iter().chain(&checkpoint.registered) {
-        job_id(&plan.id)?;
+    for (_, named) in checkpoint.named() {
+        for one in named {
+            job_id(&one.id)?;
+        }
     }
     for campaign in &checkpoint.campaigns {
-        job_id(&campaign.id)?;
         let print = campaign.body.as_str().unwrap_or_default();
         let hex = print.bytes().all(|b| b.is_ascii_hexdigit());
         ensure!(print.len() == 64 && hex, "invalid campaign");

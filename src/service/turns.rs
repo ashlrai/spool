@@ -92,7 +92,7 @@ pub(super) struct Turns {
 impl Turns {
     /// Nothing starts before the lease has answered. Somebody who only signed in, and never had
     /// a second computer, waits just a moment for it.
-    pub fn begin(state: &Path, lease: Lease, wanted: bool) -> Self {
+    pub fn begin(state: &Path, pool: &Path, lease: Lease, wanted: bool) -> Self {
         let mut kept = Kept::load(state);
         if kept.factory != lease.factory {
             kept = Kept {
@@ -113,6 +113,7 @@ impl Turns {
         };
         let mut side = Side {
             state: state.to_owned(),
+            pool: pool.to_owned(),
             turns: turns.clone(),
             kept,
             line: Line::default(),
@@ -167,6 +168,7 @@ impl Turns {
 /// This computer, as the lease knows it.
 struct Side {
     state: PathBuf,
+    pool: PathBuf,
     turns: Turns,
     kept: Kept,
     line: Line,
@@ -437,8 +439,9 @@ impl Side {
                 .map(|(name, hash)| (name, texts[&hash].clone()))
                 .collect();
             let over = left.then(|| LAST_WORDS / u64::from(pace()));
-            let took = checkpoint::take(&self.state, &checkpoint::joined(&parts)?, over)
-                .context("cannot take over the queue of the other computer")?;
+            let took =
+                checkpoint::take(&self.state, &self.pool, &checkpoint::joined(&parts)?, over)
+                    .context("cannot take over the queue of the other computer")?;
             log(
                 &self.state,
                 json!({"event": "took_over", "jobs": took["jobs"]}),
@@ -560,6 +563,7 @@ mod tests {
         };
         let mut side = Side {
             state: state.path().to_owned(),
+            pool: PathBuf::new(),
             turns,
             kept: Kept {
                 epoch: 1,

@@ -131,7 +131,9 @@ pub fn choose(
             None => true,
             Some(own) if own == new => false,
             // Its jobs were approved for what it says, on either side.
-            Some(_) if key.starts_with(CAMPAIGNS) => bail!("{key} is another campaign here"),
+            Some(_) if key.split('/').next() == Some(CAMPAIGNS) => {
+                bail!("{key} is another campaign here")
+            }
             Some(own) if old(key, own) => match key.strip_prefix("jobs/") {
                 Some(id) if !guests.contains(id) => {
                     let (ours, theirs) = jobs.get_or_insert_with(index);
