@@ -247,12 +247,19 @@ fn link(pool: &Pool) -> Result<Value> {
     let mut saved = load()?;
     let id = factory_id(&mut saved)?;
     keep(&saved)?;
-    let answer = call(
-        "POST",
-        "/api/cloud/link",
-        Some(&saved.token),
-        Some(&json!({"factory_id": id, "pool_sha256": hash(pool)?})),
-    )?;
+    let pool = hash(pool)?;
+    let ask = |saved: &Saved, id: &str| {
+        let body = json!({"factory_id": id, "pool_sha256": pool});
+        call("POST", "/api/cloud/link", Some(&saved.token), Some(&body))
+    };
+    let mut answer = ask(&saved, &id)?;
+    // Somebody linked it on this computer with another account, which keeps it.
+    if answer["error"] == "taken" {
+        saved.factory_id.clear();
+        let id = factory_id(&mut saved)?;
+        keep(&saved)?;
+        answer = ask(&saved, &id)?;
+    }
     Ok(without_token(granted(answer)?))
 }
 

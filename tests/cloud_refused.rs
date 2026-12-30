@@ -169,3 +169,23 @@ fn a_moment_without_an_answer_does_not_end_a_login_and_the_end_of_its_code_does(
     assert!(said(&out).contains("run spool cloud login again"));
     assert!(began.elapsed() < Duration::from_secs(20));
 }
+
+#[test]
+fn a_computer_that_changes_its_account_gets_an_id_of_its_own_for_it() {
+    let factory = Factory::signed_in();
+    let taken = json!({"error":"taken"});
+    let (url, asked) = answers(vec![taken.clone(), json!({"linked":true})]);
+    let out = factory.spool(&url, "link");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let saved = fs::read(factory.0.path().join("spool/cloud.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved["token"], TOKEN);
+    assert_eq!(saved["factory_id"].as_str().unwrap().len(), 16, "{saved}");
+
+    // Nobody can have the new one too, so it asks no third time.
+    let (url, asked) = answers(vec![taken]);
+    let out = factory.spool(&url, "link");
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
