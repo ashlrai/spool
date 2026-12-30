@@ -50,3 +50,59 @@ test('compare ranks checkout plans for only the signed-in customer’s current U
     estimate: true, estimates: [team], skipped: [{ plan: 'pro', reason: 'linked_repos' }],
   })
 })
+
+test('file and inline prices scale allowances by seat and cap outcomes at whole fees', async () => {
+  const { store, options, get } = await signedIn()
+  await store.saveEntitlement({ user_id: 'u1', plan: 'team', status: 'active' })
+  await store.addFactory({ user_id: 'u1', factory_id: 'repo' })
+  await store.recordUsage([
+    run, { ...run, meter: 'hosted_factory_hour', units: 8 },
+    { ...run, meter: 'compute_minute', units: 7 }, { ...run, meter: 'verified_outcome', units: 3 },
+  ])
+  const team = {
+    id: 'team', name: 'Team', checkout: true, monthly_usd: 10, per_seat: true, min_seats: 3,
+    included: { hosted_factory_hours: 2, agent_runs: null, compute_minutes: 1, linked_repos: null },
+    billing: { plan: true, outcome: true },
+  }
+  const pricing = {
+    plans: [team], outcome: { price_usd: 2, monthly_cap: 5 },
+    overage_usd: { hosted_factory_hour: 0.08, agent_run: 0.12, compute_minute: 0.01 },
+  }
+  options.env.SPOOL_PRICING_FILE = 'custom.json'
+  options.read = file => {
+    assert.equal(file, 'custom.json')
+    return JSON.stringify(pricing)
+  }
+  const fromFile = await get()
+  assert.deepEqual(fromFile.comparison.estimates, [{
+    plan: 'team', seats: 3, seats_estimated: true, plan_usd: 30, usage_usd: 0.2, outcome_usd: 4, total_usd: 34.2,
+  }])
+
+  options.env.SPOOL_PRICING = JSON.stringify({
+    ...pricing, plans: [{ ...team, name: 'Group' }], outcome: { price_usd: 1.25, monthly_cap: 50 },
+  })
+  const inline = await get()
+  assert.equal(inline.planName, 'Group')
+  assert.equal(inline.comparison.estimates[0].outcome_usd, 3.75)
+})
+
+test('injected pay-as-you-go rates price every unit, round once and break ties by plan id', async () => {
+  const { store, options, get } = await signedIn()
+  await store.recordUsage([
+    { ...run, units: 1 }, { ...run, meter: 'hosted_factory_hour', units: 1 },
+    { ...run, meter: 'compute_minute', units: 2 }, { ...run, meter: 'verified_outcome', units: 3 },
+  ])
+  const plan = {
+    monthly_usd: 0, billing: { plan: false, outcome: false },
+    included: { hosted_factory_hours: 1, agent_runs: 1, compute_minutes: 2, linked_repos: 0 },
+  }
+  options.env.SPOOL_PRICING = '{}'
+  options.pricing = {
+    plans: [
+      { ...plan, id: 'b', checkout: true }, { ...plan, id: 'a', checkout: true }, { ...plan, id: 'hidden' },
+    ],
+    payg_usd: { hosted_factory_hour: 0.104, agent_run: 0.15, compute_minute: 0.012 },
+  }
+  const estimate = { seats: 1, seats_estimated: true, plan_usd: 0, usage_usd: 0.28, outcome_usd: 0, total_usd: 0.28 }
+  assert.deepEqual((await get()).comparison.estimates, [{ plan: 'a', ...estimate }, { plan: 'b', ...estimate }])
+})
