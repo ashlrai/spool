@@ -3,7 +3,7 @@
 //! the others is left out, and the answer says why.
 use super::{
     improve::{line, title, unlinked},
-    tree::{Landing, Tree},
+    tree::{Landing, Tree, as_kept},
     *,
 };
 use crate::{Permissions, checks, engine::Engine, init::cd, transport};
@@ -98,9 +98,11 @@ impl Job {
         let (mut present, mut review) = (vec![], vec![]);
         for (name, after) in &self.after {
             let content = base.get(name.as_str()).map(Vec::as_slice);
+            let there = content.unwrap_or_default();
+            let (before, after) = as_kept(there, &self.before[name], after);
             if content == Some(after.as_bytes()) {
                 present.push(name);
-            } else if content != Some(self.before[name].as_bytes()) {
+            } else if content != Some(before.as_bytes()) {
                 review.push(name);
             }
         }
@@ -172,7 +174,10 @@ impl Job {
             ensure!(there, "{name} is not committed");
         }
         let (mut there, mut tried) = (false, String::new());
-        let patch = patch::diff(&self.before, &self.after)?;
+        let patch = tree.change(&self.before, &self.after)?;
+        if patch.is_empty() {
+            return Ok(("already_there", json!(id)));
+        }
         let landing = tree.land((patch.clone(), self.message()), |commit| {
             tried = commit.to_owned();
             // The same change can have come another way. An empty commit would
@@ -198,8 +203,8 @@ impl Job {
                 let mut files = vec![];
                 for name in self.after.keys() {
                     let one = |all: &Map<String>| Map::from([(name.clone(), all[name].clone())]);
-                    let part = patch::diff(&one(&self.before), &one(&self.after))?;
-                    if !tree.fits(&part, "HEAD")? {
+                    let part = tree.change(&one(&self.before), &one(&self.after))?;
+                    if !part.is_empty() && !tree.fits(&part, "HEAD")? {
                         files.push(name);
                     }
                 }

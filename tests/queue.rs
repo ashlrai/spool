@@ -1089,6 +1089,71 @@ fn the_checkout_you_are_in_counts_for_a_job_from_another_worktree() {
 }
 
 #[test]
+fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
+    let p = Project::new();
+    let one = |name: &str, pick: &str| {
+        format!(
+            "def {name}(rows):\n    if not rows:\n        raise ValueError()\n    \
+             best = rows[0]\n    for row in rows:\n        best = {pick}(best, row)\n    \
+             return best\n\n\n"
+        )
+    };
+    let (low, high) = (one("low", "max"), one("high", "max"));
+    p.write("rows.py", &format!("{low}{high}"));
+    p.commit("Two of a kind");
+    // Somebody is adding a third one, so nobody committed what the job starts from.
+    p.write("rows.py", &format!("{}{low}{high}", one("middle", "max")));
+    let fixed = one("low", "min");
+    let claim = "from rows import low, high; assert (low([1, 2]), high([1, 2])) == (1, 2)";
+    p.job("low", "app", &[("rows.py", &low, &fixed)], claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["low"]);
+    assert_eq!(done["landed"][0]["id"], "low", "{done}");
+    let rows = p.git(&["show", "spool/ready:rows.py"]);
+    assert_eq!(rows, format!("{fixed}{high}").trim_end());
+}
+
+#[test]
+fn a_change_lands_with_the_line_ends_of_the_repository() {
+    // Git gives them to a checkout for a rule of the project, or for a setting of the
+    // person that Spool's own Git does not read.
+    for rule in ["*.py text eol=crlf\n", ""] {
+        let p = Project::new();
+        p.write(".gitattributes", rule);
+        p.commit("Say how lines end");
+        for name in ["sums.py", "test_top.py"] {
+            let text = p.git(&["show", &format!("HEAD:{name}")]) + "\n";
+            p.write(name, &text.replace('\n', "\r\n"));
+        }
+        let claim = "from sums import top; assert top([]) is None";
+        let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+        p.job("top", "app", &top, claim);
+        // This one answers with other line ends than it was given, in both files.
+        let claim = "from sums import mean; assert mean([]) == 0";
+        let mean = [
+            ("sums.py", "/ len(rows)", "/ max(len(rows), 1)"),
+            ("test_top.py", "top", "top"),
+        ];
+        p.job("mean", "app", &mean, claim);
+        let reply = p.0.root().join("mean.reply");
+        let said = fs::read_to_string(&reply).unwrap().replace("\\r", "");
+        fs::write(&reply, said).unwrap();
+        p.0.json(&["work"]);
+        let plan = p.land(&["top", "--plan"]);
+        let matches = json!([{"id":"top","status":"matches_base"}]);
+        assert_eq!(plan["base_check"], matches, "{rule}");
+
+        let done = p.land(&["top", "mean"]);
+        assert_eq!(p.on("spool/ready"), ["top", "mean"], "{done}");
+        let sums = SUMS.replace("max(rows)", "max(rows, default=None)");
+        let sums = sums.replace("/ len(rows)", "/ max(len(rows), 1)");
+        assert_eq!(p.git(&["show", "spool/ready:sums.py"]) + "\n", sums);
+        let changed = p.git(&["diff", "--name-only", "main", "spool/ready"]);
+        assert_eq!(changed, "sums.py");
+    }
+}
+
+#[test]
 fn inspection_pins_detect_drift_before_publication() {
     let q = Queue::new();
     q.define("scan", &["a"]);

@@ -523,6 +523,20 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
 }
 
 #[test]
+fn a_change_lands_also_where_a_checkout_has_other_line_ends() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/.gitattributes"), "*.py eol=crlf\n").unwrap();
+    f.commit("Say how lines end");
+    let done = f.round();
+    assert_eq!(
+        f.asked(false)[0]["files"]["code_.py"],
+        CODE.replace('\n', "\r\n")
+    );
+    assert_eq!(done["landed"], 1, "{done}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+}
+
+#[test]
 fn the_next_request_carries_what_was_measured_on_the_same_files() {
     let f = Factory::new();
     let area = |id: &str, file: &str, all: bool| json!({"id":id,"files":[file],"tests":["whole.py"],"test":[PYTHON,"-B","whole.py"],"all_runs":all});
