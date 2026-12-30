@@ -3,6 +3,45 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.59 (2026-12-30)
+
+What changed since v0.1.58, in the words of those who did it.
+
+### Changed
+
+- `Let spool doctor say why a cloud session route cannot start`
+- `Plan speculative merge batches for ready changes`
+- `Recognize official grok, lms and LM Studio install layouts`
+- `Let one caller at a time decide about the lease`
+- `See that an agent has ended where nobody clears its process away`
+- `Say whether a release is due`
+- `Keep persistent teammates supplied through Messages, an app, or Duet on the web`
+- `Add a public pricing page from site/pricing.json`
+- `Check an area's tests on the base before asking a writer`
+- `Put what stops the factory first in the inbox`
+- `Repair four programs that bring in work: Slack, Jira, schedules and other computers`
+- `Let the repairs of a pull request read it from GitHub`
+- `Use the signed-in session on the cloud device routes`
+- `Repair three page tests that fail at first on a busy runner`
+- `Take pictures of a web page before and after a change`
+- `Export the checkpoint of a factory that has really done jobs`
+- `Report credits for verified outcomes reverted within the window`
+- `Widen parallelism while a pool still has usage`
+- `Write the Spool Cloud contract and pricing config`
+- `Do not wait a real minute in two engine tests`
+- `Shard checks by the files a change touches`
+- `Write cloud log lines with ids and no token`
+- `Make drafts from GitHub's real events`
+- `Keep the best verified attempt when several run in parallel`
+- `Choose one reachable home computer as the factory standby`
+- `Record connected providers without keeping the token`
+- `Build resource dashboard rows without secret fields`
+- `Measure failover and handback seconds from a heartbeat log`
+- `Keep device-login states from pending through a used token`
+- `Bisect a failed merge batch instead of rerunning every change`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.58...v0.1.59)
+
 ## v0.1.58 (2026-12-30)
 
 What changed since v0.1.57, in the words of those who did it.
