@@ -1152,6 +1152,44 @@ impl<'a> See<'a> {
                     )
                 });
             }
+            // The loop writes `red` while GitHub checks fail, with the time it began.
+            if let Some(since) = d["red"]["since"].as_u64()
+                && self.at.saturating_sub(since) >= 30 * 60
+            {
+                let listed = |key: &str| {
+                    d["red"][key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .collect::<Vec<_>>()
+                };
+                let names = listed("names");
+                let ids = listed("ids");
+                let checks = if names.is_empty() { &ids } else { &names };
+                let checks = if checks.is_empty() {
+                    "a check".into()
+                } else {
+                    checks.join(", ")
+                };
+                let only = if ids.is_empty() { &names } else { &ids };
+                let command = if only.is_empty() {
+                    "spool check".into()
+                } else {
+                    format!("spool check --only {}", only.join(","))
+                };
+                out.push(Entry {
+                    since: Some(since),
+                    answers: look("See why"),
+                    ..Entry::new(
+                        "red",
+                        &format!("{name}-{since}"),
+                        format!("Repair {name}: {checks} failed."),
+                        format!("It has been red for half an hour. Repeat it with `{command}`."),
+                    )
+                });
+            }
         }
         out
     }
