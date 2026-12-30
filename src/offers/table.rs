@@ -187,11 +187,9 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<Value> {
     let (at, mut looks) = (store::now(), looks(state));
     let due = due(fitting(PAGE, pool, at), &looks, at);
     if !due.is_empty() {
-        let script = transport::with_runtime(NEWS);
-        let mut child =
-            transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-        child.arg("--offers");
-        let out = transport::run(child, json!(due).to_string().as_bytes(), 40_000, 65_536)?;
+        let mut script = transport::Script::new(NEWS)?;
+        script.child.arg("--offers");
+        let out = script.run(json!(due).to_string().as_bytes(), 40_000, 65_536)?;
         ensure!(out.success, "the pages of the offers could not be read");
         let found = transport::object(&out.stdout).context("invalid reply about offers")?;
         note(&mut looks, due.into_keys(), found, at);

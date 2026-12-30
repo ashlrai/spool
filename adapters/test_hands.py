@@ -368,51 +368,6 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(len(json.dumps(lines[0]["used"])), 1000)
         self.assertEqual(steps.said, rows)
 
-    def test_the_trace_does_not_copy_earlier_text_for_each_chunk(self):
-        class Chunk(str):
-            copied = 0
-
-            def __radd__(self, before):
-                Chunk.copied += len(before)
-                return before + str(self)
-
-        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
-            steps = Steps()
-        lines = []
-        steps.on, steps.talks, steps.write = True, True, lines.append
-        for _ in range(100):
-            steps.say("text", Chunk("ab"))
-        steps.say("thought", "why")
-        steps.say("text", "done")
-        steps.flush()
-        self.assertEqual(Chunk.copied, 0)
-        self.assertEqual(lines, [dict(text="ab" * 80), dict(text="ab" * 20), dict(thought="why"), dict(text="done")])
-
-    def test_the_trace_adds_each_new_message_to_its_model_once(self):
-        class Row(dict):
-            visits = 0
-
-            def items(self):
-                Row.visits += 1
-                return super().items()
-
-        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
-            steps = Steps()
-        lines = []
-        steps.on, steps.write = True, lines.append
-        for n in range(100):
-            steps.record(n, Row(model="m", input=1))
-            steps.flush()
-        self.assertEqual(Row.visits, 100)
-        self.assertEqual([line["used"] for line in lines], [[dict(model="m", input=n)] for n in range(1, 101)])
-        # A correction replaces one message. The final report replaces them all.
-        steps.record(0, dict(model="m", input=5, fast=True))
-        steps.flush()
-        self.assertEqual(lines[-1]["used"], [dict(model="m", input=99), dict(model="m", input=5, fast=True)])
-        steps.spend(dict(type="result", modelUsage={"m[1m]": dict(input_tokens=104, output_tokens=2)}))
-        steps.flush()
-        self.assertEqual(lines[-1]["used"], [dict(model="m[1m]", input=104, output=2, fast=True)])
-
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()

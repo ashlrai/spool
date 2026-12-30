@@ -1023,8 +1023,17 @@ fn unanswered(record: &Record) -> &'static str {
     match reply {
         None => "No agent gave an answer.",
         Some(reply) if asks(reply).is_some() => {
-            "It still wanted to look something up, and may not ask any more. With a larger --budget \
-             it can ask up to three times."
+            let looked = record.events.iter().filter(|e| e["event"] == "looked");
+            match looked.count() >= ROUNDS.into() {
+                true => {
+                    "It still wanted to look something up after three times, and that is all it \
+                     may. A narrower question can help."
+                }
+                false => {
+                    "It still wanted to look something up, and may not ask any more. With a \
+                     larger --budget, and agents with enough room, it can ask up to three times."
+                }
+            }
         }
         Some(_) => "Its answer did not have the form that Spool needs.",
     }
@@ -1180,6 +1189,11 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Valu
         let turn = opts.id.as_deref().context("leader turn ID required")?;
         return acts::press((pool, state, path), turn, n, opts.undo.is_some());
     }
+    // Its steps can answer a question for a person, too.
+    ensure!(
+        !opts.act || std::env::var_os(inbox::WORKER).is_none(),
+        "an agent cannot let the leader act. Without --act it offers its steps to a person"
+    );
     execute((pool, state, path), opts, From::Person)
 }
 
