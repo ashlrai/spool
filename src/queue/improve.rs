@@ -899,6 +899,17 @@ impl Round<'_> {
         hash(&files).map(Ok)
     }
 
+    /// What is known about the area's tests on the base without running them.
+    fn known(&self, area: &Area, source: &str) -> Result<Option<bool>> {
+        let own = hash(&(source, &area.test))?;
+        let track = self.progress.areas.get(&area.id);
+        Ok(match track.filter(|track| track.checked == own) {
+            Some(track) if track.failing.is_none() => Some(true),
+            Some(track) if track.failed_on == self.tree.head()? => Some(false),
+            _ => None,
+        })
+    }
+
     /// Whether the area's tests pass on the base. Without that no change can prove itself.
     /// What passed counts until its files or its command change. What failed can be
     /// repaired in any file, so a new commit is a reason to look again. `look` is taken
@@ -1131,10 +1142,9 @@ impl Round<'_> {
     fn pick(&mut self, away: Option<BTreeSet<String>>, sure: bool) -> Result<Option<Next>> {
         let others = away.is_some();
         let busy = self.busy(away.unwrap_or_default());
-        let mut best: Option<(u8, u64, usize)> = None;
-        let mut look = true;
+        let mut open = BTreeMap::new();
         for index in 0..self.program.areas.len() {
-            let area = self.program.areas[index].clone();
+            let area = &self.program.areas[index];
             if area
                 .files
                 .iter()
@@ -1143,7 +1153,7 @@ impl Round<'_> {
             {
                 continue;
             }
-            let source = self.source(&area)?;
+            let source = self.source(area)?;
             let track = self.progress.areas.entry(area.id.clone()).or_default();
             let missing = source.as_ref().err().cloned();
             if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
@@ -1154,43 +1164,25 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
-            let ok = self.base_ok(&area, &source, &mut look)?;
-            let track = self.progress.areas.entry(area.id.clone()).or_default();
-            if !ok {
-                // Only what can repair that goes on, and before all that waits.
-                let Some(at) = track.ideas.iter().position(|idea| idea.mends(&area)) else {
-                    continue;
-                };
-                let idea = track.ideas.remove(at);
-                track.ideas.insert(0, idea);
-            }
-            if track.source != source {
-                track.source = source;
-                track.tried = 0;
-            }
-            if track.ideas.is_empty()
-                && (track.tried >= ANGLES.len() || sure && !lands(&self.progress.log, &area))
-            {
-                continue;
-            }
-            if others && !self.progress.tracker.offers.fits(&area, track) {
-                continue;
-            }
-            let first = track.ideas.first();
-            let after = match first {
-                Some(idea) if idea.urgent => 0,
-                // What the loop only thought of itself can wait for others.
-                _ if first.is_none_or(|idea| idea.judge) && self.others.have(&area) => 3,
-                Some(_) => 1,
-                None => 2,
-            };
-            let key = (after, track.asked_at, index);
-            if best.is_none_or(|b| key < b) {
-                best = Some(key);
+            let ok = self.known(&self.program.areas[index], &source)?;
+            if let Some(turn) = self.turn(index, &source, ok != Some(false), others, sure) {
+                open.insert(turn, (source, ok.is_none()));
             }
         }
-        let Some((_, _, index)) = best else {
-            return Ok(None);
+        // Their tests can take hours together, and nothing is delivered meanwhile. So only
+        // those of the next one run, until one passes.
+        let mut look = true;
+        let index = loop {
+            let Some(((_, _, index), (source, unknown))) = open.pop_first() else {
+                return Ok(None);
+            };
+            let area = self.program.areas[index].clone();
+            if !unknown || self.base_ok(&area, &source, &mut look)? {
+                break index;
+            }
+            if let Some(turn) = self.turn(index, &source, false, others, sure) {
+                open.insert(turn, (source, false));
+            }
         };
         let track = self
             .progress
@@ -1214,6 +1206,46 @@ impl Round<'_> {
             angle,
             text,
         }))
+    }
+
+    /// When it is this area's turn, the lowest first, or None if there is nothing to ask.
+    fn turn(
+        &mut self,
+        index: usize,
+        source: &str,
+        ok: bool,
+        others: bool,
+        sure: bool,
+    ) -> Option<(u8, u64, usize)> {
+        let area = &self.program.areas[index];
+        let track = self.progress.areas.entry(area.id.clone()).or_default();
+        if !ok {
+            // Only what can repair that goes on, and before all that waits.
+            let at = track.ideas.iter().position(|idea| idea.mends(area))?;
+            let idea = track.ideas.remove(at);
+            track.ideas.insert(0, idea);
+        }
+        if track.source != source {
+            track.source = source.into();
+            track.tried = 0;
+        }
+        if track.ideas.is_empty()
+            && (track.tried >= ANGLES.len() || sure && !lands(&self.progress.log, area))
+        {
+            return None;
+        }
+        if others && !self.progress.tracker.offers.fits(area, track) {
+            return None;
+        }
+        let first = track.ideas.first();
+        let after = match first {
+            Some(idea) if idea.urgent => 0,
+            // What the loop only thought of itself can wait for others.
+            _ if first.is_none_or(|idea| idea.judge) && self.others.have(area) => 3,
+            Some(_) => 1,
+            None => 2,
+        };
+        Some((after, track.asked_at, index))
     }
 
     /// What a job is asked to do, and its half if a part of that is on trial. Without a

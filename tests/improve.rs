@@ -2537,6 +2537,32 @@ fn a_red_base_is_looked_at_again_once_something_could_have_repaired_it() {
 }
 
 #[test]
+fn only_the_part_whose_turn_it_is_has_to_pass_its_tests_before_it_is_asked_about() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    let runs = json!(f.root().join("runs"));
+    let mut areas = vec![];
+    for (name, more) in [("a", "assert False\n"), ("b", ""), ("c", ""), ("d", "")] {
+        let (code, check) = (format!("{name}.py"), format!("check_{name}.py"));
+        fs::write(app.join(&code), "value = 0\n").unwrap();
+        let test = format!("open({runs}, 'a').write('{name}')\n{more}");
+        fs::write(app.join(&check), test).unwrap();
+        areas.push(json!({"id":name,"files":[code],"tests":[check],"test":[PYTHON,"-B",check]}));
+    }
+    f.commit("Four parts, and the first one fails");
+    f.program(json!({"areas":areas,"backlog":1}));
+    let done = f.pass();
+    assert_eq!(done["open"][0]["area"], "b", "{done}");
+    assert_eq!(done["areas"][0]["id"], "a", "{done}");
+    let ran = || fs::read_to_string(f.root().join("runs")).unwrap();
+    // It gets a second try before it counts as failed.
+    assert_eq!(ran(), "aab");
+    f.program(json!({"areas":areas,"backlog":2}));
+    assert_eq!(f.pass()["open"][1]["area"], "c");
+    assert_eq!(ran(), "aabc");
+}
+
+#[test]
 fn a_corrected_test_command_is_tried_once() {
     let f = Factory::new();
     let area = |test: &str| {
