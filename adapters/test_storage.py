@@ -1537,6 +1537,13 @@ sys.stdin.read()"""
         models.omlx(str(base))
         self.assertLessEqual(known.rows, 12)
 
+        other = self.root / "other"
+        self.file(other / "kvcache/1")
+        known.rows = 0
+        models.omlx(str(other))
+        self.assertEqual(known.rows, 0)
+        self.assertTrue(known[str(other / "kvcache")]["prompts"])
+
     def test_a_usage_list_that_cannot_be_read_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         # Made and never filled, and interrupted while it was made.

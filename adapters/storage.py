@@ -421,14 +421,15 @@ class Models:
                 with contextlib.suppress(sqlite3.Error):
                     with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
                         last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
-        prefixes = {}
-        for place, (other, row) in enumerate(self.found.items()):
-            prefixes.setdefault(str(other) + os.sep, (place, row))
-        keys = sorted(prefixes)
+        prefixes, keys = {}, None
         model = settings.get("model")
         dirs = model.get("model_dirs") if isinstance(model, dict) else None
         for root in (dirs if isinstance(dirs, list) else []) or [os.path.join(base, "models")]:
             for name in sorted(os.listdir(root)) if isinstance(root, str) and os.path.isdir(root) else []:
+                if keys is None:
+                    for place, (other, row) in enumerate(self.found.items()):
+                        prefixes.setdefault(str(other) + os.sep, (place, row))
+                    keys = sorted(prefixes)
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
                 hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
                            if char == os.sep and path[:end + 1] in prefixes), default=None)
