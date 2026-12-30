@@ -353,6 +353,24 @@ class KeepTests(unittest.TestCase):
         self.assertEqual((report["reason"], report["next_at"]), ("network_error", self.now + 900))
         self.assertEqual(self.row(report, tool)["version"], "1.0.0")
 
+    def test_a_download_that_was_cut_off_comes_again_soon(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        whole = self.github.fetch
+        with patch.object(updater, "fetch", side_effect=lambda url, limit, file: whole(url, limit, file) - 1):
+            report = self.keep()
+        self.assertEqual((self.row(report, tool)["reason"], report["next_at"]), ("network_error", self.now + 900))
+
+    @unittest.skipIf(os.name == "nt", "there it means that another program holds the file")
+    def test_what_sudo_left_to_root_is_named(self):
+        self.tool()
+        self.assertEqual(self.main("keep")["status"], "complete")
+        with patch.object(updater, "exclusive", side_effect=PermissionError):
+            with patch.object(updater.os, "access", return_value=False):
+                self.assertEqual(self.main("keep"), {"version": 1, "status": "error", "reason": "not_yours"})
+            with patch.object(updater.os, "access", return_value=True):
+                self.assertEqual(self.main("keep")["reason"], "destination_busy")
+
     def test_without_githubs_command_line_nothing_is_fetched_and_the_reason_is_said(self):
         tool = self.tool()
         self.github.publish("v1.1.0")
@@ -582,13 +600,12 @@ class KeepTests(unittest.TestCase):
         valid = record.read_bytes()
         real_open, real_stat, real_list = os.open, Path.lstat, os.listdir
 
-        def refused():
+        def refused(reason="factory_registry_unreadable", wait=300):
             report = self.keep()
             row = self.row(report, tool)
             self.assertEqual(tool.read_bytes(), old)
-            self.assertEqual((row.get("state"), row.get("reason"), row.get("tries")),
-                             ("waiting", "factory_registry_unreadable", 0))
-            self.assertEqual(report["next_at"], self.now + 300)
+            self.assertEqual((row.get("state"), row.get("reason"), row.get("tries")), ("waiting", reason, 0))
+            self.assertEqual(report["next_at"], self.now + wait)
             self.now += 300
 
         def unreadable(path, *args, **kwargs):
@@ -622,7 +639,8 @@ class KeepTests(unittest.TestCase):
                     (record, stat.S_IFLNK, 0), (record, stat.S_IFREG, 0x400),
                     (known, stat.S_IFLNK, 0), (known, stat.S_IFDIR, 0x400)):
                 with patch.object(Path, "lstat", unsafe_stat(fault, mode=mode, attributes=attributes)):
-                    refused()
+                    # A link stays one until somebody changes it. No look before that can bring more.
+                    refused(*(("unsafe_settings", 6 * 3600) if fault == known else ()))
             with patch.object(os, "listdir", hidden_entries):
                 refused()
             if os.name == "posix":
@@ -687,6 +705,23 @@ class KeepTests(unittest.TestCase):
                              ("ready", "at_work", 0, slot))
             self.assertEqual(tool.read_bytes(), old)
         self.assertEqual(self.row(self.keep("pause"), tool)["version"], "1.1.0")
+
+    @unittest.skipIf(os.name == "nt", "Windows symlinks require extra user privileges")
+    def test_settings_behind_a_link_hold_the_exchange_until_the_next_usual_look(self):
+        tool = self.tool()
+        self.factory("here")
+        self.github.publish("v1.1.0")
+        old = tool.read_bytes()
+        settings = self.home / ".config/spool"
+        settings.rename(self.home / "dotfiles")
+        settings.symlink_to(self.home / "dotfiles")
+        report = self.keep()
+        row = self.row(report, tool)
+        self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "unsafe_settings", 0))
+        self.assertEqual((report["next_at"], tool.read_bytes()), (self.now + 6 * 3600, old))
+        settings.unlink()
+        (self.home / "dotfiles").rename(settings)
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
 
     def test_registry_directory_aliases_that_appear_during_scan_hold_the_exchange(self):
         tool = self.tool()

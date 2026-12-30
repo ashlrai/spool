@@ -188,8 +188,8 @@ def fetch(url, limit, file=None):
         with (PARCEL["folder"] / url.rpartition("/")[2]).open("rb") as sent:
             shutil.copyfileobj(sent, file)
         return file.tell()
-    # A large file may take its time, at 200 KiB a second or more.
-    deadline = time.monotonic() + max(90, limit // (200 * 1024))
+    # A slow line may take its time, but not one that stands still.
+    deadline = time.monotonic() + 90
     request = Request(url, headers={"User-Agent": "Spool-public-release-check/1"})
     body = bytearray()
     total = 0
@@ -202,7 +202,10 @@ def fetch(url, limit, file=None):
                 if not chunk:
                     break
                 total += len(chunk)
-                require(total <= limit and time.monotonic() < deadline, "download_limit")
+                require(total <= limit, "download_limit")
+                require(time.monotonic() < deadline, "network_error")
+                if total // MIB > (total - len(chunk)) // MIB:
+                    deadline = time.monotonic() + 90
                 if file is None:
                     body.extend(chunk)
                 else:
@@ -639,6 +642,13 @@ def processes():
             yield Path(os.fsdecode(name.value))
 
 
+def denied():
+    """The word for a file that nobody may write. One `sudo spool` leaves root what Spool keeps here."""
+    kept = Path.home() / ".local/share/spool/updates"
+    ours = [path for path in (kept.parent, kept, kept / "auto.lock") if exists(path)]
+    return "not_yours" if os.name != "nt" and not all(os.access(path, os.W_OK) for path in ours) else "destination_busy"
+
+
 def in_use(path):
     """Whether this app is open. On Windows, whether anybody runs this program."""
     if os.name != "nt" or path.suffix == ".app":
@@ -935,7 +945,8 @@ class Installer:
                 url = f"https://github.com/{REPO}/releases/download/{row['tag']}/{file.name}"
                 with file.open("xb") as out:
                     size = row[key + "_size"]
-                    require(fetch(url, size, out) == size, "download_incomplete")
+                    # A line that broke off can end like a whole file.
+                    require(fetch(url, size, out) == size, "network_error")
                     out.flush()
                     os.fsync(out.fileno())
             verify(asset, bundle, row)
@@ -1432,11 +1443,11 @@ def factory_states(registry):
         # An absent registry is normal. Both directory aliases and unreadable
         # directories are unknown; glob can silently omit the latter.
         parent = registry.parent.lstat()
-        require(stat.S_ISDIR(parent.st_mode) and not reparse(parent), "unsafe_directory")
+        require(stat.S_ISDIR(parent.st_mode) and not reparse(parent), "unsafe_settings")
         before = registry.lstat()
     except FileNotFoundError:
         return set()
-    require(stat.S_ISDIR(before.st_mode) and not reparse(before), "unsafe_directory")
+    require(stat.S_ISDIR(before.st_mode) and not reparse(before), "unsafe_settings")
     states = set()
     with contextlib.ExitStack() as stack:
         folder = None
@@ -1630,7 +1641,9 @@ class Keeper:
             try:
                 states.update(factory_states(settings / "spool/factories"))
             except (Stop, OSError, ValueError, KeyError, TypeError) as error:
-                raise Stop("factory_registry_unreadable") from error
+                # A link stays one, so only what can pass by itself is looked at again soon.
+                linked = str(error) == "unsafe_settings"
+                raise Stop("unsafe_settings" if linked else "factory_registry_unreadable") from error
             with contextlib.ExitStack() as held:
                 try:
                     for state in sorted(states):
@@ -1884,7 +1897,7 @@ class Keeper:
             runs = kind == "cli" and self.target in WIN_CPU and isinstance(error, PermissionError)
             if runs or reason == "desktop_running":
                 return ready
-            if reason == "factory_registry_unreadable":
+            if reason in ("factory_registry_unreadable", "unsafe_settings"):
                 # A pause cannot repair an unreadable registry. Try again when due.
                 return {**ready, "state": "waiting", "reason": reason}
             if reason == "at_work":
@@ -2116,7 +2129,7 @@ def main():
     except (Stop, SourceError) as error:
         reason = str(error)
     except PermissionError:
-        reason = "destination_busy"
+        reason = denied()
     except Exception:
         # OS diagnostics, provider URLs and malformed public input stay local.
         reason = "invalid_or_unavailable"

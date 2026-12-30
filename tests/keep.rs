@@ -814,6 +814,83 @@ fn an_updater_that_cannot_run_says_why_and_is_not_tried_with_every_command() {
 }
 
 #[test]
+fn a_look_that_failed_is_no_success_and_says_when_the_next_one_is() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.release();
+    fs::write(computer.path("offline"), "").unwrap();
+    let out = computer.run(&tool, &["upkeep", "self", "update"]);
+    assert_eq!(out.status.code(), Some(2));
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["reason"], "GitHub cannot be reached", "{said}");
+    let answer = said["spool"]["answer"].as_str().unwrap();
+    assert!(answer.contains("It looks again in 1"), "{answer}");
+    fs::remove_file(computer.path("offline")).unwrap();
+    assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+}
+
+#[test]
+fn a_link_that_stops_the_update_is_named_and_not_looked_at_every_quarter_of_an_hour() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.release();
+    let long = || {
+        let record: Value = serde_json::from_slice(&fs::read(computer.record()).unwrap()).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        assert!(
+            record["next_at"].as_u64().unwrap() > now + 5 * 3600,
+            "{record}"
+        );
+    };
+    for (path, says) in [
+        (
+            ".local/share",
+            "~/.local/share is a link, and Spool updates itself only",
+        ),
+        (
+            ".config/spool",
+            "~/.config/spool is a link, so Spool cannot see",
+        ),
+    ] {
+        let (path, disk) = (computer.path("home").join(path), computer.path("disk"));
+        fs::create_dir_all(&disk).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&disk, &path).unwrap();
+        computer.run(&tool, &["upkeep", "self", "update"]);
+        let said = computer.json(&tool, &["upkeep", "status"])["spool"].take();
+        assert!(said["answer"].as_str().unwrap().contains(says), "{said}");
+        long();
+        assert_eq!(version(&tool), OLD);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir_all(&disk).unwrap();
+    }
+    assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+}
+
+#[test]
+fn what_sudo_left_to_root_is_named() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.update(&tool);
+    let folder = computer.record().parent().unwrap().to_owned();
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0);
+    // Root may still read it.
+    if fs::read(computer.record()).is_err() {
+        let says = "~/.local/share/spool belongs to somebody else";
+        let said = computer.json(&tool, &["upkeep", "status"])["spool"].take();
+        assert!(said["answer"].as_str().unwrap().contains(says), "{said}");
+        for word in ["update", "off"] {
+            let out = computer.run(&tool, &["upkeep", "self", word]);
+            assert_eq!(out.status.code(), Some(2));
+            let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+            assert!(said.contains(says), "{word}: {said}");
+        }
+    }
+    allow(0o700);
+}
+
+#[test]
 fn a_rollback_stays_until_the_next_version() {
     let computer = Computer::new();
     let tool = computer.tool("home");

@@ -1430,28 +1430,43 @@ class UpdateTests(unittest.TestCase):
         code, said = self.run_command(wrong, "failed", codes=(0, 1), stderr=subprocess.STDOUT)
         self.assertEqual((code, said.strip()), (1, b"said"))
 
-    def test_a_trickling_download_stops_at_its_deadline(self):
+    def test_a_download_ends_when_it_stands_still_and_not_when_it_is_slow(self):
         clock = 0
 
-        class Trickle(io.RawIOBase):
+        class Line(io.RawIOBase):
+            left = 17 * updater.MIB  # The Mac app.
+
             def readable(self):
                 return True
 
             def readinto(self, buffer):
                 nonlocal clock
-                clock += 19  # Just under the socket timeout.
-                buffer[:1] = b"x"
-                return 1
+                clock += 9  # Well under the socket timeout.
+                size = min(len(buffer), self.left, self.each)
+                buffer[:size] = b"x" * size
+                self.left -= size
+                return size
 
         class Reply(io.BufferedReader):
             status = 200
 
+        def load(each):
+            nonlocal clock
+            clock = 0
+            line = Line()
+            line.each = each
+            opener.return_value.open.return_value = Reply(line)
+            with tempfile.TemporaryFile() as file:
+                return self.download("https://github.com/example", 17 * updater.MIB, file)
+
         with patch.object(updater, "build_opener") as opener, \
              patch.object(updater.time, "monotonic", side_effect=lambda: clock):
-            opener.return_value.open.return_value = Reply(Trickle())
-            with self.assertRaisesRegex(updater.Stop, "download_limit"):
-                self.download("https://github.com/example", updater.MIB)
-        self.assertLess(clock, 120)
+            with self.assertRaisesRegex(updater.Stop, "network_error"):
+                load(1)
+            self.assertLess(clock, 120)
+            # 128 KiB in 9 seconds, which is far below what the app once needed.
+            self.assertEqual(load(updater.MIB), 17 * updater.MIB)
+            self.assertGreater(clock, 1200)
 
     def test_a_dropped_download_connection_is_a_network_error(self):
         class Dropped:
