@@ -1217,6 +1217,122 @@ class KeepTests(unittest.TestCase):
         # The way back stays.
         self.assertTrue(list(self.home.rglob("spool-v1.0.0-*")))
 
+    def month(self, days=32):
+        """One look on each day, as long as some other Spool is here. Returns where the copies are."""
+        for _ in range(days):
+            self.now += 86400
+            self.keep("due")
+        return self.home / ".local/share/spool/updates"
+
+    def moving(self):
+        """A program in a folder of one's own beside the usual one, and the record with its copies."""
+        self.tool()
+        path = self.tool(folder="disk/tools")
+        self.github.publish("v1.1.0")
+        self.keep(running=path)
+        own = updater.Installer(self.home, "cli", self.target, None, path).base
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        return path, own
+
+    def test_the_copies_of_a_program_that_is_gone_go_after_a_month(self):
+        path, own = self.moving()
+        # An older Spool reads this one, and takes no word there that it does not know.
+        self.assertEqual(json.loads((own / "state.json").read_bytes()).keys(),
+                         updater.Installer(self.home, "cli", self.target, None, path).state.keys())
+        path.rename(path.with_name("old"))
+        self.month(29)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        # Whoever puts it back in time has all of it, and its month begins again when it goes once more.
+        path.with_name("old").rename(path)
+        self.month(1)
+        path.unlink()
+        self.month(29)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        updates = self.month(3)
+        self.assertFalse(own.exists())
+        # The usual one is there, and keeps its way back.
+        self.assertEqual([len(list(folder.glob("cache-*"))) for folder in updates.glob("cli-*")], [2])
+
+    def test_copies_stay_while_the_disk_of_a_program_may_only_be_away(self):
+        path, own = self.moving()
+        disk = path.parent
+        disk.rename(self.home / "unplugged")
+        self.month(40)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        # Linux shows the empty folder below a disk that is not there.
+        disk.mkdir()
+        self.month(40)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        disk.rmdir()
+        (self.home / "unplugged").rename(disk)
+        path.unlink()
+        self.month(29)
+        self.assertTrue(own.exists())
+        self.month(3)
+        self.assertFalse(own.exists())
+
+    def test_copies_stay_where_spool_cannot_know_or_somebody_works(self):
+        path, own = self.moving()
+        path.unlink()
+        note = own / "place.json"
+        said = note.read_bytes()
+        note.unlink()
+        self.month(40)  # As after an older Spool, which wrote no such note.
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        # It is about another program that is gone.
+        note.write_text(json.dumps(dict(json.loads(said), path=str(path.with_name("other")))))
+        self.month(40)
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        note.write_bytes(said)
+        with updater.exclusive(own / "lock"):
+            self.month(40)
+            self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        state = json.loads((own / "state.json").read_bytes())
+        (own / "state.json").write_text(json.dumps(dict(state, pending={"slot": "a"})))
+        self.month(40)  # An exchange that broke off can still have the program.
+        self.assertEqual(len(list(own.glob("cache-*"))), 2)
+        (own / "state.json").write_text(json.dumps(state))
+        (own / "mine").touch()
+        self.month(1)
+        # What Spool did not make stays.
+        self.assertEqual([p.name for p in own.iterdir()], ["mine"])
+
+    @unittest.skipIf(os.name == "nt", "Windows symlinks require extra user privileges")
+    def test_nothing_behind_a_link_goes(self):
+        path, own = self.moving()
+        path.unlink()
+        self.month(1)
+        elsewhere = self.home / "elsewhere"
+        own.rename(elsewhere)
+        own.symlink_to(elsewhere)
+        updates = self.month(40)
+        self.assertEqual(len(list(elsewhere.glob("cache-*"))), 2)
+        (updates / "tmp0123abcd").symlink_to(elsewhere)
+        os.utime(updates / "tmp0123abcd", (1, 1), follow_symlinks=False)
+        self.month(1)
+        self.assertTrue((updates / "tmp0123abcd").is_symlink())
+        self.assertEqual(len(list(elsewhere.glob("cache-*"))), 2)
+
+    def test_what_came_halfway_goes_after_a_day(self):
+        tool = self.tool()
+        self.keep()
+        updates = self.home / ".local/share/spool/updates"
+        own = updater.Installer(self.home, "cli", self.target, None, tool).base
+        paths = {}
+        for name, folder, age in (("tmpabc_1234", True, 90000), ("tmpabc_1235", True, 80000), ("tmpabc_1236", False, 90000),
+                                  ("tmp-notes", True, 90000), ("tmpabc_12345", False, 90000)):
+            for base in (updates, own):
+                path = base / name
+                if folder:
+                    path.mkdir()
+                    (path / "spool-v1.1.0-part").touch()
+                else:
+                    path.touch()
+                os.utime(path, (self.now - age,) * 2)
+                paths[path] = name in ("tmpabc_1235", "tmp-notes", "tmpabc_12345")
+        self.keep()
+        self.assertEqual({path: path.exists() for path in paths}, paths)
+
     def test_files_for_other_computers_go_after_a_day(self):
         folder = self.home / ".local/share/spool/updates/parcels"
         folder.mkdir(parents=True)

@@ -695,6 +695,21 @@ def exclusive(path, wait=0):
         yield
 
 
+def broken_off(folder):
+    """Remove what somebody began to write here more than a day ago. Such a file never got its own name."""
+    for path in list(folder.iterdir()):
+        with contextlib.suppress(Stop, OSError):
+            info = path.lstat()
+            if not re.fullmatch("tmp[a-z0-9_]{8}", path.name) or info.st_mtime > time.time() - 86400:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                directory(path)
+                shutil.rmtree(path)
+            else:
+                regular(path)
+                path.unlink()
+
+
 def owned(info, executable=False):
     if os.name != "nt":
         require(info.st_uid == os.getuid() and not info.st_mode & 0o022
@@ -1476,6 +1491,8 @@ class Keeper:
     EVERY = 6 * 3600
     # What is short may end first.
     BRIEF = 10
+    # So long the copies of a program stay after it is gone.
+    MONTH = 30 * 86400
     # An app that ends takes a moment. One that is open looks once a minute
     # whether the agents make a pause.
     ENDS = {"finish": 60, "pause": 90}
@@ -1904,6 +1921,60 @@ class Keeper:
             with contextlib.suppress(OSError):
                 if path.stat().st_mtime < time.time() - 86400:
                     path.unlink()
+        broken_off(self.base)
+        known = {Installer(self.home, kind, self.target, None, path).base.name: path for path, kind in self.places()}
+        for folder in list(self.base.iterdir()):
+            if not re.fullmatch("(cli|desktop)(-[0-9a-f]{16})?", folder.name):
+                continue
+            # Whoever holds the lock works there.
+            with contextlib.suppress(Stop, OSError, ValueError, KeyError, TypeError):
+                directory(folder)
+                with exclusive(folder / "lock"):
+                    broken_off(folder)
+                    if "-" not in folder.name or not self.gone(folder, known.get(folder.name)):
+                        continue
+                    for copy in list(folder.iterdir()):
+                        if re.fullmatch("cache-[0-9a-f]{32}", copy.name):
+                            directory(copy)
+                            shutil.rmtree(copy)
+                # The note goes last, so that the next look ends what breaks off here.
+                for name in ("state.json", "lock", "place.json"):
+                    with contextlib.suppress(FileNotFoundError):
+                        (folder / name).unlink()
+                folder.rmdir()
+
+    def gone(self, folder, path):
+        """Whether the program of these copies has been gone for a month. Writes down where it was.
+
+        A disk that is not connected takes the folder of a program along, or another folder shows
+        in its place. Then nobody knows whether the program is gone."""
+        note = folder / "place.json"
+        old = parse(note.read_bytes()) if exists(note) and regular(note) else {}
+        if not path and not old:
+            return False  # An older Spool did not say whose copies these are.
+        path = path or Path(old["path"])
+        require(folder.name.endswith(hashlib.sha256(os.fsencode(path)).hexdigest()[:16]), "invalid_state")
+        try:
+            path.lstat()
+            there = True
+        except FileNotFoundError:
+            there = False
+        beside = None
+        with contextlib.suppress(FileNotFoundError):
+            info = path.parent.stat()
+            # A disk can have another number after each start. Whether it is the one with this folder stays.
+            beside = [info.st_ino, 0 if info.st_dev == folder.stat().st_dev else info.st_dev]
+        now = int(time.time())
+        new = {"path": str(path), "beside": beside if there else old["beside"]}
+        if not there and beside and beside == old["beside"]:
+            since = old.get("gone", now)
+            new["gone"] = min(since, now)
+            state = folder / "state.json"
+            if now - since >= self.MONTH and not (exists(state) and parse(state.read_bytes())["pending"]):
+                return True
+        if new != old:
+            write(note, new)
+        return False
 
 
 def changes(tag):
