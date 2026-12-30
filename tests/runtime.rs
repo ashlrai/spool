@@ -83,6 +83,60 @@ fn directory_in_place_of_pool_returns_a_structured_error() {
 }
 
 #[test]
+fn a_time_that_never_ends_is_refused_in_words() {
+    let p = Project::new();
+    let ever = ["--for-seconds", "9223372036854775807"];
+    for command in [
+        "receive o/r",
+        "requests linear --team x --label x --mission m.json",
+        "requests jira --site x --project x --email x --label x --mission m.json",
+        "requests slack --workspace x --channel x --person x --missions x",
+        "improve run m.json",
+        "queue work",
+    ] {
+        let command: Vec<_> = command.split(' ').chain(ever).collect();
+        let said = p.out(&command, 2);
+        let said = String::from_utf8_lossy(&said.stderr);
+        assert!(said.contains("--for-seconds <"), "{command:?}: {said}");
+        assert!(said.contains("0..=604800"), "{command:?}: {said}");
+    }
+}
+
+#[test]
+fn a_damaged_file_of_a_team_or_of_notes_is_named() {
+    let p = Project::new();
+    p.out(&["team", "init", "--share-all"], 0);
+    p.out(&["queue", "add", "m.json", "--id", "one"], 0);
+    p.out(&["queue", "note", "one", "PRIVATE_"], 0);
+    let find = |pattern: &str| {
+        let sh = Command::new("sh")
+            .current_dir(p.root())
+            .args(["-c", &format!("ls {pattern}")])
+            .output()
+            .unwrap();
+        String::from_utf8(sh.stdout).unwrap().trim().to_owned()
+    };
+    for (pattern, command) in [
+        (".spool/team/*/state.json", &["team", "status"][..]),
+        (
+            ".spool/queue/jobs/one/notes.json",
+            &["queue", "notes", "one"],
+        ),
+    ] {
+        let file = find(pattern);
+        let mut damaged = p.read(&file);
+        for (field, value) in [("version", 9), ("later", 1)] {
+            damaged[field] = json!(value);
+            p.write(&file, &damaged);
+            let said = p.out(command, 2);
+            let said = String::from_utf8_lossy(&said.stderr);
+            assert!(said.contains(&file), "{said}");
+            assert!(!said.contains("PRIVATE_"), "{said}");
+        }
+    }
+}
+
+#[test]
 fn checked_output_is_separate_and_bound_to_exact_inputs() {
     let p = Project::new();
     let first = p.run(0);

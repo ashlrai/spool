@@ -158,7 +158,8 @@ impl Queue<'_> {
                     usize::from(note.id) == i + 1
                         && clean(&note.text).is_ok_and(|text| text == note.text)
                 }),
-            "saved notes are damaged"
+            "the saved notes in {} are damaged",
+            path.display()
         );
         Ok(book.notes)
     }
