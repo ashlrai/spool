@@ -424,7 +424,7 @@ class Linux:
     def __init__(self):
         cpus = optional(lambda: os.sched_getaffinity(0))
         self.threads = len(cpus) if cpus else os.cpu_count()
-        self.selected = cpus if cpus and len(cpus) < (os.cpu_count() or len(cpus)) else None
+        self.selected = cpus if cpus and self.threads != os.cpu_count() else None
         self.page = optional(os.sysconf, "SC_PAGE_SIZE")
 
     def snapshot(self):

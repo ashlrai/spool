@@ -709,6 +709,8 @@ class ComputeTests(unittest.TestCase):
             host = m.Linux()
             self.assertEqual(host.threads, 1)
             self.assertEqual(host.snapshot(), ((2, 11), 16384, 49152))
+            with patch.object(m.os, "cpu_count", return_value=None):
+                self.assertEqual(m.Linux().snapshot()[0], (2, 11))
             memory = host.memory()
             self.assertEqual(memory["ram_available_bytes"], 2 * m.GIB)
             self.assertEqual(memory["swap_used_bytes"], 3 * 1024**2)
