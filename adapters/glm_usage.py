@@ -351,8 +351,10 @@ def observe(argv):
                         raw = background(lambda: stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
                     except FutureTimeout:
                         # An idle pipe must not hold the one-shot process open, as with --fetch.
-                        raw = b""
-                    problem = None if raw else "No quota response arrived on stdin."
+                        problem = "No complete response arrived on stdin within 10 seconds."
+                        suffix = " Close the pipe after sending one fresh response or add --fetch."
+                    else:
+                        problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:

@@ -714,6 +714,12 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), *MAPS, reason="arrived on stdin")
         self.stdin.buffer.read.assert_not_called()
 
+    def test_stdin_timeout_tells_the_sender_to_close_the_pipe(self):
+        pending = self.mock("glm_usage.background").return_value
+        pending.result.side_effect = glm_usage.FutureTimeout(PRIVATE)
+        self.invoke(envelope(SHORT), reason="within 10 seconds. Close the pipe")
+        pending.result.assert_called_once_with(timeout=10)
+
     def test_delayed_read_does_not_consume_the_next_jobs_stdin(self):
         start = self.mock("glm_usage.background")
         start.return_value.result.side_effect = glm_usage.FutureTimeout(PRIVATE)
