@@ -93,7 +93,8 @@ awake](#keep-computers-awake) and [frees disk space](storage.md). After the time
 up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
 
-A shift ends with the terminal that you started it in. With `--background` it does not. The
+A shift ends with the terminal that you started it in, and so does a check that it runs. The
+next shift checks that answer again. With `--background` it does not end then. The
 command returns once the shift works, and `spool queue stop` ends it. `spool improve run`
 can do that too. The app and your phone always start a shift this way, so it goes on when
 you quit the app.
@@ -362,6 +363,10 @@ When more jobs are done, run it again. It takes in your newest commits first and
 skips what is there. `--onto` names another branch or commit to start from. A job
 that an older Spool added does not know its folder, so run the command there and
 name the pool with `--pool`.
+
+A change in a submodule cannot land, but `spool queue patch` gives it to you. If you have a
+branch named `spool`, choose another one than `spool/ready` with `--branch`. Git has no room
+for both.
 
 ## When a job does not get done
 

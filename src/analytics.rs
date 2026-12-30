@@ -378,6 +378,11 @@ impl Receipt {
                         }
                     }
                 }
+                // It asks to look something up, so this reply is not the one that is checked.
+                "looked" => {
+                    let (_, step) = writer.take().context("unbound look")?;
+                    ensure!(step == d.step);
+                }
                 "check" => {
                     // Nobody wrote a job that was put together from smaller ones.
                     let whole = self.action == "split" && calls.is_empty();

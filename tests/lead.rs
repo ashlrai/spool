@@ -498,6 +498,10 @@ fn a_leader_looks_up_what_it_does_not_know_before_it_answers() {
     let before = f.calls();
     assert_eq!(f.cli(RESUME, "", 0), result);
     assert_eq!(f.calls(), before);
+    // What it cost counts, and nobody has to move its record away.
+    let report = f.cli(&["analytics"], "", 0);
+    assert_eq!(report["coverage"]["unreadable"], 0, "{report}");
+    assert_eq!(report["lead"]["calls"], 2, "{report}");
 }
 
 #[test]

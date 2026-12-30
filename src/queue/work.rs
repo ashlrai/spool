@@ -1900,6 +1900,7 @@ fn consume(
                         ledger.early = standing.early.clone();
                         ledger.given = standing.given.clone();
                         ledger.last = standing.last.clone();
+                        ledger.unbegun = standing.unbegun.clone();
                         if no_more {
                             extra::only_fewer(&mut ledger);
                         }
