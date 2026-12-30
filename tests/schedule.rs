@@ -124,6 +124,42 @@ fn an_approved_mission_that_is_due_gets_into_the_queue_once() {
 }
 
 #[test]
+fn an_approved_schedule_edit_wakes_the_waiting_command() {
+    let example = Example::new("");
+    let file = example.root().join("nightly.json");
+    let mut approved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let out = example.run(&["schedule", "nightly.json"]);
+    approved["schedules"][0]["mission_sha256"] = out["schedules"]["tidy"]["mission_sha256"].clone();
+    approved["schedules"].as_array_mut().unwrap().pop();
+
+    thread::scope(|scope| {
+        let waiting =
+            scope.spawn(|| example.run(&["schedule", "nightly.json", "--for-seconds", "20"]));
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(example.jobs(), 0);
+        let replacement = file.with_extension("tmp");
+        fs::write(&replacement, approved.to_string()).unwrap();
+        fs::rename(replacement, file).unwrap();
+
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut jobs = example.jobs();
+        while jobs == 0 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(100));
+            jobs = example.jobs();
+        }
+        example.run(&["stop"]);
+        let result = waiting.join().unwrap();
+        assert_eq!(jobs, 1, "no job within ten seconds: {result}");
+        assert_eq!(
+            result["schedules"],
+            json!({
+                "tidy": {"state":"queued", "job":result["added"][0]}
+            })
+        );
+    });
+}
+
+#[test]
 fn a_schedule_says_why_nothing_was_added() {
     let example = Example::new("sys.exit(3)");
     example.approve_what_it_names();
