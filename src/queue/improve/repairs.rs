@@ -410,11 +410,15 @@ fn propose(
     let repairs = report["repairs"]
         .as_array()
         .context("missing tested repairs")?;
-    let mut repairs = repairs
+    let mut tested = repairs
         .iter()
         .filter(|row| row["status"] == "tested")
         .peekable();
-    if repairs.peek().is_none() {
+    let name = ecosystem.name();
+    let pushed = format!("refs/spool/{name}-repair-pushes/");
+    let pushed = transport::project_git(repo, &["for-each-ref", "--count=1", &pushed], &[], None)?;
+    let looked = report.get("status").is_none() && into.is_some() && !pushed.stdout.is_empty();
+    if tested.peek().is_none() && !looked {
         return Ok(vec![]);
     }
     let base = report["base"].as_str().context("missing repair baseline")?;
@@ -427,7 +431,7 @@ fn propose(
         let hub = ship.as_ref().map(|ship| ship::Hub::new(ship, tree, repo));
         let forge = hub.as_ref().map(|hub| hub.repair_repo(base)).transpose()?;
         let mut proposals = Vec::new();
-        for repair in repairs {
+        for repair in tested {
             if stopped()? {
                 break;
             }
@@ -449,8 +453,29 @@ fn propose(
                 }),
             );
         }
+        if let Some((hub, (forge, _))) = hub.as_ref().zip(forge.as_ref()).filter(|_| looked)
+            && !stopped()?
+        {
+            let wanted: Vec<_> = repairs
+                .iter()
+                .filter_map(|row| Some((row["package"].as_str()?, row["version"].as_str()?)))
+                .map(|(package, version)| {
+                    hash(&(hub.target(), &named_here(package, folder), version))
+                })
+                .collect::<Result<_>>()?;
+            let place = named_here("", folder);
+            proposals.extend(hub.close_repairs(forge, name, &place, &wanted)?);
+        }
         Ok(proposals)
     })
+}
+
+/// The same package can be in two projects of one repository.
+fn named_here(package: &str, folder: &str) -> String {
+    match folder {
+        "" => package.to_owned(),
+        folder => format!("{package} in {folder}"),
+    }
 }
 
 fn proposal(
@@ -472,11 +497,7 @@ fn proposal(
     // An update of the packages that ask for it can leave it out.
     let fixed = repair["fixed"].as_str();
     let patch = field("patch")?;
-    // The same package can be in two projects of one repository.
-    let package_here = match folder {
-        "" => package.to_owned(),
-        folder => format!("{package} in {folder}"),
-    };
+    let package_here = named_here(package, folder);
     let id = hash(&(base, &package_here, version, fixed))?;
     let branch = format!("spool/{name}-repairs/{id}");
     let reference = format!("refs/heads/{branch}");
@@ -490,10 +511,7 @@ fn proposal(
         row["status"] = json!("already_proposed");
         return Ok(row);
     }
-    let place = match folder {
-        "" => String::new(),
-        folder => format!(" in {folder}"),
-    };
+    let place = named_here("", folder);
     let title = match fixed {
         Some(fixed) => format!("Repair {name} {package} from {version} to {fixed}{place}"),
         None => format!("Update what brings {name} {package} {version}{place}"),
@@ -679,10 +697,24 @@ case "$1 $2" in
       case "$1" in
         --head) branch=$2;;
         --base) target=$2;;
+        --title) title=$2;;
         --repo) test "$2" = github.example/fixture/project;;
       esac
       shift 2
     done
+    if [ -z "${branch:-}" ]; then
+      n=0
+      for file in "$target".*.row; do
+        [ -f "$file" ] || continue
+        { read -r head; read -r title; } < "$file"
+        [ "$n" = 0 ] && printf '[' || printf ','
+        n=$((n + 1))
+        printf '{"number":%s,"url":"%s","isCrossRepository":false,"headRefName":"%s","title":"%s","headRefOid":"%s"}' \
+          "$n" "$file" "$head" "$title" "$(git --git-dir=remote.git rev-parse "refs/heads/$head")"
+      done
+      [ "$n" = 0 ] && echo '[]' || echo ']'
+      exit 0
+    fi
     id=${branch##*/}
     if [ "$op" = list ]; then
       for file in ${target:-*}."$id".body; do
@@ -697,9 +729,11 @@ case "$1 $2" in
       test ! -f "$target.$id.body"
       test ! -f "$target.fail"
       cat > "$target.$id.body"
+      printf '%s\n%s\n' "$branch" "$title" > "$target.$id.row"
       echo 'https://github.example/fixture/project/pull/7'
     fi;;
   'pr edit') test "$3 $4 $6 $7 $8 $9" = '7 --title --body-file - --repo github.example/fixture/project'; cat > edited;;
+  'pr close') echo "$3 $5" >> closed;;
   *) exit 1;;
 esac
 "#,
@@ -933,6 +967,9 @@ esac
         });
         git(&["fetch", "-q", "origin", &merged])?;
         git(&["push", "-q", "origin", "FETCH_HEAD:renew"])?;
+        let listed =
+            |branch: &str| root.join(format!("renew.{}.row", branch.rsplit('/').next().unwrap()));
+        fs::remove_file(listed(&merged))?;
         git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
         let base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
         fs::write(root.join("package-lock.json"), "a 1.0.1\nb 1.0.1\n")?;
@@ -990,6 +1027,22 @@ esac
             again["proposals"][0]["delivery"]["status"],
             "already_opened"
         );
+        // What another change took along needs no repair any more.
+        assert!(!root.join("closed").exists());
+        let gone = |_: &Path| Ok(json!({"base":base,"repairs":[]}));
+        let done = prepare(&program, gone)?;
+        assert_eq!(done["proposals"][0]["status"], "closed", "{done}");
+        assert_eq!(
+            done["proposals"][0]["title"],
+            "Repair npm b from 1.0.0 to 1.0.1"
+        );
+        let said = fs::read_to_string(root.join("closed"))?;
+        assert!(
+            said.starts_with("1 Spool looked at `renew` again"),
+            "{said}"
+        );
+        fs::remove_file(listed(&waits))?;
+        assert_eq!(prepare(&program, gone)?["proposals"], json!([]));
         git(&["reset", "-q", "--hard", newer.as_str()])?;
 
         // What stands in the way of a pull request is said before the long test.

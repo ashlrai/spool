@@ -1790,7 +1790,10 @@ def go_test_fix(clone, relative, name, fixed):
     if changed - needed or others(before) != others(after):
         raise ValueError("Go changed more than the selected module and what it needs")
     added = go_sum_rows(go_repair_files(root)[1]) - go_sum_rows(sums)
-    if any(len(row) != 3 or row[0] not in needed for row in added):
+    # Two repairs that were merged one after the other can leave a checksum out. Go adds it now.
+    asked = {*graph, *(need for needs in graph.values() for need in needs)}
+    if any(len(row) != 3 or row[0] not in needed and f"{row[0]}@{row[1].removesuffix('/go.mod')}" not in asked
+           for row in added):
         raise ValueError("Go changed more than the checksums of the selected module and what it needs")
     pins = [set(versions.items()) for versions in (locked, versions)]
     if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "Go"):
