@@ -988,7 +988,7 @@ pathlib.Path('new.py').write_text('x')
 
     def test_request_files_cannot_write_into_git_metadata(self):
         env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}")
-        for name in (".git/hooks/trap", "sub/.git/config", ".", ""):
+        for name in (".git/hooks/trap", "sub/.git/config", ".GIT/config", "sub/.Git/hooks/trap", ".", ""):
             with self.subTest(name):
                 seen = self.home / "seen.json"
                 seen.unlink(missing_ok=True)
