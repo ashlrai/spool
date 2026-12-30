@@ -289,6 +289,29 @@ fn committed_checks_need_no_filter_lookup_but_staging_does() {
 }
 
 #[test]
+fn a_file_that_goes_away_while_git_looks_stops_no_check() {
+    let repo = Repo::new(each(), FILES);
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(git.stdout).unwrap();
+    let seen = repo.0.path().join("seen");
+    // Git ends like this when what it just listed is not there any more.
+    repo.program(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *' add '*) test -e '{0}' || {{ echo 'fatal: unable to stat' >&2; touch '{0}'; exit 128; }} ;; esac\nexec '{1}' \"$@\"\n",
+            seen.display(),
+            git.trim()
+        ),
+    );
+    let (ok, list) = repo.check(&["--list"]);
+    assert!(ok && seen.exists(), "{list}");
+    assert_eq!(list["run"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn agents_in_several_worktrees_can_begin_at_the_same_moment() {
     let repo = Repo::new(each(), FILES);
     let other = repo.0.path().join("other");
