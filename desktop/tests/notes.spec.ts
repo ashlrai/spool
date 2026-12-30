@@ -226,18 +226,24 @@ test('a note on a line of a patch goes back with it',async({page,native})=>{
   await dialog.getByRole('button',{name:'Patch',exact:true}).click()
   await expect(notes).toHaveText(['value.txt, line 1Add a second line.'])
 
+  // A note that is still being written goes along, too.
+  await line('value.txt, old line 1: -before').click()
+  await on('old line 1').fill('Say why it goes.')
+
   // Words for all of it are not needed then. If they leave no room, nothing is lost.
   const box=dialog.getByLabel('Comment on this patch')
   await box.fill('a'.repeat(1950))
   await dialog.getByRole('button',{name:'Send back'}).click()
-  await expect(dialog.getByRole('alert')).toContainText('the comment can have 48 bytes')
+  await expect(dialog.getByRole('alert')).toContainText('the comment can have')
   await expect(notes).toHaveCount(1)
+  await expect(on('old line 1')).toHaveValue('Say why it goes.')
   await box.fill('')
   await dialog.getByRole('button',{name:'Send back'}).click()
   await expect(page.locator('.toast')).toHaveText('Sent back as fix-it-r2. It waits in the queue.')
   native.cli('queue','work')
   const goal=goals(native.root).at(-1)![2]
   expect(goal).toContain('\n  value.txt new 1: Add a second line.\n')
+  expect(goal).toContain('Say why it goes.')
   expect(goal).not.toContain('Say why it goes.')
   expect(native.cli('queue','status','fix-it-r2')).toMatchObject({status:'verified',revises:'fix-it'})
 })

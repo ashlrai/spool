@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { Component, memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
@@ -39,6 +39,18 @@ import './proposals.css'
 import './providers.css'
 import './team.css'
 import './Updates.css'
+
+/** A fault in one part of the window leaves the others. That part starts afresh when it is to show something else. */
+class Part extends Component<{of:unknown;className?:string;failed?:()=>void;children:ReactNode},{failed:boolean}>{
+  state={failed:false}
+  static getDerivedStateFromError(){return {failed:true}}
+  componentDidCatch(){this.props.failed?.()}
+  componentDidUpdate(was:{of:unknown}){if(this.state.failed&&was.of!==this.props.of)this.setState({failed:false})}
+  render(){
+    if(!this.state.failed)return this.props.children
+    return !this.props.failed&&<div className={this.props.className}><div className="errorBox" role="alert">This part of Spool stopped, because Spool has a fault. <button className="link" onClick={()=>this.setState({failed:false})}>Open it again</button></div></div>
+  }
+}
 
 function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:()=>void}){
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
@@ -244,22 +256,25 @@ function Desktop(){
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
-          <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
+          <main ref={main}><RenewalLine app={app}/>
+            <Part of={app.session.token+app.page} className="view"><View app={app} state={state} left={left} customize={customize}/></Part></main>
         </div>
         {app.panel&&<button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/>}
-        <Leader key={app.session.file} app={app} state={state} close={hideLeader} dock={dockLeader} carry={carry} drop={()=>setCarry(null)}/>
+        <Part of={app.session.token} className="leader"><Leader key={app.session.file} app={app} state={state} close={hideLeader} dock={dockLeader} carry={carry} drop={()=>setCarry(null)}/></Part>
         {orb&&!app.panel&&<LeaderOrb state={state} open={showLeader}/>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}
-    {sheet&&<div className={leaves?'leaving':undefined}><Sheets key={sheet.type} app={app} sheet={sheet}/></div>}
+    {sheet&&<div className={leaves?'leaving':undefined}>
+      <Part of={sheet} failed={()=>{app.close();app.report('This dialog stopped, because Spool has a fault.')}}><Sheets key={sheet.type} app={app} sheet={sheet}/></Part></div>}
     {message&&!app.sheet&&<div className={'toast '+(app.error?'toastError':'')} role={app.error?'alert':'status'}>
       {app.error?<CircleHelp size={18}/>:<CircleCheck size={18}/>}<span>{message}</span>
       <UpdateFor app={app} why={app.error}/><IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
   </Workers.Provider></LeaderIdentity.Provider>
 }
 
-createRoot(document.getElementById('root')!,{onUncaughtError:error=>{
+const fault=(error:unknown)=>{
   console.error(error)
   // What an older version kept may not fit this one. A reload starts without it.
   if(stood)location.reload()
-}}).render(<><Desktop/><Tips/></>)
+}
+createRoot(document.getElementById('root')!,{onUncaughtError:fault,onCaughtError:fault}).render(<><Desktop/><Tips/></>)

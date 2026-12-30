@@ -206,6 +206,16 @@ test('how much of the plans Spool may use is one choice, and an account can have
   await share.press('Enter')
   await expect(mode).toHaveAccessibleName('Spending mode: Up to 65%')
   expect(chosen().may_use).toEqual({how:'share',percent:65})
+  // Whoever goes on elsewhere means what they typed.
+  await share.fill('70')
+  await page.getByRole('main').click({position:{x:4,y:4}})
+  await expect(menu).toHaveCount(0)
+  await expect(mode).toHaveAccessibleName('Spending mode: Up to 70%')
+  expect(chosen().may_use).toEqual({how:'share',percent:70})
+  await mode.click()
+  await share.fill('65')
+  await share.press('Enter')
+  await expect(mode).toHaveAccessibleName('Spending mode: Up to 65%')
   // Nothing and everything are not a share.
   await menu.getByRole('textbox').fill('0')
   await menu.getByRole('textbox').blur()
