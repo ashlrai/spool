@@ -1421,6 +1421,8 @@ print(json.dumps(%r))
         week["remaining_amount"] = 11
         self.assertEqual(self.inventory(data)[1]["weekly"], {"state": "unknown"})
         for change in (
+            {"error": PRIVATE},
+            {"error": PRIVATE, "remaining_fraction": 0},
             {"remaining_fraction": True},
             {"remaining_fraction": 2},
             {"disabled": 0},
