@@ -332,13 +332,10 @@ def python_sdks():
                 lower = entry.name.lower()
                 if not lower.startswith(PYTHON_PREFIXES):
                     continue
+                # Each prefix is a known SDK spelling followed by a hyphen and a digit.
                 version = re.search(r"-[0-9]", lower)
-                if not version:
-                    continue
                 name = lower[:version.start()].replace("-", "_")
-                sdk = PYTHON.get(name)
-                if sdk is None:
-                    continue
+                sdk = PYTHON[name]
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         real_directory(entry.path)
