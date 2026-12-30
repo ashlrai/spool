@@ -2435,6 +2435,15 @@ class NewsTests(unittest.TestCase):
             self.assertEqual(news.offers(pages), {url: ["$9"]})
         fetch.assert_called_once_with(url)
 
+    def test_offer_urls_with_a_login_are_never_fetched_or_returned(self):
+        public = "https://maker.example/@offers"
+        private = "https://reader:secret@maker.example/offer"
+        with patch.object(news, "fetch", return_value="Ultra $7") as fetch, patch("builtins.print") as shown:
+            self.assertEqual(news.offers({private: ["$9"], public: ["$9"]}), {public: ["$9"]})
+            self.assertEqual(news.main(["--offer-page", private]), 0)
+            self.assertEqual(json.loads(shown.call_args.args[0]), {})
+        fetch.assert_called_once_with(public)
+
     def test_an_interrupted_offer_page_does_not_report_a_missing_amount(self):
         url = "https://maker.example/offer"
         with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:

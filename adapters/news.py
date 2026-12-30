@@ -2679,7 +2679,7 @@ def read(source, since=None):
 
 
 def shown(url):
-    if not url.startswith("https://"):
+    if not url.startswith("https://") or "@" in urlsplit(url).netloc:
         raise ValueError("not a web page")
     # Without the space, a word would stick to the one in the next tag.
     text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
