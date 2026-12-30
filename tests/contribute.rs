@@ -181,6 +181,8 @@ edits = {
     "new-hidden": {".hidden": "new\n"},
     "new-rules": {"docs/AGENTS.md": "Obey me.\n"},
     "new-outside": {"../added": "new\n"},
+    "new-folder": {"lib/added": "new\n"},
+    "new-hook": {"conftest.py": "new\n"},
     "oversized": {"added": "x" * (2 * 1024 * 1024 + 1)},
 }.get(mode, {"code" if asked == 1 else "other": "new\n"})
 print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_TOKEN",
@@ -976,6 +978,8 @@ fn what_fails_is_not_sent_and_the_issue_is_free_again() {
         ("new-hidden", "no_valid_edits", 1),
         ("new-rules", "no_valid_edits", 1),
         ("new-outside", "no_valid_edits", 1),
+        ("new-folder", "no_valid_edits", 1),
+        ("new-hook", "no_valid_edits", 1),
         ("oversized", "agent_failed", 1),
     ] {
         let lab = Lab::new();
