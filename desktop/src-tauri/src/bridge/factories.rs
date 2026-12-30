@@ -51,8 +51,8 @@ type Changes = BTreeMap<&'static str, BTreeSet<String>>;
 
 /// What this person allowed for one version of a pool file.
 #[derive(Deserialize, Serialize)]
-struct Allowed {
-    workspace: Workspace,
+pub(super) struct Allowed {
+    pub workspace: Workspace,
     /// What that version said, to tell later what changed. An earlier Spool did
     /// not keep it.
     settings: Option<Settings>,
@@ -138,7 +138,7 @@ impl Bridge {
         self.data.join("access").join(id(file) + ".json")
     }
 
-    fn allowed(&self, file: &Path) -> Option<Allowed> {
+    pub(super) fn allowed(&self, file: &Path) -> Option<Allowed> {
         serde_json::from_slice(&read_limited(&self.access(file)).ok()?).ok()
     }
 

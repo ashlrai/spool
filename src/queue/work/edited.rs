@@ -99,22 +99,24 @@ impl<'a> Source<'a> {
         Ok(Some(pool))
     }
 
-    /// Who began the shift in the app decides there about each new version. The app
-    /// keeps the answer with a digest of the file and its place.
     fn allowed(&self, raw: &[u8]) -> Result<()> {
-        let Some(answer) = &self.opts.allowed_pool else {
-            return Ok(());
-        };
-        let answer: Value = read(answer).unwrap_or_default();
-        let answer = &answer["workspace"];
-        let place = self.path.canonicalize()?;
-        let version = [place.as_os_str().as_encoded_bytes(), &[0], raw].concat();
-        ensure!(
-            answer["access"]["trusted"] == true && answer["token"] == digest(&version),
-            "The pool changed. Allow the new version in the app"
-        );
-        Ok(())
+        let answer = self.opts.allowed_pool.as_deref();
+        answer.map_or(Ok(()), |answer| app_allows(answer, self.path, raw))
     }
+}
+
+/// Who began this in the app decides there about each new version. The app keeps the
+/// answer with a digest of the file and its place.
+pub(crate) fn app_allows(answer: &Path, pool: &Path, raw: &[u8]) -> Result<()> {
+    let answer: Value = read(answer).unwrap_or_default();
+    let answer = &answer["workspace"];
+    let place = pool.canonicalize()?;
+    let version = [place.as_os_str().as_encoded_bytes(), &[0], raw].concat();
+    ensure!(
+        answer["access"]["trusted"] == true && answer["token"] == digest(&version),
+        "The pool changed. Allow the new version in the app"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ mod workspace;
 pub use advance::Plan;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
+pub(crate) use work::app_allows;
 
 use crate::{
     activity::{self, Spent},

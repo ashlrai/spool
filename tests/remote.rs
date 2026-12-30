@@ -5,6 +5,7 @@ mod fenced;
 
 use fenced::{fenced, skipped};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -1202,6 +1203,47 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
         let said = said["error"].as_str().unwrap();
         assert!(!said.contains(['/', '\\', '{']), "{said}");
     }
+}
+
+#[test]
+fn a_server_that_starts_before_the_yes_in_the_app_acts_only_after_it() {
+    // The leader was chosen in a version that had this worker.
+    let flags = [
+        "--start",
+        "--leader",
+        "gone",
+        "--allowed-pool",
+        "allowed.json",
+    ];
+    let factory = Factory::new(&flags);
+    let token = factory.join();
+    let (status, state) = factory.get("/api/state", &token);
+    assert_eq!(status, 200, "{state}");
+    for action in ["pause", "resume"] {
+        let action = json!({"action":action,"id":null});
+        assert_eq!(factory.post("/api/queue", &token, action).0, 200);
+    }
+    let start = || factory.post("/api/start", &token, json!({"hours":0}));
+    let (status, said) = start();
+    assert_eq!(
+        (status, &said["error"]),
+        (
+            409,
+            &json!("The pool changed. Allow the new version in the app")
+        )
+    );
+
+    let place = factory.root().join("pool.json").canonicalize().unwrap();
+    let version = [
+        place.as_os_str().as_encoded_bytes(),
+        &[0],
+        &fs::read(&place).unwrap(),
+    ]
+    .concat();
+    let yes = json!({"workspace":{"token":format!("{:x}", Sha256::digest(version)),"access":{"trusted":true}}});
+    fs::write(factory.root().join("allowed.json"), yes.to_string()).unwrap();
+    let (status, said) = start();
+    assert_eq!(status, 200, "{said}");
 }
 
 #[test]

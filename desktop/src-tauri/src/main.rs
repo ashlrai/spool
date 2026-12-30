@@ -20,7 +20,8 @@ use tauri::{Manager, RunEvent, WindowEvent};
 // Native supervision continues while the WebView is minimized. No
 // listener starts from a pool file alone. The selected, unchanged workspace
 // has to carry this device's consent for the corresponding activity. While a new
-// version of its file waits for a yes, a person only hears of what waits.
+// version of its file waits for a yes, a person only hears of what waits, and their
+// phone can watch.
 #[derive(Clone, Copy)]
 enum Monitor {
     Compute,
@@ -60,6 +61,10 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                             app.notify(&ws);
                             None
                         }
+                        Monitor::Phone => {
+                            app.phone_again();
+                            None
+                        }
                         _ if !ws.access.trusted => None,
                         Monitor::Maintenance if ws.maintenance.is_some() => {
                             Some(Request::Maintain { if_due: true })
@@ -72,10 +77,6 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                         }
                         Monitor::SignIns if ws.access.auto_refresh => {
                             let _ = app.check_sign_ins(&ws.token);
-                            None
-                        }
-                        Monitor::Phone => {
-                            app.phone_again();
                             None
                         }
                         Monitor::Compute if ws.access.monitor_compute => Some(Request::Compute {

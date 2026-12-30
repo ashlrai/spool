@@ -32,7 +32,7 @@ struct Consent {
 }
 
 struct Running {
-    /// It goes on with the version of the pool that it read at its start.
+    /// The version of the pool that was allowed when it started.
     token: String,
     args: Vec<String>,
     child: Child,
@@ -63,13 +63,15 @@ pub(super) type Gate = Mutex<Phone>;
 
 fn arguments(ws: &Workspace, policy: &PhonePolicy, allowed: &Path) -> Result<Vec<String>> {
     let mut args: Vec<&str> = vec!["remote", "serve", "--attached"];
+    // Whatever it acts on has to be what this person allowed last.
+    args.extend(["--allowed-pool", path_str(allowed)?]);
     let leaders;
     if policy.start || !policy.leaders.is_empty() {
         args.push("--live");
         ws.flags(&mut args);
     }
     if policy.start {
-        args.extend(["--start", "--allowed-pool", path_str(allowed)?]);
+        args.push("--start");
     }
     if !policy.leaders.is_empty() {
         leaders = names(&policy.leaders, 16)?;
@@ -109,14 +111,18 @@ impl Bridge {
     }
 
     /// What this person let a phone do with this version of the pool or, while that one
-    /// waits for their answer, with the one before it.
-    fn phone_policy(&self, ws: &Workspace) -> Option<PhonePolicy> {
-        let saved = self.consent()?;
+    /// waits for their answer, with the one before it. Until then its server lets a phone
+    /// watch and pause, and starts nothing from a pool that changed.
+    fn phone_choice(&self, ws: &Workspace) -> Option<(Workspace, PhonePolicy)> {
         let of = match ws.access.trusted {
-            true => Some(ws.token.clone()),
-            false => self.allowed_version(&ws.file),
+            true => ws.clone(),
+            false => self.allowed(&ws.file)?.workspace,
         };
-        (of == Some(saved.token)).then_some(saved.policy)
+        let saved = self.consent()?;
+        (of.token == saved.token).then_some((of, saved.policy))
+    }
+    fn phone_policy(&self, ws: &Workspace) -> Option<PhonePolicy> {
+        self.phone_choice(ws).map(|(_, policy)| policy)
     }
 
     /// Let a phone do with a new version of the pool what it could with an old one.
@@ -127,40 +133,27 @@ impl Bridge {
         }
     }
 
-    /// Whether a new version of the pool waits for this person's answer. Until
-    /// then the server of the one before goes on, so that a phone can watch and
-    /// pause. It starts nothing from a pool that changed.
-    fn phone_waits(&self, ws: &Workspace, served: &str) -> bool {
-        !ws.access.trusted
-            && self.phone_policy(ws).is_some()
-            && self.allowed_version(&ws.file).as_deref() == Some(served)
-    }
-
     /// Make the running server match the saved choice.
     pub(super) fn phone_sync(&self, ws: &Workspace) {
         let Ok(mut phone) = self.phone.lock() else {
             return;
         };
-        // A pool that changed must be reviewed again before a phone can act
-        // on it, exactly like the rest of its access.
-        let policy = self.phone_policy(ws).filter(|_| ws.access.trusted);
-        let wanted = policy.and_then(|policy| arguments(ws, &policy, &self.access(&ws.file)).ok());
-        if let Some(server) = &mut phone.server
+        let wanted = self.phone_choice(ws).and_then(|(of, policy)| {
+            let args = arguments(&of, &policy, &self.access(&ws.file)).ok()?;
+            Some((of.token, args))
+        });
+        if let (Some(server), Some((token, args))) = (&mut phone.server, &wanted)
             && matches!(server.child.try_wait(), Ok(None))
-            && (self.phone_waits(ws, &server.token)
-                || server.token == ws.token && Some(&server.args) == wanted.as_ref())
+            && (&server.token, &server.args) == (token, args)
         {
             return;
         }
         phone.server = None;
         phone.error = None;
-        let Some(args) = wanted else { return };
+        let Some((token, args)) = wanted else { return };
         let started = self.engine.attach(&ws.file, &args).and_then(|child| {
-            let token = ws.token.clone();
             let mut server = Running { token, args, child };
             listen(&mut server.child)?;
-            // It starts work only from the pool it has just read, so that has
-            // to be the reviewed one.
             ws.validate(&ws.token)?;
             Ok(server)
         });

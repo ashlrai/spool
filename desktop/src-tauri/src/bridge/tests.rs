@@ -849,12 +849,12 @@ fn a_phone_watches_a_changed_pool_and_acts_once_it_is_allowed() -> Result<()> {
     ask(Request::OpenFactory { id: other })?;
     assert_eq!(phone()?, (3, false, false));
     ask(Request::OpenFactory { id: first })?;
-    assert_eq!(phone()?, (3, false, true));
-    ask(Request::Allow {})?;
     assert_eq!(phone()?, (4, true, true));
+    ask(Request::Allow {})?;
+    assert_eq!(phone()?, (5, true, true));
     // To take it away needs no yes to the new version, and to give more does.
     limit(6)?;
-    assert_eq!(phone()?, (4, true, true));
+    assert_eq!(phone()?, (5, true, true));
     let refused = |request| ask(request).unwrap_err().to_string();
     let policy = json!({"start":true,"leaders":[]});
     let on = || request(json!({"op":"phoneAccess","policy":policy}));
@@ -870,13 +870,52 @@ fn a_phone_watches_a_changed_pool_and_acts_once_it_is_allowed() -> Result<()> {
         (&json!(false), &Value::Null)
     );
     ask(Request::Allow {})?;
-    assert_eq!(phone()?, (4, false, false));
+    assert_eq!(phone()?, (5, false, false));
 
     ask(on())?;
-    assert_eq!(phone()?, (5, true, true));
+    assert_eq!(phone()?, (6, true, true));
     let access = Access::default();
     ask(Request::Settings { access })?;
-    assert_eq!(phone()?, (5, false, false));
+    assert_eq!(phone()?, (6, false, false));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_phone_watches_a_changed_pool_also_after_the_app_started_again() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    // What the engine gets, and a port that is free.
+    let script =
+        r#"case "$*" in *"remote serve"*) echo "$*" >> serves; set -- "$@" --port 0;; esac"#;
+    wrap(root.path(), &mut app, script)?;
+    let policy = json!({"start":true,"leaders":["local"]});
+    let on = request(json!({"op":"phoneAccess","policy":policy}));
+    assert_eq!(app.handle(&ws.token, on)?["running"], true);
+    drop(app);
+    // The leader that was chosen is not there any more in the version that waits.
+    rewrite(&ws.file, |pool| {
+        let resources = pool["resources"].as_object_mut().unwrap();
+        let worker = resources.remove("local").unwrap();
+        resources.insert("other".into(), worker);
+        pool["actions"]["solo"]["writer"] = json!("other");
+    })?;
+    let mut app = setup(root.path())?;
+    app.engine.0 = root.path().join("wrapped");
+    let now = app.handle("", Request::Bootstrap {})?;
+    assert_eq!(now["access"]["trusted"], false);
+    let token = now["token"].as_str().unwrap();
+    let phone = app.handle(token, request(json!({"op":"phone"})))?;
+    assert_eq!(
+        (&phone["running"], &phone["policy"]),
+        (&json!(true), &policy)
+    );
+    // The engine takes from this file what a phone may act on. It still names the old one.
+    let serves = fs::read_to_string(root.path().join("serves"))?;
+    let access = app.access(&ws.file).display().to_string();
+    assert!(serves.lines().count() == 2 && serves.lines().all(|args| args.contains(&access)));
+    assert_eq!(app.allowed_version(&ws.file), Some(ws.token));
     Ok(())
 }
 
