@@ -150,8 +150,8 @@ the goal of the job.
 
 ## Keep tools up to date
 
-`spool upkeep check` compares what is installed with the newest release and changes
-nothing. To update one program, name both versions from the answer:
+`spool upkeep check` reads what is installed and compares it with the newest release
+where supported. It changes nothing. To update one program, name both versions from the answer:
 
 ```sh
 spool upkeep check --tool codex
@@ -187,6 +187,41 @@ version, checks that the same maker signed it and opens it again behind your win
 that waits for a day, or stays as it was, comes into your [inbox](inbox.md). **Restart it**
 there does not wait for a quiet moment, and neither does `spool upkeep apply --now`. On
 other computers you still quit the app yourself.
+
+### Windows and Linux
+
+Command-line updates use supported installations: npm for Codex and Gemini CLI, and
+the recognized native installations of Claude Code and Grok Build. On Linux an
+eligible Homebrew installation can also be updated. Other installation layouts
+may be manual or blocked. This is separate from updating the desktop app.
+
+For the desktop apps below, **Manual** means Spool can read the installed version
+from a recognized system record, but cannot check for a newer release, apply it or
+restart the app. **Not detected** means this desktop inventory has no reader for
+the app on that system.
+
+| App | Windows | Linux |
+| --- | --- | --- |
+| Claude | Manual | Manual |
+| Claude Duet | Manual | Not detected |
+| ChatGPT | Manual | Not detected |
+| Codex | Manual | Not detected |
+| Devin | Manual | Not detected |
+| Grok Bot | Manual | Not detected |
+| Google Chrome | Manual | Manual |
+| LM Studio | Manual | Manual |
+| Cursor | Manual | Manual |
+| Ollama | Not detected | Not detected |
+
+Windows reads exact named uninstall records under the current user or local
+machine registry. Linux reads installed Debian packages for Claude, Chrome, LM
+Studio and Cursor. Other installation layouts may not be found. The Ollama row
+refers only to its desktop app: its command line is checked separately.
+
+This list describes Spool's readers, not which apps their makers offer. A
+`missing` row need not mean the app is absent. Use your app's own updater or the
+package manager you installed it with; Spool does not use a macOS release number
+to decide whether a Windows or Linux app is current.
 
 | State | What to do |
 | --- | --- |
