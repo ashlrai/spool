@@ -61,6 +61,40 @@ class CheckoutRequestPlanTests(unittest.TestCase):
         data["purchase"]["seats"] = 1
         self.assertEqual(self.checkout(data), {"ok": False, "error": "invalid_seats"})
 
+    def test_monthly_single_seat_after_cancellation(self):
+        data = payload(subscription={"status": "canceled"},
+                       purchase={"kind": "plan", "plan": "pro", "interval": "month", "seats": 1})
+        self.assertEqual(self.checkout(data)["request"]["line_items"],
+                         [{"price_env": "PRO_MONTHLY", "quantity": 1}])
+        for seats in (0, 2, True):
+            with self.subTest(seats=seats):
+                data["purchase"]["seats"] = seats
+                self.assertEqual(self.checkout(data), {"ok": False, "error": "invalid_seats"})
+
+    def test_team_seats_must_be_whole_and_within_configured_limits(self):
+        data = payload()
+        data["pricing"]["plans"][0].update(min_seats=3, max_seats=6)
+        data["purchase"]["seats"] = 6
+        self.assertEqual(self.checkout(data)["request"]["line_items"][0]["quantity"], 6)
+        for seats in (2, 3.5, "4", 7):
+            with self.subTest(seats=seats):
+                data["purchase"]["seats"] = seats
+                self.assertEqual(self.checkout(data), {"ok": False, "error": "invalid_seats"})
+
+    def test_only_listed_enabled_plans_and_intervals_with_a_price(self):
+        for plan, purchase, error in (
+            ({}, {"plan": "missing"}, "checkout_unsupported"),
+            ({"checkout": False}, {}, "checkout_unsupported"),
+            ({"checkout": 1}, {}, "checkout_unsupported"),
+            ({}, {"interval": "week"}, "invalid_interval"),
+            ({"stripe_price_annual_env": ""}, {}, "plan_unpriced"),
+        ):
+            with self.subTest(plan=plan, purchase=purchase):
+                data = payload()
+                data["pricing"]["plans"][0].update(plan)
+                data["purchase"].update(purchase)
+                self.assertEqual(self.checkout(data), {"ok": False, "error": error})
+
     def test_active_subscription_requires_a_plan_change(self):
         data = payload(subscription={"status": "active", "plan": "pro"})
         self.assertEqual(self.checkout(data), {"ok": False, "error": "use_plan_change"})
@@ -74,6 +108,20 @@ class CheckoutRequestPlanTests(unittest.TestCase):
             "mode": "payment", "client_reference_id": "u1", "amount_usd": 50,
         })
 
+    def test_credit_amount_must_come_from_this_catalog(self):
+        for amount in (100, 20.5, "20", True):
+            with self.subTest(amount=amount):
+                data = payload(purchase={"kind": "credit", "amount_usd": amount})
+                self.assertEqual(self.checkout(data), {"ok": False, "error": "invalid_credit_pack"})
+
+    def test_neither_purchase_accepts_a_price_or_identity(self):
+        for purchase in (payload()["purchase"], {"kind": "credit", "amount_usd": 20}):
+            for field in ("price", "price_id", "price_env", "user_id"):
+                with self.subTest(kind=purchase["kind"], field=field):
+                    data = payload(purchase={**purchase, field: "override"})
+                    self.assertEqual(self.checkout(data),
+                                     {"ok": False, "error": "unexpected_purchase_field"})
+
     def test_retries_share_a_key_only_for_the_same_user_and_request(self):
         key = self.checkout(payload())["idempotency_key"]
         self.assertTrue(key)
@@ -81,13 +129,30 @@ class CheckoutRequestPlanTests(unittest.TestCase):
         self.assertNotEqual(self.checkout(payload(user_id="u2"))["idempotency_key"], key)
         self.assertNotEqual(self.checkout(payload(client_request_id="r2"))["idempotency_key"], key)
 
+    def assert_malformed(self, raw):
+        result = invoke(raw)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"invalid checkout", result.stderr)
+
     def test_malformed_input_has_no_stdout(self):
-        for raw in (b"{", b"[]", json.dumps(payload(user_id="")).encode()):
-            with self.subTest(raw=raw):
-                result = invoke(raw)
-                self.assertEqual(result.returncode, 2)
-                self.assertEqual(result.stdout, b"")
-                self.assertIn(b"invalid checkout", result.stderr)
+        for raw in (b"{", b"[]", b"{}"):
+            self.assert_malformed(raw)
+        for fields in ({"user_id": ""}, {"client_request_id": " "}, {"subscription": {}},
+                       {"purchase": {"kind": "plan"}}, {"purchase": {"kind": "other"}},
+                       {"pricing": {"plans": {}}}, {"purchase": {"kind": "credit"}},
+                       {"purchase": {"kind": "credit", "amount_usd": float("nan")}}):
+            with self.subTest(fields=fields):
+                self.assert_malformed(json.dumps(payload(**fields)).encode())
+
+    def test_ambiguous_plan_or_literal_price_is_malformed(self):
+        data = payload()
+        plans = data["pricing"]["plans"]
+        plans[0]["stripe_price_annual_env"] = "price_literal"
+        self.assert_malformed(json.dumps(data).encode())
+        data = payload()
+        data["pricing"]["plans"].append({"id": "team", "checkout": False})
+        self.assert_malformed(json.dumps(data).encode())
 
 
 if __name__ == "__main__":
