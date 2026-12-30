@@ -499,7 +499,11 @@ class ComputeTests(unittest.TestCase):
             self.assertFalse(host.on_battery())
             for name, said, battery in (
                 ("AC", dict(type="Mains", online="0"), False),
+                ("mouse", dict(scope="Device"), False),
                 ("mouse", dict(type="Battery", status="Discharging", scope="Device"), False),
+                ("BAT0", {}, None),
+                ("BAT0", dict(type=""), None),
+                ("BAT0", dict(type="Unknown"), None),
                 ("BAT0", dict(type="Battery"), None),
                 ("BAT0", dict(type="Battery", status="Unknown"), None),
                 ("BAT0", dict(type="Battery", status="Full"), False),

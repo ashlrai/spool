@@ -462,7 +462,10 @@ class Linux:
         # The battery of a mouse has the scope Device.
         result = False
         for supply in self.supplies.iterdir():
-            if told(supply, "type") != "Battery":
+            kind = told(supply, "type")
+            if kind != "Battery":
+                if kind in (None, "", "Unknown") and told(supply, "scope") != "Device":
+                    result = None
                 continue
             status = told(supply, "status")
             if status in ("Charging", "Full", "Not charging") or told(supply, "scope") == "Device":
