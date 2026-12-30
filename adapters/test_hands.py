@@ -386,6 +386,27 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(spent.scans, 1)
         self.assertEqual(steps.used(), [dict(model="m[1m]", input=100, fast=True)])
 
+    def test_the_final_report_checks_fast_mode_in_the_trace_totals(self):
+        class Rows(dict):
+            visits = 0
+
+            def values(self):
+                for row in super().values():
+                    Rows.visits += 1
+                    yield row
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        for n in range(100):
+            steps.record(n, dict(model="m", input=1, fast=True))
+            steps.record(100 + n, dict(model="other", input=1))
+        steps.used()
+        steps.spent, steps.sums = Rows(steps.spent), Rows(steps.sums)
+        models = {"m[1m]": dict(input_tokens=120), "other": dict(input_tokens=80)}
+        steps.spend(dict(type="result", modelUsage=models))
+        self.assertEqual(Rows.visits, 2)
+        self.assertEqual(steps.used(), [dict(model="m[1m]", input=120, fast=True), dict(model="other", input=80)])
+
     def test_the_trace_stops_sizing_usage_at_the_first_row_that_does_not_fit(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
