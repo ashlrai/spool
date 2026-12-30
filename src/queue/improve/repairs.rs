@@ -436,14 +436,14 @@ fn proposal(
         row["delivery"]["branch"] = json!(head);
         // The request has it now, so nobody needs what was made on an earlier commit.
         let made = format!("refs/heads/spool/{name}-repairs/");
-        let form = "--format=%(refname) %(objectname) %(parent) %(worktreepath)";
+        let form = "--format=%(refname) %(objectname) %(parent) %(if)%(worktreepath)%(then)used%(else)free%(end)";
         for line in tree.text(&["for-each-ref", form, &made])?.lines() {
-            let [old, commit, from, place] = *line.splitn(4, ' ').collect::<Vec<_>>() else {
+            let [old, commit, from, "free"] = *line.split(' ').collect::<Vec<_>>() else {
                 continue;
             };
             // Its name is made from what it stands on. With more in it, it is somebody's own.
             let own = format!("{made}{}", hash(&(from, package, version, fixed))?);
-            if old == own && old != reference && place.is_empty() {
+            if old == own && old != reference {
                 tree.git(&["update-ref", "-d", old, commit], &[])?;
             }
         }
