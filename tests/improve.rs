@@ -1052,6 +1052,38 @@ fn the_queue_hears_once_that_a_good_answer_broke_the_project() {
 }
 
 #[test]
+fn a_judge_says_whether_its_remark_may_stand_in_public() {
+    for (public, kept) in [
+        (json!(true), json!(true)),
+        (json!(false), Value::Null),
+        (json!("perhaps"), Value::Null),
+        (Value::Null, Value::Null),
+    ] {
+        let f = Factory::new();
+        let mut answer: Value =
+            serde_json::from_slice(&fs::read(f.root().join("verdict")).unwrap()).unwrap();
+        let said = answer["edits"]["verdict.json"].as_str().unwrap();
+        let mut said: Value = serde_json::from_str(said).unwrap();
+        said["public"] = public;
+        answer["edits"]["verdict.json"] = json!(said.to_string());
+        fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+        f.turns(2);
+        f.json(&["improve", "pause"]);
+        f.pass();
+        let asked = f.asked(true)[0]["goal"].to_string();
+        assert!(asked.contains("read, reach or change something they should not"));
+        f.remember(|old| {
+            let idea = &old["areas"]["mean"]["ideas"][0];
+            assert_eq!(
+                idea["text"],
+                "Reject rows that are not numbers with a clear message."
+            );
+            assert_eq!(idea["public"], kept, "{said}");
+        });
+    }
+}
+
+#[test]
 fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     let f = Factory::new();
     f.verdict("land", "Fine.");

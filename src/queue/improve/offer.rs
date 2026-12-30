@@ -153,13 +153,14 @@ impl Offers {
     }
 
     /// Whether what comes next in an area can be done by somebody else. The
-    /// operator's own ideas stay here, and so does what is proven otherwise.
+    /// operator's own ideas stay here, and so does what is proven otherwise or what
+    /// nobody said may stand in public.
     pub fn fits(&self, area: &Area, track: &Track) -> bool {
         let idea = track.ideas.first();
         let (angle, _) = ANGLES[track.next % ANGLES.len()];
         let text = idea.map(|i| i.text.as_str());
         area.requires.is_empty()
-            && !idea.is_some_and(own)
+            && !idea.is_some_and(|idea| own(idea) || !idea.public)
             && (idea.is_some() || angle != SIMPLIFY)
             && !self
                 .before
@@ -559,6 +560,7 @@ fn close(p: &mut Round, hub: &Hub) -> Result<()> {
             track.ideas.push(Idea {
                 text: text.clone(),
                 judge: true,
+                public: true,
                 ..Idea::default()
             });
         } else if let Some(n) = ANGLES.iter().position(|(id, _)| *id == offer.angle) {

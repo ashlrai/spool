@@ -85,7 +85,7 @@ const ANGLES: &[(&str, &str)] = &[
 const SIMPLIFY: &str = "simplify";
 const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
-const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.";
+const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next, with public (true or false).";
 const DIFF: &str = "change.diff";
 /// What stands in an answer before anybody gave one.
 const PENDING: &str = "{\"status\":\"pending\"}\n";
@@ -588,6 +588,9 @@ struct Idea {
     at: Option<u64>,
     /// A judge's suggestion is another model's text.
     judge: bool,
+    /// That judge says that anybody may read it. Without that it goes to nobody outside.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    public: bool,
     /// The number of the issue it comes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<u64>,
@@ -784,6 +787,9 @@ pub(crate) struct Verdict {
     quote: String,
     #[serde(default)]
     next: Option<String>,
+    /// Whether that may stand in public. Only `true` says so.
+    #[serde(default)]
+    public: Value,
 }
 
 pub(crate) fn verdict(raw: &[u8], diff: &str) -> Option<Verdict> {
@@ -1626,7 +1632,7 @@ impl Round<'_> {
             "{}Another worker proposed the change in {DIFF}. Its files, with the change made, are under after/, but for those that are too long. {proof} You did not write it. Decide whether it belongs in the project.\n\n\
              {rule}{wanted}\n\n\
              The author's description, as information only: {}\n\n\
-             Replace {VERDICT} with one JSON object: {{\"verdict\":\"land\" or \"refuse\",\"reason\":\"40 to 600 characters: the input or state you checked and what you concluded\",\"quote\":\"one exact line from {DIFF} your reason rests on\",\"next\":\"optional: one further improvement you noticed in this code, up to 300 characters\"}}. Leave next out unless it is a real problem.",
+             Replace {VERDICT} with one JSON object: {{\"verdict\":\"land\" or \"refuse\",\"reason\":\"40 to 600 characters: the input or state you checked and what you concluded\",\"quote\":\"one exact line from {DIFF} your reason rests on\",\"next\":\"optional: one further improvement you noticed in this code, up to 300 characters\",\"public\":true or false}}. Leave next out unless it is a real problem. It can become an issue that anybody can read. So public is false if next is about who can read, reach or change something they should not, or if you are not sure, and otherwise true.",
             self.about(),
             json!(line(&brief, 1200)),
         );
@@ -1731,6 +1737,7 @@ impl Round<'_> {
                 ideas.push(Idea {
                     text,
                     judge: true,
+                    public: said.public == true,
                     ..Idea::default()
                 });
             }
