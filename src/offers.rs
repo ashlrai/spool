@@ -850,12 +850,14 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     )
 }
 
-/// Offers that end within three days and have not been used. Nothing is claimed.
+/// Offers that end within three days and have not been used. One has the day it lasts
+/// until, and ends with that day. Nothing is claimed.
 fn ending_soon(rows: &[Value], at: u64) -> Vec<Value> {
-    const SOON: u64 = 3 * 86_400;
+    const DAY: u64 = 86_400;
+    const SOON: u64 = 3 * DAY;
     rows.iter()
         .filter_map(|row| {
-            let end = row["until"].as_u64()?;
+            let end = row["until"].as_u64()? + DAY;
             let used =
                 row["used"] == true || row["gone"].as_array().is_some_and(|gone| !gone.is_empty());
             (end > at && end - at <= SOON && !used)

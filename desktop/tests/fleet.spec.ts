@@ -102,7 +102,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await expect(page.getByText(/Queue stopped, 1 finished/)).toBeVisible()
   await visit(page,'Changes')
   await page.locator('table.jobs button',{hasText:'patch-work'}).click()
-  await expect(dialog.getByRole('region')).toContainText('+after')
+  await expect(dialog.getByRole('listbox')).toContainText('+after')
   await page.keyboard.press('Escape')
   const events=readFileSync(join(native.root,'events'),'utf8').split('\n')
   expect(events.filter(e=>e==='local run')).toHaveLength(1)
@@ -197,7 +197,7 @@ test('a command and a patch cannot look like something else',async({page,native}
   await visit(page,'Changes')
   await page.locator('table.jobs button',{hasText:'turned'}).click()
   const dialog=page.getByRole('dialog')
-  await expect(dialog.getByRole('region')).toContainText('-before\ufffd')
+  await expect(dialog.getByRole('listbox')).toContainText('-before\ufffd')
   await page.keyboard.press('Escape')
   await page.getByRole('banner').getByRole('button',{name:'New job'}).click()
   // A message waits until the dialog closes, so the link itself says that it is copied.
