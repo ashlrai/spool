@@ -517,6 +517,7 @@ fn void(p: &Round, offer: &Offer, kept: usize) -> Result<Option<&'static str>> {
 /// Close what became void, and let the loop have it back.
 fn close(p: &mut Round, hub: &Hub) -> Result<()> {
     let mut kept = 0;
+    let mut first_error = None;
     let numbers: Vec<_> = p.progress.tracker.offers.jobs.keys().copied().collect();
     for number in numbers {
         let offer = p.progress.tracker.offers.jobs[&number].clone();
@@ -533,7 +534,11 @@ fn close(p: &mut Round, hub: &Hub) -> Result<()> {
         };
         let (number, reason) = (number.to_string(), ["--reason", "not planned"]);
         let argv = ["gh", "issue", "close", &number, "--comment", why];
-        hub.text(&[&argv[..], &reason].concat(), &[])?;
+        if let Err(error) = hub.text(&[&argv[..], &reason].concat(), &[]) {
+            first_error.get_or_insert(error);
+            kept += 1;
+            continue;
+        }
         let track = p.progress.areas.entry(offer.area.clone()).or_default();
         if let Some(text) = &offer.idea {
             track.ideas.push(Idea {
@@ -551,7 +556,7 @@ fn close(p: &mut Round, hub: &Hub) -> Result<()> {
     }
     let old = |o: &Offer| o.over.is_some_and(|at| now() >= at + WEEK) && !o.taken();
     p.progress.tracker.offers.jobs.retain(|_, o| !old(o));
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 /// Look after the jobs for others: what came back, what became void, what to
