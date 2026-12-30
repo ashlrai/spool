@@ -98,8 +98,8 @@ use `--all` to find and try repairs for every package in the lockfile that comes
 from the public registry, also for those that only another package brings.
 This opt-in step needs Git and npm on Linux or macOS. It uses the project's
 committed files, without touching its checkout. The npm project may be inside
-a larger Git repository. It must be a standalone project with a version 2 or 3
-lockfile. Both versions are checked with OSV. Installation scripts are disabled;
+a larger Git repository. It needs a version 2 or 3 lockfile, and it may have
+workspaces, which share that lockfile. Both versions are checked with OSV. Installation scripts are disabled;
 run this only on a project whose own `npm test` command you trust.
 
 A repair changes as little as it can:
@@ -107,7 +107,8 @@ A repair changes as little as it can:
 - If the ranges in place allow the fixed version, only `package-lock.json`
   changes.
 - If the range in `package.json` leaves it out, that range moves and keeps its
-  form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact.
+  form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact. With
+  workspaces, only those change whose range is too narrow.
 - If only another package asks for the vulnerable version, the report names it
   in `brought_by`. If the range of that package leaves the fix out, there is no
   repair, and the reason says who asks for which version. Update that package.
@@ -161,15 +162,20 @@ spool news repair path/to/module --ecosystem go --all
 ```
 
 Use Git and Go on Linux or macOS. Start with committed `go.mod` and `go.sum`
-files in a standalone module without replacements or a vendor tree. Spool checks exact direct
-requirements that match Go's selected versions. It accepts an OSV-listed fix
-only if the new module version leaves the rest of the selected module graph
-unchanged. It edits only that requirement and allows new checksums only for
-the fixed version. Run it only if you trust the project's tests: Spool runs
+files in a standalone module without replacements or a vendor tree. Spool checks
+every module that `go.mod` names, also those marked `// indirect`, at the version
+that Go selects. For these it names the modules that ask for them in `brought_by`.
+
+It takes the fixed version with `go get`, and Go raises what that version needs.
+A `go.mod` that was tidy stays tidy. A repair is refused if it changes anything
+else, or if it brings in another vulnerable module. Sometimes a fixed version
+needs a newer Go. Then the `go` line changes too, and the report says so in
+`go_version_upgrade`. Run it only if you trust the project's tests: Spool runs
 `go test -mod=readonly -count=1 ./...` and requires at least one passing test.
 
-`--all` tries each pin independently and suggests removing or replacing a
-module when OSV lists no fix. A failed test produces no patch.
+`--all` tries each module independently and suggests removing or replacing one
+when OSV lists no fix. A failed test produces no patch. After 25 minutes no other
+repair starts, and what is left says `not_tried`.
 To propose or publish passing patches,
 see [Improve](improve.md#propose-tested-npm-repairs).
 
@@ -180,7 +186,7 @@ spool news repair path/to/crate --ecosystem cargo example-crate RUSTSEC-2026-000
 spool news repair path/to/crate --ecosystem cargo --all
 ```
 
-Use Git and Cargo on Linux or macOS. Start with a standalone package with
+Use Git and Cargo on Linux or macOS. Start with a package or a workspace with
 committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool checks every
 crate in the lockfile that comes from crates.io, also those that only another
 crate brings. It skips crates from a path or from Git and does not repair
@@ -189,6 +195,8 @@ vendored projects or projects with Cargo source configuration.
 Where the requirements in place allow the fixed version, only `Cargo.lock`
 changes. Where your own requirement leaves it out, that one moves and keeps its
 form: `"~1.0.0"` becomes `"~2.0.0"`, and every other byte of `Cargo.toml` stays.
+In a workspace that can be a member, or `[workspace.dependencies]` at the root,
+and the tests run with `--workspace`.
 If only another crate asks for the vulnerable version, the report names it in
 `brought_by`. If the requirement of that crate leaves the fix out, there is no
 repair, and the reason says who asks for which version.
@@ -232,15 +240,26 @@ spool news repair path/to/project --ecosystem rubygems --all
 ```
 
 Use Git and Bundler on Linux or macOS, with committed `Gemfile` and
-`Gemfile.lock` files. Spool repairs exact direct requirements declared as
-literal strings on one line, such as `gem "example-gem", "1.2.2", require: false`,
-when the lock identifies RubyGems.org as the gem's only source. It skips
-multi-line declarations and Git, path, and private-source pins.
+`Gemfile.lock` files. Spool checks every gem in the lockfile that comes from
+RubyGems.org alone, also those that only another gem brings. It skips gems from
+Git, a path or a private source.
+
+Where the requirements in place allow the fixed version, only `Gemfile.lock`
+changes. Where your own requirement leaves it out, that one moves and keeps its
+form: `"~> 1.0.0"` becomes `"~> 2.0.0"`, and every other byte of the `Gemfile`
+stays. A limit such as `"< 2"` stays too, and then there is no repair.
+If only another gem asks for the vulnerable version, the report names it in
+`brought_by`. Where that gem holds the old version and your `Gemfile` allows a
+newer one of it, both move, as with the parts of Rails. Otherwise there is no
+repair, and the reason says who asks for which version.
 
 Each candidate clones the scanned checkout and gets its own bundle path and
-gem home. Spool rejects changes to any other locked gem and runs
-`bundle exec rake test` after a frozen install. It returns no patch if the
-command fails or does not report at least one passing Minitest test. Run this
+gem home. Spool rejects a patch if it changes a gem that could have stayed, takes
+one back to an older version or brings in another vulnerable gem. It runs
+`bundle exec rake test` after a frozen install, or `bundle exec rspec` where the
+project has RSpec and its `spec` folder, or both where it has both. It returns no
+patch if one fails or does not report at least one passing test. After 25
+minutes no other repair starts, and what is left says `not_tried`. Run this
 only if you trust the project's Gemfile and tests. The report suggests removing
 or replacing the gem if OSV lists no fix.
 To propose or publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).

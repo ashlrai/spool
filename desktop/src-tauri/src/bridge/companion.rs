@@ -1,6 +1,6 @@
 //! What the small window on the desktop shows: a thread for each job at work and
 //! for what lately came out. It lives on the same report as the menu bar.
-use super::{Look, agents, job_name, left, number, text, worker_name};
+use super::{Look, agents, job_name, left, number, of_pool, text, worker_name};
 use crate::bridge::Bridge;
 use anyhow::Result;
 use serde::Serialize;
@@ -38,7 +38,9 @@ pub(super) fn threads(look: &Look, report: &Value) -> Vec<Thread> {
             _ => continue,
         };
         let (id, at) = (text(&job["id"]), number(&job["updated_at"]));
-        if job["pool_sha256"] != *pool || passed.is_some() && !fresh(at) {
+        // Whoever saw it at work sees its end, also after an edit of the pool.
+        let known = look.threads.iter().any(|t| t.id == id);
+        if !known && !of_pool(report, job) || passed.is_some() && !fresh(at) {
             continue;
         }
         let workers = agents(report, job);
@@ -317,6 +319,11 @@ mod tests {
         assert!(see(report(1_001 + KEEP, "one", json!([]))).is_empty());
         see(report(2_000, "one", json!([job("a", "verified", 2_000)])));
         assert!(see(report(2_001, "two", json!([]))).is_empty());
+        // A job goes on after an edit, and what was over before it stays away.
+        let jobs = json!([job("a", "verified", 2_000), job("d", "running", 1_990)]);
+        assert_eq!(see(report(2_002, "two", jobs)), [own("d", None)]);
+        let jobs = json!([job("d", "verified", 2_010)]);
+        assert_eq!(see(report(2_011, "two", jobs)), [own("d", Some(true))]);
         let thread = &threads(
             &Look::default(),
             &report(1, "one", json!([job("a", "running", 1)])),

@@ -359,7 +359,7 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
-                    call.route.model = d.model.clone().filter(|id| models::clean_id(id));
+                    call.route.model = d.model.as_deref().and_then(models::name::id);
                     call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {

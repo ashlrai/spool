@@ -1,6 +1,6 @@
 //! What the item in the menu bar says. It only rewords the engine's status
 //! report, the same one the window shows, and keeps no state of its own.
-use super::Bridge;
+use super::{Bridge, inbox::version};
 pub mod companion;
 use crate::requests::Request;
 use anyhow::Result;
@@ -65,6 +65,8 @@ pub struct Look {
     /// Nobody knows either before the first look.
     pub waits: Option<Vec<String>>,
     pub news: bool,
+    /// When the engine was asked last whether to tell of a pool file that waits.
+    pub pool_told: Option<Instant>,
     pub shown: Option<Vec<String>>,
     /// What the companion shows, and of which pool.
     pub threads: Vec<companion::Thread>,
@@ -81,6 +83,7 @@ impl Default for Look {
             view: only("No factory is open"),
             waits: None,
             news: false,
+            pool_told: None,
             shown: None,
             threads: vec![],
             pool: Value::Null,
@@ -151,6 +154,14 @@ fn duration(seconds: u64) -> String {
     }
 }
 
+/// The rule of `ofPool` in model.ts: a step of a plan, a find and a message of a team are
+/// approved for one version of the pool. Any other job at work goes on after an edit.
+fn of_pool(report: &Value, job: &Value) -> bool {
+    let pins = ["plan", "grant_sha256", "team_sha256"];
+    job["pool_sha256"] == report["pool_sha256"]
+        || job["status"] == "running" && pins.iter().all(|pin| job[*pin].is_null())
+}
+
 /// The agents of a running job. Between two calls, while checks run, that is
 /// its last writer, or the one its route starts with.
 fn agents<'a>(report: &'a Value, job: &'a Value) -> Vec<&'a str> {
@@ -216,17 +227,16 @@ fn brief(ask: &str) -> String {
     format!("{words}…")
 }
 
-/// The menu for one report. `trusted` says whether the app may pause the queue.
-pub fn view(report: &Value, trusted: bool) -> View {
+/// The menu for one report. `trusted` says whether the app may pause the queue and let it
+/// go on, and `changed` that a new version of the pool file waits for a yes.
+pub fn view(report: &Value, trusted: bool, changed: bool) -> View {
     let (queue, now) = (&report["queue"], number(&report["as_of"]));
     let other = &report["elsewhere"];
     let count = |state: &str| number(&queue["counts"][state]);
-    // The oldest first. Jobs of an earlier version of the pool are only counted.
+    // The oldest first. What only an earlier version of the pool allowed is only counted.
     let jobs = |states: &[&str]| {
         let mut jobs: Vec<_> = queue["jobs"].as_array().into_iter().flatten().collect();
-        jobs.retain(|job| {
-            job["pool_sha256"] == report["pool_sha256"] && states.contains(&text(&job["status"]))
-        });
+        jobs.retain(|job| of_pool(report, job) && states.contains(&text(&job["status"])));
         jobs.sort_by_key(|job| number(&job["updated_at"]));
         jobs
     };
@@ -320,7 +330,7 @@ pub fn view(report: &Value, trusted: bool) -> View {
         rows.extend([Row::default(), row("", title)]);
         rows.extend(list);
     }
-    if trusted {
+    if trusted || changed && !paused {
         rows.extend([
             Row::default(),
             match paused {
@@ -358,12 +368,7 @@ impl Bridge {
         if look.asked.elapsed() >= EVERY {
             look.asked = Instant::now();
             drop(look);
-            let mut selected = self.selected();
-            if selected.is_err() {
-                // Its file changed. Go on with the new version.
-                let _ = self.handle("", Request::Bootstrap {});
-                selected = self.selected();
-            }
+            let selected = self.present();
             if let Ok(Some(ws)) = &selected {
                 // The answer comes through `tell`, whoever asked. Only the companion
                 // shows jobs that are over.
@@ -390,7 +395,7 @@ impl Bridge {
         look.status = None;
         match report {
             Ok(report) => {
-                look.view = view(report, ws.access.trusted);
+                look.view = view(report, ws.access.trusted, self.waits(ws));
                 // Two factories may have identical pool files and different jobs.
                 if look.source != ws.token {
                     look.threads.clear();
@@ -404,7 +409,8 @@ impl Bridge {
                 let inbox = &report["inbox"];
                 let waits = inbox["entries"].as_array().into_iter().flatten();
                 let ids = waits.map(|entry| text(&entry["id"]).to_owned());
-                look.waits = Some(ids.collect());
+                let pool = self.waits(ws).then(|| format!("pool-{}", version(ws)));
+                look.waits = Some(ids.chain(pool).collect());
                 look.news = inbox["tell"]["news"] == true;
             }
             // The queue can still be read when only a live check failed.
@@ -472,6 +478,7 @@ mod tests {
         let job = |id: &str, age: u64, writer: Value| json!({"id":id,"status":"running","updated_at":100_000 - age,"writer":writer,"pool_sha256":"now"});
         let mut old = job("from-an-earlier-pool", 99_000, Value::Null);
         old["pool_sha256"] = json!("then");
+        old["plan"] = json!("night");
         let mut called = job("community-pace", 59, json!("codex"));
         called["calling"] = json!({"workers":["local","opus"]});
         let mut routed = job("a_job", 300, Value::Null);
@@ -492,7 +499,7 @@ mod tests {
                 "codex-primary":{"kind":"observed","limit":3,"used":1},
             },
         });
-        let view = view(&report, true);
+        let view = view(&report, true, false);
         let rows: Vec<_> = view.rows.iter().map(|row| row.text.as_str()).collect();
         assert_eq!(
             rows,
@@ -525,7 +532,7 @@ mod tests {
         let report = json!({"as_of":1_000, "pool_sha256":"now", "queue":{"counts":{"running":1},
             "jobs":[{"id":"a_job","status":"running","updated_at":940,"writer":"codex","pool_sha256":"now"}],
             "away":[away("improve-main-mean-1", "running", 400), away("improve-main-mean-2", "verified", 500)]}});
-        let view = view(&report, true);
+        let view = view(&report, true, false);
         assert_eq!((view.running, view.rows[0].text.as_str()), (2, "2 running"));
         let rows: Vec<_> = view.rows[2..5]
             .iter()
@@ -542,6 +549,27 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_goes_on_after_an_edit_of_the_pool_has_its_name() {
+        let job = |id: &str, more: Value| {
+            let mut job = json!({"id":id,"status":"running","updated_at":940,"writer":"codex","pool_sha256":"then"});
+            job.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            job
+        };
+        let jobs = [
+            job("a_job", json!({})),
+            job("a-step", json!({"plan":"night"})),
+            job("find-1", json!({"grant_sha256":"a"})),
+        ];
+        let report =
+            json!({"as_of":1_000,"pool_sha256":"now","queue":{"counts":{"running":3},"jobs":jobs}});
+        let view = view(&report, true, false);
+        let rows: Vec<_> = view.rows[..5].iter().map(|row| &*row.text).collect();
+        assert_eq!(rows, ["3 running", "", "Running", "a_job, Codex, 1m", ""]);
+    }
+
+    #[test]
     fn it_asks_what_the_engine_asks_and_first_what_only_the_app_knows() {
         let long = "May I delete the 14 old build folders of last year, or do you still need one of them for the audit?";
         let entries = json!([
@@ -552,7 +580,7 @@ mod tests {
         ]);
         let report = json!({"as_of":1_000, "inbox":{"entries":entries}});
         let asked = |trusted| {
-            let view = view(&report, trusted);
+            let view = view(&report, trusted, false);
             assert!(view.waits && view.tip.ends_with(". Needs you"));
             let rows = view.rows.into_iter();
             let rows = rows.skip_while(|row| row.text != "Needs you").skip(1);
@@ -573,6 +601,16 @@ mod tests {
         let all = asked(false);
         assert_eq!(all[0].text, "Allow the pool file of this factory");
         assert_eq!(all[1..], rows);
-        assert!(!view(&json!({"as_of":1_000}), true).waits);
+        assert!(!view(&json!({"as_of":1_000}), true, false).waits);
+        // A changed pool file keeps nobody from a pause, but from more.
+        let turns = |trusted, waits, paused| {
+            let view = view(&json!({"queue":{"paused":paused}}), trusted, waits);
+            let mut rows = view.rows.into_iter().map(|row| row.id);
+            rows.find(|id| ["pause", "resume"].contains(&&**id))
+        };
+        assert_eq!(turns(false, true, false).as_deref(), Some("pause"));
+        assert_eq!(turns(false, true, true), None);
+        assert_eq!(turns(false, false, false), None);
+        assert_eq!(turns(true, false, true).as_deref(), Some("resume"));
     }
 }

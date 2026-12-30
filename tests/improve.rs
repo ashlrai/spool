@@ -1184,6 +1184,38 @@ fn the_queue_hears_once_that_a_good_answer_broke_the_project() {
 }
 
 #[test]
+fn a_judge_says_whether_its_remark_may_stand_in_public() {
+    for (public, kept) in [
+        (json!(true), json!(true)),
+        (json!(false), Value::Null),
+        (json!("perhaps"), Value::Null),
+        (Value::Null, Value::Null),
+    ] {
+        let f = Factory::new();
+        let mut answer: Value =
+            serde_json::from_slice(&fs::read(f.root().join("verdict")).unwrap()).unwrap();
+        let said = answer["edits"]["verdict.json"].as_str().unwrap();
+        let mut said: Value = serde_json::from_str(said).unwrap();
+        said["public"] = public;
+        answer["edits"]["verdict.json"] = json!(said.to_string());
+        fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+        f.turns(2);
+        f.json(&["improve", "pause"]);
+        f.pass();
+        let asked = f.asked(true)[0]["goal"].to_string();
+        assert!(asked.contains("read, reach or change something they should not"));
+        f.remember(|old| {
+            let idea = &old["areas"]["mean"]["ideas"][0];
+            assert_eq!(
+                idea["text"],
+                "Reject rows that are not numbers with a clear message."
+            );
+            assert_eq!(idea["public"], kept, "{said}");
+        });
+    }
+}
+
+#[test]
 fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     let f = Factory::new();
     f.verdict("land", "Fine.");
@@ -2597,6 +2629,30 @@ fn nobody_is_asked_while_the_project_fails_its_own_checks() {
 }
 
 #[test]
+fn an_idea_for_any_area_is_heard_while_the_loop_is_paused_from_its_start() {
+    let f = Factory::new();
+    let area = |id: &str, code: &str, test: &str| json!({"id":id,"files":[code],"tests":[test],"test":[PYTHON,"-B",test]});
+    f.program(json!({"areas":[
+        area("mean", "code_.py", "check.py"),
+        area("whole", "whole.py", "check.py"),
+    ]}));
+    f.json(&["improve", "idea", "mean", "The first idea."]);
+    f.json(&["improve", "pause"]);
+    f.pass();
+    let noted = f.json(&["improve", "idea", "whole", "The second idea."]);
+    assert_eq!(
+        (&noted["noted"], &noted["waiting"]),
+        (&json!("whole"), &json!(2))
+    );
+    let wrong = f.run(&["improve", "idea", "hole", "For no area."]);
+    let said = String::from_utf8(wrong.stderr).unwrap();
+    assert!(
+        !wrong.status.success() && said.contains("Choose one of: mean, whole."),
+        "{said}"
+    );
+}
+
+#[test]
 fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
     let f = Factory::new();
     let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
@@ -2883,14 +2939,170 @@ fn an_area_whose_files_were_deleted_is_left_out() {
         area("gone", "gone.py", "check_gone.py"),
     ]}));
     let done = f.pass();
-    let ids: Vec<_> = done["areas"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["mean"], "{done}");
+    assert_eq!(done["open"].as_array().unwrap().len(), 1, "{done}");
     assert_eq!(done["open"][0]["area"], "mean", "{done}");
+    // Status says which one, and what it lacks.
+    let left_out = json!([{"id":"gone","missing":"gone.py"}]);
+    assert_eq!(f.json(&["improve", "status"])["areas"], left_out);
+}
+
+#[test]
+fn a_loop_whose_files_have_all_moved_names_them_until_the_program_does() {
+    let f = Factory::new();
+    f.pass();
+    let areas = || f.json(&["improve", "status"])["areas"].take();
+    assert_eq!(areas(), json!([]));
+    fs::create_dir(f.root().join("app/lib")).unwrap();
+    for name in ["code_.py", "check.py"] {
+        f.git(&["mv", name, &format!("lib/{name}")]);
+    }
+    fs::write(f.root().join("app/whole.py"), "x = 1\n").unwrap();
+    f.commit("Move the files");
+    f.pass();
+    assert_eq!(areas(), json!([{"id":"mean","missing":"code_.py"}]));
+    // The program has their new names. Its last job is still out, so nobody looks at this area
+    // yet. Then the area gets another name, too, and nobody waits for the old one.
+    for id in ["mean", "sums"] {
+        f.program(json!({"areas":[{"id":id,"files":["lib/code_.py"],
+            "tests":["lib/check.py"],"test":[PYTHON,"-B","lib/check.py"]}]}));
+        let open = f.pass()["open"].take();
+        assert_eq!(areas(), json!([]), "{id}");
+        assert_eq!(open[0]["area"], "mean", "{open}");
+        assert_eq!(open[1]["area"].as_str(), (id == "sums").then_some(id));
+    }
+}
+
+/// Give the project more history, without any of its files on the disk.
+fn history(f: &Factory, commits: &str) {
+    let mut git = Command::new("git")
+        .current_dir(f.root().join("app"))
+        .args(["fast-import", "--quiet", "--force"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = git.stdin.take().unwrap();
+    said.write_all(commits.as_bytes()).unwrap();
+    drop(said);
+    assert!(git.wait().unwrap().success());
+    f.git(&["reset", "-q", "--hard"]);
+}
+
+/// One commit for it. The first of a branch begins at `main`.
+fn commit(branch: &str, first: &str, files: &str) -> String {
+    let by = "committer Op <op@localhost> 1700000000 +0000";
+    format!("commit refs/heads/{branch}\n{by}\ndata 4\nMore\n{first}{files}\n")
+}
+
+#[test]
+fn a_deleted_file_leaves_its_area_whatever_its_name_and_wherever_it_went() {
+    let f = Factory::new();
+    let names = ["plain.py", "gelöscht.py", "with space.py", "odd[1].py"];
+    let add = |names: &[&str]| -> String {
+        let one = |name: &&str| format!("M 100644 inline {name}\ndata 1\nx\n");
+        names.iter().map(one).collect()
+    };
+    let drop =
+        |names: &[&str]| -> String { names.iter().map(|name| format!("D {name}\n")).collect() };
+    let from = "from refs/heads/main^0\n";
+    let commits = [
+        commit("main", from, &add(&names)),
+        commit("main", "", &drop(&names)),
+        // It came and went on a branch, so `main` itself never had it.
+        commit("side", from, &add(&["aside.py"])),
+        commit("side", "", &drop(&["aside.py"])),
+        commit("main", "", "M 100644 inline later.txt\ndata 1\nx\n"),
+        commit("main", "merge refs/heads/side\n", ""),
+    ];
+    history(&f, &commits.concat());
+    assert_eq!(f.git(&["log", "--merges", "--format=%s"]), "More");
+    let files = [&["code_.py", "aside.py"], &names[..]].concat();
+    f.program(
+        json!({"areas":[{"id":"mean","files":files,"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"]}]}),
+    );
+    let done = f.pass();
+    assert_eq!(done["areas"][0]["missing"], Value::Null, "{done}");
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    assert_eq!(asked[0]["writable"], json!(["code_.py", "check.py"]));
+}
+
+#[test]
+fn a_project_that_once_removed_many_files_still_has_its_areas() {
+    let f = Factory::new();
+    // Their names alone are longer than what one answer of Git may be.
+    let folder = [&*"n".repeat(200); 4].join("/");
+    let add: String = (0..2_700)
+        .map(|n| format!("M 100644 inline {folder}/{n}.js\ndata 1\nx\n"))
+        .collect();
+    let from = "from refs/heads/main^0\n";
+    let remove = format!("D {}\n", "n".repeat(200));
+    let commits = [commit("main", from, &add), commit("main", "", &remove)];
+    history(&f, &commits.concat());
+    // Those that an area names are still known to be gone, also when they are many.
+    let mut files = vec!["code_.py".to_owned()];
+    files.extend((0..200).map(|n| format!("{folder}/{n}.js")));
+    f.program(
+        json!({"areas":[{"id":"mean","files":files,"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"]}]}),
+    );
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["next"][0]["area"], "mean", "{plan}");
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    assert_eq!(asked[0]["writable"], json!(["code_.py", "check.py"]));
+}
+
+#[test]
+fn a_file_that_is_no_text_is_not_said_to_be_absent() {
+    let f = Factory::new();
+    let latin = b"# -*- coding: latin-1 -*-\nNAME = 'M\xfcller'\n";
+    fs::write(f.root().join("app/latin.py"), latin).unwrap();
+    f.commit("Not in UTF-8");
+    let area = |id: &str, code: &str| json!({"id":id,"files":[code],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]});
+    f.program(json!({"areas":[area("mean", "latin.py"), area("later", "later.py")]}));
+    let told = f.run(&["improve", "run", "improve.json"]);
+    let told = String::from_utf8(told.stderr).unwrap();
+    for line in [
+        "area mean waits for latin.py as UTF-8 text, which the project does not have",
+        "area later waits for later.py, which the project does not have",
+    ] {
+        assert!(told.lines().any(|l| l == line), "{told}");
+    }
+    assert_eq!(
+        f.json(&["improve", "status"])["areas"],
+        json!([{"id":"later","missing":"later.py"},
+            {"id":"mean","missing":"latin.py as UTF-8 text"}])
+    );
+}
+
+#[test]
+fn a_deleted_file_can_have_any_letter_in_its_name() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/größe.py"), "x = 1\n").unwrap();
+    f.commit("A part that will go");
+    fs::remove_file(f.root().join("app/größe.py")).unwrap();
+    f.commit("Drop that part");
+    f.program(json!({"areas":[{
+        "id":"mean","files":["code_.py","größe.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"]
+    }]}));
+    let done = f.pass();
+    assert_eq!(done["open"][0]["area"], "mean", "{done}");
+}
+
+#[test]
+fn an_idea_that_is_too_long_is_refused_as_a_whole() {
+    let f = Factory::new();
+    let idea = |text: &str| f.run(&["improve", "idea", "mean", text]);
+    let refused = idea(&"word ".repeat(401));
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("room for 2000 characters"), "{said}");
+    assert!(said.contains("has 2004"), "{said}");
+    assert!(idea(&"word ".repeat(400)).status.success());
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
 }
 
 #[test]
@@ -5186,6 +5398,27 @@ fn a_worker_calls_nobody_on_github_with_its_words() {
 
 #[cfg(unix)]
 #[test]
+fn what_a_worker_says_on_github_names_no_place_on_this_computer() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.change(
+        FIXED,
+        "Return zero in tests/app/code_.py. The one in /home/ann/app/code_.py divided by zero.",
+    );
+    assert_eq!(f.round()["landed"], 1);
+    let request = f.request()["body"].as_str().unwrap().to_owned();
+    for text in [
+        request,
+        f.git(&["log", "-1", "--format=%B", "spool/improve"]),
+    ] {
+        assert!(
+            text.contains("tests/app/code_.py. The one in … divided"),
+            "{text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_text_that_is_too_long_waits_and_the_longest_fits_in_a_request() {
     let f = with_issues(&[]);
     let ends_at = |longest: usize| {
@@ -5281,6 +5514,55 @@ fn a_check_that_fails_on_github_goes_to_the_area_its_log_names() {
             assert_eq!(urgent, id == asked, "{said}: {id}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn github_is_asked_with_the_account_of_the_owner_or_not_at_all() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = with_issues(&[]);
+    let (root, there) = (f.root(), "https://github.com/acme/app.git");
+    f.git(&["remote", "set-url", "origin", there]);
+    fs::create_dir_all(root.join("config/git")).unwrap();
+    let hub = root.join("hub.git");
+    let instead = format!("[url {hub:?}]\n\tinsteadOf = {there}\n");
+    fs::write(root.join("config/git/config"), instead).unwrap();
+    fs::rename(root.join("bin/gh"), root.join("bin/gh-real")).unwrap();
+    let who = format!(
+        "#!/bin/sh\necho \"${{GH_CONFIG_DIR:-anybody}}\" >> {:?}\nexec \"$0-real\" \"$@\"\n",
+        root.join("who")
+    );
+    fs::write(root.join("bin/gh"), who).unwrap();
+    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let asked = || {
+        let why = f.pass()["issues"]["why"].to_string();
+        let who = fs::read_to_string(root.join("who")).unwrap_or_default();
+        _ = fs::remove_file(root.join("who"));
+        let who: std::collections::BTreeSet<_> = who.lines().map(str::to_owned).collect();
+        (who.into_iter().collect::<Vec<_>>(), why)
+    };
+    let add = |name: &str, owner: &str| {
+        f.json(&["account", "add", name, "--owner", owner]);
+        asked()
+    };
+    assert_eq!(add("other", "else").0, ["anybody"]);
+    let (who, why) = add("work", "acme");
+    assert!(
+        who.len() == 1 && who[0].ends_with("/accounts/work/gh"),
+        "{who:?} {why}"
+    );
+    // Two could be meant, or nobody knows how many are.
+    let (who, why) = add("more", "acme");
+    assert!(
+        who.is_empty() && why.contains("2 accounts are for acme: more, work"),
+        "{who:?} {why}"
+    );
+    fs::write(root.join("config/spool/accounts.json"), "{\"version\":1").unwrap();
+    let (who, why) = asked();
+    assert!(
+        who.is_empty() && why.contains("accounts.json"),
+        "{who:?} {why}"
+    );
 }
 
 #[cfg(unix)]
@@ -5841,6 +6123,76 @@ fn accounts_that_are_shared_improve_only_what_everybody_can_read() {
     let f = on_github();
     assert_eq!(f.round()["landed"], 1);
     assert_eq!(f.called("visibility"), 0);
+}
+
+/// The only other account is one that may not judge, and here is why.
+#[cfg(unix)]
+fn no_judge(key: &str) -> Factory {
+    let f = on_github();
+    fs::write(f.root().join("visibility"), "PRIVATE").unwrap();
+    edit(&f.root().join("pool.json"), |pool| match key {
+        "shared" => pool["groups"]["bob"]["shared"] = json!(true),
+        // One answer of a judge has only two.
+        _ => pool["resources"]["bob"]["units"] = json!(3),
+    });
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_says_when_the_only_other_account_may_not_judge_it() {
+    let nobody = "No worker on another account could judge it.";
+    for key in ["shared", "units"] {
+        // Judged before it lands.
+        let f = no_judge(key);
+        f.turns(1);
+        let done = f.pass();
+        assert_eq!(
+            (&done["landed"], &done["refused"]),
+            (&json!(0), &json!(1)),
+            "{key}"
+        );
+        assert_eq!(done["refusals"][0]["why"], nobody, "{key}");
+
+        // Judged after that. What waits for a judge goes on then.
+        let f = no_judge(key);
+        let released = f.root().join("released");
+        let then = ["sh", "-c", "echo x >> \"$0\"", released.to_str().unwrap()];
+        f.program(json!({"ship":{"every_minutes":0,"then":then}}));
+        f.lands_first();
+        f.ci("SUCCESS");
+        f.turns(2);
+        f.json(&["improve", "pause"]);
+        let done = f.until("merged", json!(1));
+        assert_eq!(done["landings"][0]["why"], nobody, "{key}: {done}");
+        assert_eq!(
+            (&done["unread"]["changes"], &done["unread"]["given_up"]),
+            (&json!(0), &json!(1)),
+            "{key}"
+        );
+        for _ in 0..3 {
+            f.pass();
+        }
+        assert!(released.exists(), "{key}");
+        assert!(f.requests("faults").is_empty(), "{key}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_judge_is_asked_later_when_github_does_not_say_whether_everybody_can_read() {
+    let f = no_judge("shared");
+    fs::remove_file(f.root().join("visibility")).unwrap();
+    f.lands_first();
+    f.turns(2);
+    f.json(&["improve", "pause"]);
+    let done = f.pass();
+    assert_eq!(done["unread"]["changes"], 1, "{done}");
+    assert!(f.called("visibility") > 0 && f.requests("faults").is_empty());
+    fs::write(f.root().join("visibility"), "PUBLIC").unwrap();
+    f.turns(1);
+    let done = f.pass();
+    assert_eq!(done["landings"][0]["judged_by"], "bob", "{done}");
 }
 
 const HINT: &str =

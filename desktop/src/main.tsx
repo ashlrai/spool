@@ -60,7 +60,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[atWork,'at work'],work:[q?.counts.queued??0,'waiting']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
-    ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
+    ['Phone',Smartphone,()=>{if(app.session?.changed||app.requireTrust())app.open({type:'phone'})}],
     ['Customize',SlidersHorizontal,customize],
     ['Settings'+(updates?', '+updates+(updates===1?' update':' updates')+' waiting':''),Settings2,()=>app.open({type:'access'})],
   ]
@@ -101,7 +101,7 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
       {age&&(app.readError?', last read '+age:app.now-s.as_of>60&&', read '+age)}</span>}
     <span className="push"/>
     <IconButton text="Refresh usage and probes" icon={RefreshCw} busy={app.refreshing} run={()=>app.pull(true)}/>
-    <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>
+    <button className="btn" disabled={!s} onClick={()=>{if(active&&app.session?.changed||app.requireTrust())app.open({type:'work'})}}>
       {active?<Square size={13}/>:<Play size={14}/>}{active?'Stop':s?.queue.paused?'Resume':'Run queue'}<ChevronDown size={13}/>
     </button>
     <button className="btn primary" title="New job" aria-keyshortcuts={shortcut('N')} disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'add'})}}><Plus size={16}/>New job</button>

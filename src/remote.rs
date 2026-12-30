@@ -109,7 +109,8 @@ pub struct Serve {
     /// and stop when stdin closes.
     #[arg(long, hide = true)]
     attached: bool,
-    /// For the app. A shift from away uses only the pool that a person allowed in there.
+    /// For the app. Only the pool that a person allowed in there is acted on from away. While
+    /// another version waits for their yes, a phone can watch, write notes and pause.
     #[arg(long, hide = true, value_name = "FILE")]
     allowed_pool: Option<PathBuf>,
     /// Stand-in for the chat adapter, for tests.
@@ -591,7 +592,7 @@ struct Server {
     options: Serve,
     state: PathBuf,
     pool: PathBuf,
-    /// The pool as the parent reviewed it. In a terminal nobody has to.
+    /// The pool as a parent reviewed it that keeps no answers. In a terminal nobody has to.
     reviewed: Option<String>,
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
     /// Whoever starts one now.
@@ -623,9 +624,13 @@ fn workers(pool: &Pool) -> String {
 }
 
 fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
-    let config: Pool = spec::read(pool)?;
+    let raw = fs::read(pool).with_context(|| format!("read {}", pool.display()))?;
+    let config: Pool = spec::parse(pool, &raw)?;
     config.validate()?;
-    for id in &options.leader {
+    let answer = options.allowed_pool.as_deref();
+    let allowed = answer.is_none_or(|answer| queue::app_allows(answer, pool, &raw).is_ok());
+    // The version that somebody chose the leader in can have had other workers.
+    for id in options.leader.iter().filter(|_| allowed) {
         ensure!(
             config.resources.contains_key(id),
             "--leader names {id}, which is not a worker in this pool. {}",
@@ -648,11 +653,12 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     })?;
     let port = listener.local_addr()?.port();
     let attached = options.attached;
+    let pinned = attached && options.allowed_pool.is_none();
     let server = Arc::new(Server {
         options: Serve { port, ..options },
         state: state.to_owned(),
         pool: pool.canonicalize()?,
-        reviewed: attached.then(|| spec::hash(&config)).transpose()?,
+        reviewed: pinned.then(|| spec::hash(&config)).transpose()?,
         cache: Mutex::new(None),
         shift: Mutex::new(()),
         asking: Mutex::new(None),
@@ -1011,8 +1017,7 @@ impl Server {
 
     /// What waits, as a phone or a chat may see it.
     fn away(&self, report: &Value) -> Value {
-        let known = self.reviewed.as_deref();
-        let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);
+        let reviewed = self.reviewed().is_ok();
         inbox::away(&self.state, &report["inbox"], reviewed)
     }
 
@@ -1237,7 +1242,11 @@ impl Server {
 
     /// The pool, unless it is another one than somebody reviewed.
     fn reviewed(&self) -> Result<Pool> {
-        let pool: Pool = spec::read(&self.pool)?;
+        let raw = fs::read(&self.pool)?;
+        let pool: Pool = spec::parse(&self.pool, &raw)?;
+        if let Some(answer) = &self.options.allowed_pool {
+            queue::app_allows(answer, &self.pool, &raw)?;
+        }
         if let Some(reviewed) = &self.reviewed {
             ensure!(
                 spec::hash(&pool)? == *reviewed,

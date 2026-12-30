@@ -898,7 +898,7 @@ impl Snapshot {
             inbox::MARK,
             ACTIONS.join(", ")
         );
-        let exe = std::env::current_exe()?;
+        let exe = crate::upkeep::program()?;
         Ok(Mission {
             version: 1,
             family: if self.spoke { SPEAKS } else { LEADER }.into(),
@@ -1271,7 +1271,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         ),
         ("facts.json".into(), facts_text),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::program()?;
     let units: u32 = resources
         .iter()
         .map(|id| pool.resources[id].units)
@@ -1513,7 +1513,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             serde_json::to_string(&json!({"questions": questions}))?,
         ),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::program()?;
     let units: u32 = resources
         .iter()
         .map(|id| pool.resources[id].units)

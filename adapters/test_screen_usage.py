@@ -32,6 +32,10 @@ tty.setraw(0)
 out("\x1b[?1049h\x1b[2J\x1b[H\x1b[6n")
 answer = os.read(0, 20)
 assert answer == b"\x1b[1;1R", answer
+if how == "sessions":
+    # What was done before stands there first, and the rest comes a moment later.
+    out("\x1b[3;3HSessions\x1b[4;3HLog in to staging fails on Safari   2h ago\x1b[5;3HSign in to the shop   3h ago")
+    time.sleep(0.6)
 if how == "signed out":
     out("How would you like to log in?")
 elif how == "ends":
@@ -47,7 +51,12 @@ else:
     assert os.read(0, 20) == b"/usage"
     out("\x1b[41;1H\u276f /usage      View usage")
     assert os.read(0, 20) == b"\r"
-    out("\x1b[2J\x1b[3;5HWeekly limit (Example)\x1b[4;40H8%%\x1b[5;5HResets: " + time.strftime("%%B %%-d", time.localtime(time.time() + 3 * 86400)) + ", 20:21")
+    if how == "sessions":
+        out("\x1b[40;1H\x1b[J\x1b[41;1HLoading usage")
+        time.sleep(0.6)
+    else:
+        out("\x1b[2J")
+    out("\x1b[13;5HWeekly limit (Example)\x1b[14;40H8%%\x1b[15;5HResets: " + time.strftime("%%B %%-d", time.localtime(time.time() + 3 * 86400)) + ", 20:21")
 time.sleep(60)
 """ % sys.executable
 
@@ -89,6 +98,19 @@ class Reading(unittest.TestCase):
                 week = said["windows"]["week"]
                 self.assertEqual(week["remaining_bps"], left)
                 self.assertTrue(before < week["reset_at"] <= before + 7 * 86400)
+
+    def test_an_earlier_session_about_signing_in_signs_nobody_out(self):
+        for tool, left in (("grok", 9200), ("devin", 7200)):
+            with self.subTest(tool):
+                done = self.read("sessions", tool, "--map", "weekly=week")
+                self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+                self.assertEqual(json.loads(done.stdout)["windows"]["week"]["remaining_bps"], left)
+
+    def test_a_page_that_asks_to_sign_in_is_not_waited_for_to_the_end(self):
+        began = time.monotonic()
+        done = self.read("signed out", "grok", "--map", "weekly=week")
+        self.assertEqual(json.loads(done.stdout)["reason"], "Nobody is signed in to Grok Build. Run grok login.")
+        self.assertLess(time.monotonic() - began, 15)
 
     def test_on_another_computer(self):
         done = self.read("fine", "devin", "--map", "weekly=week", "--host", "studio", "--folder", str(self.home / "spool-home/devin"))

@@ -1,4 +1,5 @@
 //! Which names a file may have.
+use anyhow::{Result, ensure};
 use std::path::Path;
 
 // Windows also recognizes reserved basenames with extensions or trailing
@@ -41,10 +42,16 @@ pub(crate) fn source_path(name: &str) -> bool {
         .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
 }
 
-/// A mission path may not walk up with `..`. An absolute checker beside the
-/// mission is still allowed: some projects keep one checker for several roots.
-pub(super) fn no_parent(path: &Path) -> bool {
-    !path
-        .components()
-        .any(|part| matches!(part, std::path::Component::ParentDir))
+/// A mission path may not walk up with `..`. A mission can come with a project of somebody
+/// else, and such a path leads out of that project on every computer. A whole path is still
+/// allowed: whoever writes it knows this computer, and some projects keep one checker for
+/// several roots.
+pub(super) fn no_parent(field: &str, path: &Path) -> Result<()> {
+    let up = |part| matches!(part, std::path::Component::ParentDir);
+    ensure!(
+        !path.components().any(up),
+        "{field} {} leaves the folder of the mission. Write its absolute path instead",
+        path.display()
+    );
+    Ok(())
 }
