@@ -12,6 +12,7 @@ function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
   const oauth = new Map(), codes = new Map(), byUserCode = new Map()
   const entitlements = new Map(), billing = new Map(), factories = new Map(), events = new Set(), limits = new Map()
+  const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map()
   const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
   return {
     kind: 'memory',
@@ -90,6 +91,12 @@ function memory() {
       events.add(id)
       return true
     },
+    async saveInstallation(row) { installations.set(row.token_hash, row) },
+    async installationByToken(hash) { return installations.get(hash) ?? null },
+    async lease(userId, factoryId) { return leases.get(userId + ':' + factoryId) ?? null },
+    async saveLease(row) { leases.set(row.user_id + ':' + row.factory_id, row) },
+    async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
+    async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
   }
 }
 
@@ -207,7 +214,8 @@ function neon(databaseUrl, fetcher) {
     },
     factories: userId => query('SELECT factory_id, pool_sha256 FROM factories WHERE user_id = $1', [userId]),
     addFactory: row => query(
-      'INSERT INTO factories (user_id, factory_id, pool_sha256) VALUES ($1, $2, $3)',
+      `INSERT INTO factories (user_id, factory_id, pool_sha256) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, factory_id) DO UPDATE SET pool_sha256 = EXCLUDED.pool_sha256`,
       [row.user_id, row.factory_id, row.pool_sha256 ?? ''],
     ),
     async usage(userId, name) {
@@ -222,6 +230,28 @@ function neon(databaseUrl, fetcher) {
       )
       return rows.length === 1
     },
+    saveInstallation: row => query(
+      `INSERT INTO devices (user_id, installation_id, token_hash) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, installation_id) DO UPDATE SET token_hash = EXCLUDED.token_hash`,
+      [row.user_id, row.installation_id, row.token_hash],
+    ),
+    installationByToken: hash => one('SELECT * FROM devices WHERE token_hash = $1', [hash]),
+    lease: (userId, factoryId) => one('SELECT * FROM leases WHERE user_id = $1 AND factory_id = $2', [userId, factoryId]),
+    saveLease: row => query(
+      `INSERT INTO leases (user_id, factory_id, holder, epoch) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, factory_id) DO UPDATE SET holder = EXCLUDED.holder, epoch = EXCLUDED.epoch`,
+      [row.user_id, row.factory_id, row.holder, row.epoch],
+    ),
+    beat: (userId, factoryId) => query(
+      `INSERT INTO heartbeats (user_id, factory_id, beat_at) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, factory_id) DO UPDATE SET beat_at = EXCLUDED.beat_at`,
+      [userId, factoryId, Math.floor(Date.now() / 1000)],
+    ),
+    saveCheckpoint: row => query(
+      `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body`,
+      [row.user_id, row.factory_id, row.body],
+    ),
   }
 }
 

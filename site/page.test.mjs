@@ -17,6 +17,8 @@ import './stars.test.mjs'
 import './contact.test.mjs'
 import './auth.test.mjs'
 import './cloud/schema.test.mjs'
+import './api/cloud.test.mjs'
+import './api/cloud/grants.test.mjs'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
