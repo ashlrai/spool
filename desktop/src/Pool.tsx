@@ -10,6 +10,7 @@ import { hostIn, hostName, loginOf } from './names'
 import { outsideOf } from './Outside'
 import { useReportedFacts } from './ReportedFacts'
 import { amount } from './Share'
+import { talks } from './talkWords'
 import { beside, useTip } from './Tip'
 import type { Account, Limit, Snapshot } from './types'
 import { RingThread } from './ui'
@@ -128,8 +129,8 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   const lines=full?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
   const facts=useReportedFacts(app,a)
   const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} queueCurrent={!staleQueue(s,app.readError)} outside={own?.tip} facts={facts}/>,quiet)
-  const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&creditOf(a)?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
+  const open=()=>help?help[2](app,a):talks(a)?app.requireTrust()&&app.open({type:'talk',id:a.id}):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&creditOf(a)?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
+  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(help?'. '+help[1]:talks(a)?'. Open the talk with it':mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
     {mini?<Ring a={a}/>:<>{messagesBlocked(a)?<span className="messagesCheckMark"><Brand id={a.mark??'local'} size={16}/><em aria-hidden="true">!</em></span>:<Brand id={a.mark??'local'} size={16}/>}<b className={known?undefined:'wide'}>{short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>

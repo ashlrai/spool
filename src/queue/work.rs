@@ -421,6 +421,9 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         Status::Held if rec.status == "held" => Some("lost_calls"),
         Status::Held => Some("execution_error"),
         Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
+        Status::Paused if last.is_some_and(|e| e["detail"]["signed_out"] == true) => {
+            Some("signed_out")
+        }
         Status::Paused => Some(ROOM),
         Status::Uncertain => Some("unconfirmed_dispatch"),
         Status::Verified | Status::Failed | Status::Unanswered => revise::reason(rec),

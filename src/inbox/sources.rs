@@ -2,9 +2,19 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, contribute::receive, engine, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
-    rehearsal, report::countdown, requests, service, show::usd, sign_ins, store::Ledger, team,
-    teammates, topology, trace::long, upkeep,
+    access,
+    contribute::{receive, waiting},
+    engine,
+    fleet::LOCAL,
+    hands, holdings, kit, lead, offers, queue, rehearsal,
+    report::countdown,
+    requests, service,
+    show::usd,
+    sign_ins,
+    store::Ledger,
+    team, teammates, topology,
+    trace::long,
+    upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -57,6 +67,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::mates,
         See::deliveries,
         See::strangers,
+        See::maintainers,
         See::software,
     ]
     .iter()
@@ -1587,6 +1598,32 @@ impl<'a> See<'a> {
             })
         };
         asks.iter().filter_map(entry).collect()
+    }
+
+    /// What people say to a request that Spool opened in their project.
+    fn maintainers(&self) -> Vec<Entry> {
+        let entry = |row: &Value| {
+            let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"))?;
+            let key = digest(format!("{url} {}", said(row, "key")).as_bytes());
+            Some(Entry {
+                since: row["at"].as_u64(),
+                answers: vec![
+                    Answer::open("Open it", url, &["contribute", "--results"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "maintainer",
+                    &key[..12],
+                    format!(
+                        "Go on with “{}”, your request to {}.",
+                        said(row, "title"),
+                        said(row, "repo")
+                    ),
+                    said(row, "why"),
+                )
+            })
+        };
+        waiting(self.state).iter().filter_map(entry).collect()
     }
 
     fn software(&self) -> Vec<Entry> {

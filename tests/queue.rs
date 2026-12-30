@@ -495,6 +495,17 @@ fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
 }
 
 #[test]
+fn the_first_change_that_passed_comes_with_the_command_that_shows_it() {
+    let q = Queue::new();
+    q.define("first", &["a"]);
+    q.json(&["add", "first/m.json", "--id", "first"]);
+    let show = "spool queue patch first";
+    assert_ne!(q.json(&["status"])["more"], show);
+    assert_eq!(q.json(&["work", "--live"])["more"], show);
+    assert_eq!(q.json(&["status"])["more"], show);
+}
+
+#[test]
 fn idempotent_add_and_patch_use_the_frozen_inputs() {
     let q = Queue::new();
     q.define("repair", &["a"]);

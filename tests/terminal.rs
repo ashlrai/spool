@@ -66,6 +66,10 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(story.contains("\n  One quick writer            fixed 1 of 3 for 3 units\n"));
     assert!(story.contains("The test passed:\n\n def solve(times):\n-    return min("));
 
+    // Inside a project, none of it goes into the next commit.
+    let ignored = fs::read_to_string(demo.join(".gitignore")).unwrap();
+    assert_eq!(ignored, "*\n");
+
     let again = "spool: demo is already there. Delete it or name another folder.\n\
                  More with spool docs start#2-see-it-work\n";
     assert_eq!(run(true, &["up", "demo"]), (2, again.into()));
@@ -683,6 +687,29 @@ fn without_an_agent_the_first_step_is_a_local_model() {
     assert!(summary.contains("Install one"), "{hello}");
     // Nothing that is not installed can be connected.
     assert!(!summary.contains("--connect"), "{hello}");
+}
+
+#[test]
+fn the_demo_says_what_is_missing_without_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let mut python = std::env::split_paths(&path).map(|dir| dir.join("python3"));
+    let python = python.find(|file| file.is_file()).unwrap();
+    std::os::unix::fs::symlink(python, bin.join("python3")).unwrap();
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let out = spool.args(["up", "demo"]).env("PATH", &bin);
+    let out = out
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let said = said["summary"].as_str().unwrap();
+    assert!(said.contains("The test passed.\n\nGit is not installed here."));
+    assert!(!said.contains("The test passed:"), "{said}");
 }
 
 #[test]

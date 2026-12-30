@@ -980,7 +980,7 @@ test('the page says once what agents finished, what needs the person and that th
   await nextSecond()
   await paired(page,server.address,native)
   await tab(page,'Home')
-  await expect(page.locator('.hero')).toContainText('1 verified change, 6 waiting')
+  await expect(page.locator('.hero')).toContainText('1 verified job, 6 waiting')
   const said=await listen(page)
   // One look takes long. All of this happens before the next one, and then the old one comes in.
   let arrive=()=>{}
@@ -997,7 +997,7 @@ test('the page says once what agents finished, what needs the person and that th
   add('new-job')
   native.cli('queue','work','--live')
   await page.evaluate(()=>dispatchEvent(new Event('online')))
-  await expect(page.locator('.hero')).toContainText('3 verified changes, 4 waiting')
+  await expect(page.locator('.hero')).toContainText('3 verified jobs, 4 waiting')
   arrive()
   const news=await said()
   expect(news).toHaveLength(1)
@@ -1187,6 +1187,11 @@ test('what somebody typed is kept until it has arrived',async({browser,native})=
   await broke
   await soon(page,expect=>expect(page.locator('.thinking')).toHaveText('Thinking…'))
   await expect(ask).toHaveValue('')
+  // It is no draft any more, whatever the person looks at meanwhile.
+  await tab(page,'Home')
+  await tab(page,'Leader')
+  await expect(page.locator('.mine')).toHaveText('What is next?')
+  await expect(ask).toHaveValue('')
   rmSync(join(native.root,'hold'))
   await soon(page,expect=>expect(page.locator('.reply')).toContainText('The local worker can take the next job.'))
   await expect(page.locator('.mine')).toHaveText('What is next?')
@@ -1216,6 +1221,53 @@ test('what somebody typed is kept until it has arrived',async({browser,native})=
   native.cli('remote','revoke','--all')
   await soon(page,expect=>expect(page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible())
   expect(await page.evaluate(()=>localStorage.length)).toBe(0)
+  await close();await server.stop()
+})
+
+test('what the leader offers has a button on the phone, and an old answer its day',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root,'--leader','local')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  const step=(n:number,says:string,more:object)=>({id:'lead-1.'+n,n,do:'pause',why:'The tests fail.',says,state:'offered',...more})
+  const pressed:unknown[]=[]
+  let first:object={}
+  await page.route('**/api/leader',route=>route.fulfill({json:{asking:null,asked:null,turns:[{id:'lead-1',message:'Stop everything.',answer:'I can pause it.',
+    at:200*86_400,status:'verified',writer:'local',steps:[step(1,'Pause the queue',first),step(2,'Start again what ended by itself',{away:false})]}]}}))
+  await page.route('**/api/step',route=>{
+    pressed.push(route.request().postDataJSON())
+    first=pressed.length>1?{state:'undone'}:{state:'done',undo:true}
+    return route.fulfill({json:{done:true}})
+  })
+  await tab(page,'Leader')
+  const steps=page.locator('.steps li')
+  await expect(steps).toHaveCount(2)
+  await expect(page.locator('.reply .owner')).toContainText('1970')
+  await expect(steps.nth(1)).toContainText('Only at your computer.')
+  await expect(steps.nth(1).getByRole('button')).toHaveCount(0)
+  await page.getByRole('button',{name:'Do it: Pause the queue'}).click()
+  await expect(steps.first()).toContainText('Done.')
+  await page.getByRole('button',{name:'Undo: Pause the queue'}).click()
+  await expect(steps.first()).toContainText('You took this back.')
+  expect(pressed).toEqual([{turn:'lead-1',step:1,undo:false},{turn:'lead-1',step:1,undo:true}])
+  await close();await server.stop()
+})
+
+test('another factory at the same address costs the phone neither its key nor its drafts',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root,'--leader','local')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await tab(page,'Leader')
+  await page.getByLabel('Message the leader').fill('What is next?')
+  const state='**/api/state'
+  await page.route(state,route=>route.fulfill({status:401,json:{error:'Pair this phone again',factory:'0123456789abcdef'}}))
+  await soon(page,expect=>expect(page.getByRole('alert')).toContainText('Another factory answers here now. This phone keeps its key to '))
+  await page.unroute(state)
+  await page.reload()
+  await expect(page.getByRole('main',{name:'Home'})).toBeVisible()
+  await tab(page,'Leader')
+  await expect(page.getByLabel('Message the leader')).toHaveValue('What is next?')
   await close();await server.stop()
 })
 
@@ -1351,6 +1403,9 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
     await seen
   }
   expect(asked).toBe(1)
+  // Whoever leaves the page open sees a newer one after a minute.
+  await page.clock.fastForward(61_000)
+  await soon(page,()=>expect.poll(()=>asked).toBe(2))
 
   // The reel of the app: as thick as the reading, pale when it is old, bare without one.
   const thread=row('Claude weekly').locator('.thread rect').first()
@@ -1395,7 +1450,7 @@ spool queue add mission.json --id a-job-with-a-name-that-is-wider-than-the-phone
   await page.getByRole('button',{name:'Send',exact:true}).click()
   // An answer is work too, even where no job was ever added.
   await tab(page,'Home')
-  await soon(page,expect=>expect(page.locator('.hero')).toContainText('1 agent workingNo verified changes yet'))
+  await soon(page,expect=>expect(page.locator('.hero')).toContainText('1 agent workingNo verified jobs yet'))
   await expect(page.getByLabel('Working now')).toContainText('Writing a leader reply')
   rmSync(join(native.root,'hold'))
   await tab(page,'Leader')

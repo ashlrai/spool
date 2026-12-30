@@ -527,6 +527,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, it stays open and does not land." },
+    Words { of: "maintainer", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "The request on GitHub, where you can answer. What you write there counts.", ""),
+            way("go", "", "It stays as it is, and you hear of it again once something is added to it.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, they wait for you." },
 
     // Programs on this computer.
     Words { of: "outgrown", several: "",
