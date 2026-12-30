@@ -1209,6 +1209,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
         )
 
+    def test_a_disabled_agy_group_says_how_to_find_an_enabled_one(self):
+        data = agy()
+        group = data["command"]["data"]["groups"][-1]
+        group["disabled"] = True
+        why = ("The configured agy group is disabled. Use --inventory instead of "
+               "--group and --map to find an enabled group.")
+        self.assertEqual(self.reject(data, *AGY, why=why), 1)
+        for flag in (0, 1):
+            group["disabled"] = flag
+            self.reject(data, *AGY)
+
     def test_agy_group_error_invalidates_only_its_own_balances(self):
         data = agy()
         data["command"]["data"]["groups"][-1]["error"] = PRIVATE

@@ -264,7 +264,11 @@ def agy_limits(data, group):
     if selected is None:
         raise Reason("The configured agy group is not in the usage report. List the exact "
                      "group names with --inventory.")
-    require("error" not in selected and selected.get("disabled", False) is False)
+    disabled = selected.get("disabled", False)
+    require("error" not in selected and type(disabled) is bool)
+    if disabled:
+        raise Reason("The configured agy group is disabled. Use --inventory instead of "
+                     "--group and --map to find an enabled group.")
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
     return unique([(item["window"], item) for item in buckets])
