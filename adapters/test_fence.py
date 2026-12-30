@@ -722,6 +722,15 @@ class CommandTests(unittest.TestCase):
         kill.assert_called_once_with(20, signal.SIGKILL)
         self.assertEqual(call.ends, float("inf"))
 
+    def test_a_command_that_ended_before_the_kill_keeps_its_exit_code(self):
+        for status, text, failed in (
+            (0, "Exit code 0.\n", False),
+            (signal.SIGKILL, "Stopped after 1 seconds, with all that it started.\n", True),
+        ):
+            call = Mock(output=10, pid=20, size=0, seconds=1, ends=float("inf"), kept=[])
+            with self.subTest(status=status), patch("os.close"), patch("os.waitpid", return_value=(20, status)):
+                self.assertEqual(fence.Call.result(call), {"content": [{"type": "text", "text": text}], "isError": failed})
+
     def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
         call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])
         with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
