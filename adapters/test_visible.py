@@ -1419,6 +1419,8 @@ class VisibleTests(unittest.TestCase):
         for text, mode, expected in (
             ("$0.00", AMOUNT, 0), ("$500", AMOUNT, 10000),
             ("$1,234.56", ["--limit-cents", "200000"], 6172),
+            ("$1000000000000", ["--limit-cents", str(10**14)], 10000),
+            ("$1,000,000,000,000.00", ["--limit-cents", str(10**14)], 10000),
             ("21.005% used", ["--percent-used"], 7899),
             ("21.005% remaining", ["--percent-remaining"], 2100),
             ("100%", ["--percent-used"], 0), ("0%", ["--percent-used"], 10000),
