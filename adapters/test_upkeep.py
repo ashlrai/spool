@@ -1898,6 +1898,24 @@ time.sleep(60)"""
                 finally:
                     child.communicate()
 
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    @patch.object(u, "PLATFORM", "linux")
+    def test_linux_stops_reading_node_arguments_after_the_script(self):
+        # The script path crosses a read boundary.
+        prefix = b"node\0-r\0" + b"x" * 4080 + b"\0/nowhere/bin/gemini\0"
+        args = io.BytesIO(prefix.ljust(128 * 1024 - 1, b"x") + b"\0")
+        with (
+            patch.object(Path, "exists", return_value=True),
+            patch.object(Path, "glob", return_value=[Path("/proc/100/exe")]),
+            patch.object(os, "readlink", return_value="/usr/bin/node"),
+            patch.object(Path, "open", return_value=contextlib.nullcontext(args)),
+            patch.object(os.path, "realpath", return_value="/nowhere/gemini.js") as resolve,
+        ):
+            images = u.process_images(self.root)
+        resolve.assert_called_once_with("/nowhere/bin/gemini")
+        self.assertEqual(images, ["/usr/bin/node", "/nowhere/gemini.js"])
+        self.assertEqual(args.tell(), 8192)
+
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):
             self.assertEqual(u.node_script([flag, "/PRIVATE/"]), [], flag)

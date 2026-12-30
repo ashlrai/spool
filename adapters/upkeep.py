@@ -973,6 +973,20 @@ def node_script(words, resolve=os.path.realpath):
     return []
 
 
+def proc_words(file):
+    # Linux separates arguments with NUL. A word can span several reads.
+    parts = []
+    while block := file.read(4096):
+        start = 0
+        while (end := block.find(b"\0", start)) >= 0:
+            parts.append(block[start:end])
+            yield b"".join(parts)
+            parts.clear()
+            start = end + 1
+        parts.append(block[start:])
+    yield b"".join(parts)
+
+
 def process_images(cwd):
     # Never request the environment, and arguments only of Node.js, whose processes all have
     # the same image. Both can contain private input.
@@ -986,8 +1000,10 @@ def process_images(cwd):
             try:
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
                 if os.path.basename(images[-1]) == "node":
-                    words = path.with_name("cmdline").read_bytes().split(b"\0")
-                    images.extend(node_script(map(os.fsdecode, words[1:]), resolve))
+                    with path.with_name("cmdline").open("rb", buffering=0) as file:
+                        words = proc_words(file)
+                        next(words, None)  # Skip Node itself.
+                        images.extend(node_script(map(os.fsdecode, words), resolve))
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
         return images
