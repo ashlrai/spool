@@ -389,16 +389,14 @@ def observe(argv):
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
-def show(line):
+def show(line, out, err):
     try:
-        out = sys.stdout
         require(out is not None)
         line += "\n"
         require(out.write(line) == len(line))
         out.flush()
     except (OSError, ValueError):
         try:
-            err = sys.stderr
             if err is not None:  # print(file=None) would write to stdout.
                 print("Could not write the quota result to standard output.", file=err)
         except (OSError, ValueError):
@@ -408,6 +406,8 @@ def show(line):
 
 
 def main(argv):
+    # Another job may redirect either stream while we wait for a response.
+    out, err = sys.stdout, sys.stderr
     try:
         output = ENCODER.encode(observe(argv))
     except QuotaError as error:
@@ -423,9 +423,9 @@ def main(argv):
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     else:
-        return 0 if show(output) else 1
+        return 0 if show(output, out, err) else 1
     # Spool shows this to the person.
-    show(ENCODER.encode({"version": 1, "reason": reason}))
+    show(ENCODER.encode({"version": 1, "reason": reason}), out, err)
     return 1
 
 

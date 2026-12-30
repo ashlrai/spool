@@ -782,6 +782,24 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_delayed_read_keeps_output_on_the_original_streams(self):
+        other = io.StringIO()
+        read = self.stdin.buffer.read
+
+        def switch_streams(size):
+            sys.stdout = sys.stderr = other
+            return read.return_value
+
+        read.side_effect = switch_streams
+        read.return_value = b"{"
+        with redirect_stdout(None), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(glm_usage.main([]), 1)
+        self.assertIn("standard output", err.getvalue())
+        self.invoke(b"{", reason="not valid JSON")
+        short = {"remaining_bps": 8765, "reset_at": NOW + 600}
+        self.invoke(envelope(SHORT), expected={"5h": short})
+        self.assertEqual(other.getvalue(), "")
+
     def test_closed_stdout_is_reported_on_stderr_without_a_traceback(self):
         class Closed:
             def write(self, text):
