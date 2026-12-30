@@ -6,10 +6,10 @@ import { handler } from './usage.mjs'
 
 const url = origin + '/api/billing/usage'
 
-async function setup() {
+async function setup(time = '2027-01-10T00:00:00Z') {
   const store = memoryStore()
   const env = { SESSION_SECRET: randomToken() }
-  const now = () => Date.parse('2027-01-10T00:00:00Z')
+  const now = () => Date.parse(time)
   const token = randomToken()
   await store.upsertUser({ user_id: 'u1', github_id: 1, login: 'u1' })
   await store.upsertUser({ user_id: 'u2', github_id: 2, login: 'u2' })
@@ -69,12 +69,19 @@ test('the current month keeps its projection and the oldest available month cros
   assert.equal(current.projection.is_projection, true)
   assert.ok(!('past' in current) && !('estimate' in current))
   const january = await (await get('?period=2027-01')).json()
-  assert.deepEqual(january.projection, current.projection)
-  assert.deepEqual(january.meters, current.meters)
+  assert.deepEqual(january, { ...current, past: false, estimate: true })
   const oldest = await (await get('?period=2026-02')).json()
   assert.equal(oldest.period, '2026-02')
   assert.equal(oldest.meters.agent_run.used, 0)
   assert.equal(oldest.projection, null)
+})
+
+test('December stops projecting at midnight UTC on January 1', async () => {
+  const before = await setup('2026-12-31T23:59:59Z')
+  const after = await setup('2027-01-01T00:00:00Z')
+  const december = '?period=2026-12'
+  assert.equal((await (await before(december)).json()).projection.is_projection, true)
+  assert.equal((await (await after(december)).json()).projection, null)
 })
 
 test('invalid periods and unsupported formats return 400', async () => {
@@ -87,4 +94,6 @@ test('invalid periods and unsupported formats return 400', async () => {
   for (const format of ['json', 'pdf', '']) {
     assert.equal((await get('?format=' + format)).status, 400, format)
   }
+  assert.equal((await get('?period=2026-12&period=2027-01')).status, 400)
+  assert.equal((await get('?format=csv&format=pdf')).status, 400)
 })
