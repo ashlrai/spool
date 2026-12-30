@@ -3261,6 +3261,67 @@ fn a_shift_ends_after_a_smaller_job_failed() {
     let parent = q.json(&["status", "wide"]);
     assert_eq!(parent["status"], "failed", "{parent}");
     assert_eq!(parent["why"], "a smaller job did not finish");
+    q.status("wide-s2", "cancelled", 0);
+    assert_eq!(
+        q.calls().lines().count(),
+        1,
+        "the others would be for nothing"
+    );
+}
+
+#[test]
+fn a_cancelled_job_takes_its_smaller_jobs_with_it_and_brings_them_back() {
+    let q = oversized_queue(393_216);
+    let group = |limit: u64| {
+        q.edit_pool(|pool| {
+            let group = pool["resources"]["a"]["group"].as_str().unwrap().to_owned();
+            pool["groups"][&group]["limit"] = json!(limit);
+        });
+    };
+    group(1);
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    let told = q.json(&["cancel", "wide"]);
+    assert_eq!(told["status"], "cancelled", "{told}");
+    assert_eq!(told["parts"], json!({"wide-s2":"cancelled"}));
+    group(20);
+    shift_ends(&q);
+    assert_eq!(
+        q.calls().lines().count(),
+        1,
+        "nobody works for a cancelled job"
+    );
+    q.status("wide-s1", "verified", 1);
+    q.status("wide-s2", "cancelled", 0);
+
+    let told = q.json(&["retry", "wide"]);
+    assert_eq!(told["parts"], json!({"wide-s2":"queued"}), "{told}");
+    shift_ends(&q);
+    q.status("wide", "verified", 2);
+}
+
+#[test]
+fn cancelling_a_split_job_ends_the_agent_of_a_smaller_one() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("hold"), "").unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("started");
+    let told = q.json(&["cancel", "wide"]);
+    let soon = told["parts"]["wide-s1"].as_str().unwrap();
+    assert!(
+        soon.starts_with("Its agent ends within a few seconds"),
+        "{told}"
+    );
+    let start = Instant::now();
+    while shift.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", q.all());
+        thread::sleep(Duration::from_millis(20));
+    }
+    for id in ["wide", "wide-s1", "wide-s2"] {
+        assert_eq!(q.json(&["status", id])["status"], "cancelled", "{id}");
+    }
+    assert_eq!(q.calls().lines().count(), 1, "{}", q.calls());
 }
 
 #[test]
