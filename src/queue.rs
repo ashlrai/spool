@@ -113,6 +113,14 @@ pub enum Command {
         /// ID of the new job.
         #[arg(long)]
         id: String,
+        /// The pull request with this change. Its agent hears which checks failed there and
+        /// what people of the project still ask for on the files of the job. This reads GitHub
+        /// through `gh`. Words of your own come first.
+        #[arg(long, value_name = "NUMBER")]
+        pull: Option<u64>,
+        /// Where that pull request is, if not in the repository of the job.
+        #[arg(long, value_name = "OWNER/NAME", requires = "pull")]
+        repo: Option<String>,
         text: Option<String>,
     },
     /// Print the verified change of a job as a Git diff.
@@ -2005,7 +2013,20 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     }
                     Ok(job)
                 }
-                Command::Revise { job, id, text } => {
+                Command::Revise {
+                    job,
+                    id,
+                    pull: Some(number),
+                    repo,
+                    text,
+                } => {
+                    let text = text.unwrap_or_default();
+                    let asked = queue.asked(&job, number, repo.as_deref(), &text)?;
+                    let mut row = queue.revise(&job, id, &asked.text, &pool)?;
+                    row["pull"] = asked.told;
+                    Ok(row)
+                }
+                Command::Revise { job, id, text, .. } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(
