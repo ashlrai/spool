@@ -1668,6 +1668,36 @@ print(json.dumps(%r))
         ):
             self.reject(bad, *CLAUDE)
 
+    def test_map_arguments_do_not_copy_earlier_entries(self):
+        copied = 0
+
+        class Args(usage.argparse.Namespace):
+            def __setattr__(self, name, value):
+                nonlocal copied
+                if name == "map" and getattr(self, name, None) and self.map is not value:
+                    copied += len(self.map)
+                super().__setattr__(name, value)
+
+        class Parser(usage.Parser):
+            def parse_args(self):
+                return super().parse_args(argv, namespace=Args())
+
+        argv = ["antigravity"]
+        quota = {}
+        for i in range(64):
+            argv.extend(("--map", f"b{i}=w{i}"))
+            quota[f"b{i}"] = {"remaining_fraction": i % 2, "reset_time": STAMP}
+        stdin = Mock(buffer=io.BytesIO(json.dumps({"quota": quota}).encode()))
+        emit = Mock()
+        with _DIRECT, patch.multiple(usage, Parser=Parser, emit=emit), patch.object(
+            sys, "stdin", stdin
+        ):
+            usage.main()
+        self.assertEqual(copied, 0)
+        self.assertEqual(json.loads(emit.call_args[0][0])["windows"], {
+            f"w{i}": {"remaining_bps": (i % 2) * 10000, "reset_at": RESET} for i in range(64)
+        })
+
     def test_mappings_for_checks_duplicate_targets_without_scanning(self):
         checks = 0
 

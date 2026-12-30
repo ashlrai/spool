@@ -701,6 +701,11 @@ def fetch(provider, timeout, *, want_models=True):
                 raise TimeoutError()
 
 
+class AddMapping(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.map.append(values)
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # Never echo unrecognized arguments, which may contain private data.
@@ -711,7 +716,8 @@ def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy", "muse"))
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append",
+    # Each invocation gets a fresh list. argparse's append copies all earlier mappings.
+    mode.add_argument("--map", metavar="SOURCE=WINDOW", action=AddMapping, default=[],
                       help="map a provider limit to a Spool window. To map both Codex "
                            "limits, use --map primary=short --map secondary=week")
     mode.add_argument("--inventory", action="store_true", help="show Codex profile or agy group quotas")
