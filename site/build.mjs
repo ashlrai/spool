@@ -498,7 +498,7 @@ const everything = [...pages.keys()].filter(file => file.endsWith('.md') && file
 const full = everything.map(file => `<!-- ${SITE}${pages.get(file)} -->\n\n${toMarkdown(file).replace(/^>.*\n\n/, '')}`).join('\n\n')
 write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
-  size: `${Math.round(full.length / 1000)} KB`,
+  size: `${Math.round(Buffer.byteLength(full) / 1000)} KB`,
   'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status, page }) => `- ${name}: ${status ? status + '. ' : ''}${how} [Guide](${away(page, '')})`).join('\n')}`).join('\n\n'),
   pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`, `- [Connect a computer or a plan](${SITE}/connect.md): add a computer, a local model or a subscription.`, `- [Connected computers and plans](${SITE}/resources.md): remaining usage and the job each resource holds.`].join('\n'),
 }))

@@ -914,6 +914,23 @@ fn only_what_can_run_for_long_is_kept() {
 }
 
 #[test]
+fn what_people_ask_for_elsewhere_is_looked_for_again() {
+    let place = Place::new();
+    let asked = place.0.path().join("asked");
+    let gh = "#!/bin/sh\necho \"$*\" >> \"$HOME/../asked\"\necho '[]'\n";
+    executable(&place.0.path().join("bin/gh"), gh);
+    // A path of the person begins in the folder where they typed it.
+    place.start("--name wishes requests github o/r --mention m.json");
+    place.until("a look at GitHub", || asked.exists());
+    let row = place.status()["commands"]["wishes"].take();
+    assert_eq!(
+        row["command"], "spool requests github o/r --mention m.json",
+        "{row}"
+    );
+    place.json(&["service", "stop"]);
+}
+
+#[test]
 fn a_kept_command_ends_kindly_once_nobody_holds_its_input() {
     let place = Place::new();
     for command in [
