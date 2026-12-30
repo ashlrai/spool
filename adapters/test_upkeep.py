@@ -1324,6 +1324,10 @@ class UpkeepTests(unittest.TestCase):
                 self.assertEqual(go(), ("available", why))
                 self.assertEqual(calls, [], "nobody may end it")
             self.assertEqual(go("--now"), ("available", "asked_from_inside"))
+            for table in ([], [rests[-1]]):
+                for mode in ((), ("--now",)):
+                    self.assertEqual(go(*mode), ("available", "process_state_unavailable"))
+                    self.assertEqual(calls, [])
             table = rests
             for said in (
                 "person_at_work",
@@ -1373,7 +1377,7 @@ class UpkeepTests(unittest.TestCase):
         def command(argv, cwd, **rest):
             name = Path(argv[0]).name
             if name == "ps":
-                return b""
+                return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
                 (bot / "Contents/Info.plist").write_bytes(b"<plist")
                 return b"10"
@@ -1408,7 +1412,7 @@ class UpkeepTests(unittest.TestCase):
         def command(argv, cwd, **rest):
             name = Path(argv[0]).name
             if name == "ps":
-                return b""
+                return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
                 return b"10"
             if name in {"codesign", "open"}:

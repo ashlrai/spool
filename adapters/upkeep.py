@@ -652,6 +652,8 @@ def quiet(install, cwd, now):
     if not now:
         require(not any(own and pid not in inside for pid, (_, own) in rows.items()), "used_elsewhere")
         require(not any(rows[pid][0] for pid in inside), "busy_inside")
+    # Even --now needs the app's process tree to rule out a request from inside.
+    require(inside, "process_state_unavailable")
 
 
 def restart(install, target, now):
