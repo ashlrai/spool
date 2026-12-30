@@ -433,8 +433,10 @@ class Linux:
     def memory(self):
         values = optional(lambda: linux_memory(proc("meminfo"))) or linux_memory("")
         signal = memory_signal(values["ram_total_bytes"], values["ram_available_bytes"])
-        stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
-        values["memory_pressure"] = strongest(signal, stalls or "unknown")
+        if signal != "critical":
+            stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
+            signal = strongest(signal, stalls or "unknown")
+        values["memory_pressure"] = signal
         return values
 
     def on_battery(self):

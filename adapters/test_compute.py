@@ -738,6 +738,15 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
         self.assertEqual(visited, ["nr_free_pages 9", "pswpin 4", "pswpout 12"] * 2)
 
+    def test_linux_reads_stalls_only_when_they_can_raise_memory_pressure(self):
+        host = m.Linux.__new__(m.Linux)
+        files = {"pressure/memory": "full avg10=1.00\n"}
+        with patch.object(m, "proc", side_effect=lambda name: files[name]) as read:
+            for available in (4, 5):
+                files["meminfo"] = f"MemTotal: 100 kB\nMemAvailable: {available} kB\n"
+                self.assertEqual(host.memory()["memory_pressure"], "critical")
+        self.assertEqual([call.args[0] for call in read.call_args_list], ["meminfo", "meminfo", "pressure/memory"])
+
     def test_linux_memory_stops_reading_meminfo_after_the_four_values_it_needs(self):
         visited = []
 
