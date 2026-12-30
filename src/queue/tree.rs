@@ -624,18 +624,33 @@ impl Tree {
         Ok(!together)
     }
 
-    /// Another change that this one contradicts, if there is one.
+    /// Another change that this one contradicts, if there is one. Only the check that
+    /// failed is run for that, and only in the time left. Without an answer there is none.
     fn partner(
         &self,
         base: &str,
         changes: &[(Vec<u8>, String)],
         n: usize,
+        (id, until): (&str, Instant),
     ) -> Result<Option<usize>> {
-        if changes.get(n).is_none_or(|change| change.0.is_empty()) {
+        let passes = |some: &[&(Vec<u8>, String)]| {
+            let some: Vec<_> = some.iter().copied().cloned().collect();
+            let made = self.stack(base, &some, false)?;
+            self.text(&["reset", "--hard", "HEAD"])?;
+            // A patch that does not fit is a conflict, not a contradiction.
+            let fits = made.iter().all(Option::is_some);
+            let last = made.into_iter().flatten().next_back().filter(|_| fits);
+            last.map_or(Ok(None), |commit| self.passes(&commit, id, until))
+        };
+        if changes[n].0.is_empty() || passes(&[&changes[n]])? != Some(true) {
             return Ok(None);
         }
-        for m in 0..changes.len() {
-            if m != n && self.contradicts(base, &changes[n], &changes[m])? {
+        for (m, other) in changes.iter().enumerate() {
+            if m != n
+                && !other.0.is_empty()
+                && passes(&[other])? == Some(true)
+                && passes(&[&changes[n], other])? == Some(false)
+            {
                 return Ok(Some(m));
             }
         }
@@ -705,7 +720,7 @@ impl Tree {
             let alone = own.clone().count() == 1;
             let failed = self.look(tip, until)?;
             for (id, said) in failed {
-                let (commit, why) = match self.pointed(&said, tip, own.clone())? {
+                let (commit, why) = match self.pointed(&said, tip, base, own.clone())? {
                     Some(commit) => (commit, "failed with it"),
                     // A regression can name only the older test that caught it.
                     // An ordering commit can break the check on its own.
@@ -717,7 +732,7 @@ impl Tree {
                 let n = made.iter().position(|c| c.as_ref() == Some(commit));
                 let n = n.context("missing change")?;
                 // One of two that contradict each other can be the one a log names.
-                if let Some(m) = self.partner(base, &changes, n)? {
+                if let Some(m) = self.partner(base, &changes, n, (&id, until))? {
                     let why = "These two changes contradict each other. Both are left out.";
                     named.insert(n, why.into());
                     named.insert(m, why.into());
@@ -738,6 +753,22 @@ impl Tree {
                 return Ok((made, named));
             }
         }
+    }
+
+    /// Whether one check passes on a commit, unless the time is over before that is
+    /// certain. A check that this commit does not have cannot fail on it.
+    fn passes(&self, commit: &str, id: &str, until: Instant) -> Result<Option<bool>> {
+        if Instant::now() >= until {
+            return Ok(None);
+        }
+        let choice = checks::Choice {
+            only: &[id.to_owned()],
+            allow_missing: true,
+            until: Some(until),
+            ..Default::default()
+        };
+        let passed = self.check_results(commit, choice)?.is_empty();
+        Ok((Instant::now() < until).then_some(passed))
     }
 
     /// A remembered pass can outlive a later failure. Confirm it on the base
@@ -847,33 +878,72 @@ impl Tree {
         Ok(tree.git(&args, &[])?.stdout)
     }
 
+    /// The newest first-parent ancestor of `tip` whose tree is already `base`.
+    /// After a landing that rewrote commit ids, that is the last delivered work.
+    fn batch_base(&self, base: &str, tip: &str) -> Result<String> {
+        let Ok(want) = self.text(&["rev-parse", &format!("{base}^{{tree}}")]) else {
+            return Ok(base.to_owned());
+        };
+        let log = self.text(&["log", "--first-parent", "--format=%H %T", tip])?;
+        for line in log.lines() {
+            let Some((commit, tree)) = line.split_once(' ') else {
+                continue;
+            };
+            if tree == want {
+                return Ok(commit.to_owned());
+            }
+        }
+        Ok(base.to_owned())
+    }
+
     /// Which of these commits a log about the last one points at. It names a file
     /// of the change and shows words that this file did not have before, such as
     /// the name of its new test. Or it names a line that the change wrote, as a
-    /// compiler does.
+    /// compiler does. Only the batch after `base` is read, and only a short log
+    /// and a few files, so a long factory history cannot stall delivery.
     pub(super) fn pointed<'a>(
         &self,
         said: &str,
         tip: &str,
+        base: &str,
         made: impl Iterator<Item = &'a String>,
     ) -> Result<Option<&'a String>> {
+        const SAID: usize = 1400;
+        const FILES: usize = 32;
+        let mut said = said.to_owned();
+        if said.len() > SAID {
+            let mut end = SAID;
+            while !said.is_char_boundary(end) {
+                end -= 1;
+            }
+            said.truncate(end);
+        }
+        let base = self.batch_base(base, tip)?;
+        let range = format!("{base}..{tip}");
+        let batch: BTreeSet<_> = self
+            .text(&["rev-list", &range])?
+            .lines()
+            .map(str::to_owned)
+            .collect();
         let show = |commit: &str, file: &str| {
             let text = self.text(&["show", &format!("{commit}:{file}")]);
             text.unwrap_or_default()
         };
-        let shown = words(said);
-        let made: Vec<_> = made.collect();
+        let shown = words(&said);
+        let made: Vec<_> = made.filter(|change| batch.contains(*change)).collect();
         let (mut best, mut named) = ((0, None), BTreeSet::new());
         for &change in &made {
             let mut new = 0;
             let files = self.files(change)?.into_iter();
-            for file in files.filter(|file| mentions(said, file)) {
-                let file = &file;
-                let (old, now) = (show(&format!("{change}^"), file), show(change, file));
+            for file in files.filter(|file| mentions(&said, file)) {
+                if named.len() >= FILES && !named.contains(&file) {
+                    continue;
+                }
+                let (old, now) = (show(&format!("{change}^"), &file), show(change, &file));
                 let (old, now) = (words(&old), words(&now));
                 let own = shown.intersection(&now).filter(|w| !old.contains(*w));
                 new += own.count();
-                named.insert(file.clone());
+                named.insert(file);
             }
             if new > best.0 {
                 best = (new, Some(change));
@@ -883,6 +953,7 @@ impl Tree {
             return Ok(best.1);
         }
         let said = said.replace('\\', "/");
+        let since = format!("{base}..{tip}");
         for file in named {
             for (at, _) in said.match_indices(&file) {
                 let after = said[at + file.len()..].strip_prefix(':').unwrap_or("");
@@ -891,7 +962,7 @@ impl Tree {
                     continue;
                 };
                 let line = format!("-L{line},{line}");
-                let args = ["blame", "--porcelain", &line, tip, "--", &file];
+                let args = ["blame", "--porcelain", &line, &since, "--", &file];
                 // It can count the lines of another state, and have too few.
                 let by = self.text(&args).unwrap_or_default();
                 if let Some(change) = made.iter().find(|c| by.starts_with(c.as_str())) {

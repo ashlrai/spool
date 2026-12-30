@@ -330,7 +330,7 @@ mod tests {
         works(&built);
         assert!(newest::leads(&state));
         drop(shift);
-        assert!(!newest::leads(&state));
+        assert!(crate::store::soon(|| !newest::leads(&state)));
     }
 
     #[test]

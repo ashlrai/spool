@@ -40,6 +40,24 @@ spool queue patch empty-mean > empty-mean.patch
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
 
+If the project keeps `.spool-workspace.json`, `--workspace DIR` only shows the working
+copy it describes. The same command with the hash that it printed makes that copy, on a
+branch `spool/ID`, in a folder outside the checkout, and adds the job:
+
+```sh
+spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy
+spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy --expect-workspace HASH
+```
+
+A change that spans several repositories is planned with `--group`. The answer
+names the landing order. `--results` checks that every mission was verified on
+the recorded base. Nothing is added and nothing is merged:
+
+```sh
+spool queue add --group change.json
+spool queue add --group change.json --results results.json
+```
+
 In the app a press on a job shows the same:
 
 <picture>
@@ -82,9 +100,10 @@ While the answer of an agent is checked, that agent already works on the next jo
 agents have work as long as jobs wait. By default they work on as many jobs at once as
 your pool has places, the `slots` of all accounts together and [some
 more](usage.md#more-at-once-before-it-is-lost) while a plan would lose something.
-`--jobs 3` allows fewer. As many jobs again can be checked meanwhile. If more of them
-wait for your computer, nothing new begins, because another answer would only wait too.
-With `--jobs 1` there is one job at a time, and the next begins when its check is over.
+`--jobs 3` allows fewer. As many jobs again can be checked meanwhile, or wait until their
+agent has done another one. If there are more of them, nothing new begins, because another
+answer would only wait too. With `--jobs 1` there is one job at a time, and the next begins
+when its check is over.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -123,6 +142,11 @@ If the worker there is older than this version of Spool, nobody can tell whether
 ended, so the account stays taken as long as the call may last. Tests that run just then
 finish first, and if they pass, the job is done after all.
 
+A job that was too large for every worker can have been split into smaller ones, such as
+`ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
+as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
+that nothing counts twice.
+
 ### Take over a local queue
 
 Start one `spool queue work --coordinator primary` and one
@@ -153,15 +177,17 @@ works for every command that can run for long, `remote serve` too. A command goe
 first word. To keep two of a kind, name one: `spool service start --name nights` and then
 the command. The same name again replaces what it stood for.
 
-They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
-two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
+They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
+of a round each agent finishes the call it is at, and the next round goes on with its job.
+Between two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
 the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
 goes on with the new versions. If the program is replaced during a round, each kept command
 finishes the step it began and starts again on the new version. A job that already runs stays
-with its worker. `status` names an older process that a command still waits on. A command that
-fails at once is tried again after 10 seconds, and then waits twice as long each time, up to
-ten minutes. `status` says why it failed, when, how often in a row, and when it is tried
-again. In JSON those are `error`, `failed_at`, `failed_in_a_row` and `next_at`.
+with its worker, and a shift that you started yourself goes on. `status` names an older
+process that a command still waits on. A command that fails at once is tried again after 10
+seconds, and then waits twice as long each time, up to ten minutes. `status` says why it
+failed, when, how often in a row, and when it is tried again. In JSON those are `error`,
+`failed_at`, `failed_in_a_row` and `next_at`.
 
 ```sh
 spool service stop improve
@@ -222,8 +248,27 @@ patch](../desktop/README.md#send-a-patch-back).
 A job that failed takes a comment, too. It left no change, so the agents of the new job
 get its goal and what you wrote.
 
+Is the change on GitHub already? Then give the number of its pull request, with or
+without words of your own:
+
+```sh
+spool queue revise empty-mean --id empty-mean-3 --pull 12
+```
+
+The agent hears which checks failed on its newest commit, and each review comment that is
+still open, with the file and line. Only comments on files of the job count, and only by
+owners, members and collaborators of the project. `pull` in the answer says how many went
+along and how many did not. Spool reads this with GitHub's `gh`. It answers nobody there.
+
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
-note. When the new job has ended, it can have one of these reasons:
+note. There, it can also have notes on lines of the change, on the `new` side or the `old`:
+
+```sh
+echo '{"text": "Almost.", "notes": [{"file": "mean.py", "side": "new", "first": 2, "last": 3, "text": "One line is enough."}]}' |
+  spool queue revise empty-mean --id empty-mean-4
+```
+
+In the app, press a line of the patch. When the new job has ended, it can have one of these reasons:
 
 | Reason | What it means |
 | --- | --- |
@@ -317,6 +362,7 @@ aside and goes on with the others.
 | --- | --- | --- |
 | Changes wait and none lands | 15 minutes | 1 hour |
 | The loop | 10 minutes | 30 minutes |
+| Places are free and issues with the label of the loop are open, but it begins none | 10 minutes | 30 minutes |
 | A pull request of the loop | 90 minutes | 4 hours |
 | The command that follows a merge | 30 minutes | 30 minutes |
 | An agent whose calls only break off | 20 minutes | 4 hours |
@@ -355,7 +401,8 @@ next idea, at most once a day for each kind. With `--json`, each entry of `still
 `id` that stays while this one lasts, how many agents wait (`places`), the cause (`why`),
 what a check or GitHub said (`said`), what Spool does about it (`does`), what else can
 help (`helps`) and whether that is needed now (`turn`). When it has ended, it goes into
-`stills.jsonl` in the state folder.
+`stills.jsonl` in the state folder. `stills` in `spool analytics --json` counts those of one
+kind in one day together: how many, how long they lasted and what Spool did about the last.
 
 ## Keep computers awake
 
@@ -491,4 +538,5 @@ With `--resume` it goes on after an interruption. The report is in
 - [A plan](advance.md) of several changes that build on each other.
 - [Spool's own search](improve.md) for what to improve next.
 - [A change in a tool](news.md) that you use.
+- [What people ask for](requests.md) on GitHub, or in Linear, Jira or Slack.
 - [A teammate's request](team.md#turn-a-request-into-a-change) that you approve.

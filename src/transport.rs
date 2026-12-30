@@ -727,7 +727,11 @@ fn watch(
     let started = |id: u32| {
         // Without this note, whoever goes on after a crash only waits longer.
         if let Some(note) = note {
-            let _ = std::fs::write(note, id.to_string());
+            #[cfg(unix)]
+            let id = unix::mark(id);
+            #[cfg(windows)]
+            let id = id.to_string();
+            let _ = std::fs::write(note, id);
         }
     };
     #[cfg(unix)]
@@ -759,6 +763,67 @@ mod tests {
             limit,
             &[],
         )
+    }
+
+    /// Whoever starts a program has to take note of its end. In a container nobody may do so
+    /// for one whose starter is gone, and then it stays in the list of processes for good.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_in_which_every_program_has_ended_is_over() {
+        use std::{io::Read, os::unix::process::CommandExt};
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("call.group");
+        // The first one ends at once and leaves another in its group.
+        let mut first = Command::new("/bin/sh")
+            .args(["-c", "sleep 60 >/dev/null & echo $!"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::fs::write(&note, first.id().to_string()).unwrap();
+        let mut other = String::new();
+        let told = first.stdout.take().unwrap().read_to_string(&mut other);
+        told.unwrap();
+        let other: i32 = other.trim().parse().unwrap();
+        assert!(!ended(&note), "one of them still works");
+
+        // SAFETY: the test started it, and nothing but this ends it.
+        assert_eq!(unsafe { libc::kill(other, libc::SIGKILL) }, 0);
+        let began = Instant::now();
+        while !ended(&note) {
+            assert!(began.elapsed() < Duration::from_millis(PATIENT / 6));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        first.wait().unwrap();
+        assert!(ended(&note));
+    }
+
+    /// The numbers of programs begin again when a computer or a container starts.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_group_with_the_number_of_an_older_one_is_another_one() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("call.group");
+        let mut sleep = Command::new("sleep");
+        let mut sleep = sleep.arg("60").process_group(0).spawn().unwrap();
+        // One that began at another time had this number, or nobody noted when it began.
+        for (mark, gone) in [
+            (format!("{} 1", sleep.id()), true),
+            (sleep.id().to_string(), false),
+        ] {
+            std::fs::write(&note, mark).unwrap();
+            assert_eq!(ended(&note), gone);
+            end(&note);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(sleep.try_wait().unwrap().is_none(), "it ended another one");
+        }
+
+        std::fs::write(&note, unix::mark(sleep.id())).unwrap();
+        assert!(!ended(&note), "it still works");
+        end(&note);
+        assert!(!sleep.wait().unwrap().success());
+        assert!(ended(&note));
     }
 
     #[test]

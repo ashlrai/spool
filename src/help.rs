@@ -19,7 +19,10 @@ use std::{
 /// first. Clap has one heading for all commands.
 const GROUPS: [(&str, &str); 9] = [
     ("Start", "up init docs access doctor"),
-    ("Work", "queue service run plan patch batch resume settle"),
+    (
+        "Work",
+        "queue requests service run plan patch batch resume settle",
+    ),
     (
         "Watch",
         "status map inbox activity outside factories trace analytics numbers remote",
@@ -33,7 +36,7 @@ const GROUPS: [(&str, &str); 9] = [
         "Improve",
         "improve check prove news upkeep changelog experiment cycle community contribute receive",
     ),
-    ("Keys and accounts", "vault account as"),
+    ("Keys and accounts", "vault account as cloud"),
     ("Computers", "compute storage peer lease"),
     ("For programs", "schema mcp observe bus"),
 ];
@@ -385,6 +388,7 @@ spool init factory --all-in --track claude-cli,codex --connect claude,codex
 spool init factory --all-in --connect claude --limit claude=12/5h
 spool init factory --model qwen3:4b
 spool init factory --connect opencode --project /absolute/path/to/repository
+spool init factory --pack ../pack
 spool docs
 spool docs queue
 spool docs --find "use two accounts"
@@ -393,6 +397,8 @@ spool access --refresh --fleet
 spool doctor --all-in
 spool doctor --all-in --live
 spool queue add mission.json --id first
+spool queue add mission.json --id first --workspace ../try
+spool queue add --group change.json
 spool queue work --all-in --live
 spool queue status
 spool queue status first
@@ -451,6 +457,7 @@ spool activity --minutes 60
 spool activity --still
 spool factories
 spool factories --name "Night shift"
+spool factories --everywhere
 spool trace first
 spool trace --summary --days 7
 spool analytics
@@ -523,6 +530,9 @@ spool integrations
 spool integrations --refresh --fleet
 spool offers
 spool offers --refresh
+spool cloud login
+spool cloud link
+spool cloud status
 spool lease status
 spool lease beat --host laptop
 spool lease claim --host standby
@@ -602,6 +612,11 @@ spool community export first --out replay.json
 spool contribute OWNER/REPO -- python3 -m unittest
 spool receive OWNER/REPO
 spool receive OWNER/REPO --list
+spool requests github OWNER/REPO --mention fix.json
+spool requests linear --team ENG --label spool --mission fix.json
+spool requests slack --workspace T0123 --channel C0123 --person U0123 --missions missions
+spool requests jira --site example.atlassian.net --project APP --email you@example.com --label spool --mission fix.json
+spool requests github OWNER/REPO --pull-request review.json
 spool numbers
 spool numbers --publish
 spool numbers --check "build and test"

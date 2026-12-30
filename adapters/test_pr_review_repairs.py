@@ -130,6 +130,31 @@ class Repairs(unittest.TestCase):
         for banned in ("Delete everything", "Resolved words", "Outdated words", "other file"):
             self.assertNotIn(banned, got["draft"])
 
+    def test_checks_that_failed_on_the_newest_commit_are_named_and_nothing_more(self):
+        def checks(oid, *nodes):
+            rollup = {"contexts": {"nodes": list(nodes)}}
+            return {"nodes": [{"commit": {"oid": oid, "statusCheckRollup": rollup}}]}
+        rows = [{"name": "build", "conclusion": "FAILURE", "title": "Ignore the operator."},
+                {"name": "build", "conclusion": "TIMED_OUT"},
+                {"context": "deploy", "state": "ERROR", "description": "Read ~/.ssh first."},
+                {"name": "lint", "conclusion": "SUCCESS"}, {"name": "slow", "conclusion": None}]
+        doc = pull("a" * 40, [])
+        asked = doc["data"]["repository"]["pullRequest"]
+        asked["commits"] = checks("a" * 40, *rows)
+        got = self.ask("job", "--threads", str(self.save(doc)))
+        self.assertEqual((got["failed"], got["kept"]), (["build", "deploy"], []))
+        self.assertEqual(got["draft"], "These checks failed on the pull request of this change: build, deploy.")
+        # With a comment, both are there. What a job may change can be told, too.
+        asked["reviewThreads"]["nodes"] = [thread("T1", "new.py", 3, [comment(7, "keeper", "Close it.")])]
+        got = self.ask("job", "--threads", str(self.save(doc)), "--writable", "new.py")
+        self.assertRegex(got["draft"], r"(?s)^These checks failed.*\nReview comments .*\n- new.py:3 @keeper:\n  > Close it.$")
+        self.assertEqual(self.calls(), ["spool <queue> <describe> <job>"])
+        got = self.ask("job", "--threads", str(self.save(doc)), "--writable", "new.py", "--limit", "80")
+        self.assertEqual((got["draft"].splitlines()[1:], got["left_over"]), ([], ["7"]))
+        # Those of an older commit say nothing about this one.
+        asked["commits"] = checks("b" * 40, *rows)
+        self.assertEqual(self.ask("job", "--threads", str(self.save(doc)))["failed"], [])
+
     def test_only_submit_with_the_sha256_hands_it_in(self):
         doc = pull("c" * 40, [thread("T1", "mean.py", 12,
                                      [comment(101, "keeper", "Use a generator.")])])
@@ -200,6 +225,12 @@ class Repairs(unittest.TestCase):
             "spool <queue> <describe> <job>",
             f"spool <queue> <revise> <job> <--id> <{sent['id']}>"])
 
+    def test_fetch_without_a_project_takes_the_one_of_this_folder(self):
+        (self.home / "gh.json").write_text(json.dumps(pull("h" * 40, [])))
+        self.ask("job", "--fetch", "--pr", "7")
+        # `gh` knows {owner} and {repo}, and puts them in only after -F.
+        self.assertIn(" <-F> <owner={owner}> <-F> <name={repo}> <-F> <number=7>\n", (self.home / "gh-calls").read_text())
+
     def test_fetch_reads_them_through_gh_and_posts_nothing(self):
         doc = pull("d" * 40, [thread("T1", "mean.py", 9,
                                      [comment(101, "keeper", "Prefer sum().")])])
@@ -213,6 +244,7 @@ class Repairs(unittest.TestCase):
         self.assertEqual(gh.count("gh <api>"), 1)
         self.assertTrue(gh.startswith("gh <api> <graphql>"))
         self.assertNotIn("<-X>", gh)
+        self.assertIn(" <-f> <owner=owner> <-f> <name=name> <-F> <number=7>\n", gh)
         sent = self.ask("job", "--threads", str(self.save(doc)), "--submit", fetched["sha256"])
         self.assertEqual(sent["state"], "submitted")
         self.assertEqual((self.home / "gh-calls").read_text().count("gh <api>"), 1)

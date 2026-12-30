@@ -56,6 +56,15 @@ impl Default for Crashes {
 }
 
 impl Crashes {
+    #[cfg(test)]
+    pub(crate) fn of(folder: &Path) -> Self {
+        Self {
+            folder: Some(folder.into()),
+            since: UNIX_EPOCH,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn look(&mut self) -> Vec<Event> {
         let folder = self.folder.iter().flat_map(fs::read_dir).flatten();
         let files: Vec<_> = folder.flatten().map(|file| file.path()).collect();

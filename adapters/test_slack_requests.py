@@ -58,19 +58,22 @@ class Requests(unittest.TestCase):
         self.drafts.mkdir()
         self.cfg = SimpleNamespace(channel=CHANNEL, people={PERSON}, bot=BOT,
                                    workspace=None, drafts=self.drafts,
-                                   templates=sr.load_templates(self.templates))
+                                   templates=sr.load_templates(self.templates, self.drafts))
         self.state = {"version": 1, "seen": {}, "cursor": None, "threads": []}
 
     def files(self):
         return sorted(path.name for path in self.drafts.glob("*.json")
                       if path.name != ".slack-requests.json")
 
+    def origin(self, name):
+        return json.loads((self.drafts / "from" / name).read_text())
+
     def test_allowed_person_and_template_give_one_draft(self):
         report = sr.process([row(mention("the login link is old"))], self.cfg,
                             self.state, self.drafts)
         name = "C0000000000-1700000000-000001.json"
         self.assertEqual(report["drafts"], [name])
-        item = json.loads((self.drafts / name).read_text())
+        item = self.origin(name)
         self.assertEqual(item["kind"], "slack_request")
         self.assertEqual(item["template"], "fix-bug")
         self.assertEqual(item["channel"], CHANNEL)
@@ -78,8 +81,31 @@ class Requests(unittest.TestCase):
         self.assertEqual(item["ts"], TS1)
         self.assertEqual(item["sender"], PERSON)
         self.assertEqual(item["request"], "the login link is old")
-        mission = dict(TEMPLATE, goal='Fix it.\n\n"the login link is old"')
-        self.assertEqual(item["mission"], mission)
+        mission = dict(TEMPLATE, goal='Fix it.\n\n"the login link is old"', root="../templates")
+        self.assertEqual(json.loads((self.drafts / name).read_text()), mission)
+
+    def test_a_draft_names_the_project_of_its_template(self):
+        for root in (".", "../app", str(self.drafts.parent / "far")):
+            with self.subTest(root):
+                (self.templates / "fix-bug.json").write_text(json.dumps(dict(TEMPLATE, root=root)))
+                found = sr.load_templates(self.templates, self.drafts)["fix-bug"]["root"]
+                self.assertEqual((self.drafts / found).resolve(), (self.templates / root).resolve())
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real queue")
+    def test_the_queue_takes_every_draft(self):
+        pool = Path(self.home.name) / "pool.json"
+        pool.write_text(json.dumps({
+            "version": 1, "default": "solo",
+            "groups": {"offline": {"billing": "local", "slots": 1, "limit": 10}},
+            "resources": {"worker": {"group": "offline", "command": ["never-run"], "units": 1, "context_bytes": 8192}},
+            "actions": {"solo": {"writer": "worker"}}}))
+        (self.templates / "a.py").write_text("print()\n")
+        sr.process([row(mention("the login link is old"))], self.cfg, self.state, self.drafts)
+        spool = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
+        done = subprocess.run([spool, "queue", "add", self.drafts / self.files()[0], "--id", "asked", "--pool", pool],
+                              capture_output=True, encoding="utf-8", timeout=30, env={**os.environ, "HOME": self.home.name})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(json.loads(done.stdout)["accepted"])
 
     def test_same_message_read_twice_gives_no_second_draft(self):
         rows = [row(mention("again"))]
@@ -91,6 +117,10 @@ class Requests(unittest.TestCase):
         self.assertEqual(second["drafts"], [])
         self.assertEqual(second["known"], 1)
         self.assertEqual(len(self.files()), 1)
+        # A run that ended between the two files wrote only where the draft comes from.
+        (self.drafts / first["drafts"][0]).unlink()
+        third = sr.process(rows, self.cfg, {"version": 1, "seen": {}}, self.drafts)
+        self.assertEqual(third["drafts"], first["drafts"])
 
     def test_bot_edit_stranger_other_channel_and_other_type_give_nothing(self):
         rows = [row(mention("x"), user=None, bot_id="B001", subtype="bot_message"),
@@ -121,7 +151,7 @@ class Requests(unittest.TestCase):
         report = sr.process([row(mention("later"), ts=TS2, thread_ts=ROOT)],
                             self.cfg, self.state, self.drafts)
         self.assertEqual(len(report["drafts"]), 1)
-        item = json.loads((self.drafts / report["drafts"][0]).read_text())
+        item = self.origin(report["drafts"][0])
         self.assertEqual(item["thread"], ROOT)
         self.assertEqual(item["ts"], TS2)
 
@@ -143,7 +173,7 @@ class Requests(unittest.TestCase):
     def test_entities_in_the_request_are_restored(self):
         report = sr.process([row(mention("a &lt;b&gt; &amp; &amp;lt;"))], self.cfg,
                             self.state, self.drafts)
-        item = json.loads((self.drafts / report["drafts"][0]).read_text())
+        item = self.origin(report["drafts"][0])
         self.assertEqual(item["request"], "a <b> & &lt;")
 
     def test_colon_and_thread_parent_also_count(self):
@@ -184,8 +214,8 @@ class Requests(unittest.TestCase):
 
         state = dict(self.state)
         with patch.object(sr, "api", side_effect=fake):
-            user, rows, threads = sr.fetch(TOKEN, WORKSPACE, CHANNEL, state)
-        self.assertEqual(user, BOT)
+            user, rows, threads, latest = sr.fetch(TOKEN, WORKSPACE, CHANNEL, state)
+        self.assertEqual((user, latest), (BOT, TS2))
         self.assertEqual({call[0] for call in calls},
                          {"auth.test", "conversations.info",
                           "conversations.history", "conversations.replies"})
@@ -193,9 +223,7 @@ class Requests(unittest.TestCase):
         self.assertTrue(all(r["channel"] == CHANNEL for r in rows))
         report = sr.process(rows, self.cfg, state, self.drafts)
         self.assertEqual(len(report["drafts"]), 2)
-        replies = [item for item in map(lambda n: json.loads((self.drafts / n).read_text()),
-                                        report["drafts"])]
-        self.assertEqual({item["thread"] for item in replies}, {ROOT, TS2})
+        self.assertEqual({self.origin(name)["thread"] for name in report["drafts"]}, {ROOT, TS2})
 
     def test_main_over_stdin_and_fetch(self):
         argv = ["--channel", CHANNEL, "--person", PERSON,
@@ -237,6 +265,61 @@ class Requests(unittest.TestCase):
         base = Path(self.home.name)
         self.assertEqual(sorted(p.name for p in base.iterdir()), ["drafts", "templates"])
 
+    def looks(self, history, replies=lambda params: []):
+        """Look once at a channel that answers with pages of `history`, newest first."""
+        def fake(token, method, params):
+            if method == "auth.test":
+                return {"ok": True, "team_id": WORKSPACE, "user_id": BOT}
+            if method == "conversations.info":
+                return {"ok": True, "channel": {"id": CHANNEL, "is_member": True,
+                                                "is_archived": False, "is_ext_shared": False}}
+            if method == "conversations.replies":
+                return {"ok": True, "messages": replies(params)}
+            after = sr.stamp(params.get("oldest", "0.0"))
+            rows = [r for r in history if sr.stamp(r["ts"]) > after]
+            rows.sort(key=lambda r: sr.stamp(r["ts"]), reverse=True)
+            at = int(params.get("cursor", 0))
+            more = at + 100 < len(rows)
+            return {"ok": True, "messages": [dict(r) for r in rows[at:at + 100]], "has_more": more,
+                    "response_metadata": {"next_cursor": str(at + 100) if more else ""}}
+
+        with patch.dict(os.environ, {"SPOOL_SLACK_TOKEN": TOKEN}), \
+                patch.object(sr, "api", side_effect=fake), \
+                patch("sys.stdout", io.StringIO()) as out:
+            code = sr.main(["--channel", CHANNEL, "--person", PERSON, "--fetch",
+                            "--templates", str(self.templates), "--drafts", str(self.drafts),
+                            "--workspace", WORKSPACE])
+        return code, json.loads(out.getvalue())
+
+    def test_a_message_that_comes_while_the_threads_are_read_is_not_lost(self):
+        history = [row("parent", ts=ROOT, thread_ts=ROOT, reply_count=1)]
+        between, later = "1700000500.000001", "1700000500.000002"
+
+        def replies(params):
+            if len(history) == 1:
+                history.append(row(mention("between"), ts=between))
+            return [row("a reply", ts=later, thread_ts=ROOT)]
+
+        self.assertEqual(self.looks(history, replies)[1]["drafts"], [])
+        code, report = self.looks(history, replies)
+        self.assertEqual((code, len(report["drafts"])), (0, 1))
+        self.assertEqual(self.origin(report["drafts"][0])["ts"], between)
+
+    def test_a_channel_with_many_messages_begins_and_goes_on(self):
+        def many(first, count):
+            return [row("words", ts=f"{first + n}.000000") for n in range(count)]
+
+        history = many(1700000000, 5000)
+        history.append(row(mention("first"), ts="1700009000.000000"))
+        code, report = self.looks(history)
+        self.assertEqual((code, len(report["drafts"])), (0, 1))
+        # The same after a long pause.
+        history += many(1700010000, 5000)
+        history.append(row(mention("second"), ts="1700019000.000000"))
+        code, report = self.looks(history)
+        self.assertEqual((code, len(report["drafts"])), (0, 1))
+        self.assertEqual(self.looks(history)[1]["drafts"], [])
+
     def test_fetch_without_a_token_and_a_wrong_workspace(self):
         argv = ["--channel", CHANNEL, "--person", PERSON,
                 "--templates", str(self.templates), "--drafts", str(self.drafts),
@@ -265,11 +348,11 @@ class Requests(unittest.TestCase):
         # Templates need version 1 and a goal, and need a name that is a word.
         (self.templates / "fix-bug.json").write_text('{"version": 2, "goal": "x"}')
         with self.assertRaises(sr.Hold):
-            sr.load_templates(self.templates)
+            sr.load_templates(self.templates, self.drafts)
         (self.templates / "fix-bug.json").write_text(json.dumps(TEMPLATE))
         (self.templates / "not a name.json").write_text(json.dumps(TEMPLATE))
         with self.assertRaises(sr.Hold):
-            sr.load_templates(self.templates)
+            sr.load_templates(self.templates, self.drafts)
 
     def test_executable_reads_standard_input(self):
         program = str(Path(__file__).resolve().with_name("slack_requests.py"))

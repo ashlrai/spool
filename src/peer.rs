@@ -1,6 +1,7 @@
 //! Provision one fixed, public adapter over an existing trusted SSH route.
 //! The peer never receives pool data, provider settings or sign-in material.
 mod checkpoint;
+mod common;
 
 use crate::{
     fleet,
@@ -127,8 +128,11 @@ pub struct Options {
     )]
     checkpoint: bool,
     /// Parse a checkpoint file and reject unknown versions or fields.
-    #[arg(long, requires = "checkpoint")]
+    #[arg(long, requires = "checkpoint", conflicts_with = "restore")]
     read_checkpoint: Option<PathBuf>,
+    /// Go on with the jobs of a checkpoint file here, or take back what another computer did.
+    #[arg(long, requires = "checkpoint", value_name = "FILE")]
+    restore: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -425,10 +429,18 @@ fn process(
     Ok(json!(report))
 }
 
+/// The allowlisted queue checkpoint a standby can resume. No vault.
+pub fn checkpoint_export(state: &Path) -> Result<Value> {
+    checkpoint::export(state)
+}
+
 pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Value> {
     if opts.checkpoint {
         if let Some(file) = opts.read_checkpoint.as_deref() {
             return checkpoint::read_file(file);
+        }
+        if let Some(file) = opts.restore.as_deref() {
+            return checkpoint::restore(state, file);
         }
         return checkpoint::export(state);
     }

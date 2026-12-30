@@ -29,7 +29,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf, absolute},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -193,6 +193,9 @@ struct Kept {
     since: Option<u64>,
     /// The process of that run.
     pid: Option<u32>,
+    /// The program was replaced since then, so it runs the one before.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    older: bool,
     ended_at: Option<u64>,
     ended: Option<String>,
     error: Option<String>,
@@ -325,23 +328,17 @@ impl Kept {
         format!("{name:wide$}  {}\n", lines.join(&gap))
     }
 
-    fn older(
-        &self,
-        name: &str,
-        state: &Path,
-        program: &Path,
-        alive: bool,
-    ) -> Option<handover::Older> {
-        if !alive {
-            return None;
-        }
-        let pid = self.pid.or_else(|| handover::last_pid(state, name))?;
-        handover::older(pid, self.since, program)
+    fn older(&self, alive: bool) -> Option<handover::Older> {
+        (alive && self.older)
+            .then_some(self.pid)
+            .flatten()
+            .and_then(handover::older)
     }
 
     /// Writes down how a run ended and when the next one may start.
     fn finish(&mut self, status: Option<String>, error: Option<String>, quick: bool) {
         (self.since, self.ended_at, self.after, self.pid) = (None, Some(now()), false, None);
+        self.older = false;
         (self.ended, self.error) = (status, error);
         let busy = self.error.is_some() && self.failure().is_none();
         if self.failure().is_some() {
@@ -498,7 +495,8 @@ fn log(state: &Path, mut row: Value) {
             .and_then(|_| file.read_exact(&mut last))
             .is_ok();
     let prefix = if end && last[0] != b'\n' { "\n" } else { "" };
-    let _ = writeln!(file, "{prefix}{row}");
+    // One write, so that whoever reads along never gets half a row.
+    let _ = file.write_all(format!("{prefix}{row}\n").as_bytes());
 }
 
 pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Result<Value> {
@@ -617,7 +615,7 @@ fn status(entry: &Entry, state: &Path) -> Value {
     for (name, kept) in &book.commands {
         let mut row = kept.row(alive);
         let mut text = kept.text(name, wide, alive);
-        if let Some(older) = kept.older(name, state, &book.program, alive) {
+        if let Some(older) = kept.older(alive) {
             row["waiting_on"] = json!({"pid": older.pid, "version": older.version});
             let gap = format!("\n{:wide$}  ", "");
             text = text.replacen('\n', &format!("{gap}{}\n", older.text()), 1);
@@ -775,9 +773,17 @@ pub fn await_pool(pool: &Path) -> bool {
     true
 }
 
+static KEPT: AtomicBool = AtomicBool::new(false);
+
+/// Whether this command starts again once its time is up.
+pub(crate) fn goes_on() -> bool {
+    KEPT.load(Ordering::Acquire) && queue::ENDED.load(Ordering::Acquire) == 0
+}
+
 /// Ends this command, and no other, once the supervisor closes its input or is
 /// gone.
 pub fn follow(command: &Typed) {
+    KEPT.store(true, Ordering::Release);
     // These have nothing to finish. Every write of theirs is atomic.
     let endless = matches!(
         command,
@@ -860,6 +866,8 @@ struct Run {
     order: Order,
     began: Instant,
     seconds: u64,
+    /// The program was replaced after this began, so the next one takes over.
+    leaves: bool,
     /// All that it prints. The file has no name, so nobody has to remove it.
     said: File,
 }
@@ -912,6 +920,7 @@ impl Note {
                     kept.starts += 1;
                     (kept.since, kept.next_at, kept.after, kept.pid) =
                         (Some(at), None, false, Some(pid));
+                    kept.older = false;
                 }
             }
             Self::Ended {
@@ -943,7 +952,10 @@ struct Keeper<'a> {
     writes: u64,
     stop_checks: u64,
     own: Stamp,
+    /// The program that new runs start with.
+    program: Stamp,
     handing: bool,
+    cloud_beat: Option<Instant>,
 }
 
 impl<'a> Keeper<'a> {
@@ -958,7 +970,28 @@ impl<'a> Keeper<'a> {
             writes: 0,
             stop_checks: 0,
             own: None,
+            program: None,
             handing: false,
+            cloud_beat: None,
+        }
+    }
+    /// While the Mac is up, tell the cloud lease. A failed beat does not stop the factory.
+    fn beat_cloud(&mut self) {
+        let due = self
+            .cloud_beat
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(5));
+        if !due {
+            return;
+        }
+        self.cloud_beat = Some(Instant::now());
+        let _ = crate::cloud::post_lease(json!({"op": "beat", "host": "laptop"}));
+        if let Ok(mut checkpoint) = crate::peer::checkpoint_export(self.state)
+            && let Some(map) = checkpoint.as_object_mut()
+        {
+            map.remove("vault");
+            let _ = crate::cloud::post_lease(
+                json!({"op": "save_checkpoint", "checkpoint": checkpoint}),
+            );
         }
     }
     fn log(&self, row: Value) {
@@ -1036,7 +1069,7 @@ impl<'a> Keeper<'a> {
             return Ok(Value::Null);
         }
         let own = stamp(if copied { &self.book.program } else { &this });
-        self.own = own;
+        (self.own, self.program) = (own, own);
         handover::clear(self.state);
         // Status still calls the last run running until this is written. Do it
         // before `began`, so whoever waits for that sees how those runs ended.
@@ -1142,29 +1175,41 @@ impl<'a> Keeper<'a> {
                 return Ok(false);
             }
             let changed = stamp(&self.book.program);
-            if !self.handing && changed.is_some() && changed != self.own {
-                handover::ask(self.state)?;
-                self.handing = true;
+            if changed.is_some() && changed != self.program {
+                // Each of them ends by itself, also a shift. One that somebody
+                // else started goes on.
+                handover::note(self.state)?;
+                (self.program, self.handing) = (changed, true);
+                for run in runs.values_mut() {
+                    (run.leaves, run.child.stdin) = (true, None);
+                }
                 self.log(json!({"event":"handover"}));
-            }
-            if self.handing {
-                let held = queue.consumer_active().unwrap_or(true);
-                let mut handed = vec![];
-                for (name, run) in &mut runs {
-                    let queue_work = self.book.commands.get(name).is_some_and(Kept::is_queue);
-                    if queue_work {
-                        if !held {
-                            handed.push(name.clone());
+                if !self.edit(|book| {
+                    for (name, run) in &runs {
+                        let kept = book.commands.get_mut(name);
+                        if let Some(kept) = kept.filter(|kept| kept.order == run.order) {
+                            kept.older = true;
                         }
-                    } else {
-                        run.child.stdin = None;
                     }
+                })? {
+                    return Ok(false);
                 }
-                for name in handed {
-                    if let Some(run) = runs.remove(&name) {
-                        finishing.insert(name, run);
-                    }
-                }
+            }
+            if runs.values().any(|run| run.leaves) {
+                // A shift that let go of the queue finishes its jobs beside the next one.
+                let held = queue.consumer_active().unwrap_or(true);
+                let let_go = |name: &String| {
+                    let kept = self.book.commands.get(name);
+                    !held && !finishing.contains_key(name) && kept.is_some_and(Kept::is_queue)
+                };
+                let (handed, others): (Map<_>, _) = std::mem::take(&mut runs)
+                    .into_iter()
+                    .partition(|(name, run)| run.leaves && let_go(name));
+                runs = others;
+                finishing.extend(handed);
+            } else if self.handing && finishing.is_empty() {
+                self.handing = false;
+                handover::clear(self.state);
             }
             let stops = if self
                 .book
@@ -1266,6 +1311,7 @@ impl<'a> Keeper<'a> {
                 handover::clear(self.state);
                 return Ok(true);
             }
+            self.beat_cloud();
             thread::sleep(Duration::from_millis(500));
         }
     }
@@ -1312,6 +1358,7 @@ impl<'a> Keeper<'a> {
                 order: order.clone(),
                 began,
                 seconds,
+                leaves: false,
                 said,
             }),
             note,

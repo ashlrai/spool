@@ -1613,14 +1613,14 @@ fn the_improvement_loop_brings_what_it_cannot_do_itself() {
 }
 
 #[test]
-fn the_inbox_says_when_main_has_been_red_for_half_an_hour() {
+fn the_inbox_says_when_a_pull_request_of_the_loop_fails_for_half_an_hour() {
     let f = Factory::new(&["a"]);
-    let reds = |since: u64| {
+    let fails = |since: u64, ids: &[&str]| {
         f.write(
             ".spool/improve/main/progress.json",
             &json!({"serial":1,"granted":1,"areas":{},"log":[],
-                "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,
-                    "red":{"names":["lint"],"since":since,"head":"abc","ids":["lint"]}}}),
+                "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,"number":12,
+                    "red":{"names":["Linux 1"],"since":since,"head":"abc","ids":ids}}}),
         );
     };
     let found = || {
@@ -1629,31 +1629,101 @@ fn the_inbox_says_when_main_has_been_red_for_half_an_hour() {
             .filter(|entry| entry["kind"] == "red")
             .collect::<Vec<_>>()
     };
-    reds(now());
+    f.write(
+        ".spool/improve/main/tree/checks.json",
+        &json!({"version":1,"groups":[
+            {"id":"lint","run":["true"],"needs":["*"]},
+            {"id":"engine","run":["true"],"each":"tests/{name}.rs","needs":["*"]}]}),
+    );
+    fails(now(), &["lint"]);
     assert!(
         found().is_empty(),
         "none before half an hour: {:?}",
         found()
     );
-    reds(now() - 29 * 60);
+    fails(now() - 29 * 60, &["lint"]);
     assert!(
         found().is_empty(),
         "none before half an hour: {:?}",
         found()
     );
-    reds(now() - 30 * 60);
+    fails(now() - 30 * 60, &["lint"]);
     let first = found();
     assert_eq!(first.len(), 1, "{first:?}");
     let text = format!("{} {}", first[0]["ask"], first[0]["why"]);
-    assert!(text.contains("lint"), "{text}");
+    // It is the request of the loop that fails, and `main` may be fine.
+    assert!(text.contains("pull request 12"), "{text}");
+    assert!(text.contains("Linux 1"), "{text}");
+    assert!(
+        !text.contains("is red") && !text.contains("been red"),
+        "{text}"
+    );
     assert!(text.contains("spool check --only lint"), "{text}");
     assert_eq!(found().len(), 1, "never two: {:?}", found());
+
+    // `spool check` knows nothing of what only GitHub runs.
+    fails(now() - 30 * 60, &["Linux 1"]);
+    let text = found()[0]["why"].to_string();
+    assert!(!text.contains("spool check"), "{text}");
+    fails(now() - 30 * 60, &["Linux 1", "engine/inbox", "lint"]);
+    let text = found()[0]["why"].to_string();
+    assert!(
+        text.contains("`spool check --only engine/inbox,lint`"),
+        "{text}"
+    );
+
+    // Only a loop that works repairs it.
+    let nothing = || found()[0]["nothing"].as_str().unwrap().to_owned();
+    assert_eq!(
+        nothing(),
+        "If you do nothing, it stays open. Nobody repairs it before the loop works again."
+    );
+    let lock = fs::File::create(f.root().join(".spool/improve/main/lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(nothing(), "If you do nothing, the loop keeps repairing it.");
+    f.write(".spool/improve/main/paused", &json!(true));
+    assert!(nothing().contains("before the loop works again"));
+    drop(lock);
+
     f.write(
         ".spool/improve/main/progress.json",
         &json!({"serial":1,"granted":1,"areas":{},"log":[],
             "delivery":{"stage":"idle","at":now(),"commit":"c0ffee","merged":0}}),
     );
     assert!(found().is_empty(), "none after green: {:?}", found());
+}
+
+#[test]
+fn what_stops_the_factory_comes_before_what_only_informs() {
+    let f = Factory::new(&["a"]);
+    for (id, ago) in [("late", 10), ("early", 20)] {
+        f.add(id, json!({}));
+        f.became(id, "held", "execution_error");
+        let receipt = format!(".spool/queue/jobs/{id}/receipt.json");
+        f.change(&receipt, |receipt| {
+            receipt["updated_at"] = json!(now() - ago);
+        });
+    }
+    // The loop looked long before its request failed, and what it found only informs.
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[],
+            "longest":{"nobody":["idea", "waiting for its turn", 900_000]},
+            "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,
+                "red":{"names":["lint"],"since":now() - 3600,"head":"abc","ids":["lint"]}}}),
+    );
+    assert_eq!(f.kinds(), ["red", "held", "held", "slow"]);
+    let shift = f.shift();
+    f.write(
+        ".spool/queue/storage.json",
+        &json!({"local":{"status":"full","words":"The disk of this computer has 1.1 GB left."}}),
+    );
+    assert_eq!(f.kinds(), ["red", "disk", "held", "held", "slow"]);
+    // Those of one kind keep their order.
+    let inbox = f.inbox();
+    let jobs: Vec<_> = inbox.iter().filter_map(|e| e["job"].as_str()).collect();
+    assert_eq!(jobs, ["early", "late"]);
+    drop(shift);
 }
 
 #[test]
@@ -1893,6 +1963,38 @@ fn what_waits_is_told_once_together_and_only_to_who_turned_it_on() {
         assert_eq!((next(), news()), (Value::Null, false));
         later(&f, 3600);
     }
+}
+
+#[test]
+fn a_job_that_breaks_off_again_is_told_again() {
+    let f = Factory::new(&["codex"]);
+    let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
+    let news = || f.json(&["inbox"])["tell"]["news"] == true;
+    let breaks = |at: u64| {
+        f.became("one", "held", "execution_error");
+        let receipt = ".spool/queue/jobs/one/receipt.json";
+        f.change(receipt, |receipt| receipt["updated_at"] = json!(at));
+    };
+    let told = || {
+        assert!(news());
+        next();
+        later(&f, 61);
+        let notice = next();
+        assert_eq!(notice["body"], "A job that broke off. 1 job waits for it.");
+    };
+    f.add("one", json!({}));
+    f.json(&["inbox", "tell", "--app", "on"]);
+    breaks(now() - 7200);
+    told();
+    later(&f, 3600);
+    assert_eq!((next(), news()), (Value::Null, false), "it is the same one");
+
+    // Somebody lets it go on, and it breaks off once more under its old name.
+    f.answer(&f.entry("held"), "Try again");
+    assert!(!f.kinds().contains(&"held".into()));
+    breaks(now());
+    told();
+    assert_eq!((next(), news()), (Value::Null, false));
 }
 
 #[test]

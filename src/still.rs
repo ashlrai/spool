@@ -15,10 +15,12 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
     fs::{self, File},
     io::Write,
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const FILE: &str = "still.json";
@@ -461,7 +463,7 @@ impl Looker {
         found.extend(crashes::guard());
         found.extend(improve::newest::event(state));
         let free = idle(&ledger);
-        found.extend(waiting(state, free));
+        found.extend(waiting(state, self.loops.untouched(), free)?);
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
             true => last.began,
@@ -469,7 +471,9 @@ impl Looker {
         };
         let known = |event: &Event| {
             let mut all = last.events.iter().chain(&last.young);
-            let old = all.find(|old| old.kind == event.kind && old.key == event.key);
+            // Spool can crash in one place and then in another. Those are two.
+            let one = |old: &Event| event.kind != CRASH || old.said == event.said;
+            let old = all.find(|old| old.kind == event.kind && old.key == event.key && one(old));
             old.map(|old| old.since)
         };
         let mut idle = free;
@@ -499,7 +503,7 @@ impl Looker {
         events.sort_by_key(|event| {
             let cost = at.saturating_sub(event.since) * u64::from(event.places);
             // Whatever one worker does not do, others can.
-            (event.alone(), std::cmp::Reverse(cost), event.since)
+            (event.alone(), Reverse(cost), event.since)
         });
         let on = |old: &&Event| events.iter().any(|event| event.id == old.id);
         for old in last.events.iter().filter(|old| !on(old)) {
@@ -581,6 +585,50 @@ fn past(state: &Path, event: &Event, at: u64) -> Result<()> {
     Ok(file.write_all(format!("{all}\n").as_bytes())?)
 }
 
+/// What a line of that file says of one that has ended.
+#[derive(Deserialize)]
+struct Ended {
+    kind: String,
+    since: u64,
+    ended: u64,
+    #[serde(default)]
+    does: String,
+}
+
+/// The standstills that ended since then, the latest day first. Those of one kind in one
+/// UTC day are counted together: how many, how long all of them and the longest lasted, and
+/// what Spool did about the last one. A line that cannot be read is left out.
+pub(crate) fn ended(state: &Path, since: u64) -> Vec<Value> {
+    let raw = fs::read(state.join(PAST)).unwrap_or_default();
+    let mut days: BTreeMap<_, Vec<Ended>> = BTreeMap::new();
+    for line in raw.split(|byte| *byte == b'\n') {
+        if let Ok(one) = serde_json::from_slice::<Ended>(line)
+            && one.ended >= since
+        {
+            let day = one.ended / (24 * HOUR) * 24 * HOUR;
+            days.entry((Reverse(day), one.kind.clone()))
+                .or_default()
+                .push(one);
+        }
+    }
+    let row = |((Reverse(day), kind), all): ((Reverse<u64>, String), Vec<Ended>)| {
+        let lasted = || all.iter().map(|one| one.ended.saturating_sub(one.since));
+        let what = match kind.as_str() {
+            ENDED => "A shift or a loop ended",
+            WORKER => "An agent gave no answer",
+            CRASH => "A process crashed",
+            kind => KINDS
+                .iter()
+                .find(|k| k.name == kind)
+                .map_or(kind, |k| k.says),
+        };
+        json!({"day_start":day,"kind":kind,"what":what,"count":all.len(),
+            "lasted_seconds":lasted().sum::<u64>(),"longest_seconds":lasted().max(),
+            "does":all.last().map(|one| &one.does)})
+    };
+    days.into_iter().map(row).collect()
+}
+
 /// Without the paths of this computer. What is said of it can reach a model or a commit.
 pub(crate) fn plain(text: &str) -> String {
     let word = |word: &str| {
@@ -594,47 +642,18 @@ pub(crate) fn plain(text: &str) -> String {
     text.split(' ').map(word).collect::<Vec<_>>().join(" ")
 }
 
-/// Places stayed free while labeled issues waited and none of them was begun.
-fn waiting(state: &Path, places: u32) -> Vec<Event> {
-    if places == 0 {
-        return vec![];
-    }
-    let mut issues = 0u32;
-    let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
-    for dir in folders.flatten().map(|folder| folder.path()) {
-        let Ok(progress) = read::<Value>(&dir.join("progress.json")) else {
-            continue;
-        };
-        let Some(all) = progress["tracker"]["issues"].as_object() else {
-            continue;
-        };
-        for issue in all.values() {
-            let Some(status) = issue["status"].as_str().filter(|status| !status.is_empty()) else {
-                continue;
-            };
-            let open = matches!(
-                issue["state"].as_str(),
-                Some("writing" | "judging" | "landing")
-            );
-            let begun = open
-                || issue["sorting"].as_str().is_some()
-                || status == "It is being worked on."
-                || status == "It is taken.";
-            if begun {
-                return vec![];
-            }
-            issues += 1;
-        }
-    }
-    if issues == 0 {
-        return vec![];
+/// Places stayed free while labeled issues waited and none of them was begun. A person who
+/// paused the queue wants it so.
+fn waiting(state: &Path, issues: usize, places: u32) -> Result<Vec<Event>> {
+    if places == 0 || issues == 0 || Queue::new(state).paused()? {
+        return Ok(vec![]);
     }
     let why = format!(
         "{} and {} waited, and nothing was begun",
         crate::trace::many(places.into(), "place"),
-        crate::trace::many(issues.into(), "labeled issue"),
+        crate::trace::many(issues as u64, "labeled issue"),
     );
-    vec![Event {
+    Ok(vec![Event {
         kind: ISSUES.into(),
         key: "loop".into(),
         places,
@@ -643,7 +662,7 @@ fn waiting(state: &Path, places: u32) -> Vec<Event> {
             &why,
             "The loop takes an issue when it runs and a place is free.",
         )
-    }]
+    }])
 }
 
 /// Workers that rest because their calls broke off. Those with one reason are one event.
@@ -734,15 +753,25 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
     if !shift && (late || !improve::still::any(state)) {
         return all;
     }
+    // A shift writes this file when it begins. It can check a lot before its first look, and
+    // until then the last look is that of an earlier one.
+    let file = fs::metadata(state.join("queue/worker.json"));
+    let began = file.and_then(|file| file.modified()).ok();
+    let began = began.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let began = began.map_or(0, |at| at.as_secs());
+    if late && last.as_of < began {
+        last.events.clear();
+    }
+    let since = last.as_of.max(began);
     let mut hangs = Event {
         kind: QUEUE.into(),
-        since: last.as_of,
+        since,
         ..Event::new(
             "it is busy with one thing for that long",
             "It goes on once that ends.",
         )
     };
-    if hangs.counts(last.as_of, now()) {
+    if hangs.counts(since, now()) {
         all.push(hangs);
     }
     all.extend(last.events);
@@ -759,4 +788,48 @@ pub(crate) fn told(state: &Path) -> Option<Value> {
     });
     let rows: Vec<_> = rows.collect();
     (!rows.is_empty()).then_some(Value::Array(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    #[test]
+    fn a_crash_in_another_place_is_another_one() {
+        let place = tempfile::tempdir().unwrap();
+        let (state, reports) = (place.path().join(".spool"), place.path().join("reports"));
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(&reports).unwrap();
+        let pool = json!({"version":1,"default":"a","groups":{},"resources":{},"actions":{}});
+        let pool: Pool = serde_json::from_value(pool).unwrap();
+        let mut looker = Looker {
+            crashes: Crashes::of(&reports),
+            ..Looker::default()
+        };
+        let at = now();
+        let mut look = |name: &str, symbol: &str, minutes: u64| {
+            let frames = json!([{"symbol":format!("_RNvNtCscHMvH7jFKnv_5spool{symbol}")}]);
+            let data = json!({"procName":"spool", "parentProc":"launchd", "faultingThread":0,
+                "exception":{"signal":"SIGSEGV"}, "threads":[{"frames":frames}]});
+            let path = reports.join(name);
+            fs::write(&path, format!("{}\n{data}", json!({"app_name":"spool"}))).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(at - minutes * MINUTE);
+            file.set_modified(time).unwrap();
+            looker.see(&pool, &state, |_| 0, at).unwrap();
+            let events = looker.last.events.iter();
+            let mut all: Vec<_> = events.map(|e| (e.id.clone(), at - e.since)).collect();
+            all.sort_by_key(|(_, ago)| Reverse(*ago));
+            all
+        };
+        let first = look("one.ips", "5queue4work", 50);
+        assert_eq!(first[0].1, 50 * MINUTE);
+        // The same again is the same one, so nobody hears of it twice.
+        assert_eq!(look("again.ips", "5queue4work", 30), first);
+        let both = look("two.ips", "5store4save", 1);
+        assert_eq!((both.len(), &both[0]), (2, &first[0]));
+        assert_eq!(both[1].1, MINUTE);
+        assert_ne!(both[1].0, first[0].0);
+    }
 }

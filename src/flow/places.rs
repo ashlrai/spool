@@ -26,8 +26,11 @@ pub(crate) const WORKS: &str = "works";
 const NO_JOB: &str = "no_job";
 /// Idle time that could have been used.
 const OPEN_ISSUE: &str = "open_issue";
+/// Why a shift gives out no more jobs.
+pub(crate) const NEW_VERSION: &str = "new_version";
+pub(crate) const SHIFT_ENDS: &str = "shift_ends";
 /// What a place does, by the word in the file.
-const DOES: [(&str, &str); 15] = [
+const DOES: [(&str, &str); 17] = [
     (WORKS, "at work"),
     ("starts", "held for a job that runs its first check"),
     ("lost", "held by a call that nobody heard from again"),
@@ -50,6 +53,11 @@ const DOES: [(&str, &str); 15] = [
         "as many jobs ran as the queue may run at once",
     ),
     ("waits_for_quicker", "the job waited for a quicker agent"),
+    (
+        NEW_VERSION,
+        "the shift let its calls end for a new version of Spool",
+    ),
+    (SHIFT_ENDS, "the shift was over and only finished its jobs"),
     ("paused", "the queue was paused"),
     ("other", "for no reason that Spool knows"),
 ];
@@ -211,6 +219,8 @@ pub(crate) struct Look<'a> {
     /// How many open issues have the label of a loop and nobody works on them.
     pub(crate) issues: usize,
     pub(crate) paused: bool,
+    /// Why nothing new begins until the shift is over, if it is about to be.
+    pub(crate) over: Option<&'static str>,
     /// No other job may start before one ends.
     pub(crate) full: bool,
 }
@@ -273,6 +283,7 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
                 (_, Some(held)) => held,
                 _ if look.silent.contains(id) => "unreachable",
                 _ if look.full => "too_many_jobs",
+                _ if let Some(why) = look.over => why,
                 (Some(job), _) if job.on_purpose => "waits_for_quicker",
                 _ => "other",
             };
@@ -490,6 +501,7 @@ mod tests {
                 waiting,
                 issues: 0,
                 paused: false,
+                over: None,
                 full,
             });
             let all = all.iter().map(|(id, what, n)| format!("{id} {n} {what}"));
@@ -549,6 +561,7 @@ mod tests {
                 waiting,
                 issues: 0,
                 paused: false,
+                over: None,
                 full: false,
             });
             all.iter()
@@ -592,6 +605,47 @@ mod tests {
     }
 
     #[test]
+    fn a_place_says_when_nothing_begins_because_the_shift_is_about_to_end() {
+        let pool = pool();
+        let mut ledger = Ledger::default();
+        // What keeps an account from work in any case says more.
+        ledger.off.insert("c".into());
+        for over in [NEW_VERSION, SHIFT_ENDS] {
+            let all = now_do(Look {
+                pool: &pool,
+                ledger: &ledger,
+                accounts: pool.groups.keys().collect(),
+                silent: BTreeSet::new(),
+                running: BTreeSet::new(),
+                waiting: vec![
+                    waits(&["a"], false),
+                    waits(&["b"], true),
+                    waits(&["c"], false),
+                ],
+                issues: 0,
+                paused: false,
+                over: Some(over),
+                full: false,
+            });
+            let all: Map<u64> = all
+                .into_iter()
+                .map(|(id, what, n)| (format!("{id} {what}"), n))
+                .collect();
+            let row = |id: &str, what: &str, n| (format!("{id} {what}"), n);
+            assert_eq!(
+                all,
+                Map::from([
+                    row("a", over, 1),
+                    row("a", NO_JOB, 2),
+                    row("b", over, 1),
+                    row("b", NO_JOB, 1),
+                    row("c", "off", 1),
+                ])
+            );
+        }
+    }
+
+    #[test]
     fn an_idle_place_says_when_an_open_issue_could_have_been_work() {
         let pool = pool();
         let mut ledger = Ledger::default();
@@ -606,6 +660,7 @@ mod tests {
                 waiting,
                 issues,
                 paused: false,
+                over: None,
                 full,
             })
         };

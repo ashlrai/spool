@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, blockedBy, count, duration, jobName, jobsOf, runJob, runName, time, usd, waits, workerName } from './model'
+import { absolute, blockedBy, count, duration, failing, jobName, jobsOf, runJob, runName, running, time, usd, waits, workerName } from './model'
 import { useLasting } from './lasting'
 import { Slide } from './motion'
 import type { AtWork } from './inventory'
@@ -283,6 +283,9 @@ const idleSays={
   waits_for_quicker:'The job waited for a quicker agent',
   paused:'The queue was paused',
   other:'For no reason that Spool knows',
+  // A shift writes the phrases above. These are true while there is none, or it ends.
+  nobody:'Nobody runs the queue',
+  no_more:'The queue starts no more jobs for now',
 } as const
 type IdleWhy=keyof typeof idleSays
 
@@ -298,21 +301,21 @@ function heldWhy(s:Snapshot,w:Worker):IdleWhy|null{
 function canTake(s:Snapshot,id:string){
   return Object.entries(s.actions).some(([name,a])=>(a.writer===id||a.readers.includes(id))&&Object.hasOwn(s.eligible_actions,name))
 }
-/** Why this place is idle, or nothing while it works. */
+/** Why this place is idle, or nothing while it works, also for another agent of the same account. */
 function idleWhy(s:Snapshot,id:string,w:Worker):string|null{
   if(s.idle_why){
     const key=s.idle_why[id]
     return key&&Object.hasOwn(idleSays,key)?idleSays[key as IdleWhy]:null
   }
-  if(jobsOf(s,id).length)return null
+  if(jobsOf(s,id).length||(!w.off&&w.funding.free_slots<1&&!w.funding.paused))return null
   if(s.queue.paused)return idleSays.paused
   const waiting=s.queue.jobs.some(j=>waits.includes(j.status))
   if(!waiting)return idleSays.no_job
   const held=heldWhy(s,w)
   if(held)return idleSays[held]
-  if(!canTake(s,id))return idleSays.no_fitting_job
-  if(w.funding.free_slots<1)return idleSays.too_many_jobs
-  return idleSays.other
+  if(!running(s)||failing(s))return idleSays.nobody
+  if(s.queue.stopping||s.queue.hold&&s.queue.hold.until>s.as_of)return idleSays.no_more
+  return canTake(s,id)?idleSays.other:idleSays.no_fitting_job
 }
 function IdlePlaces({app}:{app:App}){
   const s=app.snapshot

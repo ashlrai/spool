@@ -113,9 +113,6 @@ in `checks`, they [run some of them](checks.md#use-another-computer).
 spool compute --fleet --refresh
 ```
 
-While a laptop and a standby share the work, `spool lease status` says who may
-write. A blip does not move that lease.
-
 There is one line for each computer, with its load and what goes on there:
 
 - **Does** is what Spool does there. On this computer that is every check and build of Spool,
@@ -154,6 +151,37 @@ planning.
 The sampler says whether the computer runs on its battery, and names the model servers it
 knows, such as Ollama, if they hold at least 1 GiB. It sends nothing else about programs,
 and nothing about files or accounts. Clocks have to agree within 15 seconds.
+
+## Go on while the laptop is away
+
+Another computer can go on with the queue of a laptop. The first command writes what it
+needs to a file: the jobs with the files they work on, their results so far, and what the
+accounts spent. No key or sign-in is in it, but your code is. The second one is for a
+factory on the other computer that has no jobs yet:
+
+```sh
+spool peer --checkpoint > checkpoint.json
+spool peer --checkpoint --restore checkpoint.json
+spool queue work --all-in --live
+```
+
+- What was done stays done, and a job that waited is next.
+- A shift that already waits there begins with it at once.
+- A call that was under way keeps its place until its time is over. Then its job is asked
+  for again.
+- A [plan](advance.md) and what a [check of yours](discovery.md) found go on only with the
+  same `pool.json`. A plan also needs its files in the same place.
+- What the laptop did after the file was written is not in it.
+
+Back at the laptop, do the same the other way round: end the shift on the other computer,
+write a checkpoint there, and restore it on the laptop. Of each job it takes what changed on
+the other side, and what came to the laptop meanwhile stays. If both did the same job, the
+one that passed stays, and `changed_on_both` names it. Every call counts, wherever it was
+made, also in the [limits](usage.md#limits-of-your-own) of an account. You can go on like this, back and
+forth, and also bring a standby up to date again while the laptop still works.
+
+Start only one of the two, or both do the same jobs. While they share the work,
+`spool lease status` says who may write. A blip does not move that lease.
 
 ## When a connection breaks
 

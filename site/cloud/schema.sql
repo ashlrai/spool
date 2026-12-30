@@ -61,6 +61,9 @@ create table grants (
   primary key (user_id, grant_id)
 );
 
+-- Added later. What the person calls it, which the scope does not say.
+alter table grants add column if not exists name text;
+
 alter table users enable row level security;
 alter table sessions enable row level security;
 alter table entitlements enable row level security;

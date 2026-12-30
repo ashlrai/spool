@@ -173,6 +173,8 @@ export type ActivityRun = {run:string;job:string|null;status:string;units:number
 export type Activity = {as_of:number;since:number;runs:ActivityRun[];unreadable:number;truncated:boolean;hands_stopped:boolean}
 export type Note = {id:number;at:number;text:string;state:'waiting'|'sent'|'too_large'|'unread';
   recipients:{worker:string;role:string;step:number;at:number;replied:boolean}[]}
+/** The line is of a change that goes back to an agent. */
+export type LineNote = {file:string;side:'old'|'new';first:number;last:number;text:string}
 export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_bytes:number;duplicate?:boolean}
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
@@ -315,7 +317,7 @@ export type Operation =
   | {op:'improveHold';paused:boolean}
   | {op:'work';jobs?:number;seconds:number;keep?:boolean}
   | {op:'note';id:string;text:string}
-  | {op:'revise';id:string;newId:string;text:string}
+  | {op:'revise';id:string;newId:string;text:string;notes?:LineNote[]}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
   | {op:'answer';ids:string;answer?:string;text?:string}

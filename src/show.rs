@@ -76,6 +76,25 @@ pub fn plain(text: &str) -> String {
     text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
 }
 
+/// The same as part of one line, such as a name that somebody else gave.
+pub fn line(text: &str) -> String {
+    plain(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The words of a command, for a person to judge. It stays on one line, and what is no plain
+/// word stands in quotes with every break written out.
+pub fn command<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let word = |word: &str| {
+        let bare = |c: char| c.is_ascii_alphanumeric() || "_-./=:,@+%".contains(c);
+        if !word.is_empty() && word.chars().all(bare) {
+            word.to_owned()
+        } else {
+            plain(&serde_json::Value::from(word).to_string())
+        }
+    };
+    words.into_iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
 /// Breaks lines at spaces where the terminal would cut a word. What follows
 /// lines up below the last column.
 pub fn wrap(text: &str) -> String {
@@ -266,7 +285,9 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
-        // The app picks a picture with it, and `steered` says where a person typed last.
+        // The app picks a picture with it.
+        "mark" if map.contains_key("kind") => true,
+        // And `steered` says where a person typed last.
         "mark" | "asked" | "seen" => map.contains_key("mark") && map.contains_key("tool"),
         // A sentence says what to do instead.
         "check_local_receipt" => true,
@@ -811,6 +832,10 @@ sentence that is long
         let names = "Id  Title  Folder  Tool   Steered  Agents  App";
         assert!(shown.contains(names), "{shown}");
         assert!(!shown.contains("1798041003"), "{shown}");
+        // Who works elsewhere has a kind, and the picture of it is for the app.
+        let row = json!({"name": "OpenAI Dot", "kind": "chatgpt-dot", "mark": "chatgpt-dot"});
+        let shown = page(&json!({"teammates": {"dot": row}}), 80);
+        assert!(shown.contains("Kind") && !shown.contains("Mark"), "{shown}");
     }
 
     #[test]

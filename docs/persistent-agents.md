@@ -56,6 +56,26 @@ can include a token setup link from its registry; that link is not needed to
 connect a provider that already has approved access. Use the provider's own
 secure connection flow rather than sending a token or setup link to a chat.
 
+If the teammate has no Messages address, name the app and a worker whose list
+allows it:
+
+```json
+"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "worker": "maker", "work": "agent ready"}
+```
+
+`spool teammates --go-on` then hands over, thanks and asks through that app, and
+opens the app in the background when it has no window.
+
+Claude Duet keeps working on its own cloud computer when the Mac is closed. Add
+`"web": true` so Spool can read and write Duet at `claude.ai/duet` from any
+standby machine or a hosted factory. The desktop app is tried first; the web is
+the fallback. Chrome on that machine needs a signed-in Duet tab and remote
+debugging.
+
+With `"answers": true` Spool reads that page or window as well. Only what stands there for the
+first time counts as an answer. A page that stays as it is says nothing, so Spool asks after a
+while and then lets the issue go.
+
 If the provider supports a direct Messages conversation, and you have explicitly
 approved that recipient and handoff, a Mac can send it from your own account.
 Verify the provider's address in its app or existing one-to-one conversation,

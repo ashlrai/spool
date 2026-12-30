@@ -1,0 +1,88 @@
+# Take work from GitHub, Linear, Jira and Slack
+
+Somebody writes “@spool the export forgets the last row” below an issue. A minute later you
+would have to copy that into a mission. `spool requests` does it for you: the words arrive in
+your [inbox](inbox.md) as a question, and one press makes a [job](queue.md) of them.
+
+```sh
+spool requests github OWNER/REPO --mention fix.json
+spool inbox
+```
+
+```text
+Give “@spool the export forgets the last row” to an agent?
+  @ada asked for it in OWNER/REPO#7.
+  from @ada, for 2m 10s
+    Give it to an agent  spool inbox answer request-mention-7-41 1
+                         It becomes a job with your own mission, its files and its checks.
+    No                   spool inbox answer request-mention-7-41 2
+                         Nobody does it here. What was written there stays.
+    Read it there        https://github.com/OWNER/REPO/issues/7#issuecomment-41
+                         All that was said about it.
+  If you do nothing, no agent begins this work.
+```
+
+`fix.json` is a [mission](protocol.md) that you wrote. It says what may change, which checks have
+to pass and what it may cost. A request only adds its words to the goal, as a quotation. Nobody
+who asks can choose a command, a file or a check, and nothing starts without your yes.
+
+Spool only reads there. It writes no comment, moves no issue and sends no message.
+
+## GitHub
+
+You need [`gh`](https://cli.github.com), signed in with an account that can read the project.
+
+```sh
+spool requests github OWNER/REPO --mention fix.json --pull-request review.json
+```
+
+- `--mention` is for comments that mention Spool, with or without `@`. Only those of owners,
+  members and collaborators count. `--name` changes the name to look for.
+- `--pull-request` is for new pull requests from the project itself. One from a fork is never
+  taken. [Let good changes from strangers land](strangers.md) is for those.
+
+The first look only notes where it began. You are asked about what comes after it.
+
+## Linear and Jira
+
+Every open issue with your label becomes a question, once.
+
+```sh
+spool requests linear --team ENG --label spool --mission fix.json
+spool requests jira --site example.atlassian.net --project APP --email you@example.com --label spool --mission fix.json
+```
+
+The key is in the variable `LINEAR_API_KEY` or `JIRA_API_TOKEN`, or in the [vault](vault.md) under
+the same name. `--key` names another one:
+
+```sh
+spool vault set LINEAR_API_KEY --for api.linear.app
+```
+
+## Slack
+
+Whoever you name can write `@Spool fix the export forgets the last row` in one channel. The first
+word after the mention is the name of a mission in your folder, here `fix.json`. That folder holds
+nothing but such missions.
+
+```sh
+spool requests slack --workspace T0123456789 --channel C0123456789 --person U0123456789 --missions missions
+```
+
+Repeat `--person` for more people. The token of your Slack app is in `SPOOL_SLACK_TOKEN` or in the
+vault under that name. The app has to be in the channel and may read its history, which is
+`channels:read` and `channels:history`, or `groups:read` and `groups:history` for a private one.
+Messages of bots, edited messages and channels that you share with another company are left out.
+The first look takes the newest hundred messages, and one after a long pause the newest 4,000.
+
+## Keep it going
+
+```sh
+spool service start --name github requests github OWNER/REPO --mention fix.json
+spool service start --name linear requests linear --team ENG --label spool --mission fix.json
+spool service stop github
+```
+
+[`spool service`](queue.md#keep-it-running) looks again every five minutes, also after a restart.
+Give each place a name, so that several can go on side by side. After a restart no variable of your
+terminal is there, so keep the keys in the vault then.

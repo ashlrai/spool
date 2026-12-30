@@ -1,6 +1,6 @@
 //! One writer lease between the laptop and the standby. A stale epoch cannot
 //! dispatch, and the same job is not started twice in one epoch.
-use crate::store::{now, save};
+use crate::store::{now, save, wait};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,7 +22,9 @@ pub struct Options {
     at: Option<u64>,
 }
 
-#[derive(clap::Subcommand)]
+/// Each one is also what the lease in the cloud is asked.
+#[derive(clap::Subcommand, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
 enum Action {
     /// Record that this host is still here.
     Beat {
@@ -80,7 +82,6 @@ impl Book {
         Ok(serde_json::from_slice(&fs::read(path)?)?)
     }
     fn save(&self, state: &Path) -> Result<()> {
-        fs::create_dir_all(state)?;
         save(&Self::path(state), self)
     }
     fn quiet(&self, at: u64) -> u64 {
@@ -106,7 +107,23 @@ fn host_ok(host: &str) -> Result<()> {
 }
 
 pub fn run(state: &Path, options: Options) -> Result<Value> {
+    // Two computers share the lease in the cloud, so it alone decides. What this computer
+    // remembers is not asked, and not changed. It goes by its own clock.
+    let mut asked = json!(options.action);
+    if let Some(at) = options.at {
+        asked["at"] = json!(at);
+    }
+    if let Some(book) = crate::cloud::post_lease(asked)? {
+        return Ok(book);
+    }
     let at = options.at.unwrap_or_else(now);
+    if matches!(options.action, Action::Status) {
+        return Ok(Book::load(state)?.view());
+    }
+    // Reading, deciding and writing are one step. Otherwise two who ask at the same moment
+    // both hear yes, and the second forgets what the first wrote down.
+    fs::create_dir_all(state)?;
+    let _alone = wait(&state.join("lease.lock"))?;
     let mut book = Book::load(state)?;
     match options.action {
         Action::Status => {}

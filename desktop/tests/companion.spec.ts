@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { expect, home } from './app'
 import { createFleet, test } from './native'
 import { characters, type Cell } from '../src/looks/characters'
-import { picture, pictureText, type PictureScene } from '../src/looks/picture'
+import { picture, type PictureScene } from '../src/looks/picture'
 import type { Scene } from '../src/looks/look'
 
+/** The picture of a terminal as lines. A sign for each place, and no spaces at the end. */
+const lines=(cells:ReturnType<typeof picture>,w:number)=>
+  Array.from({length:cells.length/w},(_,row)=>cells.slice(row*w,row*w+w).map(cell=>cell.sign).join('').trimEnd()+'\n').join('')
 const text=(rows:(Cell|undefined)[][])=>rows.map(row=>row.map(c=>c?.sign??' ').join('').trimEnd()).join('\n')
 const thread=(id:string,mark:string,at:number,passed:boolean|null=null)=>({id,name:id,agent:mark,mark,at,passed})
 const work:Scene={tip:'Spool: 2 running. Needs you',waits:true,threads:[thread('fix-login','claude-code',900),thread('dark-theme','codex',950),
@@ -43,9 +46,8 @@ test('the terminal picture is the same sign for sign',()=>{
   ascii.dots=false
   quiet.threads=quiet.threads.filter(thread=>thread.end)
   for(const [name,scene,wide,high] of [['work',terminal(),110,32],['letters',ascii,80,24],['quiet',quiet,60,20]] as const){
-    const shown=pictureText(picture(scene,10000,wide,high),wide)
     const file=join(fileURLToPath(new URL('.',import.meta.url)),'..','..','tests','characters',name+'.txt')
-    expect(shown).toBe(readFileSync(file,'utf8').replace(/\r\n/g,'\n'))
+    expect(lines(picture(scene,10000,wide,high),wide)).toBe(readFileSync(file,'utf8').replace(/\r\n/g,'\n'))
   }
 })
 
@@ -185,6 +187,23 @@ test('a pull at the edge asks to change the size, and does not open Spool',async
   await page.mouse.move(2,120);await page.mouse.down();await page.mouse.move(0,120,{steps:3});await page.mouse.up()
   expect((await wishes(page)).filter(w=>w==='open'||w==='drag')).toEqual([])
   expect((await wishes(page)).some(w=>w==='resize')).toBe(true)
+})
+
+test('a long press opens Spool also when the page is not told about the pointer',async({page})=>{
+  await open(page,work)
+  await expect(page.getByRole('img')).toBeVisible()
+  await page.mouse.move(120,120)
+  await page.evaluate(()=>{(window as unknown as {pointer:{x:number;y:number;inside:boolean}}).pointer={x:120,y:120,inside:true}})
+  await page.evaluate(()=>{
+    const own=window as unknown as {made:number}
+    own.made=0
+    document.querySelector('canvas')!.addEventListener('pointermove',e=>{if(!e.isTrusted)own.made++})
+  })
+  await page.mouse.down()
+  // The page makes up where the pointer is after 400 ms without a word from the system.
+  await expect.poll(()=>page.evaluate(()=>(window as unknown as {made:number}).made)).toBeGreaterThan(1)
+  await page.mouse.up()
+  expect(await wishes(page)).toEqual(['open'])
 })
 
 test('pointing shows the words even when the page is not told about the pointer',async({page})=>{

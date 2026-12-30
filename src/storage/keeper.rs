@@ -26,7 +26,20 @@ const SWEEP: Duration = Duration::from_secs(300);
 /// Wait for the first disk readings before starting jobs.
 const FIRST: Duration = Duration::from_secs(15);
 
-#[derive(Clone, PartialEq, Serialize)]
+/// Check a held disk six times a minute so jobs can resume sooner.
+fn look(held: bool) -> Duration {
+    let test = std::env::var("SPOOL_TEST_DISK_LOOK").ok();
+    let test = test.filter(|_| cfg!(debug_assertions));
+    let ms = test.and_then(|ms| ms.parse().ok());
+    let interval = ms.map_or(LOOK, Duration::from_millis);
+    if held {
+        (interval / 6).max(Duration::from_millis(1))
+    } else {
+        interval
+    }
+}
+
+#[derive(PartialEq, Serialize)]
 struct Hold {
     status: &'static str,
     words: String,
@@ -132,7 +145,7 @@ impl Watch {
         loop {
             let first = first.take();
             let disk = first.map_or_else(read, |disk| measure().or(Some(disk)));
-            let full = self.judge(disk.as_ref(), found.as_ref());
+            let mut full = self.judge(disk.as_ref(), found.as_ref());
             if !full {
                 found = None;
                 busy = false;
@@ -151,13 +164,14 @@ impl Watch {
                     }
                     let fresh = read();
                     let last = first.filter(Disk::full).and(disk).filter(Disk::full);
-                    if !self.judge(fresh.as_ref().or(last.as_ref()), found.as_ref()) {
+                    full = self.judge(fresh.as_ref().or(last.as_ref()), found.as_ref());
+                    if !full {
                         found = None;
                         busy = false;
                     }
                 }
             }
-            if stopped.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout) {
+            if stopped.recv_timeout(look(full)) != Err(RecvTimeoutError::Timeout) {
                 return;
             }
         }
@@ -167,15 +181,14 @@ impl Watch {
     /// Without a reading everything stays as it is.
     fn judge(&self, disk: Option<&Disk>, takes: Option<&Result<String>>) -> bool {
         let mut holds = self.holds.lock().expect("disk holds");
-        let old = holds.get(&self.host).cloned();
+        let old = holds.get(&self.host);
         let Some(disk) = disk else {
             return old.is_some();
         };
         let full = disk.full() || old.is_some() && !disk.roomy();
         let new = full.then(|| hold(&self.host, disk, takes));
-        // On a full disk even this small file may only fit at a later try. It is
-        // what people read. The shift asks `full`.
-        if full || new != old {
+        // A full disk may have had no room for the file on the first try.
+        if new.as_ref() != old || full && !self.file.exists() {
             match new {
                 Some(hold) => holds.insert(self.host.clone(), hold),
                 None => holds.remove(&self.host),
@@ -228,6 +241,7 @@ mod tests {
     use super::{super::GIB, *};
     use crate::compute::Pressure;
     use serde_json::json;
+    use std::fs;
 
     #[test]
     fn the_first_disk_reading_barrier_waits_for_peers_too() {
@@ -246,17 +260,44 @@ mod tests {
         assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
+    fn watch(dir: &Path) -> Watch {
+        let pool = json!({"version":1,"default":"","groups":{},"resources":{},"actions":{}});
+        Watch {
+            pool: serde_json::from_value(pool).unwrap(),
+            state: dir.into(),
+            file: dir.join("storage.json"),
+            host: "studio".into(),
+            holds: Holds::default(),
+        }
+    }
+
+    #[test]
+    fn unchanged_full_disk_hold_is_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let watch = watch(dir.path());
+        let disk = Disk {
+            total: 1000 * GIB,
+            free: GIB,
+            available: GIB,
+            pressure: Pressure::Critical,
+        };
+        let swept = Ok(String::new());
+        let judge = || watch.judge(Some(&disk), Some(&swept));
+        assert!(judge());
+        let original = fs::read_to_string(&watch.file).unwrap();
+        fs::write(&watch.file, "marker").unwrap();
+        assert!(judge());
+        assert_eq!(fs::read_to_string(&watch.file).unwrap(), "marker");
+
+        fs::remove_file(&watch.file).unwrap();
+        assert!(judge());
+        assert_eq!(fs::read_to_string(&watch.file).unwrap(), original);
+    }
+
     #[test]
     fn a_full_disk_lets_go_when_there_is_room_to_spare_and_not_for_want_of_a_reading() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = json!({"version":1,"default":"","groups":{},"resources":{},"actions":{}});
-        let watch = Watch {
-            pool: serde_json::from_value(pool).unwrap(),
-            state: dir.path().into(),
-            file: dir.path().join("storage.json"),
-            host: "studio".into(),
-            holds: Holds::default(),
-        };
+        let watch = watch(dir.path());
         let swept = Ok(String::new());
         let judge = |available: u64, pressure, takes| {
             let (total, free) = (1000 * GIB, available * GIB);
@@ -268,7 +309,7 @@ mod tests {
             };
             watch.judge(Some(&disk), takes)
         };
-        let told = || std::fs::read_to_string(&watch.file).unwrap_or_default();
+        let told = || fs::read_to_string(&watch.file).unwrap_or_default();
         assert!(!watch.judge(None, None));
         // Short of room, but not full.
         assert!(!judge(8, Pressure::Elevated, None));
