@@ -2253,6 +2253,21 @@ time.sleep(60)"""
         finally:
             os.umask(old)
 
+    def test_npm_script_verification_distinguishes_codex_from_gemini(self):
+        for tool, current, good, bad in (
+            ("codex", "0.172.0", b"codex-cli 0.172.0", b"0.172.0"),
+            ("gemini", "0.74.0", b"0.74.0", b"codex-cli 0.74.0"),
+        ):
+            install = u.Install(tool, current, "npm", self.bin / tool, self.bin.parent)
+            with (
+                self.subTest(tool=tool),
+                patch.object(u, "npm_programs", return_value=(self.root / "node", None)),
+                patch.object(u, "command", side_effect=[good, bad]),
+            ):
+                u.verify(install, self.root)
+                with self.assertRaisesRegex(u.Refusal, "identity_mismatch"):
+                    u.verify(install, self.root)
+
     def test_windows_npm_shim_is_only_metadata_and_not_executed(self):
         prefix = self.home / "AppData/Roaming/npm"
         package = prefix / "node_modules/@openai/codex"

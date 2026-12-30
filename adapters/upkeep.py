@@ -255,6 +255,10 @@ def signed(path, bundle, team, cwd):
 def probed(tool, exe, cwd):
     flags = ["--no-auto-update"] if tool == "grok" else []
     raw = command([exe, *flags, "--version"], cwd)
+    return probe_version(tool, raw)
+
+
+def probe_version(tool, raw):
     try:
         line = raw.decode("ascii").strip()
     except UnicodeDecodeError as exc:
@@ -1837,8 +1841,8 @@ def verify(install, cwd):
         package, bin_path = NPM[install.tool]
         modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
         script = install.prefix / modules / package / bin_path
-        raw = command([node, script, "--version"], cwd).decode("ascii")
-        require(raw.removeprefix("codex-cli ") == install.current)
+        raw = command([node, script, "--version"], cwd)
+        require(probe_version(install.tool, raw) == install.current)
     elif install.manager != "native":
         if (
             PLATFORM == "macos"
