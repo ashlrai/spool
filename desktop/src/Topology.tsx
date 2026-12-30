@@ -231,7 +231,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
     const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
     const own=column?rows.map(r=>yours.get(r.key)).find(Boolean):undefined
     // Leave room for the separate outside activity label.
-    const brief=state==='Activity unconfirmed'&&(slim||own)?'Unknown':width<900?state.replace(/ of \d+/,''):state
+    const brief=state==='Activity unconfirmed'&&(width<700||own)?'Unknown':width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
     const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
     const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
