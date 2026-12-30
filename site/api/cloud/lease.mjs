@@ -3,7 +3,6 @@ import {planById} from '../../lib/pricing.mjs'
 // The billing view of a plan omits hosted_factory.
 import pricing from '../../pricing.json' with {type: 'json'}
 import {json, route} from './device.mjs'
-import {ownedFactory} from './state.mjs'
 
 const meters = ['hosted_factory_hour', 'agent_run', 'compute_minute', 'verified_outcome']
 const count = value => Number.isSafeInteger(value) && value >= 0
@@ -45,8 +44,8 @@ function jobLimit(plan) {
 }
 
 /** The jobs marked running in the checkpoints of the customer's other factories. */
-async function runningJobs(store, user_id, except) {
-  const others = (await store.factories(user_id)).filter(row => row.factory_id !== except)
+async function runningJobs(store, user_id, factories, except) {
+  const others = factories.filter(row => row.factory_id !== except)
   async function runningAt({factory_id}) {
     let body = (await store.checkpointOf(user_id, factory_id))?.body
     if (typeof body === 'string') {
@@ -66,7 +65,8 @@ async function runningJobs(store, user_id, except) {
 
 export const POST = route('POST', async ({user: {user_id}, store, body: {factory_id, epoch}}) => {
   if (!factory_id || !Number.isInteger(epoch)) return json({error: 'missing'}, 400)
-  if (!await ownedFactory(store, user_id, factory_id)) return json({error: 'unlinked'}, 400)
+  const factories = await store.factories(user_id)
+  if (!factories.some(row => row.factory_id === factory_id)) return json({error: 'unlinked'}, 400)
 
   const entitlement = await store.entitlement(user_id) ?? {}
   const {plan, status, until_at} = entitlement
@@ -80,7 +80,7 @@ export const POST = route('POST', async ({user: {user_id}, store, body: {factory
   const {seats} = seatsOf(billed, entitlement)
   const cap = spendCap(billed, seats)
   const limit = jobLimit(billed)
-  const jobs = limit === null ? null : runningJobs(store, user_id, factory_id)
+  const jobs = limit === null ? null : runningJobs(store, user_id, factories, factory_id)
   // A spending refusal can return early. Await the original promise below if we need its error.
   jobs?.catch(() => {})
 
