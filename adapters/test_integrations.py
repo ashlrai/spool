@@ -646,6 +646,24 @@ class Integrations(unittest.TestCase):
         self.assertEqual(substitute.call_count, 0)
         self.assertEqual(resolved[:4], ["google-drive", "phantom-secrets", "github", None])
 
+    def test_labels_normalize_case_and_separators_in_one_pass(self):
+        passes = []
+
+        class Name(str):
+            def lower(self):
+                passes.append(self)
+                return Name(super().lower())
+
+            def translate(self, table):
+                passes.append(self)
+                return Name(super().translate(table))
+
+        for alias, expected in scan.ALIASES.items():
+            passes.clear()
+            name = Name(alias.upper().replace("-", "_"))
+            self.assertEqual(scan.label(name), expected)
+            self.assertEqual(len(passes), 1, name)
+
     def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
         for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
             self.assertEqual(
