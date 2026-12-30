@@ -18,6 +18,7 @@ import { Alone, want } from './Inbox'
 import { heldQuestion } from './jobResponsibility'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { Diff, samePlace, type Place } from './Diff'
+import { TalkSheet } from './Talk'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
@@ -393,6 +394,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'alone':return <Alone app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
     case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>
+    case 'talk':return <TalkSheet app={app} id={sheet.id}/>
     case 'node':return <NodeDetail key={sheet.id} app={app} id={sheet.id} report={sheet.report}/>
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>

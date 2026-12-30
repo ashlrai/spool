@@ -408,12 +408,13 @@ fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
     assert!(!read.success());
     assert_eq!(
         refused(&allowed),
-        "Nobody can take this job now.\n  a: how much is left of week could not be read\n\
-         spool usage --refresh says why a reading is missing."
+        "Nobody can take this job now.\n  a: how much is left of week could not be read. It did \
+         not say why. See who is signed in with spool access --refresh, or run its command from \
+         pool.json yourself."
     );
     // A job that asks for somebody by name learns that this one is off.
     f.change("m.json", |m| m["allow_resources"] = json!(["b"]));
-    let on = "To switch one on, name it with spool init --connect in a new folder, or take \
+    let on = "To switch one on, name it with spool pool --connect, or take \
               \"disabled\" from it in pool.json.";
     assert_eq!(
         refused(&allowed),
@@ -1237,6 +1238,18 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
         ),
         (&json!("one"), &json!("usual"), &json!(false))
     );
+}
+
+/// The cheap one is quick at what it can do. That says nothing about a job at which it failed.
+#[test]
+fn what_the_best_one_failed_at_goes_to_the_next_best() {
+    let f = Fleet::new(&["cheap", "strong"]);
+    f.remember(&[("cheap", 10, true), ("strong", 15, true)].repeat(2));
+    fs::write(f.root().join("twice"), "").unwrap();
+    f.add_slow_check("one", 2);
+    f.json(&[&WORK[..], &["--all-in"]].concat());
+    assert_eq!(f.calls(), "one cheap\none strong\n");
+    assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
 }
 
 #[test]

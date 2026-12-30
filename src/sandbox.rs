@@ -139,6 +139,7 @@ const HARMLESS: &[&[&str]] = &[
 
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
 pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
+    let check = &*crate::upkeep::renewed(check);
     let Some(inside) = &pool.check_inside else {
         return ends_with_spool(|| invoke(check, dir, &[], timeout_ms, MAX, &[]));
     };

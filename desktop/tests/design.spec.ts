@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test } from './app'
-import { beside, calm, demo as demoLoad, keeps, offered, stuck } from './demo'
+import { beside, calm, demo as demoLoad, keeps, offered, stuck, talked } from './demo'
 import { views } from '../src/model'
 import type { Snapshot } from '../src/types'
 
@@ -28,7 +28,7 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 const today:Record<string,Partial<Record<Rule,number>>>={
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},'Steered elsewhere':{outside:beside},
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},Talk:talked,'Steered elsewhere':{outside:beside},
   'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
@@ -70,6 +70,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Job',dialog,page=>visit(page,'fix-the-rounding')],
   ['Session',dialog,page=>visit(page,'invoices 387')],
   ['Notes',dialog,then('fix-the-rounding',/^Notes/)],
+  ['Talk',dialog,page=>page.locator('.pool [data-account="chatgpt-dot"]').click()],
   ['Trace',dialog,then('fix-the-rounding','Trace')],
   ['Patch',dialog,then('fix-the-rounding','Patch')],
   ['Tool',dialog,then('Everything','Ollama')],

@@ -65,9 +65,9 @@ def github(path, *words):
 
 
 def published(name):
-    """A file as it was written the last time."""
+    """A file as it was written the last time. The last row of a table can end with empty fields."""
     try:
-        return git("show", f"refs/remotes/origin/{BRANCH}:{name}")
+        return call("git", "show", f"refs/remotes/origin/{BRANCH}:{name}")
     except Stop:
         return ""
 

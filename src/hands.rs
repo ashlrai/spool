@@ -1057,7 +1057,7 @@ pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let (spool, shared) = (crate::upkeep::program()?, shared()?);
+    let (spool, shared) = (crate::upkeep::spool()?, shared()?);
     let (spool, path, shared) = (
         spool.to_string_lossy(),
         path.to_string_lossy(),

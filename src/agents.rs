@@ -276,16 +276,13 @@ pub fn add(
 ) -> Result<Value> {
     let agents = described(ids);
     if let Some(own) = ids.iter().find(|id| !agents.iter().any(|a| a.id == **id)) {
-        bail!("{own} is connected when you make a factory. See `spool docs providers`");
+        let how = crate::init::later(&crate::spec::read(path)?, own);
+        let how = how.map_or("a command of its own".into(), |run| format!("`{run}`"));
+        bail!("{own} works without --project, so connect it with {how}");
     }
     let ready = || {
         let mut pool: Pool = crate::spec::read(path)?;
-        let commands = pool.resources.values().map(|r| &r.command);
-        let worker = commands
-            .filter(|words| words.len() > 2 && words[2].ends_with("worker.py"))
-            .map(|words| [words[0].clone(), words[2].clone()])
-            .find(|[_, script]| Path::new(script).is_absolute())
-            .context("the pool has no worker.py of this computer")?;
+        let worker = crate::kit::worker(&pool)?;
         let usage = Path::new(&worker[1]).with_file_name("usage.py");
         crate::meter::configure(&mut pool, &usage, track)?;
         Ok::<_, anyhow::Error>((pool, worker))
