@@ -21,12 +21,22 @@ const SAVE: Duration = Duration::from_secs(60);
 const HOURS: u64 = 8 * 24;
 
 pub(crate) const WORKS: &str = "works";
+const NO_JOB: &str = "no_job";
+/// Idle time that could have been used.
+const OPEN_ISSUE: &str = "open_issue";
+/// Why a shift gives out no more jobs.
+pub(crate) const NEW_VERSION: &str = "new_version";
+pub(crate) const SHIFT_ENDS: &str = "shift_ends";
 /// What a place does, by the word in the file.
-const DOES: [(&str, &str); 14] = [
+const DOES: [(&str, &str); 17] = [
     (WORKS, "at work"),
     ("starts", "held for a job that runs its first check"),
     ("lost", "held by a call that nobody heard from again"),
-    ("no_job", "no job was waiting"),
+    (NO_JOB, "no job was waiting"),
+    (
+        OPEN_ISSUE,
+        "no job was waiting, but open issues with the loop's label were there",
+    ),
     ("no_fitting_job", "no waiting job may go there"),
     ("limit", "its allowance is used up"),
     ("off", "turned off"),
@@ -41,6 +51,11 @@ const DOES: [(&str, &str); 14] = [
         "as many jobs ran as the queue may run at once",
     ),
     ("waits_for_quicker", "the job waited for a quicker agent"),
+    (
+        NEW_VERSION,
+        "the shift let its calls end for a new version of Spool",
+    ),
+    (SHIFT_ENDS, "the shift was over and only finished its jobs"),
     ("paused", "the queue was paused"),
     ("other", "for no reason that Spool knows"),
 ];
@@ -199,7 +214,11 @@ pub(crate) struct Look<'a> {
     /// The runs that somebody still works on.
     pub(crate) running: BTreeSet<&'a String>,
     pub(crate) waiting: Vec<Waiting>,
+    /// How many open issues have the label of a loop and nobody works on them.
+    pub(crate) issues: usize,
     pub(crate) paused: bool,
+    /// Why nothing new begins until the shift is over, if it is about to be.
+    pub(crate) over: Option<&'static str>,
     /// No other job may start before one ends.
     pub(crate) full: bool,
 }
@@ -210,6 +229,7 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         pool,
         ledger,
         mut waiting,
+        mut issues,
         ..
     } = look;
     let at = now();
@@ -240,22 +260,28 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         (held.is_some() || look.silent.contains(id), held, id, places)
     });
     for (held, id, places) in free {
-        let none = if waiting.is_empty() {
-            "no_job"
-        } else {
-            "no_fitting_job"
-        };
+        let empty = waiting.is_empty();
+        let could = held.is_none() && !look.silent.contains(id) && !look.full;
         for taken in 0..places {
             let fits = |w: &Waiting| w.groups.as_ref().is_none_or(|g| g.contains(id));
             let job = waiting.iter().position(fits).map(|n| waiting.remove(n));
             let why = match (job, held) {
                 _ if look.paused => "paused",
                 // The rest of its places would have had nothing to do anyway.
-                (None, _) if taken > 0 => "no_job",
-                (None, _) => none,
+                (None, _) if empty || taken > 0 => {
+                    // Like a job, an issue is missing at one place only.
+                    if could && issues > 0 {
+                        issues -= 1;
+                        OPEN_ISSUE
+                    } else {
+                        NO_JOB
+                    }
+                }
+                (None, _) => "no_fitting_job",
                 (_, Some(held)) => held,
                 _ if look.silent.contains(id) => "unreachable",
                 _ if look.full => "too_many_jobs",
+                _ if let Some(why) = look.over => why,
                 (Some(job), _) if job.on_purpose => "waits_for_quicker",
                 _ => "other",
             };
@@ -276,7 +302,11 @@ pub(crate) fn beyond(report: &Value) -> Option<(&'static str, &'static str)> {
     // Below a tenth of the time it is not what matters.
     let busy = |row: &&Value| row["does"] == WORKS && 10 * ms(row) >= 9 * whole;
     // A place was free, and a job waited beside it.
-    let beside = |row: &&Value| row["does"] != WORKS && row["does"] != "no_job";
+    let beside = |row: &&Value| {
+        ![WORKS, NO_JOB, OPEN_ISSUE]
+            .iter()
+            .any(|does| row["does"] == *does)
+    };
     let idle: u64 = rows.iter().filter(beside).map(|row| ms(&row)).sum();
     let most = || rows.iter().filter(beside).max_by_key(ms);
     let most = most().filter(|row| 2 * ms(row) > idle && 10 * ms(row) >= whole);
@@ -382,7 +412,9 @@ mod tests {
                 silent: BTreeSet::new(),
                 running: BTreeSet::from([&here]),
                 waiting,
+                issues: 0,
                 paused: false,
+                over: None,
                 full,
             });
             let all = all.iter().map(|(id, what, n)| format!("{id} {n} {what}"));
@@ -440,7 +472,9 @@ mod tests {
                 silent,
                 running: BTreeSet::from([&here]),
                 waiting,
+                issues: 0,
                 paused: false,
+                over: None,
                 full: false,
             });
             all.iter()
@@ -479,6 +513,105 @@ mod tests {
                 "b 1 waits_for_quicker",
                 "b 1 works",
                 "c 1 no_fitting_job",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_place_says_when_nothing_begins_because_the_shift_is_about_to_end() {
+        let pool = pool();
+        let mut ledger = Ledger::default();
+        // What keeps an account from work in any case says more.
+        ledger.off.insert("c".into());
+        for over in [NEW_VERSION, SHIFT_ENDS] {
+            let all = now_do(Look {
+                pool: &pool,
+                ledger: &ledger,
+                accounts: pool.groups.keys().collect(),
+                silent: BTreeSet::new(),
+                running: BTreeSet::new(),
+                waiting: vec![
+                    waits(&["a"], false),
+                    waits(&["b"], true),
+                    waits(&["c"], false),
+                ],
+                issues: 0,
+                paused: false,
+                over: Some(over),
+                full: false,
+            });
+            let all: Map<u64> = all
+                .into_iter()
+                .map(|(id, what, n)| (format!("{id} {what}"), n))
+                .collect();
+            let row = |id: &str, what: &str, n| (format!("{id} {what}"), n);
+            assert_eq!(
+                all,
+                Map::from([
+                    row("a", over, 1),
+                    row("a", NO_JOB, 2),
+                    row("b", over, 1),
+                    row("b", NO_JOB, 1),
+                    row("c", "off", 1),
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn an_idle_place_says_when_an_open_issue_could_have_been_work() {
+        let pool = pool();
+        let mut ledger = Ledger::default();
+        let c = pool.groups.get_key_value("c").unwrap().0;
+        let see = |ledger: &Ledger, waiting: Vec<Waiting>, issues: usize, full: bool| {
+            now_do(Look {
+                pool: &pool,
+                ledger,
+                accounts: pool.groups.keys().collect(),
+                silent: BTreeSet::from([c]),
+                running: BTreeSet::new(),
+                waiting,
+                issues,
+                paused: false,
+                over: None,
+                full,
+            })
+        };
+        let row = |id: &str, what, n| (id.to_owned(), what, n);
+        // Six places are free, and the one of `c` does not answer.
+        let none = [
+            row("a", NO_JOB, 3),
+            row("b", NO_JOB, 2),
+            row("c", NO_JOB, 1),
+        ];
+        assert_eq!(see(&ledger, vec![], 0, false), none);
+        assert_eq!(
+            see(&ledger, vec![], 3, false),
+            [
+                row("a", OPEN_ISSUE, 3),
+                row("b", NO_JOB, 2),
+                row("c", NO_JOB, 1)
+            ]
+        );
+        assert_eq!(
+            see(&ledger, vec![], 9, false),
+            [
+                row("a", OPEN_ISSUE, 3),
+                row("b", OPEN_ISSUE, 2),
+                row("c", NO_JOB, 1)
+            ]
+        );
+        // As many jobs run as may run.
+        assert_eq!(see(&ledger, vec![], 3, true), none);
+        // A job that waits comes first, and a used up account could do neither.
+        ledger.spent.insert("a".into(), 10);
+        assert_eq!(
+            see(&ledger, vec![waits(&["b"], true)], 3, false),
+            [
+                row("a", NO_JOB, 3),
+                row("b", OPEN_ISSUE, 1),
+                row("b", "waits_for_quicker", 1),
+                row("c", NO_JOB, 1)
             ]
         );
     }

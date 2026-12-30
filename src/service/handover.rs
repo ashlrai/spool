@@ -1,10 +1,7 @@
 //! After an update the kept commands go on as the new program. Each finishes
 //! the step it began, then the supervisor starts it again. A job that already
 //! runs stays with its worker.
-use crate::{
-    queue::Queue,
-    store::{now, save},
-};
+use crate::store::{now, save};
 use anyhow::Result;
 use serde_json::json;
 use std::{
@@ -21,18 +18,10 @@ pub(crate) fn wanted(state: &Path) -> bool {
     state.join(FILE).try_exists().unwrap_or(false)
 }
 
-/// Asks the queue to let a new shift start, and remembers that this is an update.
-pub(crate) fn ask(state: &Path) -> Result<()> {
-    save(
-        &state.join(FILE),
-        &json!({"version":1,"at":now(),"to":env!("CARGO_PKG_VERSION")}),
-    )?;
-    let queue = Queue::new(state);
-    if queue.consumer_active()? {
-        let _edit = queue.edit()?;
-        queue.drain(false, true)?;
-    }
-    Ok(())
+/// Remembers that a kept shift which ends now lets the next one start at once.
+pub(crate) fn note(state: &Path) -> Result<()> {
+    let note = json!({"version":1,"at":now(),"to":env!("CARGO_PKG_VERSION")});
+    save(&state.join(FILE), &note)
 }
 
 pub(crate) fn clear(state: &Path) {

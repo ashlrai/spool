@@ -13,12 +13,12 @@ use crate::{
     store::now,
     teammates, transport,
 };
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
     path::Path,
     time::{Duration, Instant},
 };
@@ -61,6 +61,10 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
   }
 }";
 
+/// How the status of an issue begins that a worker could have now.
+const SORTS: &str = "A worker has to find its area first.";
+const LINES_UP: &str = "In line for ";
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Tracker {
     /// Why the issues cannot be read.
@@ -102,6 +106,19 @@ impl Tracker {
         if let Some(issue) = issue.and_then(|n| self.issues.get_mut(&n)) {
             issue.change = Some(job.into());
         }
+    }
+
+    /// Whether a worker of the loop has one of them now.
+    pub fn begun(&self) -> bool {
+        let works = |i: &Issue| i.state.is_some_and(|state| state.open());
+        self.sorting() || self.issues.values().any(works)
+    }
+
+    /// How many open issues have the label and wait for a worker.
+    pub fn waiting(&self) -> usize {
+        let waits = |s: &&String| *s == SORTS || s.starts_with(LINES_UP);
+        let all = self.issues.values().filter_map(|i| i.status.as_ref());
+        all.filter(waits).count()
     }
 
     pub fn view(&self) -> Option<Value> {
@@ -387,6 +404,14 @@ fn lined(found: &BTreeMap<u64, Found>) -> Vec<u64> {
 /// The issues of any project that somebody can begin with now. Repair main
 /// comes first, then the oldest.
 pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
+    Ok(ready_issues(dir, project, label)?
+        .into_iter()
+        .map(|(number, _)| number)
+        .collect())
+}
+
+/// The same issues, each with the text that names its files.
+pub fn ready_issues(dir: &Path, project: &str, label: &str) -> Result<Vec<(u64, String)>> {
     let (owner, name) = project.split_once('/').context("project")?;
     let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
     let raw = asked(dir, ["-f", &owner, "-f", &name], label)?;
@@ -409,7 +434,10 @@ pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
             found.remove(&number);
         }
     }
-    Ok(lined(&found))
+    Ok(lined(&found)
+        .into_iter()
+        .map(|number| (number, found[&number].text.clone()))
+        .collect())
 }
 
 fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
@@ -419,15 +447,7 @@ fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
         &project,
         &["-f", &with, "-f", &query],
     ];
-    let out = Hub::call(dir, &argv.concat(), &[]).map_err(|error| {
-        let cause = error.root_cause().downcast_ref::<io::Error>();
-        match cause.map(io::Error::kind) {
-            Some(io::ErrorKind::NotFound) => anyhow!(
-                "`gh` is missing, so no issue can be read. Get it from https://cli.github.com and run `gh auth login`."
-            ),
-            _ => anyhow!(FAILED),
-        }
-    })?;
+    let out = Hub::gh(dir, &argv.concat(), FAILED)?;
     ensure!(out.success, FAILED);
     Ok(out.stdout)
 }
@@ -461,6 +481,10 @@ fn look(
 /// Make an idea of each issue that is ready, and note how all of them stand.
 /// Returns the first one without an area.
 pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
+    // Unlimited teammates take free work before a metered worker does.
+    if p.pool.teammates.values().any(|of| of.unlimited()) {
+        let _ = teammates::feed(p.pool, p.q.state);
+    }
     watch.teammates = match watch.found.values().find_map(|f| f.project.as_deref()) {
         Some(project) => teammates::claims(p.pool, p.q.state, project)?,
         None => BTreeMap::new(),
@@ -539,7 +563,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             }
             (.., None) => {
                 unsorted.get_or_insert(number);
-                "A worker has to find its area first.".into()
+                SORTS.into()
             }
             (.., Some(area)) if p.program.area(area).is_none() => {
                 "It fits no area. Add a label that names one.".into()
@@ -561,7 +585,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                     let suggested = ideas.iter().position(|i| i.judge && !i.urgent);
                     ideas.insert(suggested.unwrap_or(ideas.len()), idea);
                 }
-                format!("In line for {area}.")
+                format!("{LINES_UP}{area}.")
             }
         };
         issue.status = Some(status);
@@ -820,7 +844,9 @@ mod tests {
         assert_eq!(watch.found.len(), 1);
 
         watch.next = None;
-        look(&mut tracker, &mut watch, || Err(anyhow!("No answer.")));
+        look(&mut tracker, &mut watch, || {
+            Err(anyhow::anyhow!("No answer."))
+        });
         assert!(watch.found.is_empty());
         let row = json!({"id":12,"status":"In line for mean.","title":"","by":null});
         assert_eq!(

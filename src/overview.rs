@@ -2,6 +2,7 @@
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
     Permissions, again,
+    engine::compact_input_size,
     flow::places,
     health, holdings, inbox, integrations, meter,
     models::{name, pick},
@@ -125,6 +126,16 @@ fn guidance(
             "Nothing is waiting. Add a job with spool queue add or spool queue repair.",
         )
     }
+}
+
+/// Whether no allowed route has room for this job. One that Spool split still says so,
+/// but goes on as smaller jobs.
+fn too_large(state: &Path, job: &Value) -> bool {
+    let split = |id| state.join("queue/jobs").join(id).join("split.json");
+    job["status"] == "blocked"
+        && job["reason"] == "no_eligible_route"
+        && job["why"].as_str().and_then(compact_input_size).is_some()
+        && !job["id"].as_str().is_some_and(|id| split(id).is_file())
 }
 
 /// How much of the time of all places was idle in the last day, and what took most of
@@ -375,6 +386,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let jobs = snapshot["queue"]["jobs"].as_array_mut().expect("jobs");
     let listed = jobs.len();
     jobs.extend(asking);
+    let large = jobs.iter().filter(|job| too_large(state, job)).count();
+    snapshot["queue"]["too_large"] = json!(large);
     snapshot["inbox"] = inbox::list(pool, state, &snapshot);
     let jobs = &mut snapshot["queue"]["jobs"];
     if opts.jobs {
@@ -428,6 +441,10 @@ pub fn table(data: &Value) -> String {
             .map(|(count, state)| format!("{count} {state}"))
             .join("   "),
     );
+    if let Some(n) = q["too_large"].as_u64().filter(|n| *n > 0) {
+        let wait = if n == 1 { "waits" } else { "wait" };
+        out += &format!("\nToo large    {n} {wait}, since no allowed route has room");
+    }
     match data["inbox"]["entries"].as_array().map_or(0, Vec::len) {
         0 => {}
         1 => out += "\nInbox        1 waits for you, see spool inbox",
@@ -465,6 +482,19 @@ pub fn table(data: &Value) -> String {
     if !data["windows"].as_object().unwrap().is_empty() {
         out += &format!("\n\n{}", report::table(data));
     }
+    if let Some(mates) = data["teammates"].as_object() {
+        for (name, row) in mates {
+            let issue = row["assignment"]
+                .as_u64()
+                .map(|n| format!("#{n}"))
+                .unwrap_or_else(|| "-".into());
+            let answer = row["answer"]
+                .as_str()
+                .or(row["reply"].as_str())
+                .unwrap_or("-");
+            out += &format!("\nTeammate {name}  {issue}  {answer}");
+        }
+    }
     let width = workers.keys().map(String::len).fold(12, usize::max);
     let mut rows: Vec<_> = workers.iter().collect();
     rows.sort_by_key(|(key, row)| {
@@ -496,5 +526,6 @@ pub fn table(data: &Value) -> String {
         let free = cap["free_slots"].as_u64().unwrap();
         out += &format!("\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}");
     }
-    out + &format!("\n\n{routes} eligible routes before mission checks. Funded calls can overlap.")
+    let routes = crate::trace::many(routes as u64, "eligible route");
+    out + &format!("\n\n{routes} before mission checks. Funded calls can overlap.")
 }

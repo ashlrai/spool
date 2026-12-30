@@ -361,6 +361,13 @@ pub fn require<'a>(
     Ok(())
 }
 
+/// Whether one of those that could not be used before is seen ready now.
+pub(crate) fn back(away: &BTreeSet<String>, reports: &Map<Observation>) -> bool {
+    away.iter()
+        .filter_map(|id| Some((id, reports.get(id)?)))
+        .any(|(id, seen)| seen.require(id).is_ok())
+}
+
 pub(crate) fn require_recovery<'a>(
     reports: &Map<Observation>,
     ledger: &Ledger,
@@ -403,6 +410,19 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     let reports = inspect(pool, state, permissions, ids);
     let ledger = Ledger::load(state)?;
     let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;
+    let sessions = sign_ins::sessions(pool, &ledger, now());
+    if !sessions.is_empty() {
+        let row = |(id, why): (String, Option<String>)| {
+            // One that was asked can lack something else.
+            let asked = || Some(reports.get(&id)?.require(&id).err()?.to_string());
+            let why = why.or_else(asked);
+            let target = pool.resources[&id].target.as_ref();
+            let row =
+                json!({"provider":target.map(|t| &t.provider),"can_start":why.is_none(),"why":why});
+            (id, row)
+        };
+        report["sessions"] = sessions.into_iter().map(row).collect();
+    }
     report["checks"] = json!({
         "sandboxed":pool.check_inside.is_some(),
         "blocked":crate::sandbox::prove(pool).err().map(|e| e.to_string()),

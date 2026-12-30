@@ -1,6 +1,6 @@
 //! What of a loop stands still. It is read by whoever looks, also while the loop
 //! itself hangs.
-use super::{BTreeMap, Change, PathBuf, Progress, State, fs, load, running, ship};
+use super::{BTreeMap, Change, PathBuf, Progress, State, fs, issues::Tracker, load, running, ship};
 use crate::{
     still::{Event, LANDING, ROUND, known},
     store::saved,
@@ -33,6 +33,24 @@ pub(super) fn landed(state: &Path, since: u64) -> usize {
 pub(crate) struct Loops(BTreeMap<PathBuf, (SystemTime, Progress)>);
 
 impl Loops {
+    /// How many open issues with the label of a loop waited for a worker at the last look.
+    /// A person who paused a loop wants them to wait.
+    pub(crate) fn issues(&self) -> usize {
+        self.open().map(Tracker::waiting).sum()
+    }
+
+    /// The same, without the loops that have begun one of theirs.
+    pub(crate) fn untouched(&self) -> usize {
+        let idle = self.open().filter(|tracker| !tracker.begun());
+        idle.map(Tracker::waiting).sum()
+    }
+
+    fn open(&self) -> impl Iterator<Item = &Tracker> {
+        let all = self.0.iter();
+        let open = all.filter(|(dir, _)| !dir.join("paused").exists());
+        open.map(|(_, (_, progress))| &progress.tracker)
+    }
+
     pub(crate) fn look(&mut self, state: &Path) -> Vec<Event> {
         let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
         let mut rows = vec![];

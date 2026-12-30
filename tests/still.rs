@@ -109,6 +109,43 @@ fn says(row: &Value) -> &str {
 }
 
 #[test]
+fn a_place_that_is_idle_while_an_issue_is_open_does_not_count_as_out_of_work() {
+    let factory = Factory::new();
+    let issue = |status: &str| json!({"title":"","text":"","status":status});
+    let places = |statuses: &[&str]| {
+        let _ = fs::remove_file(factory.state().join("queue/places.json"));
+        let issues = statuses.iter().enumerate();
+        let issues = issues.map(|(n, status)| (n.to_string(), issue(status)));
+        let issues: serde_json::Map<_, _> = issues.collect();
+        factory.loop_is(&[], json!({"tracker":{"why":null,"issues":issues}}));
+        factory.finds();
+        let report = factory.status(&["analytics"])["places"]["places"].clone();
+        let rows = report.as_array().unwrap().iter();
+        rows.map(|row| (row["does"].clone(), row["share_bps"].clone()))
+            .collect::<Vec<_>>()
+    };
+    // Sixteen places are free. Nobody can begin with the last two.
+    assert_eq!(
+        places(&[
+            "In line for a.",
+            "A worker has to find its area first.",
+            "In line for b.",
+            "It is taken.",
+            "It is being worked on.",
+        ]),
+        [
+            (json!("no_job"), json!(8125)),
+            (json!("open_issue"), json!(1875))
+        ]
+    );
+    let none = [(json!("no_job"), json!(10_000))];
+    assert_eq!(places(&["It is taken."]), none);
+    // Nor while a person has paused the loop.
+    fs::write(factory.state().join("improve/main/paused"), "").unwrap();
+    assert_eq!(places(&["In line for a."]), none);
+}
+
+#[test]
 fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
     let factory = Factory::new();
     // Something landed every other minute. Then one change failed a check, and 43
@@ -167,6 +204,65 @@ fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
     let past: Value = serde_json::from_str(&past).unwrap();
     assert_eq!(past["id"], first["id"]);
     assert!(past["ended"].as_u64().unwrap() >= first["since"].as_u64().unwrap() + 73 * MINUTE);
+}
+
+#[test]
+fn standstills_of_one_kind_in_one_day_are_counted_together() {
+    let factory = Factory::new();
+    let day = now() / 86_400 * 86_400;
+    // So many minutes before a day begins or after it, for so many minutes.
+    let line = |kind: &str, ended: i64, minutes: u64, does: &str| {
+        let ended = day.checked_add_signed(ended * 60).unwrap();
+        json!({"id":"x","kind":kind,"key":"main","since":ended - minutes * MINUTE,"places":4,
+            "why":"","does":does,"ended":ended})
+    };
+    // The first version wrote no more than this. Nobody can read the last line.
+    let older = json!({"kind":"landing","since":day - 90 * MINUTE,"ended":day});
+    let lines = [
+        line("landing", -5, 40, "It tried again."),
+        line("worker", -5, 10, "Others got its jobs."),
+        older,
+        line("landing", 0, 20, "It tried again."),
+        line("landing", 0, 10, "It set that change aside."),
+        line("gone", 0, 1, ""),
+        line("landing", -9 * 1440, 10, ""),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(factory.state().join("stills.jsonl"), text + "{\"kind\":").unwrap();
+    let row = |day: u64,
+               kind: &str,
+               what: &str,
+               (count, all, longest): (u64, u64, u64),
+               does: &str| {
+        json!({"day_start":day,"kind":kind,"what":what,"count":count,"lasted_seconds":all * MINUTE,
+            "longest_seconds":longest * MINUTE,"does":does})
+    };
+    let before = day - 86_400;
+    let rows = json!([
+        row(day, "gone", "gone", (1, 1, 1), ""),
+        row(
+            day,
+            "landing",
+            "Nothing landed",
+            (3, 120, 90),
+            "It set that change aside."
+        ),
+        row(
+            before,
+            "landing",
+            "Nothing landed",
+            (1, 40, 40),
+            "It tried again."
+        ),
+        row(
+            before,
+            "worker",
+            "An agent gave no answer",
+            (1, 10, 10),
+            "Others got its jobs."
+        ),
+    ]);
+    assert_eq!(factory.status(&["analytics"])["stills"], rows);
 }
 
 #[test]
@@ -330,6 +426,38 @@ fn places_that_stay_free_while_labeled_issues_wait_are_a_standstill() {
     since(12);
     assert_eq!(factory.finds(), [] as [Value; 0]);
     fs::remove_file(factory.state().join("capacity.json")).unwrap();
+    let counts = |more: Value| {
+        let mut rows = waiting.clone();
+        rows["15"] = more;
+        issues(rows);
+        since(12);
+        let found = factory.finds();
+        found.first().map(|row| row["evidence"]["issues"].clone())
+    };
+    // What somebody else took hides no issue that waits beside it. One that fits no area
+    // cannot be begun.
+    let taken = json!({"title":"","text":"d","sorted":{},"status":"It is taken."});
+    assert_eq!(counts(taken), Some(json!(3)));
+    let none = "It fits no area. Add a label that names one.";
+    let lost = json!({"title":"","text":"d","sorted":{},"status":none});
+    assert_eq!(counts(lost), Some(json!(3)));
+    // The loop is at work on one.
+    let begun = json!({"title":"","text":"d","sorted":{},"state":"writing",
+        "status":"It is being worked on."});
+    assert_eq!(counts(begun), None);
+    // A person who paused the loop or the queue wants it so.
+    issues(waiting);
+    let paused = factory.state().join("improve/main/paused");
+    fs::write(&paused, "").unwrap();
+    since(12);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    fs::remove_file(paused).unwrap();
+    assert!(factory.cli(&["queue", "pause"]).status.success());
+    since(12);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    assert!(factory.cli(&["queue", "resume"]).status.success());
+    since(12);
+    assert_eq!(factory.finds().len(), 1);
     // No labeled issue is open.
     issues(json!({}));
     since(12);

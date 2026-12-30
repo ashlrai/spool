@@ -28,7 +28,8 @@
 //! all       {ask, why, nothing, answers} for a question about all that are like it
 //! ```
 //!
-//! What is due within the hour comes first, then what most jobs wait for.
+//! What is due within the hour comes first, then what stops the whole factory, and
+//! then what most jobs wait for.
 //!
 //! # An answer
 //!
@@ -125,6 +126,8 @@ const FAILING: &str = "failing";
 const STEP: &str = "step";
 const MATE: &str = "mate";
 const STILL: &str = "still";
+/// Nothing begins or lands before a person takes care of one of these.
+const STOPS: [&str; 5] = ["red", "loop", "disk", "paused", "start"];
 /// Before when the leader spoke first.
 const TURNS: &str = "spoke-";
 /// The kinds that a person can leave to Spool, and what it does then. With all-in
@@ -453,8 +456,11 @@ impl Entry {
     fn order(&self, now: u64) -> impl Ord + use<> {
         let due = self.due.unwrap_or(u64::MAX);
         let calm = due > now + HOUR;
+        // Of what is kept going, jobs wait only for the queue.
+        let stops = STOPS.contains(&self.kind) || self.kind == FAILING && self.waiting > 0;
         (
             calm,
+            !stops,
             Reverse(self.waiting),
             due,
             self.since.unwrap_or(u64::MAX),
@@ -1940,7 +1946,9 @@ pub fn text(data: &Value) -> String {
         let facts = [
             entry["from"].as_str().map(|id| format!("from {id}")),
             entry["job"].as_str().map(|id| format!("job {id}")),
-            at("since").map(|(at, now)| format!("for {}", time(at, now))),
+            at("since")
+                .filter(|(at, now)| now > at)
+                .map(|(at, now)| format!("for {}", time(at, now))),
             at("due").map(|(at, now)| format!("due in {}", time(now, at))),
             match entry["waiting"].as_u64() {
                 None | Some(0) => None,
@@ -2259,7 +2267,8 @@ mod tests {
                     {"id":"retry","label":"Try again","run":["queue","retry","one"],"away":true},
                     {"id":"open","label":"Look","open":"job","run":["trace","q-one"],"away":false}]},
             {"id":"question-1","kind":"question","from":"builder","ask":"Which?\nI like one.",
-                "why":"It goes on.","waiting":0,"answers":[],"text":{"label":"Answer"}},
+                "why":"It goes on.","waiting":0,"since":1000,"answers":[],
+                "text":{"label":"Answer"}},
             {"id":"signin-a","kind":"signin","ask":"Sign in to A.","why":"It ends.","waiting":0,
                 "due":4600,"failed":"it still does not work","answers":[{"id":"done",
                     "label":"I did","run":["access"],"away":true}]},

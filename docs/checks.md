@@ -80,6 +80,7 @@ One check for each of four languages:
 | `run` | The command. It starts at the top of the project, without a shell. |
 | `needs` | The files it can use. `*` stays inside a folder, `**` goes through folders, and a leading `!` leaves files out again. |
 | `each` | One check for every file like this one. `{name}` is the part that varies. |
+| `naming` | Of those files only the ones that name this file. With a leading `!` only the others. |
 | `fix` | How to repair what it finds. |
 | `first` | A build that the whole group shares. It runs once, before the checks. |
 | `first_needs` | The files that `first` is made from, such as a lock file. While they stay the same, `first` [does not run again](#install-packages-once). |
@@ -97,7 +98,8 @@ names every program that is missing and, for common ones, how to install it.
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list
 starts from every file, `**`, and only takes away. What is new counts by itself.
-Take away more where you are sure.
+Take away more where you are sure. If a check then fails and names a file of the
+project that it does not get, the last line of what it said tells you.
 
 No disk notes that a check only asked whether a file is there. Most checks that do
 so fail without it, and then get every file. Look out for one that does not mind,
@@ -157,6 +159,11 @@ for by themselves, so splitting them is up to you.
   to anything else in `needs` runs them all. Groups with the same `first`, `keep`
   and `needs` share one build. A group that only uses what another one built names
   that one in `from`, and lists in `needs` what it reads itself.
+- **The slow build only where it is used.** If only some of the tests start your server,
+  they mostly name one helper that does it. Make two groups with the same `each`: one with
+  `"naming": "tests/server.ts"` and the build of the server, one with
+  `"naming": "!tests/server.ts"` and only what a page needs. A change to the server then
+  leaves the second group alone. Each new test goes to the right one by itself.
 
   ```json
   { "id": "tests", "each": "tests/{name}.rs", "needs": ["Cargo.*", "src/**", "tests/**"],
@@ -262,6 +269,15 @@ The same action runs on [a small example](../examples/checks) in
 [this workflow](../.github/workflows/example.yml), on Linux, macOS and Windows.
 [This project's own workflow](../.github/workflows/ci.yml) still does the same
 by hand.
+
+A pull request does not have to run what it cannot change. With `--since` and the commit
+that it begins at, `spool check` leaves out each check that finds all of its files as they
+are there, and `same` says how many that are. Then a red `main` turns no other request red.
+Run everything on `main` after each merge, because only that run looks at them.
+
+```sh
+spool check --since origin/main
+```
 
 CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no
