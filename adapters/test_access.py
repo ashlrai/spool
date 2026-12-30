@@ -164,6 +164,13 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.classify(tool, 0, text)
 
+    def test_sign_out_rejects_wrapped_keychain_errors(self):
+        for tool, status in (("devin", "Not logged in."), ("grok", "You are not authenticated.")):
+            for error in ("Could\n  not read keychain", "Unable\tto read keychain",
+                          "Keychain lookup timed\n  out", "Operation not  permitted"):
+                with self.assertRaises(access.Unavailable):
+                    access.classify(tool, 0, f"{status}\n{error}")
+
     def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
         for tool, code, text in [
             ("codex", 0, "Not logged in"), ("codex", 1, "Logged in using ChatGPT"),

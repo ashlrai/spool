@@ -313,7 +313,7 @@ def classify(tool, code, text):
         said, error = [], False
         for found in re.finditer(
                 rf"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with {detail})\.\r?$"
-                r"|(?i:\b(?:error|failed|denied|not permitted|locked|could not|unable to|timed out)\b)", text):
+                r"|(?i:\b(?:error|failed|denied|not\s+permitted|locked|could\s+not|unable\s+to|timed\s+out)\b)", text):
             if found.group(1):
                 said.append(found.group(1))
             else:
@@ -341,9 +341,9 @@ def classify(tool, code, text):
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
             require(not re.search(r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|"
-                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|not permitted|"
+                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|not\s+permitted|"
                                   r"unavailable|timeout|locked|offline|unable)\b"
-                                  r"|could not|timed out", body, re.I))
+                                  r"|could\s+not|timed\s+out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
         # Work does not extend it. Its maker asks for a new one three days before the last moment.
