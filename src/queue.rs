@@ -311,6 +311,41 @@ impl Entry {
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
     }
 
+    /// What `spool run` or a batch did without a queue, as if it had been a job of one,
+    /// and its state.
+    pub(crate) fn alone(rec: &Record, alive: bool) -> (Self, String) {
+        let at = |e: Option<&Value>| e.and_then(|e| e["at"].as_u64()).unwrap_or(0);
+        let state = rec.state(alive).to_owned();
+        let mut entry = Self {
+            identity: Identity::default(),
+            id: rec.id.clone(),
+            grant_sha256: None,
+            plan: None,
+            run: rec.id.clone(),
+            priority: 0,
+            first: None,
+            submitted_ns: at(rec.events.first()).saturating_mul(1_000_000_000),
+            updated_at: at(rec.events.last()),
+            // One that broke off can go on, as a paused one can.
+            status: serde_json::from_value(json!(state)).unwrap_or(Status::Paused),
+            units: rec.units,
+            refused: 0,
+            action: Some(rec.action.clone()),
+            writer: None,
+            used: None,
+            handoffs: 0,
+            binding: None,
+            reason: None,
+            candidate_sha256: None,
+            learned: false,
+            evidence_recorded: false,
+            why: None,
+            spent: Map::new(),
+        };
+        entry.update_route(rec);
+        (entry, state)
+    }
+
     /// The job that it is a smaller piece of. What counts is the result of that one.
     pub(crate) fn piece_of(&self) -> Option<&str> {
         Some(&self.identity.piece.as_ref()?.of)
