@@ -17,7 +17,7 @@ function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
   const oauth = new Map(), codes = new Map(), byUserCode = new Map()
   const entitlements = new Map(), billing = new Map(), factories = new Map(), events = new Set(), limits = new Map()
-  const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map()
+  const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map(), grants = new Map()
   const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
   return {
     async ready() {},
@@ -108,6 +108,8 @@ function memory() {
     async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
     async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
     async checkpointOf(userId, factoryId) { return checkpoints.get(userId + ':' + factoryId) ?? null },
+    async saveGrant(row) { grants.set(row.grant_id, row) },
+    async grants(userId) { return [...grants.values()].filter(row => row.user_id === userId) },
   }
 }
 
@@ -284,6 +286,11 @@ function tables(query) {
       'SELECT user_id, factory_id, body FROM checkpoints WHERE user_id = $1 AND factory_id = $2',
       [userId, factoryId],
     ),
+    saveGrant: row => query(
+      'INSERT INTO grants (user_id, grant_id, ciphertext, scope) VALUES ($1, $2, $3, $4)',
+      [row.user_id, row.grant_id, row.ciphertext, row.scope],
+    ),
+    grants: userId => query('SELECT user_id, grant_id, ciphertext, scope FROM grants WHERE user_id = $1 ORDER BY grant_id', [userId]),
   }
 }
 

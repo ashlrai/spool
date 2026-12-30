@@ -249,7 +249,8 @@ Three meters, all counted on the server:
 
 A plan spends included units first. Extra units bill at the overage rate
 through Stripe Billing Meters and the metered prices named in the config.
-Pay as you go has no included units; every unit is metered. Prepaid credit
+Pay as you go has no included units; every unit is metered. Checkout does
+not sell Pay as you go, because that plan has no subscription price. Prepaid credit
 packs of $20, $50 and $100 sit on the customer and draw down before a card
 is charged for metered use. Checkout can sell a pack without changing the
 plan.
@@ -436,9 +437,14 @@ request that does not carry `SPOOL_LEASE_TOKEN`. The hosted brain in
 each job only while the standby holds that lease. A laptop that is still
 beating keeps the lease. `spool lease beat --host laptop` posts that beat
 to `SPOOL_LEASE_URL` when `SPOOL_LEASE_TOKEN` is set, using the factory id
-from `spool cloud login`. A running `spool service` posts the same beat
-every 5 seconds. If the laptop stays quiet for 25 seconds, the
+from `spool cloud login`. The other `spool lease` commands ask there too, and
+only that lease decides then, by its own clock. While it does not answer,
+nothing starts. A running `spool service` posts the same beat every 5
+seconds. If the laptop stays quiet for 25 seconds, the
 Durable Object alarm claims the lease for the standby and keeps beating.
+While the standby holds the lease, that alarm also runs each queued job
+from the stored checkpoint once. A cron trigger every minute keeps the
+Worker awake.
 `adapters/cloud_brain_loop.py` is one turn of that brain. It loads the
 checkpoint from `SPOOL_CHECKPOINT` or from the Durable Object, starts each
 queued job once, and runs it. The Durable Object keeps that checkpoint and

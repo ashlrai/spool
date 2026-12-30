@@ -6,6 +6,16 @@
 //! like a note. It stays in a file beside the mission, because the phone shows
 //! a job's goal and notes.
 use super::*;
+use crate::transport;
+
+/// Reads a pull request and says what it still asks for.
+const SCRIPT: &str = include_str!("../../adapters/pr_review_repairs.py");
+
+/// The words for the next agent, and what the operator hears about them.
+pub(super) struct Asked {
+    pub(super) text: String,
+    pub(super) told: Value,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +118,70 @@ fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
 }
 
 impl Queue<'_> {
+    /// The operator's words, and after them what a pull request asks for.
+    pub(super) fn asked(
+        &self,
+        job: &str,
+        number: u64,
+        repo: Option<&str>,
+        words: &str,
+    ) -> Result<Asked> {
+        let snapshot = self.frozen(&self.get(job)?)?;
+        let root = &snapshot.root;
+        // The job can be about a folder of the repository. GitHub names files from its top.
+        let top = transport::project_command(root, &["rev-parse", "--show-prefix"])?;
+        let top = transport::run(top, &[], 10_000, 1 << 16)?;
+        ensure!(
+            top.success || repo.is_some(),
+            "the project of {job} is not in a Git repository. `--repo OWNER/NAME` names one"
+        );
+        let prefix = String::from_utf8(top.stdout)?;
+        let words = words.trim();
+        let gap = if words.is_empty() { "" } else { "\n\n" };
+        let room = notes::MAX_BYTES.saturating_sub(words.len() + gap.len());
+        ensure!(
+            room > 0,
+            "your words leave no room for those of the pull request"
+        );
+        let (digits, room) = (number.to_string(), room.to_string());
+        let mut argv = vec![transport::PYTHON, "-I", "-S", "-B", "-X", "utf8", "-c"];
+        argv.extend([SCRIPT, job, "--fetch", "--pr", &digits, "--limit", &room]);
+        argv.extend(repo.iter().flat_map(|name| ["--repo", name]));
+        argv.extend(["--prefix", prefix.trim_end_matches(['\r', '\n'])]);
+        let writable = snapshot.mission.writable.iter();
+        argv.extend(writable.flat_map(|path| ["--writable", path]));
+        let out = improve::Hub::call(root, &argv, b"")?;
+        let mut said: Value =
+            transport::object(&out.stdout).context("Python 3.9 or later is required")?;
+        if let Some(why) = said["why"].as_str() {
+            let why = match why {
+                "gh_missing" => "`gh`, GitHub's command line, is not installed",
+                "gh_did_not_answer" | "gh_refused" => {
+                    "GitHub does not show it. `gh auth status` says whether you are signed in, \
+                     and `--repo OWNER/NAME` names another repository"
+                }
+                "no_threads" | "no_head" | "threads_not_json" => "there is no such pull request",
+                other => other,
+            };
+            bail!("pull request {number} cannot be read: {why}");
+        }
+        let draft = said["draft"].take();
+        let draft = draft.as_str().unwrap_or_default();
+        let count = |what: &str| said[what].as_array().map_or(0, Vec::len);
+        let [strangers, outside, long] = ["strangers", "outside", "left_over"].map(count);
+        ensure!(
+            !draft.is_empty(),
+            "pull request {number} asks for nothing that this job can do. No check failed, and no \
+             comment is open from the people of the project on a file of this job. Left out: \
+             {strangers} from others, {outside} on other files, {long} too long"
+        );
+        Ok(Asked {
+            text: format!("{words}{gap}{draft}"),
+            told: json!({"number":number, "commit":said["head"], "failed_checks":said["failed"],
+                "comments":count("kept"), "left_out":{"from_others":strangers, "on_other_files":outside, "too_long":long}}),
+        })
+    }
+
     pub(super) fn revise(&self, job: &str, id: String, text: &str, pool: &Pool) -> Result<Value> {
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
