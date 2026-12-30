@@ -2366,6 +2366,47 @@ fn a_worker_whose_calls_only_break_off_rests_until_one_probe_succeeds() {
 }
 
 #[test]
+fn a_worker_without_a_probe_is_tried_by_the_next_job_after_its_rest() {
+    let q = Queue::new();
+    let fleet = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&fleet).unwrap()).unwrap();
+    pool["resources"]["b"]["probe"] = json!(false);
+    fs::write(&fleet, pool.to_string()).unwrap();
+    let path = q.root().join(".spool/capacity.json");
+    let ledger = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    fs::write(q.root().join("b.breaks"), "").unwrap();
+    for n in 1..=3 {
+        for worker in ["b", "a"] {
+            q.add(&format!("{worker}{n}"), &[worker], 0);
+            q.json(&["work"]);
+        }
+    }
+    q.add("next", &["b"], 0);
+    q.json(&["work"]);
+    q.status("next", "blocked", 0);
+    let expire = || {
+        let mut over = ledger();
+        over["rests"]["b"]["until"] = json!(1);
+        fs::write(&path, over.to_string()).unwrap();
+    };
+    // One call shows that it still breaks off, so it rests twice as long.
+    let calls = || q.calls().matches(" b\n").count();
+    expire();
+    q.json(&["work"]);
+    assert_eq!(
+        (calls(), &ledger()["rests"]["b"]["seconds"]),
+        (4, &json!(1200))
+    );
+    fs::remove_file(q.root().join("b.breaks")).unwrap();
+    q.json(&["work"]);
+    assert_eq!(calls(), 4);
+    expire();
+    q.json(&["work"]);
+    q.status("next", "verified", 1);
+    assert_eq!(ledger()["rests"], Value::Null);
+}
+
+#[test]
 fn a_crashed_agent_passes_its_job_on_in_the_same_attempt_or_holds_it() {
     for workers in [&["a", "b"][..], &["a"]] {
         let q = Queue::new();
