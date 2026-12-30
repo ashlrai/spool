@@ -677,6 +677,15 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(rows[0], row)
         self.assertEqual(scan.call_count, 0)
 
+    def test_repeated_decimal_usage_shares_exact_tokens(self):
+        details = [{"usage": 0.5}, {"usage": 1.5}] * 50
+        raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
+        rows = glm_usage.limits(raw.replace(b"1.5", b"0.50"))
+        tokens = [detail["usage"] for detail in rows[0]["usageDetails"]]
+        self.assertEqual([token.text for token in tokens], ["0.5", "0.50"] * 50)
+        self.assertEqual(len({id(token) for token in tokens}), 2)
+        self.assertEqual(glm_usage.readings(rows, NOW)["5h"]["remaining_bps"], 8765)
+
     def test_unused_floats_do_not_build_decimals(self):
         details = [{"modelCode": "search", "usage": count + 0.5} for count in range(100)]
         raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
@@ -684,6 +693,15 @@ class GlmTests(unittest.TestCase):
             windows = glm_usage.readings(glm_usage.limits(raw), NOW)
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
+
+    def test_oversize_decimals_are_not_cached_or_used_as_percentages(self):
+        token = b"0." + b"1" * 63
+        raw = json.dumps(envelope(dict(MCP, usage=0.5), SHORT)).encode()
+        raw = raw.replace(b"0.5", token)
+        rows = glm_usage.limits(raw)
+        self.assertIsNot(rows[0]["usage"], glm_usage.limits(raw)[0]["usage"])
+        self.assertEqual(glm_usage.readings(rows, NOW)["5h"]["remaining_bps"], 8765)
+        self.invoke(raw.replace(b"12.345", token))
 
     def test_repeated_decimal_percentages_are_converted_once(self):
         if hasattr(glm_usage.number, "cache_clear"):

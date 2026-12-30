@@ -15,6 +15,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 """
 
 import argparse
+from collections import namedtuple
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import ExitStack
 from decimal import Decimal
@@ -38,6 +39,7 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 MAX_BYTES = 256 * 1024
+MAX_NUMBER_CHARS = 64
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
@@ -148,16 +150,18 @@ def unique(pairs):
 
 @lru_cache(maxsize=32)
 def integer(text):
-    if len(text) > 64:
+    if len(text) > MAX_NUMBER_CHARS:
         raise ValueError()
     return int(text)
 
 
-class Real:
-    __slots__ = ("text",)
+Real = namedtuple("Real", "text")
+cached_real = lru_cache(maxsize=32)(Real)
 
-    def __init__(self, text):
-        self.text = text
+
+def decimal_token(text):
+    # An unused decimal can span most of the response. Keep it out of the cache.
+    return cached_real(text) if len(text) <= MAX_NUMBER_CHARS else Real(text)
 
 
 def constant(_):
@@ -166,7 +170,7 @@ def constant(_):
 
 @lru_cache(maxsize=32)
 def number(text):
-    require(len(text) <= 64)
+    require(len(text) <= MAX_NUMBER_CHARS)
     value = Decimal(text)
     require(value.is_finite() and abs(value.as_tuple().exponent) <= 128)
     return value
@@ -175,7 +179,7 @@ def number(text):
 DECODER = json.JSONDecoder(
     object_pairs_hook=unique,
     parse_int=integer,
-    parse_float=Real,
+    parse_float=decimal_token,
     parse_constant=constant,
 )
 ENCODER = json.JSONEncoder(separators=(",", ":"))
