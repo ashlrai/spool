@@ -177,6 +177,9 @@ def works():
                     return True
     except FileNotFoundError:
         raise ValueError()
+    except subprocess.TimeoutExpired:
+        # A loaded computer answers late. That is not idle, so ask again later.
+        return True
     return False
 
 

@@ -224,6 +224,13 @@ class PeerSetupTests(unittest.TestCase):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertFalse(self.folder.exists())
 
+    def test_a_late_process_list_is_busy_not_unsafe(self):
+        late = subprocess.TimeoutExpired("/bin/ps", 20)
+        with patch.object(peer, "works", self.works), patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", side_effect=late):
+            self.call("busy", "absent", PAYLOAD)
+        self.assertFalse(self.folder.exists())
+
     def test_an_unreadable_process_entry_is_unsafe_not_ignored(self):
         original = open
 
