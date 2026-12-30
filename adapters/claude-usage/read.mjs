@@ -281,6 +281,7 @@ export async function collect(query, options, config) {
       "cc-plugin-verbs",
     ]);
     let session;
+    let displaySession;
     let answered;
     let report;
     let observed;
@@ -288,12 +289,20 @@ export async function collect(query, options, config) {
     for await (const event of stream) {
       if (showsOnly(event)) {
         check(++skipped <= 256);
+        const id = event.session_id;
+        if (id !== undefined) {
+          check(typeof id === "string" && id.length);
+          const expected = session ?? (displaySession ??= id);
+          check(id === expected);
+        }
         continue;
       }
       if (!session) {
+        const id = event.session_id;
         check(
-          typeof event.session_id === "string" &&
-            event.session_id.length &&
+          typeof id === "string" &&
+            id.length &&
+            (!displaySession || id === displaySession) &&
             event.type === "system" &&
             event.subtype === "init" &&
             none(event.tools) &&
@@ -303,7 +312,7 @@ export async function collect(query, options, config) {
               (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
             ),
         );
-        session = event.session_id;
+        session = id;
         continue;
       }
       check(event.session_id === session);

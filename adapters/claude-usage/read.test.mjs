@@ -743,6 +743,52 @@ test("lines for a display never hide a report, not even before the first event",
   }
 });
 
+test("reject display events from another session or with a malformed session id", async () => {
+  const [init, usage, result] = events();
+  const unnamed = { type: "system", subtype: "ui_invalidate", event: "ui.render" };
+  const ok = await collect(mock([builtin], [unnamed, init, unnamed, usage, result], {}), {}, {});
+  assert.equal(ok.windows["claude-week"].remaining_bps, 3998);
+  for (const bad of [
+    [{ type: "system", subtype: "ui_invalidate", session_id: "other" }, init, usage, result],
+    [
+      { type: "system", subtype: "ui_invalidate", session_id: "s" },
+      { type: "another", session_id: "other" },
+      init,
+      usage,
+      result,
+    ],
+    [init, { type: "system", subtype: "ui_invalidate", session_id: "other" }, usage, result],
+    [init, usage, { type: "another", session_id: "other" }, result],
+    [{ type: "system", subtype: "ui_invalidate", session_id: "" }, init, usage, result],
+    [init, { type: "system", subtype: "ui_invalidate", session_id: "" }, usage, result],
+    [init, { type: "system", subtype: "ui_invalidate", session_id: null }, usage, result],
+    [init, { type: "another", session_id: 1 }, usage, result],
+  ]) {
+    const state = {};
+    await assert.rejects(
+      collect(mock([builtin], bad, state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.equal(state.closed, true);
+  }
+  let reads = 0;
+  const shifting = {
+    type: "system",
+    subtype: "ui_invalidate",
+    get session_id() {
+      reads++;
+      return reads === 1 ? "other" : "s";
+    },
+  };
+  const state = {};
+  await assert.rejects(
+    collect(mock([builtin], [init, shifting, usage, result], state), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 1);
+  assert.equal(state.closed, true);
+});
+
 test("hooks, tools, tasks, persisted files and streamed replies are never skipped as display lines", async () => {
   const [init, usage, result] = events();
   const forbidden = [
