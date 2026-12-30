@@ -100,6 +100,11 @@ fn guidance(
         )
     } else if count(q, "running") > 0 {
         ("working", "Follow active jobs with spool queue status.")
+    } else if q["kept"]["waits"].is_string() && q["consumer_active"] == false {
+        (
+            "other_computer",
+            "Another computer works on this queue now. See why with spool service status.",
+        )
     } else if q["kept"].is_object() && q["consumer_active"] == false {
         (
             "between_shifts",
@@ -309,7 +314,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             .windows
             .iter()
             .chain(&r.windows)
-            .filter(|id| seen.insert(*id))
+            .filter(|id| usage["windows"][*id]["absent"] != true && seen.insert(*id))
             .collect();
         if r.disabled {
             disabled.insert(
@@ -363,6 +368,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         }
     }
     let mix = pace::available_mix(pool, &usage, &available, at);
+    // Who looks at limits has nothing from one that the plan does not have.
+    if let Some(windows) = usage["windows"].as_object_mut() {
+        windows.retain(|_, row| row["absent"] != true);
+    }
     let routes = actions.len();
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
@@ -375,6 +384,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "updates":upkeep::tools::waiting(state, pool),"teammates":team,
         "again":again::today(state),
         "idle":idle(state),
+        "idle_why":places::told(pool, state, &ledger, p).unwrap_or_default(),
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();

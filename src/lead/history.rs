@@ -25,13 +25,26 @@ fn has_proof(path: &Path) -> Result<bool> {
     }
 }
 
+// An empty proof was created and never written. It seals nothing.
+fn sealed(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(false),
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
 // Completions are immutable. Record a separate digest for the entire receipt,
 // including events and private replies. Mutable turns stay resumable through
 // the engine's original input binding and outstanding reservation checks.
 pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     if s.pool_sha256.is_some() && terminal(r) {
         let path = dir.join("lead-completion.json");
-        if !has_proof(&path)? {
+        if !sealed(&path)? {
+            if has_proof(&path)? {
+                fs::remove_file(&path)?;
+            }
             save(&path, &json!({"version":1,"sha256":hash(r)?}))?;
         }
         verify_completion(r, dir, s)?;
@@ -41,7 +54,7 @@ pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()
 
 pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     let path = dir.join("lead-completion.json");
-    if !has_proof(&path)? {
+    if !sealed(&path)? {
         return Ok(());
     }
     let proof: Value = checkpoint(&path)?;
@@ -143,7 +156,7 @@ fn project(
     );
     // A coordinator can stop after the final record but before its proof.
     let unsealed =
-        terminal(&r) && s.pool_sha256.is_some() && !has_proof(&dir.join("lead-completion.json"))?;
+        terminal(&r) && s.pool_sha256.is_some() && !sealed(&dir.join("lead-completion.json"))?;
     verify_completion(&r, dir, &s)?;
     let (mut state, units) = status(dir, &r, ledger)?;
     if s.spoke && !matches!(state, "verified" | "running") {

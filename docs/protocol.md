@@ -69,9 +69,9 @@ One job, with everything needed to do it and to judge it:
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
 | `root` | Where the files are, from the mission file |
-| `files` | What the agent gets: up to 512 text files of 2 MiB together. No links, no `.git`. They have to exist, so make an empty one for a new file |
+| `files` | What the agent gets: up to 512 text files of 2 MiB together, also after the change. No links, no `.git`. They have to exist, so make an empty one for a new file |
 | `writable` | Which of them it may change |
-| `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
+| `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
 | `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more. One that the provider refused with 75 does not count |
@@ -225,7 +225,8 @@ then on. The units of each call stay spent. Only a call that ended with 75 takes
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
   again or change the key, or `no_answer`, when a model ended its turn without a word.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
-  rests until that moment, and without it for five minutes.
+  rests until that moment, and without it for five minutes. With `"of":"model"` only the model
+  of this worker has reached a limit. Then only this worker rests.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot
@@ -254,7 +255,8 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
   and code. Spool takes out the keys that it gave this worker.
 - `failed`, `tokens`, `undone` and `digest` are optional. `undone` marks an edit that
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
-  with the same `target`.
+  with the same `target`. Send one with `reading` too if `target` names a program and
+  not a file, so that two files do not count as one that was read again.
 - `ends` in the first line says that the worker ends its agent within a minute once
   nobody reads its output any more. Spool then frees the account of a cancelled job
   sooner. Leave it out if the agent can go on alone.
@@ -329,7 +331,7 @@ without it gets nothing to do under `--live`.
 | `state` | `evidence` |
 | --- | --- |
 | `available` | `worker_ready`, `model_listed`, `cli_present`, `settings_present` |
-| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `placeholder` |
+| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `project_invalid`, `placeholder` |
 | `unknown` | `inventory_unknown` |
 
 Only the first gets work. `spool doctor --all-in --live` asks every worker that is

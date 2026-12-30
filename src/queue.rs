@@ -230,6 +230,18 @@ pub(crate) struct Identity {
     // In a trial of a part of a request, the half that this job is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trial: Option<improve::Lot>,
+    // A smaller job says which one it is a piece of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece: Option<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Piece {
+    of: String,
+    /// Whether it has all the files and runs the checks of the whole. The others only show
+    /// that they changed something.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    last: bool,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -263,7 +275,7 @@ pub(crate) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     used: Option<name::Use>,
     pub(crate) handoffs: u64,
-    binding: Option<String>,
+    pub(crate) binding: Option<String>,
     pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
     #[serde(default)]
@@ -298,6 +310,16 @@ impl Entry {
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
     }
 
+    /// The job that it is a smaller piece of. What counts is the result of that one.
+    pub(crate) fn piece_of(&self) -> Option<&str> {
+        Some(&self.identity.piece.as_ref()?.of)
+    }
+
+    /// Whether its check says something about its change.
+    fn proves(&self) -> bool {
+        self.identity.piece.as_ref().is_none_or(|piece| piece.last)
+    }
+
     /// What counts on a budget.
     fn counted(&self) -> u64 {
         self.units.saturating_sub(self.refused)
@@ -309,6 +331,11 @@ impl Entry {
             self.status,
             Status::Queued | Status::Blocked | Status::Running | Status::Paused | Status::Uncertain
         )
+    }
+
+    /// Whether it has a place in line.
+    fn waits(&self) -> bool {
+        self.resumable() && !matches!(self.status, Status::Running | Status::Uncertain)
     }
 
     /// Whether it was approved for one version of the pool: a step of a plan, a find or
@@ -631,7 +658,7 @@ impl Queue<'_> {
     pub(crate) fn speaks(&self) -> bool {
         self.dir.join("worker.json").exists()
     }
-    fn stopping(&self) -> Result<bool> {
+    pub(crate) fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
     /// Read one snapshot: another shift can publish or clear the flag.
@@ -918,7 +945,7 @@ impl Queue<'_> {
         Ok(ids)
     }
 
-    fn active_entries(&self) -> Result<Vec<Entry>> {
+    pub(crate) fn active_entries(&self) -> Result<Vec<Entry>> {
         let ids = self.active_ids(true)?;
         let found = spread(&ids, |id| self.get(id));
         let mut entries = Vec::new();
@@ -1127,6 +1154,9 @@ impl Queue<'_> {
         let id = submission.id.as_deref().context("missing ID")?;
         validate_id(id)?;
         ensure!(!discover::reserved(id), "reserved discovery ID");
+        if let Some(job) = split::owner(self, id) {
+            bail!("a part of {job} has this name. Use a new ID");
+        }
         let mission = submission.mission.as_ref().context("missing mission")?;
         let snapshot = Snapshot::capture(mission, pool)?;
         let identity = &snapshot.identity;
@@ -1392,25 +1422,10 @@ impl Queue<'_> {
         }
         fs::create_dir_all(self.dir.join("jobs"))?;
         let stage = tempfile::tempdir_in(&self.dir)?;
-        materialize(&stage.path().join("source"), &snapshot.files)?;
         let root = stage.path().join("source");
-        // Flush the frozen inputs before publishing the receipt, each folder
-        // once and the drive itself once.
-        let mut folders = std::collections::BTreeSet::new();
-        for file in snapshot.files.keys() {
-            let path = root.join(file);
-            sync_file(&File::options().write(true).open(&path)?)?;
-            folders.extend(
-                path.ancestors()
-                    .skip(1)
-                    .take_while(|p| p.starts_with(&root))
-                    .map(Path::to_owned),
-            );
-        }
-        #[cfg(unix)]
-        for dir in &folders {
-            sync_file(&File::open(dir)?)?;
-        }
+        snapshot.mission.place(&root, &snapshot.files)?;
+        // Flush the frozen inputs before publishing the receipt, and the drive itself once.
+        sync_tree(&root, &snapshot.files, sync_file)?;
         sync_directory(&root)?;
         save(&stage.path().join("root.json"), &snapshot.root)?;
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
@@ -1556,6 +1571,7 @@ impl Queue<'_> {
         // What stopped it is repaired, as far as anybody knows.
         e.why = None;
         self.save_receipt(&old, &e)?;
+        advance::inbox::expect(self, e.plan.as_deref().into_iter())?;
         Ok(serde_json::to_value(e)?)
     }
 
@@ -1564,7 +1580,7 @@ impl Queue<'_> {
         let _lock = self.edit()?;
         let old = self.get(id)?;
         ensure!(
-            old.resumable() && !matches!(old.status, Status::Running | Status::Uncertain),
+            old.waits(),
             "only a job that waits has a place in line. A held one gets it back with spool \
              queue retry"
         );
@@ -1577,6 +1593,7 @@ impl Queue<'_> {
             e.first = Some(since.as_nanos().try_into()?);
         }
         self.save_receipt(&old, &e)?;
+        split::pass_on(self, id)?;
         Ok(serde_json::to_value(e)?)
     }
 
@@ -1932,6 +1949,12 @@ pub(crate) fn activity(
 pub(crate) fn can_return(state: &Path, id: &str) -> bool {
     let began = run_dir(state, &format!("q-{id}")).is_ok_and(|dir| dir.exists());
     !began && improve::origin(&improve::loops(state), id).is_none()
+}
+
+/// Whether somebody has put this job before all others.
+pub(crate) fn is_first(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.first.is_some())
 }
 
 /// A job that was queued for an answer waits for the person again.

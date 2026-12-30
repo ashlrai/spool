@@ -25,6 +25,7 @@ import time
 # it is a third of their start.
 
 LIMIT = 2 * 1024 * 1024
+BRIEF = 4096  # Bytes of an answer that Spool keeps.
 MAX_REPLACEMENTS = 32
 LOCAL = {"local": 8000, "ollama": 11434}
 # A proxy on this computer can send the job away and incur charges.
@@ -130,13 +131,15 @@ class WorkerStopped(Ended):
 
 
 class QuotaPaused(Ended, Refusal):
-    """The provider rejected this request at its limit, and may say until when."""
+    """The provider rejected this request at its limit, and may say until when.
+    It can also be the limit of only this model."""
 
     code, status = 75, "quota_paused"
 
-    def __init__(self, until=None):
+    def __init__(self, until=None, model=False):
         super().__init__("the rate limit of the provider is reached")
         self.until = until if type(until) is int else None
+        self.model = model
 
 
 class Reading:
@@ -185,6 +188,17 @@ def short_path(path, room):
     path = os.path.normpath(os.path.join(room, path))
     name = os.path.relpath(path, room) if path.startswith(room + os.sep) else os.path.basename(path)
     return name[-120:] if name.isprintable() else "a file"
+
+
+def is_file(name, room):
+    """Whether this plain word, as in "cat LICENSE", is a file and nothing secret."""
+    with suppress(OSError, ValueError):
+        return os.path.isfile(os.path.join(room, name))
+    return False
+
+
+def digest(text):
+    return hashlib.sha256(text.encode(errors="replace")).hexdigest()[:8]
 
 
 def command_step(text, room, nested=False):
@@ -239,7 +253,7 @@ def command_step(text, room, nested=False):
             kind = "searching"
         elif name in READS:
             kind = "reading"
-            if rest and re.search(r"[./]", rest[-1]) and not rest[-1].startswith("-"):
+            if rest and not rest[-1].startswith("-") and (re.search(r"[./]", rest[-1]) or is_file(rest[-1], room)):
                 target = short_path(rest[-1], room)
         elif CHECKS.search(target):
             kind = "testing"
@@ -423,15 +437,17 @@ class Steps:
             command = shlex.join(map(str, command))
         if isinstance(command, str):
             kind, target, undone = command_step(command, self.room)
-            digest = hashlib.sha256(" ".join(command.split()).encode()).hexdigest()[:8]
-            return self.begin(key, kind, target, undone=undone, digest=digest)
+            # The name of a file says enough. "cat" does not say what it read.
+            named = kind == "reading" and target not in READS
+            return self.begin(key, kind, target, undone=undone, digest=None if named else digest(" ".join(command.split())))
         kind = next((kind for kind, names in TOOLS if re.search(names, name.lower())), "command")
         path = next((v for k, v in given.items() if re.search("path|file|dir", k) and isinstance(v, str)), None)
         target = short_path(path, self.room) if path else name[:40]
         old, new = (next((v for k, v in given.items() if k.startswith(side)), None) for side in ("old", "new"))
         undone = old is not None and hash((target, new, old)) in self.edits
         self.edits.add(hash((target, old, new)))
-        self.begin(key, kind, target, undone=undone)
+        apart = digest(json.dumps(given, sort_keys=True)) if kind == "reading" and not path else None
+        self.begin(key, kind, target, undone=undone, digest=apart)
 
     def back(self, key, failed):
         # A search that finds nothing also exits with an error.
@@ -659,9 +675,9 @@ def proposal(request, content, tokens, *, replace=False):
     said, question = asked(brief)
     if question:
         # It comes last, so what is before it gets shorter.
-        end = ("\n\n" + question).encode()[:2048]
-        brief = (said.encode()[:4096 - len(end)] + end).decode(errors="ignore").strip()
-    result["brief"] = brief.encode()[:4096].decode(errors="ignore")
+        end = ("\n\n" + question).encode()[:BRIEF // 2]
+        brief = (said.encode()[:BRIEF - len(end)] + end).decode(errors="ignore").strip()
+    result["brief"] = brief.encode()[:BRIEF].decode(errors="ignore")
     if field == "replacements":
         changes = result.pop(field)
         result["edits"] = expand_replacements(request, changes) if changes or not question else {}
@@ -1112,19 +1128,23 @@ def require_claude_builtins(plugins):
 
 def claude_error(events):
     """The fixed word that Claude Code has for why its last request failed, and
-    when the limit starts over. No model can write these two."""
-    error = until = None
+    when the limit starts over, and whether only the model of this call has it. No
+    model can write these."""
+    error, until, whole, model = None, None, False, False
     for event in events:
         if event.get("type") == "assistant":
             error = event.get("error")
         elif event.get("type") == "rate_limit_event":
             limit = event["rate_limit_info"]
-            # A limit of one model says nothing about the others of the account.
-            if limit["status"] == "rejected" and limit.get("rateLimitType") in ("five_hour", "seven_day"):
-                until = limit.get("resetsAt")
+            kind = limit.get("rateLimitType")
+            if limit["status"] == "rejected" and kind in ("five_hour", "seven_day"):
+                until, whole, model = limit.get("resetsAt"), True, False
+            # A week of one model, like "seven_day_opus". The others of the account can go on.
+            elif limit["status"] == "rejected" and not whole and str(kind).startswith("seven_day_"):
+                until, model = limit.get("resetsAt"), True
     if error in ("authentication_failed", "oauth_org_not_allowed"):
         raise SignedOut("the agent is not signed in")
-    return error, until
+    return error, until, model
 
 
 def shows_only(event):
@@ -1218,7 +1238,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
-        _, until = claude_error(events)
+        _, until, model = claude_error(events)
         # The model may have begun, or something new happened. Only a refusal without that is a pause.
         require(not shown)
         require(code == 1 and status in (None, "rejected"))
@@ -1243,7 +1263,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused(limit or until)
+        raise QuotaPaused(limit or until, model and limit is None)
 
     require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
@@ -1253,11 +1273,13 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # CLI aliases resolve on the provider side and are intentionally distinct.
     if expected_model and expected_model.startswith("claude-"):
         reading.stage = "event_message_shape"
-        require(init.get("model") == expected_model)
-        require(all(a["message"].get("model") == expected_model for a in assistants))
+        # Only the first line and the usage name a larger context, as in "claude-opus-5-6[1m]".
+        pinned = bare_model(expected_model)
+        require(bare_model(init.get("model")) == pinned)
+        require(all(bare_model(a["message"].get("model")) == pinned for a in assistants))
         reading.stage = "usage"
         usage = result.get("modelUsage")
-        require(isinstance(usage, dict) and expected_model in usage)
+        require(isinstance(usage, dict) and pinned in map(bare_model, usage))
     reading.stage = "event_error_flags"
     messages = [event["message"] for event in assistants]
     # An attempt that was refused and repeated on the way is no error of this answer.
@@ -1707,19 +1729,39 @@ def common(event):
         yield event
 
 
+def looks_like_json(line):
+    return line.lstrip().startswith(b"{")
+
+
+def speaks_in_events(output):
+    """Whether a tool printed events. One plain line before them does not make an answer in
+    words, and one event that such an answer shows does not make a stream."""
+    first, events, words = None, 0, 0
+    for line in output:
+        if not looks_like_json(line):
+            words += bool(line.strip())
+            continue
+        events += 1
+        if first is None:
+            with suppress(ValueError):
+                value = json.loads(line)
+                first = value if isinstance(value, dict) and value.keys() & {"type", "method"} else None
+    output.seek(0)
+    return first is not None and events >= words
+
+
 def stream_reply(provider, output, reading=None):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    said = first = None
+    said = None
     finished, wrong, steps = False, {}, Steps()
+    if not speaks_in_events(output):
+        return None
     for line in output:
         if reading is not None:
             reading.stage = "stream_decode"
-        if first is None:
-            with suppress(ValueError):
-                first = json.loads(line)
-            if not isinstance(first, dict) or not first.keys() & {"type", "method"}:
-                return None
+        elif not looks_like_json(line):  # A notice of the tool, or of what it runs in.
+            continue
         value = decode(line.decode())
         if reading is not None:
             reading.stage = "event_shape"
@@ -1741,17 +1783,15 @@ def stream_reply(provider, output, reading=None):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
     if reading is not None:
         reading.stage = "terminal"
-    if first is None:
-        return None
     if not finished:
         if wrong.get("kind") == "authRequired":
             raise SignedOut("the agent is not signed in")
         if wrong.get("quota"):
             raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
         output.seek(0)
-        error, until = claude_error(decode(line.decode()) for line in output)
+        error, until, model = claude_error(decode(line.decode()) for line in output if looks_like_json(line))
         if error == "rate_limit":
-            raise QuotaPaused(until)
+            raise QuotaPaused(until, model)
     require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
     return said, total(steps.used())
 
@@ -1984,11 +2024,22 @@ def project_copy(args, request, room, agent_env):
     the original's history but cannot change it, and has nowhere to push.
     Returns what lists the files that changed since."""
     env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    # Git reads no folder of somebody else unless its reader trusts it. So this one of
+    # the person's own settings counts. It is asked outside of every repository, because
+    # one must not be able to name itself.
+    places = ("PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+    told = subprocess.run(
+        ["git", "config", "-z", "--type=path", "--get-all", "safe.directory"], cwd=room.parent,
+        env={**{name: os.environ[name] for name in places if name in os.environ}, "GIT_DIR": os.devnull},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    # An empty one takes back those before it, so the order counts.
+    folders = os.fsdecode(told.stdout).split("\0")[:-1] if told.returncode == 0 else []
+    trusted = [word for folder in folders for word in ("-c", "safe.directory=" + folder)]
 
     def git(where, *words):
         # A repository can name a program in its own config. Those settings
         # stay off, including a filter an include would bring in.
-        flags = ["-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+        flags = [*trusted, "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
                  "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"]
         listed = subprocess.run(
             ["git", "-C", str(where), *flags, "config", "--name-only", "--get-regexp", r"^filter\."],
@@ -2009,7 +2060,14 @@ def project_copy(args, request, room, agent_env):
         return done.stdout.decode()
 
     commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
-    git(args.project, "clone", "--quiet", "--shared", "--no-checkout", ".", str(room))
+    source = ["."]
+    if trusted:
+        # A clone starts a program that looks again at whose folder it is, without these
+        # flags and for .git itself. By now Git has read this one as the person allows.
+        *up, at = git(args.project, "rev-parse", "--show-cdup", "--absolute-git-dir").splitlines()
+        if not any(up):  # A folder inside of a project is still none.
+            source = ["--upload-pack", "git -c " + shlex.quote("safe.directory=" + at) + " upload-pack", at]
+    git(args.project, "clone", "--quiet", "--shared", "--no-checkout", *source, str(room))
     git(room, "remote", "remove", "origin")
     git(room, "checkout", "--quiet", "--detach", commit)
     if args.carry:
@@ -2188,7 +2246,10 @@ def hands_request(args, request, tmp):
     # A reviewer should know when a change leans on a file that is not kept.
     others = [name for name in changed() if name not in edits]
     if others and edits:
-        brief += "\n\nAlso changed, but not kept: " + ", ".join(others[:20])
+        # An answer is cut at its end, so a long one makes room for these names and its question.
+        end = ("\n\nAlso changed, but not kept: " + ", ".join(others[:20])).encode()[:1024]
+        left = BRIEF - len(end) - (min(len(question.encode()) + 2, BRIEF // 2) if question else 0)
+        brief = (brief.encode()[:left] + end).decode(errors="ignore")
     brief = "\n\n".join(part for part in (brief, question) if part)
     return json.dumps({"brief": brief, "edits": edits}, ensure_ascii=False), tokens
 
@@ -2562,6 +2623,7 @@ def options():
     require(args.provider not in ANY or not args.model or "{model}" in program, "this agent takes its model from its own words after --")
     require(args.provider in ANY or not args.keep, "--keep needs acp or command")
     if args.project:
+        args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
         require(not (args.replace or args.quota_events), "--project returns whole files")
         require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
@@ -2707,6 +2769,16 @@ def console_signed_out(args):
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"
 
 
+def project_ready(args):
+    """Whether a job can begin with a copy of this commit. Git clones a repository
+    from its top folder only, and with the same settings as here."""
+    env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    done = subprocess.run(
+        ["git", "-C", str(args.project), "rev-parse", "--show-prefix", args.at + "^{commit}"],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    return done.returncode == 0 and done.stdout.startswith(b"\n")
+
+
 def prerequisites(args):
     if args.model in {
         "MODEL_ID",
@@ -2736,7 +2808,7 @@ def prerequisites(args):
     # No off-host API requests, and no CLI startup except Grok's own free check.
     try:
         if args.provider in API:
-            key(args.provider.upper() + "_API_KEY")
+            key(args.key if args.provider == "openai" else args.provider.upper() + "_API_KEY")
             require_scope(args)
             return "available", "settings_present"
         key("HOME")
@@ -2745,6 +2817,8 @@ def prerequisites(args):
             key("ZAI_CODING_PLAN_KEY")
         if args.shell:
             fenced(args)
+        if args.project and not project_ready(args):
+            return "unavailable", "project_invalid"
     except Refusal:
         return "unavailable", "settings_missing"
     if args.provider == "devin":
@@ -3002,6 +3076,8 @@ if __name__ == "__main__":
             receipt["stage"] = end.args[0]
         if isinstance(end, QuotaPaused) and end.until:
             receipt["resets_at"] = end.until
+        if isinstance(end, QuotaPaused) and end.model:
+            receipt["of"] = "model"
         sys.stdout.buffer.write(json.dumps(receipt, separators=(",", ":")).encode())
         print(reason(end.__cause__ or end), file=sys.stderr)
         sys.exit(end.code)

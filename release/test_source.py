@@ -576,6 +576,33 @@ class SourceTests(unittest.TestCase):
             Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
         self.assertFalse(self.output.exists())
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_unreadable_checked_package_is_reported_as_a_failed_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        opening = Path.open
+
+        def unreadable(file, *args, **kwargs):
+            if file.name == "Spool.app.zip" and "rb" in args:
+                raise OSError(5, "Input/output error")
+            return opening(file, *args, **kwargs)
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                patch.object(Path, "open", unreadable), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
     @unittest.skipUnless(os.name == "posix", "process groups")
     def test_an_interrupted_build_does_not_leave_its_command_running(self):
         children = []

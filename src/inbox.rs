@@ -466,20 +466,30 @@ impl Entry {
         )
     }
 
-    /// An answer by its number, its name or what it says.
+    /// An answer by its name, what it says, or its number.
     fn answer(&self, said: &str) -> Option<&Answer> {
         let said = said.trim().to_lowercase();
-        let number = said.parse().ok().and_then(|n: usize| n.checked_sub(1));
         let named = |a: &&Answer| a.id == said || a.label.to_lowercase() == said;
-        number
-            .and_then(|n| self.answers.get(n))
-            .or_else(|| self.answers.iter().find(named))
+        let number = said.parse().ok().and_then(|n: usize| n.checked_sub(1));
+        let place = number.filter(|_| !self.counts());
+        let named = self.answers.iter().find(named);
+        named.or_else(|| self.answers.get(place?))
+    }
+
+    fn counts(&self) -> bool {
+        let labels = self.answers.iter().map(|a| &*a.label);
+        self.text.is_some() && counts(&self.ask, labels)
     }
 
     /// What a person can type, in the words of the list.
     fn choices(&self) -> String {
         let answers = self.answers.iter().zip(1..);
-        let mut ways: Vec<_> = answers.map(|(a, n)| format!("{n} ({})", a.label)).collect();
+        let mut ways: Vec<_> = answers
+            .map(|(a, n)| match self.counts() {
+                true => format!("\"{}\"", a.label),
+                false => format!("{n} ({})", a.label),
+            })
+            .collect();
         if self.text.is_some() {
             ways.push("your own words in quotes".into());
         }
@@ -652,8 +662,12 @@ impl Book {
 
     /// Whether Spool still takes care of it without a person.
     fn covers(&self, entry: &Entry) -> bool {
-        if entry.kind == QUESTION && self.questions.get(&entry.id).is_some_and(|q| q.person) {
-            return false;
+        if entry.kind == QUESTION {
+            // With all-in the leader answers, but it hears of no message to the operator.
+            let asked = self.questions.get(&entry.id);
+            if asked.map_or(self.all_in, |q| q.person) {
+                return false;
+            }
         }
         self.owns(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
     }
@@ -763,6 +777,20 @@ fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
     Ok((book, entries))
 }
 
+/// Whether a number can be the answer itself. Then it does not stand for the place of one.
+fn counts<'a>(ask: &str, mut labels: impl Iterator<Item = &'a str>) -> bool {
+    const HOW: [&str; 6] = [
+        "how many",
+        "how much",
+        "how often",
+        "how long",
+        "what number",
+        "which number",
+    ];
+    let ask = ask.to_lowercase();
+    HOW.iter().any(|how| ask.contains(how)) || labels.any(|label| label.parse::<f64>().is_ok())
+}
+
 /// The name of an answer, or a person's own words.
 pub(crate) enum Said {
     Answer(String),
@@ -799,10 +827,13 @@ pub(crate) fn answer(
     if matches!(said, Said::Words(text) if text.trim().is_empty()) {
         bail!("{}", wanted[0].choices());
     }
-    let (mut done, mut failed) = (vec![], vec![]);
+    let (mut done, mut failed, mut sent) = (vec![], vec![], None);
     for entry in &wanted {
         match give((pool, state, path), entry, said, away) {
-            Ok(()) => done.push(&entry.id),
+            Ok(answer) => {
+                done.push(&entry.id);
+                sent = Some(answer);
+            }
             Err(why) => failed.push(why),
         }
     }
@@ -830,18 +861,23 @@ pub(crate) fn answer(
     }
     let all = wanted.len();
     match (failed.len(), failed.pop()) {
-        (_, None) => Ok(json!({"version":1,"answered":done})),
+        (_, None) => {
+            let (sent, says) = sent.unzip();
+            let says = says.flatten().filter(|_| all == 1);
+            Ok(json!({"version":1,"answered":done,"sent":sent,"says":says}))
+        }
         (1, Some(why)) if all == 1 => Err(why),
         (some, Some(why)) => bail!("{some} of {all} did not work: {why}"),
     }
 }
 
+/// Give one entry its answer, and say which one that was and what comes of it.
 fn give(
     (pool, state, path): (&Pool, &Path, &Path),
     entry: &Entry,
     said: &Said,
     away: bool,
-) -> Result<()> {
+) -> Result<(String, Option<String>)> {
     let picked = match said {
         Said::Answer(name) if away => entry.answer(name).map(Answer::afar),
         Said::Answer(name) => entry.answer(name).cloned(),
@@ -884,11 +920,10 @@ fn give(
         ensure!(helped, "it still does not work");
         Ok(())
     });
+    let says = entry.after(picked, None);
     Book::edit(state, |book| {
         let said = match &result {
-            Ok(()) => entry
-                .after(picked, None)
-                .map(|done| (State::Done, done, now())),
+            Ok(()) => says.clone().map(|done| (State::Done, done, now())),
             Err(why) => Some((State::Failed, why.to_string(), now())),
         };
         book.runs.remove(id);
@@ -911,7 +946,9 @@ fn give(
         }
         Ok(())
     })?;
-    result
+    let (Said::Answer(own) | Said::Words(own)) = said;
+    let sent = picked.map_or(own.trim(), |answer| &answer.label);
+    result.map(|()| (sent.to_owned(), says))
 }
 
 /// How this command can be taken back, if it can.
@@ -1467,9 +1504,9 @@ pub(crate) fn reopen(state: &Path, path: &Path, id: &str) -> Result<()> {
         let _ = queue::wait_asked(state, job);
     }
     if let Some(mate) = &question.mate {
-        let note = "This is Spool. The answer I sent you no longer holds. Wait for the next one.";
+        let note = Some(teammates::TAKEN_BACK.into());
         let run = ["teammates", "--write", mate, "--answer"];
-        let _ = spool(path, &words(&run), Some(note.into()));
+        let _ = spool(path, &words(&run), note);
     }
     Book::edit(state, |book| {
         if let Some(question) = book.questions.get_mut(id) {
@@ -1585,11 +1622,24 @@ impl Question {
 
     /// What a persistent agent reads. It wrote its question hours ago, perhaps.
     fn told(&self, answer: &str) -> String {
+        let read = match &self.passed {
+            Some(passed) => format!("The operator read: “{}”\n", passed.ask),
+            None => String::new(),
+        };
         format!(
-            "This is Spool. You wrote: “{}”\n\nThe answer: {answer}\n\nGo on with that. If you \
+            "This is Spool. You wrote: “{}”\n\n{read}The answer: {answer}\n\nGo on with that. If you \
              need more, write \"Waiting for\" and what you need in the issue again.",
             self.text
         )
+    }
+
+    /// An answer for whoever asked. A yes to what the leader made of a question can be a no
+    /// to the question itself, so what the person read goes along.
+    fn reply(&self, answer: &str) -> String {
+        match &self.passed {
+            Some(passed) => format!("{answer} (the operator read “{}”)", passed.ask),
+            None => answer.into(),
+        }
     }
 
     pub(crate) fn choices(&self) -> &[String] {
@@ -1628,7 +1678,7 @@ impl Question {
         let choice = |(at, label): (usize, &String)| Answer {
             run: field.run.clone(),
             says: Some(label.clone()),
-            ..Answer::new(&(at + 1).to_string(), label, &[])
+            ..Answer::new(&format!("choice-{}", at + 1), label, &[])
         };
         let choices = self.choices.iter().enumerate().map(choice);
         choices.chain([last]).collect()
@@ -1681,17 +1731,27 @@ impl Question {
                 book.questions
                     .insert(id.clone(), Question { answer, ..self });
             }
-            let answer = book.questions[&id].answer.clone();
-            Ok((id, answer.map(|(_, text)| text)))
+            let asked = &book.questions[&id];
+            let answer = asked.answer.as_ref().map(|(_, text)| asked.reply(text));
+            Ok((id, answer))
         })
     }
+}
+
+/// What was asked with this ID.
+pub(crate) fn asked(state: &Path, id: &str) -> Option<String> {
+    let question = Book::load(state).ok()?.questions.remove(id)?;
+    Some(fit(&question.text, 300))
 }
 
 /// The last answers this asker got, the newest first.
 pub(crate) fn answers(state: &Path, from: &str) -> Vec<Value> {
     let book = Book::load(state).unwrap_or_default();
     let mine = book.questions.into_values().filter(|q| q.from == from);
-    let answered = mine.filter_map(|q| q.answer.map(|(at, answer)| (at, q.text, answer, q.quoted)));
+    let answered = mine.filter_map(|q| {
+        let (at, answer) = q.answer.as_ref()?;
+        Some((*at, q.text.clone(), q.reply(answer), q.quoted))
+    });
     let mut answered: Vec<_> = answered.collect();
     answered.sort_unstable_by(|a, b| b.cmp(a));
     let row = |(at, asked, answer, quoted)| match quoted {
@@ -1948,7 +2008,14 @@ pub fn text(data: &Value) -> String {
     let time = |from: u64, to: u64| report::countdown(to.saturating_sub(from));
     let mut out = String::new();
     if let Some(done) = data["answered"].as_array() {
-        let _ = writeln!(out, "Answered: {}.", done.len());
+        // A number is the place of an answer in the list, and that is easy to mistake.
+        let _ = match data["sent"].as_str() {
+            Some(sent) if done.len() == 1 => writeln!(out, "Your answer: “{sent}”"),
+            _ => writeln!(out, "Answered: {}.", done.len()),
+        };
+        if let Some(says) = data["says"].as_str() {
+            let _ = writeln!(out, "{says}");
+        }
     }
     if let Some(about) = data["about"].as_str() {
         let about = match about {
@@ -1976,6 +2043,9 @@ pub fn text(data: &Value) -> String {
     }
     for row in rows(data, "decided") {
         let _ = writeln!(out, "{}", said(&row, "says"));
+        if let Some(text) = row["text"].as_str() {
+            let _ = writeln!(out, "  “{}”", text.replace('\n', "\n  "));
+        }
         if let Some(why) = row["why"].as_str() {
             let _ = writeln!(out, "  {why}");
         }
@@ -2019,7 +2089,10 @@ pub fn text(data: &Value) -> String {
             let _ = writeln!(out, "  Last try: {why}");
         }
         let id = said(entry, "id");
-        let mut ways: Vec<_> = rows(entry, "answers")
+        let answers = rows(entry, "answers");
+        let labels = answers.iter().map(|answer| said(answer, "label"));
+        let counts = entry["text"].is_object() && counts(said(entry, "ask"), labels);
+        let mut ways: Vec<_> = answers
             .iter()
             .zip(1..)
             .map(|(answer, at)| {
@@ -2028,6 +2101,9 @@ pub fn text(data: &Value) -> String {
                 let how = match answer["open"].as_str() {
                     Some(page) if run.is_empty() => page.to_owned(),
                     Some(_) => format!("spool {}", run.join(" ")),
+                    None if counts => {
+                        format!("spool inbox answer {id} \"{}\"", said(answer, "label"))
+                    }
                     None => format!("spool inbox answer {id} {at}"),
                 };
                 (
@@ -2173,6 +2249,35 @@ mod tests {
         assert!(!book.owns(PAGE));
         book.always.insert(PAGE.into());
         assert!(book.owns(PAGE));
+    }
+
+    #[test]
+    fn a_number_is_the_answer_where_one_is_asked_for() {
+        let field = Field {
+            label: "Answer",
+            then: "",
+            run: vec![],
+        };
+        let answered = |ask: &str, choices: &[&str], said: &str| {
+            let choices = choices.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+            let q = Question::new("a", ask, &choices);
+            let entry = Entry {
+                answers: q.answers(&field, Answer::yourself(&field)),
+                text: Some(field.clone()),
+                ..Entry::new(QUESTION, "", ask, "")
+            };
+            entry.answer(said).map(|answer| answer.label.clone())
+        };
+        let copies = "How many copies should run at once?";
+        assert_eq!(answered(copies, &["4", "2", "1"], "1").unwrap(), "1");
+        assert_eq!(answered(copies, &["4", "2", "1"], "3"), None);
+        assert_eq!(answered(copies, &[], "1"), None);
+        assert_eq!(answered("Which port?", &["80", "443"], "1"), None);
+        assert_eq!(answered("Which name?", &["quiet"], "1").unwrap(), "quiet");
+        assert_eq!(
+            answered("Which name?", &["quiet"], "2").unwrap(),
+            "You decide"
+        );
     }
 
     #[test]
@@ -2387,6 +2492,8 @@ You are asked about this, until you say:
         let none = json!({"entries":[],"always":[]});
         assert_eq!(text(&none), "Nothing needs you.\n\n");
         assert_eq!(text(&json!({"answered":["a","b"]})), "Answered: 2.\n");
+        let one = json!({"answered":["a"],"sent":"No","says":"You left it."});
+        assert_eq!(text(&one), "Your answer: “No”\nYou left it.\n");
     }
 
     #[test]

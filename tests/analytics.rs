@@ -931,74 +931,49 @@ fn what_a_waiting_job_took_is_in_the_cost_of_those_that_passed() {
 }
 
 #[test]
-fn a_question_to_the_person_is_no_answer_for_nothing() {
+fn a_change_costs_its_tries_from_before_the_report_too() {
     let p = Fleet::new();
     let told = json!({"used":[{"model":"claude-haiku-4-5","input":M}]});
-    let mut held = paid("held", p.now, json!({}), ("asked", told), None);
-    held["status"] = json!("held");
-    p.save("held", &held);
-    let r = p.analytics(&[]);
-    assert_eq!(r["spend"]["outcomes"]["answered"]["calls"], 1);
-    assert!(r["spend"]["total"]["lost_micro_usd"].is_null());
-    assert!(!r["spend"]["summary"].to_string().contains("For nothing"));
-    let all = &r["workload"];
-    assert_eq!((&all["replies"], &all["rejected"]), (&json!(1), &json!(0)));
-    assert_eq!(all["latency_samples"], 1);
+    let good = paid("late", p.now, json!({}), ("reply", told), Some(true));
+    let mut late = good.clone();
+    let events = late["events"].as_array_mut().unwrap();
+    // The same call once more, but two days ago, and its change did not pass.
+    let mut first = events[2..].to_vec();
+    first[3]["detail"]["passed"] = json!(false);
+    first.append(&mut events.split_off(2));
+    events.append(&mut first);
+    for (seq, event) in events.iter_mut().enumerate() {
+        event["seq"] = json!(seq);
+        event["at"] = json!(p.now - if seq < 6 { 2 * DAY } else { 0 });
+    }
+    late["units"] = json!(2);
+    p.save("late", &late);
+    let spend = |days: &str| p.analytics(&["--days", days])["spend"].take();
+    let (today, week) = (spend("1"), spend("7"));
+    // What today took is what today took.
+    assert_eq!(today["total"]["included_micro_usd"], M);
+    assert_eq!(week["total"]["included_micro_usd"], 2 * M);
+    // And the change took both calls, whatever days somebody asks for.
+    let each = &today["per_finished_change"]["fix"];
+    assert_eq!(each["included_micro_usd"], 2 * M, "{today}");
+    assert_eq!(*each, week["per_finished_change"]["fix"]);
 }
 
 #[test]
-fn a_job_that_began_before_the_period_is_in_no_average() {
+fn a_question_to_the_person_is_not_for_nothing() {
     let p = Fleet::new();
-    let used = json!([{"model":"claude-haiku-4-5","input":M}]);
-    let on = |step: u8, more: Value| {
-        let mut detail = json!({"step":step,"role":"writer","worker":"a"});
-        let more = more.as_object().unwrap().clone();
-        detail.as_object_mut().unwrap().extend(more);
-        detail
-    };
-    let sent = json!({"workers":["a"],"units":1,"groups":{"a":"plan"},
-        "billing":{"a":"subscription"},"family":"fix"});
-    let mut events = vec![];
-    for step in [1, 2] {
-        let sha = "2".repeat(64);
-        let check =
-            json!({"changed":true,"passed":step == 2,"snapshot_sha256":sha,"added":3,"removed":1});
-        events.extend([
-            ("dispatch", on(step, sent.clone())),
-            ("reply", on(step, json!({"used":used}))),
-            ("joined", on(step, json!({"elapsed_ms":9}))),
-            ("check", on(step, check)),
-        ]);
-    }
-    let mut run = record("long", &"c".repeat(64), p.now, events);
-    // Its first attempt was three days ago.
-    for event in run["events"].as_array_mut().unwrap().iter_mut().take(6) {
-        event["at"] = json!(p.now - 3 * DAY);
-    }
-    p.save("long", &run);
-    let each = |days| p.analytics(&["--days", days])["spend"]["per_finished_change"].take();
-    assert_eq!(each("7")["fix"]["included_micro_usd"], 2 * M);
-    assert_eq!(each("2"), json!({}));
-}
-
-#[test]
-fn a_leader_that_looked_something_up_is_counted() {
-    let p = Fleet::new();
-    let mut events = vec![];
-    for step in [1, 2] {
-        let on = json!({"step":step,"role":"writer","worker":"a","workers":["a"],"units":1});
-        events.extend(["dispatch", "reply", "joined"].map(|name| (name, on.clone())));
-        events.push((
-            "looked",
-            json!({"step":step,"questions":1,"says":[],"quoted":false}),
-        ));
-    }
-    // The last answer needed nothing more.
-    events.pop();
-    p.save("turn", &record("turn", &p.current, p.now, events));
-    let r = p.analytics(&[]);
-    assert_eq!(r["workload"]["replies"], 2);
-    assert_eq!(r["coverage"]["unreadable"], 0);
+    let told = json!({"used":[{"model":"claude-haiku-4-5","input":M}]});
+    let mut asked = paid("asks", p.now, json!({}), ("asked", told), None);
+    asked["status"] = json!("paused");
+    p.save("asks", &asked);
+    let spend = p.analytics(&[])["spend"].take();
+    assert_eq!(
+        spend["outcomes"]["asked"]["included_micro_usd"], M,
+        "{spend}"
+    );
+    assert!(spend["total"]["lost_micro_usd"].is_null(), "{spend}");
+    let summary = spend["summary"].as_str().unwrap();
+    assert!(!summary.contains("For nothing"), "{summary}");
 }
 
 #[test]

@@ -47,6 +47,8 @@ const UNKNOWN: &str = "Spool cannot tell that it only checks";
 const CHANGES: &str = "It can change files";
 const APART: &str = "It runs in a folder of its own, and a check starts at the top";
 const SHELL: &str = "It needs a shell or values of the workflow. A script of yours can hold it";
+const UNSEEN: &str = "None of the commands here finds this test";
+const PLAIN: &str = "Only pytest finds this test";
 const WIDE: &str = "It gets every file, because it fails without one that it does not open";
 const BLIND: &str = "It gets every file, because this disk does not note what is read";
 
@@ -350,6 +352,39 @@ fn code(path: &str) -> bool {
     path.ends_with(".py") && own && !words.any(|w| one_of(w, other))
 }
 
+/// How pytest wants a file with tests to be called.
+fn named_a_test(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.starts_with("test_") && name.ends_with(".py") || name.ends_with("_test.py")
+}
+
+/// A file that pytest or `unittest` may look into.
+fn python_file(path: &str) -> bool {
+    named_a_test(path) || python_test(path).is_some()
+}
+
+/// Whether Python code brings in this package.
+fn brings(text: &str, what: &str) -> bool {
+    // One line can go on in the next, but no comment does.
+    let lines = text.lines().map(str::trim);
+    let code = lines.filter(|line| !line.starts_with('#'));
+    let text = code.collect::<Vec<_>>().join("\n").replace("\\\n", " ");
+    let lines = text.lines();
+    let mut lines = lines.filter(|l| l.starts_with("import ") || l.starts_with("from "));
+    lines.any(|line| line.split([' ', ',', '.']).any(|word| word == what))
+}
+
+/// Whether `unittest` cannot run these tests, or finds none: functions, and classes that
+/// are no `TestCase`.
+fn for_pytest(text: &str) -> bool {
+    let plain = |line: &str| {
+        let function = ["def test_", "async def test_"];
+        function.iter().any(|begin| line.starts_with(begin))
+            || line.starts_with("class Test") && !line.contains('(')
+    };
+    brings(text, "pytest") || !text.contains("TestCase") && text.lines().any(plain)
+}
+
 /// A folder where `unittest` looks for tests, and the name of a file in it.
 fn python_test(path: &str) -> Option<(&str, &str)> {
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -397,7 +432,7 @@ impl<'a> Project<'a> {
                     .collect()
             } else if makes(path) {
                 targets(body)
-            } else if python_test(path).is_some() {
+            } else if path.ends_with(".py") {
                 continue;
             } else if path.ends_with("sh") || body.starts_with("#!") {
                 vec![(String::new(), body.clone())]
@@ -604,12 +639,15 @@ impl<'a> Project<'a> {
         };
         let settings = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
         let pytest = settings.into_iter().find(|p| self.says(p, "pytest"));
+        let (unittest, set) = (self.unittest(), pytest.is_some());
+        let pytest = pytest.or_else(|| self.pytest(!unittest.is_empty()));
+        let before = self.found.len();
         let one = |line: &str, from| Vec::from_iter(Some(line.to_owned()).zip(from));
         let usual = [
             one(&format!("cargo test{all}"), Some("Cargo.toml")),
             one("go test ./...", Some("go.mod")),
             one("python3 -m pytest", pytest),
-            self.unittest(),
+            unittest,
         ];
         for mut lines in usual {
             lines.retain(|(line, from)| {
@@ -624,6 +662,73 @@ impl<'a> Project<'a> {
                 self.take(tool(argv(&line)), &line, from);
             }
         }
+        // Commands of its own can find tests in another way, and so can settings.
+        let python = |d: &Draft| {
+            let kind = manifest(&d.group.run[0]);
+            d.group.id.contains("test") && one_of(kind, "pyproject.toml Makefile")
+        };
+        let (own, new) = self.found.split_at(before);
+        if !set && !own.iter().any(python) {
+            let new = new.iter().filter(|d| python(d));
+            let lines: Vec<_> = new.map(|d| d.group.run.join(" ")).collect();
+            self.unseen(&lines);
+        }
+    }
+
+    /// What says that the tests are for pytest, where its settings do not. In a folder with
+    /// something else, such as an example, that counts only without any other tests.
+    fn pytest(&self, others: bool) -> Option<&'a str> {
+        let says = |(path, text): &(&&str, &String)| {
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let top = folder.split('/').next().unwrap_or_default();
+            if others && !["", "tests", "test", "requirements"].contains(&top) {
+                false
+            } else if name.ends_with(".txt") {
+                text.lines().any(|line| line.starts_with("pytest"))
+            } else {
+                name == "conftest.py" || python_file(path) && for_pytest(text)
+            }
+        };
+        self.text.iter().find(says).map(|(path, _)| *path)
+    }
+
+    /// Name the tests of Python that none of these commands finds, a line for each folder.
+    /// Nobody would miss them.
+    fn unseen(&mut self, lines: &[String]) {
+        let pytest = lines.iter().any(|line| starts(line, "python3 -m pytest"));
+        // It goes into a folder only if that is a package.
+        let finds = |line: &String, path: &str| {
+            let start = line.split(" -s ").nth(1).and_then(|l| l.split(' ').next());
+            let start = start.map_or_else(String::new, |folder| format!("{folder}/"));
+            path.strip_prefix(&start).is_some_and(|rest| {
+                let ends = rest.match_indices('/').map(|(n, _)| start.len() + n);
+                let mut folders = ends.map(|end| format!("{}/__init__.py", &path[..end]));
+                folders.all(|own| self.has(&own))
+                    && path
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|n| n.starts_with("test"))
+            })
+        };
+        let mut missed: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (path, text) in self.text.iter().filter(|(path, _)| python_file(path)) {
+            let own = text.contains("TestCase") && text.contains("def test");
+            let why = match pytest {
+                true if own && !named_a_test(path) => UNSEEN,
+                false if for_pytest(text) => PLAIN,
+                false if own && !lines.iter().any(|line| finds(line, path)) => UNSEEN,
+                _ => continue,
+            };
+            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+            missed.entry((folder, why)).or_default().push(*path);
+        }
+        for ((_, why), paths) in missed {
+            let runs = match paths.len() {
+                1 => paths[0].to_owned(),
+                n => format!("{} and {} more beside it", paths[0], n - 1),
+            };
+            self.leave(&runs, paths[0], why, "");
+        }
     }
 
     /// The tests of a Python project that needs nothing but Python, a line for each folder
@@ -634,19 +739,6 @@ impl<'a> Project<'a> {
             .iter()
             .filter(|(path, _)| python_test(path).is_some());
         let tests: Vec<_> = tests.map(|(path, text)| (*path, text)).collect();
-        // One that needs pytest does not run without it.
-        let brings = |text: &str, what: &str| {
-            // One line can go on in the next, but no comment does.
-            let lines = text.lines().map(str::trim);
-            let code = lines.filter(|line| !line.starts_with('#'));
-            let text = code.collect::<Vec<_>>().join("\n").replace("\\\n", " ");
-            let lines = text.lines();
-            let mut lines = lines.filter(|l| l.starts_with("import ") || l.starts_with("from "));
-            lines.any(|line| line.split([' ', ',', '.']).any(|word| word == what))
-        };
-        if tests.iter().any(|(_, text)| brings(text, "pytest")) {
-            return vec![];
-        }
         let own = tests.iter().filter(|(_, text)| brings(text, "unittest"));
         let own = own.filter_map(|(path, _)| Some((python_test(path)?.0, *path)));
         let own = BTreeMap::from_iter(own);
@@ -685,7 +777,9 @@ impl<'a> Project<'a> {
             group.cores = 4;
         }
         let packages = ["dependencies", "devDependencies", "workspaces"];
-        if uses("package.json") && packages.iter().any(|k| !self.package[k].is_null()) {
+        let members = self.manager() == "pnpm" && self.has("pnpm-workspace.yaml");
+        if uses("package.json") && (members || packages.iter().any(|k| !self.package[k].is_null()))
+        {
             group.keep.push("node_modules".into());
             group.first = match self.manager() {
                 _ if !self.install.is_empty() => self.install.clone(),
@@ -1043,7 +1137,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));
         program
             || makes(p)
-            || python_test(p).is_some()
+            || python_file(p)
+            || p.rsplit('/').next() == Some("conftest.py")
+            || p.contains("requirements") && any(".txt")
             || any("package.json sh")
             || one_of(p, "Cargo.toml pyproject.toml pytest.ini tox.ini setup.cfg")
             || p.starts_with(".github/workflows/") && any(".yml .yaml")
@@ -1503,14 +1599,18 @@ mod tests {
         );
         let both = [places[0], places[2], ("tests/__init__.py", "")];
         assert_eq!(one(&both), ["unittest: python3 -m unittest, "]);
-        for none in [
+        for asks in [
             &[("tests/test_a.py", "import unittest, \\\n    pytest\n")][..],
-            // A word in a sentence is no import.
-            &[("tests/test_a.py", "# Like unittest, import it.\n")][..],
             &[
                 ("tests/test_a.py", unit),
                 ("tests/test_b.py", "import pytest\n"),
             ],
+        ] {
+            assert_eq!(one(asks), ["pytest: python3 -m pytest, "], "{asks:?}");
+        }
+        for none in [
+            // A word in a sentence is no import.
+            &[("tests/test_a.py", "# Like unittest, import it.\n")][..],
             &[("tests/help.py", unit)],
             &[("lib/tests/test_a.py", unit)],
         ] {

@@ -137,7 +137,9 @@ is waited for only in the last attempt.
   nothing of it. One that broke off does, so give a job enough for one more writer
   than it needs, or it ends when the first one stops.
 - An account whose plan is used up rests until its limit starts over. If nobody
-  knows when that is, Spool asks again after five minutes.
+  knows when that is, or its last reading says that something is left, Spool asks
+  again after five minutes. If only one model has reached a limit of its own,
+  the other models of that plan go on.
 - In a job without readers, once an agent has failed twice with the same result, a fresh
   writer goes first, if one is as cheap. With `--learn`, what failed its check goes to
   [whoever does best](queue.md#learn-from-results) at such jobs.

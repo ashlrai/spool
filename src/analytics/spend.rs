@@ -109,8 +109,29 @@ pub(super) struct Spend {
 }
 
 impl Spend {
-    pub(super) fn add(&mut self, calls: &[Call], whole: bool, full: &mut bool) {
-        let (mut all, mut gap) = (Sums::new(), !whole);
+    /// The calls of one run in the time of the report, and those from before it. Only the
+    /// first ones are in the sums, but what the run took in the end is all of it.
+    pub(super) fn add(&mut self, calls: &[Call], earlier: &[Call], full: &mut bool) {
+        let Some(call) = calls.first() else {
+            return;
+        };
+        let (mut all, gap) = self.count(calls, full);
+        let (before, unknown) = Self::default().count(earlier, full);
+        add(&mut all, &before);
+        if !gap
+            && !unknown
+            && let (Some(family), Some(end)) = (&call.family, &call.ended)
+            && let Some(row) = row(&mut self.known, family.clone(), full)
+        {
+            add(row, &all);
+            self.runs.insert(end.run.clone(), all);
+        }
+    }
+
+    /// Adds these calls to all sums. Says what they took, and whether something of it is
+    /// unknown.
+    fn count(&mut self, calls: &[Call], full: &mut bool) -> (Sums, bool) {
+        let (mut all, mut gap) = (Sums::new(), false);
         for call in calls {
             // It still works, so nobody knows yet.
             let Some(end) = &call.ended else {
@@ -120,8 +141,10 @@ impl Spend {
             let outcome = match end.event.as_str() {
                 _ if call.verified => "passed",
                 _ if call.check.is_some() => "failed_check",
-                "reply" | "asked" => "answered",
+                "reply" => "answered",
                 "edit_rejected" | "proposal_rejected" => "bad_answer",
+                // It goes on with the answer of the person.
+                "asked" => "asked",
                 _ => "no_answer",
             };
             let end = &end.detail;
@@ -221,13 +244,7 @@ impl Spend {
             add(&mut self.total, &whole);
             add(&mut all, &whole);
         }
-        if let Some(call) = calls.first().filter(|_| !gap)
-            && let (Some(family), Some(end)) = (&call.family, &call.ended)
-            && let Some(row) = row(&mut self.known, family.clone(), full)
-        {
-            add(row, &all);
-            self.runs.insert(end.run.clone(), all);
-        }
+        (all, gap)
     }
 
     /// What it took to land a change where a project improves itself, with the

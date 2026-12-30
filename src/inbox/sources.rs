@@ -146,7 +146,8 @@ impl<'a> See<'a> {
         for row in &self.jobs {
             let (id, status, reason) = (said(row, "id"), said(row, "status"), said(row, "reason"));
             // The loop takes care of its own jobs and tries something else.
-            if improve::origin(&self.loops, id).is_some() {
+            let whole = row["piece"]["of"].as_str();
+            if improve::origin(&self.loops, whole.unwrap_or(id)).is_some() {
                 continue;
             }
             let entry = |kind, answers: Vec<Answer>| Entry {
@@ -185,6 +186,8 @@ impl<'a> See<'a> {
                     ],
                 ),
                 ("failed" | "verified", _) if self.over(row) => continue,
+                // The whole job says what came of it.
+                ("failed" | "verified", _) if whole.is_some() => continue,
                 ("failed", _) => {
                     let text = self.again(row, "");
                     let again = Answer {
@@ -296,7 +299,7 @@ impl<'a> See<'a> {
         let choice = |(at, label): (usize, &String)| Answer {
             run: field.run.clone(),
             says: Some(label.clone()),
-            ..Answer::new(&(at + 1).to_string(), label, &[])
+            ..Answer::new(&format!("choice-{}", at + 1), label, &[])
         };
         entry.answers = passed
             .choices
@@ -656,24 +659,26 @@ impl<'a> See<'a> {
         for id in sign_ins::needed(self.pool, &ledger) {
             // Those that are off need no sign-in.
             if self.data["workers"][&id]["off"] == false
-                && let Some(place) = sign_ins::place(self.pool, &id)
+                && let Some((host, kept)) = sign_ins::kept(self.pool, &id)
+                && let Some((_, tool)) = sign_ins::place(self.pool, &id)
             {
-                out.entry(place).or_default().push(id);
+                out.entry((host, tool, kept)).or_default().push(id);
             }
         }
-        let entry = |((host, tool), ids): ((&str, &str), Vec<String>)| {
+        let entry = |((host, tool, kept), ids): ((&str, &str, String), Vec<String>)| {
             let waits = self.stuck().iter().filter(|(_, mission)| {
                 let mut ids = ids.iter();
                 ids.any(|id| mission.permits(id, &self.pool.resources[id]))
             });
-            let ended = ledger.signed_out[host][tool];
+            let ended = ledger.signed_out[host][&kept];
             let check = ["access", "--refresh", "--host", host];
             let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
-            let (name, place) = (
-                key.map_or(topology::title(tool), |(_, maker)| maker),
-                on(host),
-            );
-            let replacement = sign_ins::vault_key(self.pool, host, tool)
+            let name = key.map_or(topology::title(tool), |(_, maker)| maker);
+            let (name, place) = match kept.split_once(':') {
+                Some((_, own)) => (format!("{name} ({own})"), on(host)),
+                None => (name.to_owned(), on(host)),
+            };
+            let replacement = sign_ins::vault_key(self.pool, host, &kept)
                 .filter(|name| keys.iter().any(|kept| kept == name));
             let account = replacement.and_then(|_| {
                 self.data["accounts"]
@@ -739,10 +744,16 @@ impl<'a> See<'a> {
                     .and_then(|row| row["id"].as_str())
                     .map(str::to_owned),
                 key: replacement.map(str::to_owned),
-                ..Entry::new("signin", &format!("{tool}-{host}"), ask, why)
+                ..Entry::new(
+                    "signin",
+                    &format!("{}-{host}", kept.replace(':', "-")),
+                    ask,
+                    why,
+                )
             }
         };
-        let soon = self.sign_ins_that_end(&out);
+        let ended = out.keys().map(|(host, tool, _)| (*host, *tool)).collect();
+        let soon = self.sign_ins_that_end(&ended);
         out.into_iter().map(entry).chain(soon).collect()
     }
 
@@ -796,13 +807,13 @@ impl<'a> See<'a> {
     }
 
     /// Those that nobody has to renew yet, once, and early enough that no job waits.
-    fn sign_ins_that_end(&self, ended: &BTreeMap<(&str, &str), Vec<String>>) -> Vec<Entry> {
+    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, &str)>) -> Vec<Entry> {
         let ids = self.pool.resources.keys();
         let used = ids.filter(|id| self.data["workers"][id]["off"] == false);
         let places = used.filter_map(|id| sign_ins::place(self.pool, id));
         let entry = |(host, tool)| {
             let ends = access::ends_at(self.pool, self.state, host, tool)?;
-            if ended.contains_key(&(host, tool)) || ends > self.at + WEEK {
+            if ended.contains(&(host, tool)) || ends > self.at + WEEK {
                 return None;
             }
             let (name, place) = (topology::title(tool), on(host));

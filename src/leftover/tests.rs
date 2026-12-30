@@ -320,6 +320,35 @@ fn time_with_nothing_left_says_nothing_about_the_pace() {
 }
 
 #[test]
+fn hours_before_a_reset_that_nobody_saw_belong_to_the_last_day_too() {
+    let pool = pool();
+    // A busy day, then nobody looked until some hours after it started over.
+    let week = |unseen: u64, since: u64| {
+        let reset = NOW - since;
+        let mut levels = until(reset - unseen, 24, 240, 4000, reset);
+        let left = FULL - since / HOUR * 50;
+        for level in until(NOW, since / HOUR, 50, left, reset + 7 * DAY) {
+            note(&mut levels, level);
+        }
+        let data = told(&pool, history(vec![("claude-week", levels)]));
+        let early = "It is too early to say how much of Claude's week will be left ";
+        let row = &data["windows"]["claude-week"]["forecast"];
+        let told = summary(&data, "claude-week").starts_with(early);
+        assert_eq!(told, row.is_null(), "{data:#}");
+        (row["bps_per_hour"].as_u64(), row["sure"].as_bool())
+    };
+    // What went five days ago says nothing about this week, and two hours say too little.
+    assert_eq!(week(5 * DAY, 2 * HOUR), (None, None));
+    // After a night two of the 24 hours are from today and 14 from yesterday.
+    assert_eq!(
+        week(8 * HOUR, 2 * HOUR),
+        (Some((2 * 50 + 14 * 240) / 16), Some(false))
+    );
+    // How the last hours went is not known before most of them were seen.
+    assert_eq!(week(8 * HOUR, 0), (Some(240), Some(false)));
+}
+
+#[test]
 fn what_went_before_the_first_reading_of_a_period_counts() {
     let pool = pool();
     // It started over ten hours ago. Two percent an hour went, also in the first five of
@@ -826,7 +855,7 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
         assert_eq!(data["windows"][id]["at_resets"], Value::Null);
     }
     let none = json!({"last_bps":null,"average_bps":null,"under_goal":null,"read":0,"unread":0,
-        "says":"No reset of Antigravity's week was read yet."});
+        "says":"Antigravity's week was not read yet."});
     assert_eq!(data["windows"]["google-week"]["at_resets"], none);
     let good = resets(&left(&[(2, 600), (1, 200)]));
     let says = "Claude's week had 2% left at its last reset. Over four weeks it was 4% on average, which is under 5%.";
@@ -840,6 +869,23 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
         (&gone["says"], &gone["last_bps"]),
         (&json!(says), &Value::Null)
     );
+    // Much that was left days before the end somebody may have used after that.
+    let old = |bps: u64| {
+        let mut levels = vec![Level::new(end - 14 * DAY - HOUR, 600, end - 14 * DAY)];
+        note(&mut levels, Level::new(end - 12 * DAY, bps, end - 7 * DAY));
+        note(&mut levels, Level::new(NOW, 9000, end));
+        told(&pool, history(vec![("claude-week", levels)]))
+    };
+    let data = old(6200);
+    assert_eq!(resets(&data), gone);
+    let ends = "Its last periods ended with unknown, 6% left, the latest first.";
+    assert!(summary(&data, "claude-week").ends_with(ends), "{data:#}");
+    let row = &data["windows"]["claude-week"]["past"][0];
+    assert_eq!(
+        (&row["left_bps"], &row["read_at"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(resets(&old(400))["last_bps"], 400);
     // One that came early ended nothing that somebody could have used in time.
     let mut levels = vec![];
     note(&mut levels, Level::new(NOW - 7 * DAY, 200, NOW - 6 * DAY));

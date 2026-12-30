@@ -91,6 +91,14 @@ impl Place {
         let goals = fs::read_to_string(self.path("goals")).unwrap();
         serde_json::from_str(goals.lines().last().unwrap()).unwrap()
     }
+
+    fn queue(&self) -> std::path::PathBuf {
+        fs::read_dir(self.0.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("queue"))
+            .find(|dir| dir.join("jobs/made/mission.json").is_file())
+            .expect("queue with the original job")
+    }
 }
 
 fn thread(path: &str, who: &str, text: &str) -> Value {
@@ -162,4 +170,86 @@ fn a_pull_request_tells_the_next_agent_what_is_still_wrong() {
     place.write("bin/gh", "#!/bin/sh\nexit 1\n");
     let error = place.run(&args, 2)["error"].to_string();
     assert!(error.contains("`gh auth status`"), "{error}");
+}
+
+#[test]
+fn a_pull_request_repair_gets_the_owners_check_hint() {
+    let place = Place::new();
+    place.pull(json!([{"name":"build","conclusion":"FAILURE"}]), json!([]));
+    let queue = place.queue();
+    let hints = queue.join("check-hints.json");
+    let revise = |id: &str, code| place.run(&["revise", "made", "--id", id, "--pull", "12"], code);
+
+    fs::write(&hints, "{").unwrap();
+    let error = revise("bad", 2);
+    assert!(
+        error["error"].as_str().unwrap().contains("check hints"),
+        "{error}"
+    );
+    assert!(!queue.join("jobs/bad").exists());
+
+    let hint = "Rebuild the wheel for Linux.";
+    let contents = json!({"version":1,"checks":{"build":hint}}).to_string();
+    fs::write(&hints, &contents).unwrap();
+    let hinted = revise("hinted", 0);
+    assert!(hinted["pull"].get("hints_left_out").is_none());
+    place.run(&["work", "--live", "--allow-sleep"], 0);
+    let goal = place.last_goal();
+    assert!(
+        goal.contains("this change: build.\n  \n  Pull request #12 has failed required checks on commit abc1234."),
+        "{goal}"
+    );
+    assert!(goal.contains(hint), "{goal}");
+
+    fs::remove_file(hints).unwrap();
+    place.write("project/app/check-hints.json", &contents);
+    revise("plain", 0);
+    place.run(&["work", "--live", "--allow-sleep"], 0);
+    let goal = place.last_goal();
+    assert!(goal.contains("this change: build."), "{goal}");
+    assert!(!goal.contains(hint), "{goal}");
+}
+
+#[test]
+fn check_hints_need_a_matching_failure_and_room_for_the_whole_draft() {
+    let place = Place::new();
+    let hints = place.queue().join("check-hints.json");
+    fs::write(&hints, "{").unwrap();
+    place.pull(json!([]), json!([]));
+    let error = place.run(&["revise", "made", "--id", "empty", "--pull", "12"], 2);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("asks for nothing"),
+        "{error}"
+    );
+
+    place.pull(
+        json!([{"name":"build","conclusion":"FAILURE"}, {"context":"tests","state":"ERROR"},
+            {"name":"lint","conclusion":"SUCCESS"}]),
+        json!([]),
+    );
+    let revise = |id: &str, words: &str| {
+        let sent = place.run(&["revise", "made", "--id", id, "--pull", "12", words], 0);
+        place.run(&["work", "--live", "--allow-sleep"], 0);
+        let goal = place.last_goal();
+        assert!(
+            goal.contains(words) && goal.contains("this change: build, tests."),
+            "{goal}"
+        );
+        assert!(!goal.contains("Pull request #12"), "{goal}");
+        sent
+    };
+    fs::write(
+        &hints,
+        r#"{"version":1,"checks":{"build":null,"tests":"","lint":"Fix lint."}}"#,
+    )
+    .unwrap();
+    let sent = revise("unmatched", "Keep the name.");
+    assert!(sent["pull"].get("hints_left_out").is_none());
+
+    fs::write(&hints, r#"{"version":1,"checks":{"build":"Rebuild."}}"#).unwrap();
+    let sent = revise("full", &"é".repeat(900));
+    assert_eq!(sent["pull"]["hints_left_out"], true);
 }

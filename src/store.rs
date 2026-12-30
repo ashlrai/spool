@@ -175,6 +175,55 @@ pub(crate) fn sync_directory(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Put these files below a folder on the drive ahead of whatever is written next, and each
+/// of their folders once.
+pub(crate) fn sync_tree(
+    root: &Path,
+    files: &Map<String>,
+    flush: impl Fn(&File) -> Result<()>,
+) -> Result<()> {
+    let mut folders = BTreeSet::new();
+    for file in files.keys() {
+        let path = root.join(file);
+        flush(&File::options().write(true).open(&path)?)?;
+        let above = path.ancestors().skip(1);
+        folders.extend(
+            above
+                .take_while(|p| p.starts_with(root))
+                .map(Path::to_owned),
+        );
+    }
+    #[cfg(unix)]
+    for dir in &folders {
+        flush(&File::open(dir)?)?;
+    }
+    Ok(())
+}
+
+/// Put what passed the check in the folder of its run. The record that names it is saved
+/// next, which flushes that folder too. After a power failure it must not name files that
+/// are empty.
+pub(crate) fn keep_candidate(dir: &Path, mission: &Mission, files: &Map<String>) -> Result<()> {
+    keep_candidate_with(dir, mission, files, sync_file)
+}
+
+fn keep_candidate_with(
+    dir: &Path,
+    mission: &Mission,
+    files: &Map<String>,
+    flush: impl Fn(&File) -> Result<()>,
+) -> Result<()> {
+    let staged = tempfile::tempdir_in(dir)?;
+    mission.place(staged.path(), files)?;
+    let dest = dir.join("candidate");
+    if dest.try_exists()? {
+        ensure!(tree_hash(&dest)? == hash(files)?, "candidate drift");
+        return Ok(());
+    }
+    sync_tree(staged.path(), files, flush)?;
+    Ok(rename(staged.path(), &dest)?)
+}
+
 /// Part of what every command says that finds another one at its work.
 pub(crate) const BUSY: &str = "busy, another coordinator holds the lock";
 
@@ -192,8 +241,18 @@ pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
 }
 
 pub fn lock(path: &Path) -> Result<File> {
+    lock_within(path, std::time::Duration::ZERO)
+}
+
+/// The same, but whoever has it now may finish first. For what is lost if it is not kept.
+pub(crate) fn lock_within(path: &Path, wait: std::time::Duration) -> Result<File> {
     let f = lock_file(path)?;
-    match patiently(|| f.try_lock()) {
+    let end = std::time::Instant::now() + wait;
+    let mut taken = patiently(|| f.try_lock());
+    while matches!(taken, Err(fs::TryLockError::WouldBlock)) && std::time::Instant::now() < end {
+        taken = patiently(|| f.try_lock());
+    }
+    match taken {
         Ok(()) => {
             crate::io_counts::locked();
             Ok(f)
@@ -366,6 +425,10 @@ pub struct Ledger {
     /// now, or it would be gone long before it ends.
     #[serde(skip)]
     pub given: std::collections::BTreeSet<String>,
+    /// Limits whose time begins with the first request, and there was none yet. The end that
+    /// their provider names until then is made up.
+    #[serde(skip)]
+    pub unbegun: std::collections::BTreeSet<String>,
     /// Accounts of `early` with less than a tenth left, and whether who asks has to leave
     /// that to judges and second tries.
     #[serde(skip)]
@@ -451,6 +514,8 @@ impl Clone for CloneCounter {
 
 /// A month and some days. A provider that names a later time is not believed.
 const LONGEST_LIMIT: u64 = 35 * 24 * 3600;
+/// How many seconds a refusal counts if nobody knows its end.
+const ASKS_AGAIN: u64 = 300;
 
 /// No call takes longer, and this leaves a minute for its last words.
 pub(crate) const LONGEST: u64 = 3660;
@@ -600,6 +665,12 @@ impl Ledger {
             .max(claim)
     }
 
+    /// The model of this worker has reached a limit of its own.
+    pub fn pause_worker(&mut self, key: &str, named: Option<u64>, at: u64) {
+        let named = named.filter(|end| (at + 1..at + LONGEST_LIMIT).contains(end));
+        crate::rests::limited(self, key, named.unwrap_or(at + ASKS_AGAIN), at);
+    }
+
     /// Pause every alias of an account after a confirmed quota stop, until its
     /// provider said that the limit starts over. A shorter deadline from a
     /// concurrent completion cannot undo a pause.
@@ -611,7 +682,7 @@ impl Ledger {
         // A short meter can expire in flight. Give each unknown deadline
         // the usual fallback so a longer sibling cannot mask it. Admission
         // still requires all the readings to be fresh after this pause.
-        let fallback = at.saturating_add(300);
+        let fallback = at.saturating_add(ASKS_AGAIN);
         // A reading of the same limit knows the time to the second. An early return
         // of the limit ends only a pause until that.
         let named = named
@@ -623,16 +694,27 @@ impl Ledger {
                     .find(|reset| reset.abs_diff(end) <= 300)
                     .unwrap_or(end)
             });
+        // A limit with something left is not what the provider meant. That may be the
+        // number of calls in a minute, so its week or month does not have to end first.
         let until = windows
             .into_iter()
             .map(|id| {
                 if self.unavailable.contains(id) && observed(pool, id) {
                     return fallback;
                 }
-                self.usage
+                // On its last day a credit is gone. Nothing comes back then.
+                if self.usage.credit(id).is_some() {
+                    return fallback;
+                }
+                let end = self
+                    .usage
                     .window_deadline(pool, id, at, 0)
                     .filter(|end| *end > at)
-                    .unwrap_or(fallback)
+                    .unwrap_or(fallback);
+                match self.usage.used_up(pool, id, key, at) {
+                    true => end,
+                    false => end.min(fallback),
+                }
             })
             .chain(pool.groups[group].expires_at.filter(|end| *end > at))
             .min();
@@ -896,8 +978,8 @@ impl Ledger {
             "nobody is signed in for {key}"
         );
         if let Some(rest) = crate::rests::until(self, key, at) {
-            let (calls, until) = (rest.calls, clock(rest.until, at));
-            anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
+            let until = clock(rest.until, at);
+            anyhow::bail!("{key} rests until {until}, {}", rest.why());
         }
         ensure!(
             r.computer().is_none_or(|host| !self.full.contains(host)),
@@ -1416,13 +1498,22 @@ impl Record {
     }
 
     pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
-        if let Some(expected) = &self.candidate_sha256 {
-            ensure!(
-                tree_hash(&dir.join("candidate"))? == *expected,
-                "verified candidate has changed"
-            );
+        if self.candidate_sha256.is_some() {
+            holds(&dir.join("candidate"), self.checked()?)
+                .context("verified candidate has changed")?;
         }
         Ok(())
+    }
+
+    /// The files that the answer wrote which the last check saw.
+    pub(crate) fn checked(&self) -> Result<&Map<String>> {
+        let check = self.events.iter().rev().find(|e| e["event"] == "check");
+        let step = check.context("missing check")?["detail"]["step"].as_u64();
+        let prefix = format!("{}-writer-", step.context("missing attempt")?);
+        let mut writers = self.replies.iter().filter(|(k, _)| k.starts_with(&prefix));
+        let (_, writer) = writers.next().context("missing writer reply")?;
+        ensure!(writers.next().is_none(), "ambiguous writer reply");
+        Ok(&writer.edits)
     }
 
     pub fn summary(&self, dir: &Path) -> Result<Value> {
@@ -1476,6 +1567,22 @@ impl Record {
         }
         out
     }
+}
+
+/// Refuse a folder in which one of these files is missing, a link or not the same. What
+/// else is there came later, as when a person runs the check in it, and is never read.
+pub(crate) fn holds(dir: &Path, files: &Map<String>) -> Result<()> {
+    for (name, text) in files {
+        let mut path = dir.to_path_buf();
+        let mut real = path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        for part in Path::new(name) {
+            path.push(part);
+            real &= path.symlink_metadata().is_ok_and(|m| !m.is_symlink());
+        }
+        let same = real && path.is_file() && fs::read(&path)? == text.as_bytes();
+        ensure!(same, "{name} is not what was checked");
+    }
+    Ok(())
 }
 
 pub fn tree_hash(dir: &Path) -> Result<String> {
@@ -1670,6 +1777,37 @@ mod tests {
         assert_eq!(read::<u8>(&file).unwrap(), 1);
         assert!(dir.path().join("moved/inside").exists());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_passed_is_on_the_drive_before_a_record_can_name_it() -> Result<()> {
+        use std::{cell::RefCell, os::unix::fs::MetadataExt};
+        let mission: Mission = serde_json::from_value(json!({
+            "version":1,"family":"repair","goal":"Finish the job.","root":".",
+            "files":["code"],"writable":["code"],"verify":["unused"],"budget":1
+        }))?;
+        let names = ["code", "src/one", "src/deep/two"];
+        let files: Map<_> = names.map(|name| (name.into(), format!("{name}\n"))).into();
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("candidate");
+        // A drive that is full or gone leaves no candidate.
+        let gone = |_: &File| bail!("the drive is gone");
+        assert!(keep_candidate_with(dir.path(), &mission, &files, gone).is_err());
+        assert!(!dest.exists());
+
+        let flushed = RefCell::new(BTreeSet::new());
+        let flush = |file: &File| {
+            assert!(!dest.exists(), "it has its name before it is flushed");
+            assert!(flushed.borrow_mut().insert(file.metadata()?.ino()), "once");
+            Ok(())
+        };
+        keep_candidate_with(dir.path(), &mission, &files, flush)?;
+        let all = names.into_iter().chain(["", "src", "src/deep"]);
+        let all = all.map(|name| Ok(fs::metadata(dest.join(name))?.ino()));
+        assert_eq!(*flushed.borrow(), all.collect::<Result<_>>()?);
+        assert_eq!(tree_hash(&dest)?, hash(&files)?);
+        Ok(())
     }
 
     #[test]
@@ -2056,7 +2194,7 @@ mod tests {
     fn unknown_sibling_deadlines_do_not_displace_earlier_resets_or_prior_pauses() -> Result<()> {
         let p = two_window_pool();
         let mut l = Ledger::default();
-        l.usage.observe(&p, "week", 10_000, 604_900, 100, 100)?;
+        l.usage.observe(&p, "week", 0, 604_900, 100, 100)?;
         l.pause_group(&p, "primary", None, 100); // missing
         assert_eq!(l.paused_until("account", 100), Some(400));
         l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
@@ -2085,6 +2223,46 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_of_one_model_leaves_the_others_of_its_account() -> Result<()> {
+        let p = pool();
+        let mut l = Ledger::default();
+        l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
+        l.pause_worker("primary", Some(700), 101);
+        let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        let refused = l.stage_at(&p, &["primary".into()], 102).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "primary rests until 00:11 UTC, its model has reached a limit of its own"
+        );
+        l.stage_at(&p, &["alias".into()], 103)?;
+        l.usage.observe(&p, "meter", 10_000, 900, 690, 690)?;
+        l.stage_at(&p, &["primary".into()], 700)?;
+        // Without a time, or with one that cannot be, it is asked again soon.
+        for named in [None, Some(90), Some(100 + 2 * LONGEST_LIMIT)] {
+            let mut l = Ledger::default();
+            l.pause_worker("primary", named, 100);
+            assert_eq!(l.rests["primary"].until, 400);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_without_a_time_waits_only_for_a_limit_that_is_used_up() -> Result<()> {
+        let p = two_window_pool();
+        // `alias` has only the week, which has five units and ends in seven days.
+        for (left, until) in [(10_000, 400), (7_000, 400), (100, 604_900), (0, 604_900)] {
+            let mut l = Ledger::default();
+            l.usage.observe(&p, "week", left, 604_900, 100, 100)?;
+            l.pause_group(&p, "alias", None, 100);
+            assert_eq!(l.paused_until("account", 100), Some(until), "{left}");
+            // A provider that names a time knows better.
+            l.pause_group(&p, "alias", Some(90_000), 100);
+            assert_eq!(l.paused_until("account", 100), Some(until.max(90_000)));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn earliest_future_deadline_can_be_a_group_expiry_or_a_rolling_release() -> Result<()> {
         let mut p = pool();
         p.windows.insert(
@@ -2098,7 +2276,7 @@ mod tests {
             "promo".into(),
             Window::Expires {
                 expires_at: 710,
-                limit: 2,
+                limit: 1,
             },
         );
         p.groups.get_mut("account").unwrap().windows = vec!["promo".into()];

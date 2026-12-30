@@ -155,6 +155,11 @@ impl Source<'_> {
             }
             Self::Live(l, _) if !l.unavailable.contains(id) => {
                 let (left, end) = l.usage.left_and_end(pool, id, at);
+                // Nothing of it can be lost before it has begun and gone by.
+                let end = match l.unbegun.contains(id) {
+                    true => crate::holdings::length(pool, id).and_then(|all| at.checked_add(all)),
+                    false => end,
+                };
                 (left.saturating_sub(kept()), end)
             }
             _ => (0, None),

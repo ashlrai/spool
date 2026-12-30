@@ -433,13 +433,28 @@ fn live(state: &Path) -> Book {
 }
 
 /// For a queue that starts again after each shift, and with the reason if its
-/// last one failed. `stops` says how often somebody has stopped the queue.
+/// last one failed or if another computer works on it now. `stops` says how often
+/// somebody has stopped the queue.
 pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
     let book = live(state);
     let (_, kept) = book
         .wanted()
         .find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
-    Some(json!({"error":kept.failure()}))
+    let mut row = json!({"error":kept.failure()});
+    if let Some(turn) = turn(state).filter(|turn| !turn.works) {
+        row["waits"] = json!(turn.says);
+    }
+    Some(row)
+}
+
+/// Whose turn it is, if two computers share this queue.
+fn turn(state: &Path) -> Option<turns::Kept> {
+    Lease::load(state).ok()??;
+    let mut turn = turns::Kept::load(state);
+    if turn.says.is_empty() {
+        turn.says = "It asks the cloud lease whose turn it is.".into();
+    }
+    Some(turn)
 }
 
 /// Whether somebody still has to stop this, also if nothing runs at the moment.
@@ -665,11 +680,7 @@ fn status(entry: &Entry, state: &Path) -> Value {
     let mut row = json!({
         "version":1, "running":alive, "starts_at_sign_in":known, "commands":commands, "error":error,
     });
-    if alive && Lease::load(state).is_ok_and(|lease| lease.is_some()) {
-        let mut turn = turns::Kept::load(state);
-        if turn.says.is_empty() {
-            turn.says = "It asks the cloud lease whose turn it is.".into();
-        }
+    if let Some(turn) = turn(state).filter(|_| alive) {
         row["turn"] = json!({"works":turn.works, "says":turn.says});
         lines += &format!("{gap}{}\n", turn.says);
     }

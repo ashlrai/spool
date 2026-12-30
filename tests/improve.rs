@@ -2140,6 +2140,14 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let noted = f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
     assert_eq!(noted, json!({"version":1,"noted":"mean","waiting":1}));
+    // The plan shows the request that comes, and leaves the idea for it.
+    f.json(&["improve", "idea", "mean", "Skip rows that are empty."]);
+    for _ in 0..2 {
+        let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+        let goal = plan["next"][0]["goal"].as_str().unwrap();
+        assert!(goal.contains("Skip rows that are None."), "{goal}");
+        assert_eq!(f.json(&["improve", "status"])["waiting"], 2);
+    }
     f.pass();
     f.json(&["queue", "work", "--live"]);
     let asked = f.asked(false);
@@ -4270,6 +4278,41 @@ fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_stays_open_when_its_change_is_taken_back_before_the_merge() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.lands_first();
+    f.ci("");
+    f.turns(1);
+    f.reads(
+        "",
+        json!([[
+            "if rows else 0",
+            "A generator.",
+            "It has no length, so this fails."
+        ]]),
+    );
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.json(&["queue", "work", "--live"]);
+    f.reads("", json!([]));
+
+    // Two workers try to repair it, and neither passes its own test.
+    f.changes(FIXED, "assert mean(iter([1, 3])) == 2\n", "Count the rows.");
+    f.turns(2);
+    f.pass();
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let left = "No change for it landed. Edit it, then set the label again.";
+    assert_eq!(f.waits(12), left);
+
+    // GitHub closes what the text names, and the change is on its way there still.
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.ci("SUCCESS");
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_stays_open_when_its_change_is_left_out_and_goes_again() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     f.ci("");
@@ -4714,7 +4757,8 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
     fs::write(original.join("check.py"), "pass\n").unwrap();
     fs::write(
         work.join("check.py"),
-        "import os, time, pathlib\npathlib.Path('sleeper.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n",
+        "import fcntl, os, time, pathlib\nheld = open('sleeper.lock', 'w')\nfcntl.flock(held, fcntl.LOCK_EX)\n\
+         pathlib.Path('sleeper.new').write_text(str(os.getpid()))\nos.rename('sleeper.new', 'sleeper.pid')\ntime.sleep(60)\n",
     )
     .unwrap();
     let mut prove = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -4737,13 +4781,15 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
         .args(["-s", "KILL", "--", group.as_str()])
         .status();
     let _ = prove.wait();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let alive = Command::new("kill")
-        .args(["-0", sleeper.trim()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success();
+    // Its number can stay for a while after its end, in a container for minutes. The lock
+    // that it held does not.
+    let lock = fs::File::open(work.join("sleeper.lock")).unwrap();
+    let ended = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut alive = true;
+    while alive && std::time::Instant::now() < ended {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        alive = lock.try_lock().is_err();
+    }
     if alive {
         let _ = Command::new("kill")
             .args(["-s", "KILL", sleeper.trim()])

@@ -671,7 +671,7 @@ fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
     groups.retain(|group| group.changed || group.agents.len() > 1);
     let named = |id: &String| groups.iter().any(|group| group.agents.contains(id));
     let event = |(id, worker): (&String, &crate::spec::Resource)| {
-        let rest = rests::until(ledger, id, now())?;
+        let rest = rests::until(ledger, id, now()).filter(|rest| rest.broken())?;
         let evidence = [
             ("calls", json!(rest.calls)),
             ("family", json!(rest.family)),
@@ -684,8 +684,15 @@ fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
             since: rest.since,
             places: pool.groups[&worker.group].slots,
             ..Event::new(
-                &format!("its last {} calls broke off", rest.calls),
-                "Others get its jobs, and a short probe checks whether it can work again.",
+                &rest.why(),
+                match worker.probe {
+                    true => {
+                        "Others get its jobs, and a short probe checks whether it can work again."
+                    }
+                    false => {
+                        "Others get its jobs, and after that one call tries whether it can work again."
+                    }
+                },
             )
         })
     };

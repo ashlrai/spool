@@ -591,7 +591,10 @@ impl Engine<'_> {
             loop {
                 if std::mem::take(&mut first) || self.books()?.stage_at(pool, keys, now()).is_ok() {
                     let handoff = handoff.clone();
-                    let how = Dispatch::Writer { handoff };
+                    let how = Dispatch::Writer {
+                        action: name,
+                        handoff,
+                    };
                     let input = (&request[..], &delivery);
                     let Some(mut replies) = self.dispatch(attempt, rec, how, keys, input)? else {
                         return Ok(None);

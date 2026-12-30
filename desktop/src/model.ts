@@ -189,6 +189,8 @@ export function jobState(state:string){
 export const running=(s:Snapshot)=>s.queue.consumer_active||!!s.queue.kept
 /** Why such a queue cannot do its work now, though it is tried again and again. */
 export const failing=({queue:q}:Snapshot)=>q.consumer_active?null:q.kept?.error
+/** What such a queue says while it is the turn of another computer. */
+export const elsewhere=({queue:q}:Snapshot)=>q.consumer_active?undefined:q.kept?.waits
 /** Nobody takes a job that was approved for the pool as it was. */
 export const outdated=(s:Snapshot,j:Job)=>!ofPool(s,j)&&[...waits,'held'].includes(j.status)
 /** Whether a person has to settle this job. */
@@ -278,7 +280,8 @@ function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
       return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':
         j.reason==='no_agent_allowed'?'for an agent that may do this work':'for an unknown reason'}
     }
-    case 'uncertain':return {says:'since a call broke off'}
+    // Nothing broke off there. Its provider has only not said yet that it began.
+    case 'uncertain':return {says:j.away?'for a cloud session to start':'since a call broke off'}
     case 'interrupted':return {says:'since the queue stopped in the middle'}
   }
   if(s.queue.paused||!running(s))return {says:s.queue.paused?'until you allow new work':'until the queue runs'}
@@ -400,7 +403,7 @@ export function leaderRouting(s:Snapshot,chosen:string[]|null){
 }
 export function nextStatus(s:Snapshot){
   const q=s.queue
-  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(countAtWork(s)?'Working':'Listening'):'Idle'
+  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':elsewhere(s)?'Elsewhere':failing(s)?'Failing':running(s)?(countAtWork(s)?'Working':'Listening'):'Idle'
 }
 export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', compute:'Compute', integrations:'Connections',
   routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }

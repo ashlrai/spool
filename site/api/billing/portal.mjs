@@ -7,14 +7,49 @@ import bundled from '../../pricing.json' with { type: 'json' }
 
 const mostSeats = 1000
 
+const retryable = new Set([429, 502, 503, 504])
+
 async function stripeGet(fetcher, secret, path) {
-  const response = await fetcher('https://api.stripe.com' + path, {
-    method: 'GET',
-    headers: { Authorization: 'Bearer ' + secret },
+  // One deadline covers both tries, the wait between them and reading the answer.
+  const controller = new AbortController()
+  const ends = Date.now() + 5000
+  const expired = new Promise((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new Error('stripe')), { once: true })
   })
-  const data = await response.json().catch(() => null)
-  if (!response.ok || !data || typeof data !== 'object') throw new Error('stripe')
-  return data
+  const timer = setTimeout(() => controller.abort(), 5000)
+  const until = work => Promise.race([work, expired])
+  try {
+    let retried = false
+    for (;;) {
+      let response
+      try {
+        response = await until(fetcher('https://api.stripe.com' + path, {
+          method: 'GET',
+          headers: { Authorization: 'Bearer ' + secret },
+          signal: controller.signal,
+        }))
+      } catch (error) {
+        // The deadline ends the wait; a network fault earns one more try.
+        if (controller.signal.aborted) throw error
+        if (retried) throw new Error('stripe')
+        retried = true
+        await until(new Promise(resolve => setTimeout(resolve, 250)))
+        continue
+      }
+      const data = await until(response.json().catch(() => null))
+      if (response.ok && data && typeof data === 'object') return data
+      const after = response.headers.get('retry-after')
+      const seconds = after !== null && /^\d+$/.test(after) ? Number(after) : null
+      // A Retry-After in whole seconds that reaches the deadline leaves no room for another try.
+      const fits = seconds === null || seconds * 1000 < ends - Date.now()
+      if (retried || !retryable.has(response.status) || !fits) throw new Error('stripe')
+      retried = true
+      await until(new Promise(resolve => setTimeout(resolve, Math.max(250, (seconds ?? 0) * 1000))))
+    }
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
 }
 
 export function handler(options = {}) {

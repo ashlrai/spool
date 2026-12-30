@@ -110,7 +110,7 @@ function walk(graph, root, seen, order) {
     while (!next.done && seen.has(next.value)) next = edges.next()
     if (next.done) {
       stack.pop()
-      order.push(node)
+      order?.push(node)
     } else {
       seen.add(next.value)
       stack.push([next.value, graph.get(next.value).values()])
@@ -118,23 +118,24 @@ function walk(graph, root, seen, order) {
   }
 }
 
-function progress(jobs) {
-  const report = {stalled: [], cycles: [], blocked: [], ignored: 0}
-  if (!Array.isArray(jobs)) return report
-
-  const now = Math.floor(Date.now() / 1000)
-  const seen = new Set(), open = new Map(), failed = new Set()
+function indexJobs(jobs) {
+  const index = new Map()
   for (const job of jobs) {
     const {id, status, depends_on: needs = []} = job ?? {}
     const valid = job !== null && typeof job === 'object' && !Array.isArray(job) &&
       validId(id) && typeof status === 'string' && status.trim() &&
-      Array.isArray(needs) && needs.every(validId) && !seen.has(id)
-    if (!valid) {
-      report.ignored++
-      continue
-    }
-    seen.add(id)
-    if (status === 'failed') failed.add(id)
+      Array.isArray(needs) && needs.every(validId) && !index.has(id)
+    if (valid) index.set(id, job)
+  }
+  return index
+}
+
+function progress(jobs, ignored) {
+  const report = {stalled: [], cycles: [], blocked: [], ignored}
+  const now = Math.floor(Date.now() / 1000)
+  const open = new Map()
+  for (const job of jobs.values()) {
+    const {id, status, depends_on: needs = []} = job
     if (!finished.has(status)) open.set(id, new Set(needs))
     if (status !== 'running') continue
     // A heartbeat is a sign of life, never of progress.
@@ -178,21 +179,58 @@ function progress(jobs) {
   report.cycles = [...cycled].sort(byId)
 
   for (const [id, needs] of open) {
-    const blocking = [...needs].filter(dep => failed.has(dep)).sort(byId)
+    const blocking = [...needs].filter(dep => jobs.get(dep).status === 'failed').sort(byId)
     if (blocking.length) report.blocked.push({id, failed: blocking})
   }
   report.blocked.sort((a, b) => byId(a.id, b.id))
   return report
 }
 
+function readyJobs(jobs) {
+  const dependents = new Map([...jobs.keys()].map(id => [id, []]))
+  for (const {id, depends_on = []} of jobs.values()) {
+    for (const dep of depends_on) dependents.get(dep)?.push(id)
+  }
+
+  // Walk from each ready or failed job once, so converging paths count only once.
+  const ready = [], failures = new Map()
+  for (const {id, status, depends_on = []} of jobs.values()) {
+    const runnable = status === 'queued' && depends_on.every(dep => finished.has(jobs.get(dep)?.status))
+    if (!runnable && status !== 'failed' && status !== 'canceled') continue
+    const reached = new Set()
+    walk(dependents, id, reached)
+    reached.delete(id)
+    if (runnable) {
+      // Even a finished dependency can point back to this job.
+      if (depends_on.some(dep => reached.has(dep))) continue
+      const unlocks = [...reached].filter(other => !finished.has(jobs.get(other).status)).length
+      ready.push({id, unlocks})
+    } else {
+      for (const other of reached) {
+        if (jobs.get(other).status !== 'queued') continue
+        if (!failures.has(other)) failures.set(other, [])
+        failures.get(other).push(id)
+      }
+    }
+  }
+  ready.sort((a, b) => b.unlocks - a.unlocks || byId(a.id, b.id))
+  const failed_dependencies = [...failures].map(([id, failed]) => ({id, failed: failed.sort(byId)}))
+  failed_dependencies.sort((a, b) => byId(a.id, b.id))
+  return {ready: ready.slice(0, 20), failed_dependencies}
+}
+
 export const GET = route('GET', async ({user: {user_id, login, name}, store, query}) => {
   const factory_id = query.get('factory_id')
   const factory = await ownedFactory(store, user_id, factory_id)
   if (factory_id !== null && factory?.factory_id !== factory_id) return json({error: 'unlinked'}, 400)
-  const lease = factory && await store.lease(user_id, factory.factory_id)
-  const checkpoint = factory && await store.checkpointOf(user_id, factory.factory_id)
+  const [lease, checkpoint, entitlement] = await Promise.all([
+    factory && store.lease(user_id, factory.factory_id),
+    factory && store.checkpointOf(user_id, factory.factory_id),
+    store.entitlement(user_id),
+  ])
   const body = checkpoint ? JSON.parse(checkpoint.body) : null
-  const entitlement = await store.entitlement(user_id)
+  const jobs = Array.isArray(body?.jobs) ? body.jobs : []
+  const index = indexJobs(jobs)
   const report = {
     user: {id: user_id, login, name},
     entitlement: {
@@ -202,8 +240,9 @@ export const GET = route('GET', async ({user: {user_id, login, name}, store, que
     link: factory ? {factory_id: factory.factory_id} : null,
     lease: lease ? {holder: lease.holder, epoch: Number(lease.epoch)} : null,
     outcomes: outcomes(body?.receipts),
-    progress: progress(body?.jobs),
+    progress: progress(index, jobs.length - index.size),
   }
+  if (query.get('ready') === '1') Object.assign(report, readyJobs(index))
   if (query.get('lead_time') !== null) report.lead_time = leadTime(body?.receipts)
   return json(report)
 })

@@ -497,6 +497,7 @@ spool team recover
 spool team brief --agent codex --query "offline tests"
 echo '{"text":"Run the tests offline."}' | spool team remember --agent operator --id tests
 spool team forget --id tests --expect DIGEST
+spool team prune --days 30
 spool team read --kind memory --id tests
 spool team project ../app
 spool team import members.json
