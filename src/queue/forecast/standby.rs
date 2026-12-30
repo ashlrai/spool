@@ -19,14 +19,22 @@ pub(super) fn project(
     // A meter can go stale well before its period resets. Group expiry,
     // the first window change and reading validity all matter for this view.
     let balances = ledger.balances(pool, at);
-    let horizon = |writer: &str| -> Result<Option<u64>> {
-        Ok(ledger
+    // Actions can share a writer, so keep each horizon and staged capacity
+    // answer for the rest of this projection.
+    let mut horizons = BTreeMap::new();
+    let mut horizon = |writer: &str| -> Result<Option<u64>> {
+        if let Some(end) = horizons.get(writer) {
+            return Ok(*end);
+        }
+        let end = ledger
             .usage
             .windows(pool, writer)?
             .into_iter()
             .filter_map(|key| balances[key]["valid_until"].as_u64())
             .chain(ledger.usage.priority(pool, writer, at))
-            .min())
+            .min();
+        horizons.insert(writer.to_owned(), end);
+        Ok(end)
     };
     let mut primary_end = horizon(original)?;
     for reader in &primary.readers {
@@ -43,6 +51,8 @@ pub(super) fn project(
 
     let mut alternatives = Map::new();
     let mut eligible_groups = BTreeSet::new();
+    let mut capacity = BTreeMap::new();
+    let mut recommended = None;
     for (name, action) in &pool.actions {
         let writer = &action.writer;
         // Only reuse the initial plan's authorized, affordable, probed routes.
@@ -68,17 +78,31 @@ pub(super) fn project(
         if units > budget {
             reasons.push("mission_budget");
         }
-        if &resource.group != account
-            && stopped
-                .clone()
-                .stage_at(pool, std::slice::from_ref(writer), at)
-                .is_err()
-        {
-            reasons.push("capacity");
+        if &resource.group != account {
+            let fits = *capacity.entry(writer.as_str()).or_insert_with(|| {
+                stopped
+                    .clone()
+                    .stage_at(pool, std::slice::from_ref(writer), at)
+                    .is_ok()
+            });
+            if !fits {
+                reasons.push("capacity");
+            }
         }
         if reasons.is_empty() {
             eligible_groups.insert(&resource.group);
             recheck = recheck.into_iter().chain(end).min();
+            // Included plans first, then the cheapest call, then who stays
+            // known longest; the name settles what is left.
+            let billing = match pool.groups[&resource.group].billing.as_str() {
+                "subscription" => 0,
+                "credit" => 1,
+                _ => 2,
+            };
+            let take = (billing, units, Reverse(end.unwrap_or(u64::MAX)), name);
+            if recommended.is_none_or(|best| take < best) {
+                recommended = Some(take);
+            }
         }
         alternatives.insert(name.clone(), json!({
             "writer":writer, "group":resource.group, "units":units, "extra_units":units.saturating_sub(budget),
@@ -89,6 +113,7 @@ pub(super) fn project(
     let mut projection = json!({
         "writer":original,"group":account,"reviews":primary.readers.len(),"first_units":first_units,
         "budget":budget,"eligible_groups":eligible_groups,"alternatives":alternatives,"recheck_by":recheck,
+        "recommended":recommended.map(|(.., name)| name),
     });
     if uncovered {
         let detail = if alternatives.is_empty() {

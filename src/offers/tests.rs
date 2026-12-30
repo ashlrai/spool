@@ -2038,17 +2038,24 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
 
 #[test]
 fn offers_that_end_soon_and_are_unused_are_listed_with_their_end() {
-    let at = 1_000_000;
     let day = 86_400;
+    // Noon. An offer has the day it lasts until, and that day is still part of it.
+    let today = 20_000 * day;
+    let at = today + day / 2;
     let rows = [
-        json!({"name":"soon","until": at + 2 * day, "used": false, "gone": []}),
-        json!({"name":"later","until": at + 5 * day, "used": false, "gone": []}),
-        json!({"name":"used","until": at + day, "used": true, "gone": []}),
-        json!({"name":"gone","until": at + day, "gone": ["$100"]}),
+        json!({"name":"last day","until": today, "used": false, "gone": []}),
+        json!({"name":"over","until": today - day, "used": false, "gone": []}),
+        json!({"name":"soon","until": today + 2 * day, "used": false, "gone": []}),
+        json!({"name":"later","until": today + 5 * day, "used": false, "gone": []}),
+        json!({"name":"used","until": today + day, "used": true, "gone": []}),
+        json!({"name":"gone","until": today + day, "gone": ["$100"]}),
         json!({"name":"open"}),
     ];
     assert_eq!(
         ending_soon(&rows, at),
-        [json!({"name":"soon","ends": at + 2 * day})]
+        [
+            json!({"name":"last day","ends": today + day}),
+            json!({"name":"soon","ends": today + 3 * day})
+        ]
     );
 }

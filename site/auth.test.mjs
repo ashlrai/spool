@@ -13,7 +13,10 @@ import { handler as entitlements } from './api/account/entitlements.mjs'
 import { handler as quota } from './api/account/quota.mjs'
 import { handler as checkout } from './api/billing/checkout.mjs'
 import { handler as webhook } from './api/billing/webhook.mjs'
+import { handler as session } from './api/auth/session.mjs'
 import { open as openSeal } from './lib/cloud.mjs'
+import { loadPricing } from './lib/pricing.mjs'
+import { readFileSync } from 'node:fs'
 
 const origin = 'https://spoolsf.com'
 const secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
@@ -269,7 +272,7 @@ test('webhook signatures, entitlement updates and duplicate events', async () =>
   const user = await app.store.userByGithub('42')
   const payload = JSON.stringify({
     id: 'evt_1', type: 'checkout.session.completed',
-    data: { object: { client_reference_id: user.user_id, customer: 'cus_1', subscription: 'sub_1', metadata: { user_id: user.user_id, plan_id: 'cloud' } } },
+    data: { object: { client_reference_id: user.user_id, customer: 'cus_1', subscription: 'sub_1', metadata: { user_id: user.user_id, plan_id: 'cloud', interval: 'month' } } },
   })
   const stamp = Math.floor(Date.parse('2026-12-30T12:00:00Z') / 1000)
   const sign = body => `t=${stamp},v1=${createHmac('sha256', env.STRIPE_WEBHOOK_SECRET).update(`${stamp}.${body}`).digest('hex')}`
@@ -282,18 +285,31 @@ test('webhook signatures, entitlement updates and duplicate events', async () =>
   }))
   assert.equal(ok.status, 200)
   assert.equal((await app.store.entitlement(user.user_id)).plan, 'cloud')
+  assert.equal((await app.store.entitlement(user.user_id)).interval, 'month')
+  assert.equal((await app.store.entitlement(user.user_id)).until_at, 0)
   const again = await app.webhook(req('/api/billing/webhook', {
     method: 'POST', headers: { 'stripe-signature': sign(payload), 'content-type': 'application/json' }, body: payload,
   }))
   assert.equal((await again.json()).duplicate, true)
   const updated = JSON.stringify({
     id: 'evt_2', type: 'customer.subscription.updated',
-    data: { object: { id: 'sub_1', customer: 'cus_1', status: 'past_due', metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ price: { id: 'price_test_cloud' } }] } } },
+    data: { object: { id: 'sub_1', customer: 'cus_1', status: 'past_due', metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ current_period_end: 1800000000, price: { id: 'price_test_cloud', recurring: { interval: 'year' } } }] } } },
   })
   await app.webhook(req('/api/billing/webhook', {
     method: 'POST', headers: { 'stripe-signature': sign(updated), 'content-type': 'application/json' }, body: updated,
   }))
   assert.equal((await app.store.entitlement(user.user_id)).status, 'past_due')
+  assert.equal((await app.store.entitlement(user.user_id)).interval, 'year')
+  // What is not paid for ends now, though Stripe has begun the next period.
+  assert.equal((await app.store.entitlement(user.user_id)).until_at, Date.parse('2026-12-30T12:00:00Z') / 1000)
+  const older = JSON.stringify({
+    id: 'evt_3', type: 'customer.subscription.updated',
+    data: { object: { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_end: 1900000000, metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ price: { id: 'price_test_cloud', recurring: { interval: 'year' } } }] } } },
+  })
+  await app.webhook(req('/api/billing/webhook', {
+    method: 'POST', headers: { 'stripe-signature': sign(older), 'content-type': 'application/json' }, body: older,
+  }))
+  assert.equal((await app.store.entitlement(user.user_id)).until_at, 1900000000)
 })
 
 test('auth and device-code endpoints rate-limit a single address', async () => {
@@ -302,4 +318,37 @@ test('auth and device-code endpoints rate-limit a single address', async () => {
   for (let i = 0; i < 11; i++) last = await app.deviceStart(req('/api/auth/device/start', { method: 'POST' }))
   assert.equal(last.status, 429)
   assert.equal(last.headers.get('retry-after'), '60')
+})
+
+test('a plan quota is the number of repositories the pricing file includes', () => {
+  const file = JSON.parse(readFileSync(new URL('./pricing.json', import.meta.url), 'utf8'))
+  const loaded = loadPricing({ env: {}, read: () => JSON.stringify(file) })
+  assert.equal(loaded.plans.find(plan => plan.id === 'pro').quotas.factories, 5)
+  assert.equal(loaded.plans.find(plan => plan.id === 'team').quotas.factories, 20)
+  assert.equal(file.plans.find(plan => plan.id === 'pro').included.linked_repos, 5)
+})
+
+test('GET /api/auth/session matches the cloud contract', async () => {
+  const app = world()
+  const sessionGet = session(app.options)
+  const signedOut = await sessionGet(req('/api/auth/session'))
+  assert.equal(signedOut.status, 401)
+  assert.deepEqual(await signedOut.json(), { error: 'signed_out' })
+  const jar = await signIn(app)
+  const signedIn = await sessionGet(req('/api/auth/session', { headers: { cookie: cookieHeader(jar) } }))
+  assert.equal(signedIn.status, 200)
+  const body = await signedIn.json()
+  assert.equal(typeof body.user.id, 'string')
+  assert.match(body.user.id, /^usr_/)
+  assert.equal(body.user.github_id, 42)
+  assert.equal(body.user.login, 'octocat')
+  assert.equal(body.user.name, 'Octocat')
+  assert.equal(body.entitlement.status, 'none')
+  assert.equal(body.entitlement.plan, '')
+  assert.equal(body.entitlement.until, 0)
+  assert.equal(body.entitlement.interval, '')
+  const user = await app.store.userByGithub('42')
+  await app.store.saveEntitlement({ user_id: user.user_id, plan: 'cloud', status: 'active', until_at: 0, interval: 'month' })
+  const paid = await (await sessionGet(req('/api/auth/session', { headers: { cookie: cookieHeader(jar) } }))).json()
+  assert.deepEqual(paid.entitlement, { plan: 'cloud', status: 'active', until: 0, interval: 'month' })
 })

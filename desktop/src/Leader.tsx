@@ -143,7 +143,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     {turn.message&&<div className="question">{turn.message}</div>}
     <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local} recorded/>
     <Looked up={turn.looked}/>
-    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:<div className="held">
+    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:turn.status==='running'?<div className="turnMeta"><LoaderCircle size={13} className="spin"/><span role="status">It answers now</span></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':turn.why??'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
@@ -151,9 +151,9 @@ function Reply({app,turn}:{app:App;turn:Turn}){
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
     </div>}
     <Steps app={app} turn={turn}/>
-    <div className="turnMeta">
+    {turn.status!=='running'&&<div className="turnMeta">
       {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{local?'From the map, no model called':<>{turn.status==='verified'&&'Checked, '}{took(turn)}</>}</span>
-    </div>
+    </div>}
     <div className="turnNext">
       {turn.status==='verified'&&known&&!turn.steps?.length&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
       {turn.writer&&<button className="link" onClick={()=>openTrace(app,turn.id)}>How it went</button>}

@@ -205,8 +205,9 @@ watch **Trace**. See [note limits](../docs/queue.md#steer-a-job-with-a-note).
 ## Send a patch back
 
 Open a verified job, choose **Patch** and write what should change in the box
-below it. A new job makes the whole change again. The first job and its patch
-stay as they are. See [what the new job gets](../docs/queue.md#send-a-patch-back).
+below it. To write about one line, press it, or go there with the arrow keys and
+press Enter. All of it goes along with **Send back**. A new job makes the whole
+change again. The first job and its patch stay as they are. See [what the new job gets](../docs/queue.md#send-a-patch-back).
 
 ## Arrange the window
 

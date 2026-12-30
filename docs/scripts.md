@@ -1,8 +1,8 @@
 # Programs beside Spool
 
 In the [source](https://github.com/ashlrai/spool), `adapters/` holds small programs beside
-Spool. They need only Python. Some turn requests from GitHub, Linear, Jira, Slack or a
-calendar into jobs, some repair a pull request, and some answer one question about a plan.
+Spool. They need only Python. Some turn requests from GitHub, Linear, Jira or Slack
+into jobs, some repair a pull request, and some answer one question about a plan.
 None of those on this page starts an agent, answers anybody or merges anything.
 
 The examples run in `spool-home` from [Start](start.md):
@@ -71,22 +71,8 @@ SPOOL_SLACK_TOKEN=... python3 $A/slack_requests.py --fetch --workspace T0123 --c
   --person U0123 --templates templates --drafts slack-drafts
 ```
 
-**The calendar.** A schedule hands in its mission by itself, since you approved exactly this
-file, and any change to it stops the schedule. `precheck` ends with 0 if there is something
-to do. A time that the computer slept through is made up for within `grace_seconds`, once:
-
-```sh
-cat > schedules.json <<JSON
-{"version": 1, "schedules": [{
-  "name": "tidy", "enabled": true, "mission": "../my-project/mission.json",
-  "mission_sha256": "$(shasum -a 256 ../my-project/mission.json | cut -d' ' -f1)",
-  "schedule": {"kind": "daily", "at": "02:30", "offset": "+01:00"},
-  "daily_limit": 1, "grace_seconds": 3600,
-  "precheck": ["sh", "-c", "cd ../my-project && ! python3 check_mean.py"]}]}
-JSON
-python3 $A/recurring_missions.py --spool "$(command -v spool)" --pool pool.json \
-  --schedules schedules.json --watch
-```
+**The calendar.** Spool does this itself. `spool queue schedule` adds
+[missions at set times](queue.md#add-missions-at-set-times).
 
 ## Go on with a finished change
 
@@ -99,6 +85,9 @@ its check and its workers. Without `--submit` you only see it.
 | Reviewers left comments on the pull request | `python3 $A/pr_review_repairs.py JOB --fetch --repo owner/repo --pr 12` |
 | A check of the pull request failed | `python3 $A/pr_check_repairs.py --fetch --repo owner/repo --pr 12 --job JOB --mission mission.json --hints hints.json` |
 
+The comments and the names of failed checks also go along with
+[`spool queue revise JOB --id NEW --pull 12`](queue.md#send-a-patch-back).
+
 `hints.json` says which checks count and what an agent hears when one fails. The output of a
 check never gets there, since anybody could have written it. After two repairs of one pull
 request the program stops and says so.
@@ -107,14 +96,37 @@ request the program stops and says so.
 
 | You want to | Command |
 | --- | --- |
-| Get a working copy with the project's own setup | `python3 $A/project_workspace.py ../my-project main --name try --dir ../try` |
-| See what a pack of missions from somebody else would run and write | `python3 $A/template_packs.py ../pack` |
-| Know whether one change over several repositories can land, and in which order | `python3 $A/repo_groups.py change.json results.json` |
+| Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
+| See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
+| Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
-The first two change nothing until you name the hash that they printed. The first reads
-`.spool-workspace.json` from that commit, for example
+The first two show every command and every file first, and make nothing. If you agree, give
+the same command again with the hash that it printed. The pack then goes into `factory/pack`:
+
+```sh
+spool init factory --pack ../pack
+spool init factory --pack ../pack --expect HASH
+```
+
+And the working copy is made, and the job added:
+
+```sh
+spool queue add ../my-project/mission.json --id try --workspace ../try
+spool queue add ../my-project/mission.json --id try --workspace ../try --expect-workspace HASH
+```
+
+It reads `.spool-workspace.json` from that commit, for example
 `{"setup": ["npm", "ci"], "copy": ["fixtures"]}`.
+
+A change over several repositories is only planned. `--results` says whether
+every mission was verified on the base commit the change named. Nothing is
+added and nothing is merged:
+
+```sh
+spool queue add --group change.json
+spool queue add --group change.json --results results.json
+```
 
 ## Answers for a plan
 
@@ -123,25 +135,10 @@ of yours can use them before it decides. The first lines of each show such an ob
 
 | Question | Program |
 | --- | --- |
-| Which waiting jobs can run now without touching the same files? | `disjoint_job_batches.py` |
 | Which cloud sessions should start, stop or take the next job? | `cloud_scale_plan.py` |
-| Which jobs should use up a plan before it starts again? | `expiring_plan_allocation.py` |
-| How long did workers wait although there was work? | `idle_capacity.py` |
-| Which way of working brings the most proven results in an hour? | `routing_outcome_review.py` |
-| Which of several attempts at one job should stay? | `parallel_attempts.py` |
-| Which checks does a change need, and on which computer should each run? | `check_shards.py` |
-| Which change of a failed merge batch is to blame? | `failed_batch_bisect.py` |
-| Which failure came back within a day and deserves an issue? | `repeated_failure_issues.py` |
 | Which proven results were taken back, and what is owed for them? | `outcome_credit.py` |
 | Which computer should stand by for the first one? | `standby_choice.py` |
 | Does the other computer have to take over? | `standby_heartbeat.py` |
 | What happens to each job when the first computer is back? | `standby_handback.py` |
 | How many seconds did the change take, there and back? | `failover_timeline.py` |
 | Was a job lost, begun twice or done twice in between? | `failover_ledger.py`, `duplicate_dispatch.py` |
-
-```sh
-echo '{"start": 0, "end": 60, "workers": [{"id": "a", "intervals": [
-  {"start": 0, "end": 45, "state": "busy"},
-  {"start": 45, "end": 60, "state": "idle", "reason": "waiting_work"}]}]}' |
-  python3 $A/idle_capacity.py
-```

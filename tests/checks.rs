@@ -284,24 +284,148 @@ fn committed_checks_need_no_filter_lookup_but_staging_does() {
     assert!(fs::read_to_string(&calls).unwrap().lines().count() > 0);
 }
 
-/// Such as the same tests in another browser.
 #[test]
 fn agents_in_several_worktrees_can_begin_at_the_same_moment() {
     let repo = Repo::new(each(), FILES);
-    let memory = repo.0.path().join("memory");
-    let check =
-        |more: &[&str]| repo.check(&[&["--memory", memory.to_str().unwrap()], more].concat());
-    assert!(check(&["--list"]).0);
-    // Another one that just looks at its files.
-    let other = fs::File::open(memory.join("index-user")).unwrap();
-    other.lock().unwrap();
+    let other = repo.0.path().join("other");
+    repo.git(&["worktree", "add", "-q", other.to_str().unwrap()]);
+    // Each sees its own files, and none waits for a lock that another one left.
+    fs::copy(repo.root().join("one.sh"), other.join("test_three.sh")).unwrap();
+    assert!(repo.check(&["--list"]).0);
+    fs::write(repo.memory().join("index.lock"), "").unwrap();
+    let look = |dir, tests| {
+        let (ok, list) = repo.check_in(dir, &["--list"]);
+        assert!(ok, "{list}");
+        assert_eq!(list["run"].as_array().map(Vec::len), Some(tests), "{list}");
+    };
+    let root = repo.root();
     thread::scope(|scope| {
-        let mine = scope.spawn(|| check(&[]));
-        thread::sleep(Duration::from_millis(500));
-        assert!(!mine.is_finished());
-        other.unlock().unwrap();
-        assert!(mine.join().unwrap().0);
+        for _ in 0..2 {
+            scope.spawn(|| look(&root, 2));
+            scope.spawn(|| look(&other, 3));
+        }
     });
+}
+
+/// One group that sees every file. A pass counts for the commit only if that has the very
+/// same ones.
+fn every() -> Value {
+    json!([{"id":"all","run":["true"],"needs":["**"]}])
+}
+
+impl Repo {
+    fn as_committed(&self, dir: &Path) {
+        let (ok, now) = self.check_in(dir, &[]);
+        assert!(ok, "{now}");
+        let (_, then) = self.check_in(dir, &["--commit", "HEAD", "--list"]);
+        assert_eq!(then["run"], json!([]), "{now}");
+    }
+}
+
+#[test]
+fn it_sees_the_files_that_the_project_has_whatever_ignores_them() {
+    let repo = Repo::new(every(), &[(".gitignore", "test_build*\n"), ("a", "1\n")]);
+    let root = repo.root();
+    repo.write("tests/test_build.py", "1\n");
+    repo.write("test_build.log", "1\n");
+    repo.git(&["add", "-f", "tests/test_build.py"]);
+    repo.git(&["commit", "-qm", "Add a test"]);
+    repo.as_committed(&root);
+
+    // New, and it counts until it is ignored.
+    repo.write("notes", "1\n");
+    let (_, list) = repo.check(&["--list"]);
+    assert_eq!(list["run"], json!([{"id":"all","files":5}]));
+    repo.write(".gitignore", "test_build*\nnotes\na\n");
+    repo.git(&["commit", "-qam", "Ignore them"]);
+    repo.as_committed(&root);
+
+    // Another worktree has a file under that name, and does not ignore it.
+    let other = repo.0.path().join("other");
+    repo.git(&["worktree", "add", "-q", other.to_str().unwrap()]);
+    fs::write(other.join("notes"), "2\n").unwrap();
+    fs::write(other.join(".gitignore"), "").unwrap();
+    let (_, list) = repo.check_in(&other, &["--list"]);
+    assert_eq!(list["run"], json!([{"id":"all","files":5}]));
+    repo.as_committed(&root);
+
+    // Taken out of the project, and still in the folder.
+    repo.git(&["rm", "-q", "--cached", "a"]);
+    repo.git(&["commit", "-qm", "Remove one"]);
+    repo.as_committed(&root);
+}
+
+#[test]
+fn it_sees_what_a_sparse_checkout_left_out() {
+    let repo = Repo::new(every(), &[("a/one", "1\n"), ("b/two", "2\n")]);
+    repo.git(&["sparse-checkout", "set", "--cone", "a"]);
+    assert!(!repo.root().join("b").exists());
+    repo.as_committed(&repo.root());
+    // A new one beside those that are not there.
+    repo.write("b/three", "3\n");
+    let (_, list) = repo.check(&["--list"]);
+    assert_eq!(list["run"], json!([{"id":"all","files":4}]));
+}
+
+#[test]
+fn what_a_person_ignores_everywhere_is_not_read() {
+    let repo = Repo::new(every(), &[("a", "1\n")]);
+    let home = repo.0.path().join("home");
+    fs::create_dir_all(home.join(".config/git")).unwrap();
+    let secret = "SECRET=1\n";
+    repo.write(".env", secret);
+    let id = repo.git(&["hash-object", ".env"]);
+    let count = |config: &str, ignore: (&str, &str)| {
+        fs::write(home.join(".gitconfig"), config).unwrap();
+        fs::write(home.join(ignore.0), ignore.1).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["check", "--list"])
+            .current_dir(repo.root())
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .output()
+            .unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        said["run"][0]["files"].as_u64().unwrap()
+    };
+    let named = "[core]\n\texcludesFile = ~/mine\n";
+    assert_eq!(count("", (".config/git/ignore", ".env\n")), 2);
+    assert_eq!(count(named, ("mine", ".env\n")), 2);
+    let kept = repo.memory().join("objects").join(&id[..2]);
+    assert!(!kept.join(id[2..].trim()).exists());
+    // The setting takes the place of the usual file.
+    assert_eq!(count(named, ("mine", "")), 3);
+}
+
+#[test]
+fn it_only_reads_the_index_of_the_project() {
+    let repo = Repo::new(every(), &[("a", "1\n"), ("b", "1\n")]);
+    // Git tells by the second whether a file is newer. A change within the same one
+    // shows only because the index is no newer either.
+    repo.git(&["config", "core.trustctime", "false"]);
+    let at = std::time::SystemTime::now() - Duration::from_secs(60);
+    let index = repo.root().join(".git/index");
+    let set = |path: &Path| {
+        let file = fs::File::options().append(true).open(path).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    set(&repo.root().join("a"));
+    repo.git(&["add", "-A"]);
+    repo.check(&[]);
+    repo.write("a", "2\n");
+    set(&repo.root().join("a"));
+    set(&index);
+    repo.write("c", "1\n");
+    let before = fs::read(&index).unwrap();
+    let (_, list) = repo.check(&["--list"]);
+    assert_eq!(list["run"], json!([{"id":"all","files":4}]));
+    fs::remove_file(repo.root().join("c")).unwrap();
+    let (_, list) = repo.check(&["--list"]);
+    assert_eq!(list["run"], json!([{"id":"all","files":3}]));
+    assert_eq!(fs::read(&index).unwrap(), before);
+    assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), at);
 }
 
 #[test]
@@ -629,7 +753,11 @@ fn shares_deal_out_the_long_checks_and_move_no_other() {
     };
     // The last name is no check. A list may be older than the project.
     let long = ["--long", "f,a,c,e", "--long", "h,gone"];
-    for parts in [&["1/2", "2/2"][..], &["1/3", "2/3", "3/3"]] {
+    for parts in [
+        &["1/2", "2/2"][..],
+        &["1/3", "2/3", "3/3"],
+        &["1/4", "2/4", "3/4", "4/4"],
+    ] {
         let usual: Vec<_> = parts.iter().map(|part| share(part, &[])).collect();
         let dealt: Vec<_> = parts.iter().map(|part| share(part, &long)).collect();
         let mut all: Vec<_> = dealt.iter().flatten().map(String::as_str).collect();
@@ -641,13 +769,62 @@ fn shares_deal_out_the_long_checks_and_move_no_other() {
         let turns = ["f", "a", "c", "e", "h"].map(|id| place(&dealt, id));
         let there_and_back = match parts.len() {
             2 => [0, 1, 1, 0, 0],
-            _ => [0, 1, 2, 2, 1],
+            3 => [0, 1, 2, 2, 1],
+            _ => [0, 1, 2, 3, 3],
         };
         assert_eq!(turns, there_and_back);
         for id in ["b", "d", "g"] {
             assert_eq!(place(&dealt, id), place(&usual, id), "{id}");
         }
     }
+}
+
+#[test]
+fn request_parts_run_every_check_once() {
+    let group = |id| json!({"id":id,"run":["true"],"needs":["file"]});
+    let ids = [
+        "style", "lint", "unit", "engine", "ui", "screens", "page", "types", "bridge", "app",
+    ];
+    let repo = Repo::new(json!(ids.map(group)), &[("file", "")]);
+    let listed = |args: &[&str]| {
+        let (ok, out) = repo.check(&[args, &["--list"]].concat());
+        assert!(ok, "{out}");
+        out["run"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let linux = [
+        "--except", "app", "--except", "ui", "--except", "screens", "--except", "page", "--except",
+        "types", "--except", "bridge",
+    ];
+    let linux_long = ["--long", "lint", "--long", "unit"];
+    let interface = [
+        "--only", "ui", "--only", "screens", "--only", "page", "--only", "types", "--only",
+        "bridge",
+    ];
+    let interface_long = ["--long", "page", "--long", "ui"];
+    let once = |parts: &[&str], groups: &[&str], long: &[&str]| {
+        let mut seen = std::collections::BTreeMap::<String, usize>::new();
+        for part in parts {
+            for id in listed(&[&["--part", part], groups, long].concat()) {
+                *seen.entry(id).or_default() += 1;
+            }
+        }
+        let all = listed(groups);
+        assert_eq!(seen.len(), all.len());
+        for id in &all {
+            assert_eq!(seen.get(id), Some(&1), "{id}");
+        }
+        seen.into_keys().collect::<std::collections::BTreeSet<_>>()
+    };
+    let linux_ids = once(&["1/4", "2/4", "3/4", "4/4"], &linux, &linux_long);
+    let interface_ids = once(&["1/3", "2/3", "3/3"], &interface, &interface_long);
+    assert!(linux_ids.is_disjoint(&interface_ids));
+    assert_eq!(linux_ids.len() + interface_ids.len() + 1, ids.len());
+    assert!(!linux_ids.contains("app") && !interface_ids.contains("app"));
 }
 
 #[test]

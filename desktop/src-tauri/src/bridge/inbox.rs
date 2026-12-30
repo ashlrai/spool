@@ -2,7 +2,6 @@
 //! makes the list, says when to tell somebody and in what words, and runs the
 //! command that an answer stands for.
 use super::*;
-use crate::notify;
 use std::sync::mpsc;
 
 impl Bridge {
@@ -17,7 +16,7 @@ impl Bridge {
     ) -> Result<Value> {
         ws.trusted()?;
         ensure!(answer.is_some() != text.is_some(), "Choose one answer");
-        let policy = ids.starts_with("policy-");
+        let approved = ids.starts_with("policy-") && answer.as_deref() == Some("approve");
         let (engine, file) = (self.engine.clone(), ws.file.clone());
         let (done, answered) = mpsc::channel();
         thread::spawn(move || {
@@ -29,7 +28,7 @@ impl Bridge {
         });
         let answered = answered.recv_timeout(Duration::from_secs(20));
         let said = answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))?;
-        if policy {
+        if approved {
             // What this person approved here again, the app may do again.
             let status = self
                 .engine
@@ -73,8 +72,15 @@ impl Bridge {
     /// Show what came, and take away what is settled.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn notify(&self, ws: &Workspace) {
+        let allowed = notify::state() == "allowed";
         let (news, over) = {
-            let mut look = self.look.lock().unwrap();
+            // While the window is hidden and the item in the menu bar is off, nobody
+            // else reads what waits.
+            let mut look = if allowed {
+                self.looked()
+            } else {
+                self.look.lock().unwrap()
+            };
             let Some(waits) = look.waits.clone() else {
                 return;
             };
@@ -92,7 +98,7 @@ impl Bridge {
             notify::clear();
         }
         // The engine says it once, so ask only while somebody could see it.
-        if !news || notify::state() != "allowed" {
+        if !news || !allowed {
             return;
         }
         let args = ["inbox", "tell", "--next"];
@@ -100,9 +106,14 @@ impl Bridge {
         if let Some(notice) = next.ok().map(|next| next["notice"].clone())
             && let Some(ids) = notice["ids"].as_str()
         {
-            notify::show(&notice);
             let shown = ids.split(',').map(str::to_owned).collect();
-            self.look.lock().unwrap().shown = Some(shown);
+            let mut look = self.look.lock().unwrap();
+            // Another factory may be open by now.
+            let open = |state: &Current| state.pool.as_ref().map(|open| open.file == ws.file);
+            if self.current().is_ok_and(|state| open(&state) == Some(true)) {
+                notify::show(&notice);
+                look.shown = Some(shown);
+            }
         }
     }
 }
