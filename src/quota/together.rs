@@ -237,9 +237,22 @@ mod tests {
         here.join(&there, &before, 200);
         assert_eq!(left(&here), 70);
         // The one here has.
-        let mut here = there;
+        let mut here = there.clone();
         here.join(&charged(&before, &p, &[120]), &before, 200);
         assert_eq!(left(&here), 70);
+        // Both read the same at once, and what they had used before that is in it.
+        let read_then = read(&before, 70, 130);
+        let mut here = charged(&read_then, &p, &[140]);
+        here.join(&charged(&read_then, &p, &[141]), &before, 200);
+        assert_eq!(left(&here), 70 - 2);
+        // A plan gives nothing back before it starts over, whatever a reading says.
+        let more = charged(&before, &p, &[140; 15]);
+        let mut here = more.clone();
+        here.join(&there, &before, 200);
+        assert_eq!(left(&here), left(&more));
+        // Whoever began to read it before that sees that it has changed.
+        let revision = |usage: &Usage| usage.revision("cap").unwrap();
+        assert!(revision(&here) > revision(&more).max(revision(&there)));
         // It can be read and charged again afterwards.
         let mut here = charged(&read(&here, 60, 201), &p, &[202]);
         here.join(&before, &before, 203);
@@ -252,9 +265,11 @@ mod tests {
             pool(json!({"kind":"rolling","limit":10,"seconds":1000})),
             pool(json!({"kind":"periodic","limit":10,"seconds":1000})),
         );
-        let mut usage = charged(&Usage::default(), &here, &[100]);
-        let other = charged(&Usage::default(), &there, &[100, 101]);
-        usage.join(&other, &Usage::default(), 200);
-        assert_eq!(usage.remaining(&here, "cap", 200).unwrap(), 9);
+        for (here, there) in [(&here, &there), (&there, &here)] {
+            let mut usage = charged(&Usage::default(), here, &[100]);
+            let other = charged(&Usage::default(), there, &[100, 101]);
+            usage.join(&other, &Usage::default(), 200);
+            assert_eq!(usage.remaining(here, "cap", 200).unwrap(), 9);
+        }
     }
 }
