@@ -1749,6 +1749,40 @@ fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
     assert_eq!(status["teammates"]["duet"]["assignment"], 12);
 }
 
+#[test]
+fn the_same_words_go_out_through_the_app_again_on_another_day() {
+    let app = "Apps/Chat.app";
+    let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "app":"Chat","worker":"one"}}));
+    let root = place.root().canonicalize().unwrap();
+    fs::create_dir_all(root.join(app)).unwrap();
+    place.pool["resources"]["one"]["apps"] = json!([root.join(app)]);
+    fs::write(root.join("pool.json"), place.pool.to_string()).unwrap();
+    fs::write(root.join("input"), r#"{"text":"Go on."}"#).unwrap();
+    let desk = root.join("desk.json");
+    for times in 1..3 {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["teammates", "--write", "duet"])
+            .current_dir(&root)
+            .env("HOME", &root)
+            .env("SPOOL_HANDS_DESK", &desk)
+            .env_remove("SPOOL_WORKER")
+            .stdin(fs::File::open(root.join("input")).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let app: Value = serde_json::from_slice(&fs::read(&desk).unwrap()).unwrap();
+        let log = app["log"].as_array().unwrap().iter();
+        let sent = log.filter(|did| *did == "Press Send").count();
+        assert_eq!(sent, times, "{app}");
+        // A day later.
+        let path = root.join(".spool/talks.json");
+        let mut talks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        talks["duet"][0]["at"] = json!(talks["duet"][0]["at"].as_u64().unwrap() - 90_000);
+        fs::write(&path, talks.to_string()).unwrap();
+    }
+}
+
 /// One on the web with work, and a page that is a file.
 fn on_the_web(page: &Value) -> Place {
     let place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",

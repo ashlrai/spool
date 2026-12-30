@@ -1240,6 +1240,13 @@ fn live_status_overlaps_forty_probes_in_one_round() {
 }
 
 #[test]
+fn status_does_not_print_widen() {
+    let f = Fleet::new();
+    let view = f.cli(&["status"]);
+    assert!(view["queue"].get("widen").is_none(), "{}", view["queue"]);
+}
+
+#[test]
 fn billing_mismatch_probe_tells_the_operator_to_check_pool_json() {
     let f = Fleet::new();
     f.write("cpu.billing", "api");
