@@ -2566,7 +2566,9 @@ fn tell_ended(report: &mut Value, q: &Queue, progress: &Progress) {
 
 fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool: &Pool) {
     let rows = blocked_routes(q, progress, pool);
-    if let Some(why) = stuck(q, progress) {
+    // Like the look at blocked ones, this one reads only so many.
+    let few = out(progress).count() <= 32;
+    if let Some(why) = few.then(|| stuck(q, progress)).flatten() {
         report["stuck"] = json!(why);
     }
     // The improvement phase is still writing, but it is not an active writer.
