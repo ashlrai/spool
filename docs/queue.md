@@ -168,8 +168,9 @@ works for every command that can run for long, `remote serve` too. A command goe
 first word. To keep two of a kind, name one: `spool service start --name nights` and then
 the command. The same name again replaces what it stood for.
 
-They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
-two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
+They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
+of a round each agent finishes the call it is at, and the next round goes on with its job.
+Between two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
 the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
 goes on with the new versions. If the program is replaced during a round, each kept command
 finishes the step it began and starts again on the new version. A job that already runs stays
@@ -251,7 +252,14 @@ owners, members and collaborators of the project. `pull` in the answer says how 
 along and how many did not. Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
-note. When the new job has ended, it can have one of these reasons:
+note. There, it can also have notes on lines of the change, on the `new` side or the `old`:
+
+```sh
+echo '{"text": "Almost.", "notes": [{"file": "mean.py", "side": "new", "first": 2, "last": 3, "text": "One line is enough."}]}' |
+  spool queue revise empty-mean --id empty-mean-4
+```
+
+In the app, press a line of the patch. When the new job has ended, it can have one of these reasons:
 
 | Reason | What it means |
 | --- | --- |

@@ -315,7 +315,8 @@ change may turn on a hybrid: keep the plan fee, add a success fee from
 the only charge: idle always-on time still costs a machine.
 
 The outcome meter reads the queue ledger and GitHub merge state. It never
-trusts an agent's word that a job succeeded.
+trusts an agent's word that a job succeeded. A pull request of the loop can
+hold several changes, and it is reverted once each of them was taken back.
 
 ### Checkout and webhooks
 
@@ -442,9 +443,7 @@ only that lease decides then, by its own clock. While it does not answer,
 nothing starts. A running `spool service` posts the same beat every 5
 seconds. If the laptop stays quiet for 25 seconds, the
 Durable Object alarm claims the lease for the standby and keeps beating.
-While the standby holds the lease, that alarm also runs each queued job
-from the stored checkpoint once. A cron trigger every minute keeps the
-Worker awake.
+It starts no job: that is up to the brain, on a machine that can run it.
 `adapters/cloud_brain_loop.py` is one turn of that brain. It loads the
 checkpoint from `SPOOL_CHECKPOINT` or from the Durable Object, starts each
 queued job once, and runs it. The Durable Object keeps that checkpoint and

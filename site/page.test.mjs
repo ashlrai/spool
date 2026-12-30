@@ -621,20 +621,28 @@ describe('site pages', { concurrency: 6 }, () => {
   test('The thumb puts a picture in order, and where it rests that is finished', () => withPage(phone, async page => {
     await expect(page.locator('.hole.live')).toHaveCount(4)
     // The middle of the map is covered by Spool's mark once all threads lead there.
-    const map = page.locator('.map canvas'), ordered = () => map.evaluate(el => {
-      const { data } = el.getContext('2d').getImageData(el.width / 2 - 20, el.height / 2 - 20, 40, 40)
-      return data.every((value, i) => i % 4 < 3 || value === 255)
+    await page.evaluate(() => {
+      window.ordered = () => {
+        const el = document.querySelector('.map canvas')
+        const { data } = el.getContext('2d').getImageData(el.width / 2 - 20, el.height / 2 - 20, 40, 40)
+        return data.every((value, i) => i % 4 < 3 || value === 255)
+      }
     })
+    const ordered = () => page.evaluate(() => window.ordered())
     assert.ok(await ordered(), 'a picture is finished before anybody comes')
+    // Says whether the picture was on its way. Once the thumb rests, it is finished by
+    // itself, and on a busy computer that can be before anybody asks from here.
     const hold = (share, ms) => page.evaluate(async ([share, ms]) => {
       const top = document.querySelector('.map').getBoundingClientRect().top + scrollY - innerHeight * (1 - share), until = performance.now() + ms
+      let onItsWay = false
       while (performance.now() < until) {
         scrollTo({ top: top + Math.random() * 2, behavior: 'instant' })
         await new Promise(requestAnimationFrame)
+        onItsWay ||= !window.ordered()
       }
+      return onItsWay
     }, [share, ms])
-    await hold(.3, 800)
-    assert.ok(!await ordered(), 'the thumb is on its way')
+    assert.ok(await hold(.3, 800), 'the thumb is on its way')
     await hold(.75, 800)
     assert.ok(await ordered(), 'the thumb has come far enough')
     await hold(0, 300)

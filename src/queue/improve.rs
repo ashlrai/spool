@@ -2330,10 +2330,13 @@ fn load(dir: &Path) -> Result<Progress> {
 pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let folders = fs::read_dir(state.join("improve"));
     let row = |folder: fs::DirEntry| {
-        let (name, p) = (folder.file_name(), load(&folder.path()).ok()?);
-        Some(
-            json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "longest":p.longest.needs()}),
-        )
+        let (name, dir) = (folder.file_name(), folder.path());
+        let p = load(&dir).ok()?;
+        Some(json!({
+            "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery,
+            "repeats":p.delivery.repeats(&dir.join("tree")),
+            "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
+        }))
     };
     let folders = folders.into_iter().flatten().flatten();
     folders.filter_map(row).collect()
