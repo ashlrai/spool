@@ -66,7 +66,8 @@ def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
-    pending = background(lambda: fetch(connections))
+    key = plan_key()  # A delayed worker must not read another job's key.
+    pending = background(lambda: fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
@@ -93,8 +94,13 @@ def refuse(status):
     raise QuotaError(NO_READING)
 
 
-def fetch(connections=None):
-    key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+def plan_key():
+    return os.environ.get("ZAI_CODING_PLAN_KEY", "")
+
+
+def fetch(connections=None, key=None):
+    if key is None:
+        key = plan_key()
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
             "ZAI_CODING_PLAN_KEY is missing or invalid. Use the personal Coding Plan key "
