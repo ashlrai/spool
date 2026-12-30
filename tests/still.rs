@@ -426,6 +426,38 @@ fn places_that_stay_free_while_labeled_issues_wait_are_a_standstill() {
     since(12);
     assert_eq!(factory.finds(), [] as [Value; 0]);
     fs::remove_file(factory.state().join("capacity.json")).unwrap();
+    let counts = |more: Value| {
+        let mut rows = waiting.clone();
+        rows["15"] = more;
+        issues(rows);
+        since(12);
+        let found = factory.finds();
+        found.first().map(|row| row["evidence"]["issues"].clone())
+    };
+    // What somebody else took hides no issue that waits beside it. One that fits no area
+    // cannot be begun.
+    let taken = json!({"title":"","text":"d","sorted":{},"status":"It is taken."});
+    assert_eq!(counts(taken), Some(json!(3)));
+    let none = "It fits no area. Add a label that names one.";
+    let lost = json!({"title":"","text":"d","sorted":{},"status":none});
+    assert_eq!(counts(lost), Some(json!(3)));
+    // The loop is at work on one.
+    let begun = json!({"title":"","text":"d","sorted":{},"state":"writing",
+        "status":"It is being worked on."});
+    assert_eq!(counts(begun), None);
+    // A person who paused the loop or the queue wants it so.
+    issues(waiting);
+    let paused = factory.state().join("improve/main/paused");
+    fs::write(&paused, "").unwrap();
+    since(12);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    fs::remove_file(paused).unwrap();
+    assert!(factory.cli(&["queue", "pause"]).status.success());
+    since(12);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    assert!(factory.cli(&["queue", "resume"]).status.success());
+    since(12);
+    assert_eq!(factory.finds().len(), 1);
     // No labeled issue is open.
     issues(json!({}));
     since(12);
