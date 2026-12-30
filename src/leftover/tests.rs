@@ -1326,3 +1326,38 @@ fn what_is_left_of_a_credit_stays_known_without_a_call() {
     assert_eq!(forecast(json!({"credit":{}})), Some(200.0));
     assert_eq!(forecast(json!({"credit":null})), None);
 }
+
+#[test]
+fn a_kept_sentence_names_the_day_on_which_something_ends() {
+    // It is Monday, March 22 2027, nine in the morning.
+    let now = crate::prices::day("2027-03-22").unwrap() * DAY + 9 * HOUR;
+    for (then, said) in [
+        (now + 5 * MINUTE, "Monday at 9:05 AM"),
+        // An hour earlier than it is now, tomorrow.
+        (now + 23 * HOUR, "Tuesday at 8 AM"),
+        (now + 47 * HOUR, "Wednesday at 8 AM"),
+        (now + 47 * HOUR - 1, "Wednesday at 8 AM"),
+        (now + 3 * DAY + 3 * HOUR, "Thursday at noon"),
+        (now + 6 * DAY, "Sunday at 9 AM"),
+        // The next Monday is not this one.
+        (now + 7 * DAY, "March 29 at 9 AM"),
+        (now + 10 * DAY + 14 * HOUR, "April 1 at 11 PM"),
+    ] {
+        assert_eq!(on_a_day(then, now), said);
+        // It is the same sentence an hour later.
+        assert_eq!(on_a_day(then, now + HOUR), said);
+    }
+    assert_eq!(named(u64::MAX, now), "further notice");
+    for (text, said) in [
+        ("1970-01-01", "January 1"),
+        ("2027-12-31", "December 31"),
+        ("2028-02-28", "February 28"),
+        ("2028-02-29", "February 29"),
+        ("2028-03-01", "March 1"),
+        ("2100-02-28", "February 28"),
+        ("2100-03-01", "March 1"),
+        ("2400-02-29", "February 29"),
+    ] {
+        assert_eq!(date(crate::prices::day(text).unwrap()), said);
+    }
+}

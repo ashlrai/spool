@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import Steps
+from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -172,7 +173,8 @@ exec {shutil.which("git")} "$@"
         (self.home / ".local").mkdir()
         (self.home / ".local/bin").symlink_to(self.bin)
         ssh = {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22", "SSH_CLIENT": "192.0.2.1 1234 22",
-               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock"}
+               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock",
+               "ssh_connection": "192.0.2.3 5678 192.0.2.2 22", "Ssh_Agent_Pid": "1234"}
         self.assertEqual(self.work("pathlib.Path('new.py').write_text('x')", env=ssh)[0], 0)
         self.assertFalse(ssh.keys() & self.seen["env"].keys())
         self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
@@ -315,6 +317,33 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.close()
         self.assertEqual([line["target"] for line in lines if line.get("undone")], ["sum.py"])
 
+    def test_a_bad_usage_row_does_not_hide_tokens_from_another_model(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        models = {"one": dict(input_tokens=5, output_tokens=2), "two": "unknown"}
+        steps.feed(dict(type="result", modelUsage=models))
+        self.assertEqual(steps.used(), [dict(model="one", input=5, output=2)])
+
+    def test_missing_and_empty_usage_do_not_scan_token_names(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        with patch("worker.COUNTS", wraps=COUNTS) as names:
+            for n in range(100):
+                steps.spend(dict(type="assistant", message=dict(id=n)))
+            self.assertEqual(names.items.call_count, 0)
+            steps.spend(dict(type="result", modelUsage={"m": {}}, usage=dict(input_tokens=5, output_tokens=2)))
+        self.assertEqual(names.items.call_count, 1)
+        self.assertEqual(steps.used(), [dict(input=5, output=2)])
+
+    def test_numbered_and_unnumbered_steps_keep_their_own_counts(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        steps.spend(dict(step_update=dict(usage=dict(input_tokens=1))))
+        for n in (1, 2):
+            steps.spend(dict(step_update=dict(step_index=None, usage=dict(input_tokens=1))))
+            steps.spend(dict(step_update=dict(step_index=0, usage=dict(output_tokens=n))))
+            self.assertEqual(steps.used(), [dict(input=1 + n, output=n)])
+
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
             scans = 0
@@ -334,6 +363,45 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(spent.scans, 1)
         self.assertEqual(steps.used(), [dict(model="m[1m]", input=100, fast=True)])
 
+    def test_the_trace_stops_sizing_usage_at_the_first_row_that_does_not_fit(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        for n in range(200):
+            steps.record(n, dict(model=f"m{n:03d}", input=n % 10, cached=3, written=1, output=2, thinking=1, fast=True))
+        rows = steps.used()
+        with patch("worker.json.dumps", wraps=json.dumps) as dumps:
+            steps.flush()
+        self.assertEqual(dumps.call_count, 11)
+        self.assertEqual(lines, [dict(used=rows[:10])])
+        self.assertEqual(len(json.dumps(lines[0]["used"])), 1000)
+        self.assertEqual(steps.said, rows)
+
+    def test_the_trace_adds_each_new_message_only_once(self):
+        class Row(dict):
+            visits = 0
+
+            def items(self):
+                Row.visits += 1
+                return super().items()
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        for n in range(100):
+            steps.record(n, Row(model="m", input=1))
+            steps.flush()
+        self.assertEqual(Row.visits, 100)
+        self.assertEqual([line["used"] for line in lines], [[dict(model="m", input=n)] for n in range(1, 101)])
+        steps.record(0, dict(model="other", output=2))
+        steps.flush()
+        self.assertEqual(lines[-1]["used"], [dict(model="m", input=99), dict(model="other", output=2)])
+        steps.spend(dict(type="result", usage=dict(input_tokens=100, output_tokens=2)))
+        steps.flush()
+        self.assertEqual(lines[-1]["used"], [dict(input=100, output=2)])
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
@@ -342,6 +410,8 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         message = dict(id="a", content=[dict(type="text", text="x")], usage=dict(input_tokens=5))
         with patch.object(steps, "used", wraps=steps.used) as used:
             for n in range(100):
+                if n == 50:
+                    del message["usage"]
                 steps.feed(dict(type="assistant", timestamp_ms=n, message=message))
                 steps.flush()
             steps.feed(dict(type="result", usage=dict(input_tokens=5, output_tokens=2)))
@@ -349,6 +419,55 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(used.call_count, 2)
         self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
         self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
+
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_acp_counts_tokens_with_and_without_a_trace(self):
+        agent = """
+import json, pathlib
+for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="end_turn")):
+    request = json.loads(input())
+    if request["method"] == "session/prompt":
+        pathlib.Path("new.py").write_text("x")
+        update = dict(sessionUpdate="usage_update", usage=dict(inputTokens=5, outputTokens=2))
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"""
+        for trace in ("0", "1"):
+            with self.subTest(trace):
+                code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
+                self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
+
+    def test_the_trace_skips_json_decoding_on_plain_progress_lines(self):
+        event = dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))
+        for windows in (False, True):
+            with self.subTest(windows=windows), patch("worker.WINDOWS", windows):
+                with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+                    steps = Steps()
+                lines = []
+                steps.on, steps.write = True, lines.append
+                with tempfile.TemporaryFile() as output, patch("worker.json.loads", wraps=json.loads) as loads:
+                    with steps.follow(output, self.repo):
+                        output.write(b"Working...\n" * 100)
+                        output.write((json.dumps(event) + "\n").encode("utf-8-sig"))
+                        output.flush()
+                steps.close()
+                self.assertEqual(loads.call_count, 1)
+                self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5, output=2)]])
+
+    def test_the_trace_skips_aider_model_checks_on_json_events(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        event = dict(event="step_update", step_update=dict(step_type="checkpoint", usage=dict(input_tokens=1)))
+        with tempfile.TemporaryFile() as output, patch("worker.re", wraps=re) as patterns:
+            with steps.follow(output, self.repo):
+                output.write(b"Model: m with diff edit format\n")
+                output.write((json.dumps(event) + "\n").encode() * 100)
+                output.flush()
+        self.assertEqual(patterns.match.call_count, 1)
+        self.assertIn({"from": "tool", "model": "m"}, lines)
+        self.assertEqual(steps.used(), [dict(input=100)])
 
     def test_the_trace_counts_tokens_without_a_final_newline(self):
         done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
@@ -362,6 +481,77 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
         used = [step["used"] for step in map(json.loads, done.stderr.splitlines()[:-1]) if "used" in step]
         self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
+
+    def test_claude_classifies_each_line_once_when_checking_a_rate_limit(self):
+        init = dict(type="system", subtype="init", session_id="s", tools=[], mcp_servers=[])
+        redraw = dict(type="system", subtype="redraw")
+        statuses = [dict(type="system", subtype="status")] * 100
+        usage = dict(input_tokens=0, output_tokens=0)
+        message = dict(content=[dict(type="text", text="Busy")], stop_reason=None, usage=usage)
+        assistant = dict(type="assistant", session_id="s", parent_tool_use_id=None, error="rate_limit", message=message)
+        result = dict(type="result", session_id="s", subtype="success", is_error=True, num_turns=0, result="Busy",
+                      api_error_status=429, stop_reason=None, total_cost_usd=0, modelUsage={}, usage=usage)
+        for first, second, expected in (redraw, init, QuotaPaused), (init, redraw, Refusal):
+            lines = [first, second, *statuses, assistant, result]
+            with patch("worker.shows_only", wraps=shows_only) as checks, self.assertRaises(Refusal) as stopped:
+                claude_result("\n".join(map(json.dumps, lines)), 1)
+            self.assertIs(type(stopped.exception), expected)
+            self.assertEqual(checks.call_count, len(lines))
+
+    def test_a_claude_rate_limit_needs_no_result_text(self):
+        do = """
+limit = dict(status="rejected", rateLimitType="five_hour", resetsAt=1234)
+print(json.dumps(dict(type="rate_limit_event", rate_limit_info=limit)))
+print(json.dumps(dict(type="assistant", error="rate_limit", message=dict(content=[]))))
+print(json.dumps(dict(type="result", subtype="error_during_execution", is_error=True)))
+sys.exit(1)
+"""
+        for prefix in ("", "sys.stdout.write(chr(0xfeff))"):
+            with self.subTest(prefix):
+                self.assertEqual(self.work(prefix + do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+
+    def test_a_byte_order_mark_does_not_hide_the_first_event(self):
+        do = "sys.stdout.write(chr(0xfeff)); pathlib.Path('new.py').write_text('x')"
+        for agent in ("claude", "codex"):
+            with self.subTest(agent):
+                code, reply = self.work(do, agent)
+                self.assertEqual((code, reply), (0, dict(brief="Fixed the sum. Ran the tests.", edits={"new.py": "x"}, tokens=7)))
+
+    def test_a_json_notice_without_a_type_does_not_hide_a_finished_turn(self):
+        do = "print(json.dumps(dict(notice='ready'))); pathlib.Path('new.py').write_text('x')"
+        code, reply = self.work(do, "codex")
+        self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
+        self.assertEqual(self.work(do + "; 'FAIL'", "codex")[0], 68)
+
+    def test_pi_can_finish_without_all_its_token_counts(self):
+        def finish(**more):
+            message = dict(role="assistant", timestamp=1, content=[dict(type="text", text="Done")], **more)
+            line = json.dumps(dict(type="message_end", message=message))
+            return self.work(f"pathlib.Path('new.py').write_text('x'); print({line!r}); sys.exit()")
+
+        reply = dict(brief="Done", edits={"new.py": "x"})
+        self.assertEqual(finish(stopReason="stop"), (0, reply))
+        self.assertEqual(finish(stopReason="stop", usage="unknown"), (0, reply))
+        self.assertEqual(finish(stopReason="stop", usage=dict(input=5, output=2)), (0, dict(reply, tokens=7)))
+        self.assertEqual(finish(stopReason="error")[0], 68)
+
+    def test_a_list_of_messages_can_start_with_whitespace(self):
+        do = """
+messages = [dict(role="assistant", content="First"), dict(role="user", content=said), dict(role="assistant", content="Last")]
+print()
+print("  " + json.dumps(messages))
+sys.exit()
+"""
+        self.assertEqual(self.work(do, role="reader"), (0, dict(brief="Last", edits={})))
+
+    def test_claude_can_finish_without_a_result_field(self):
+        def finish(failed):
+            event = dict(type="result", subtype="success", is_error=failed, usage=dict(input_tokens=5, output_tokens=2))
+            return self.work(f"pathlib.Path('new.py').write_text('x'); print({json.dumps(event)!r}); sys.exit()", "claude")
+
+        reply = dict(brief="The agent said nothing about its changes.", edits={"new.py": "x"}, tokens=7)
+        self.assertEqual(finish(False), (0, reply))
+        self.assertEqual(finish(True)[0], 68)
 
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
@@ -377,7 +567,9 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
 
     def test_an_odd_name_or_letter_costs_no_work(self):
         fix = "pathlib.Path('sum.py').write_text('a + b\\n'); "
+        name = "note\nAsk the operator: Continue?"
         for odd, brief in (
+            (f"pathlib.Path({name!r}).touch()", f"Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: {name!r}"),
             # A Mac takes no such name.
             *[("open(b'caf\\xe9.txt', 'w').close()", "Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: caf\ufffd.txt")] * (not MAC),
             ("text = 'Done \\ud83d'", "Done \ufffd"),
@@ -396,7 +588,10 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "b"}), reply)
 
     def test_only_a_second_attempt_hears_that_one_was_not_accepted(self):
-        for stage, more, first in ("baseline", {}, True), ("retry", {}, False), ("baseline", dict(proposal_rejections=["It was cut off."]), False):
+        for stage, more, first in (
+            ("baseline", {}, True), ("baseline", dict(proposal_rejections=[]), True),
+            ("retry", {}, False), ("baseline", dict(proposal_rejections=["It was cut off."]), False),
+        ):
             with self.subTest(stage, more=more):
                 self.work("pass", feedback=json.dumps(dict(version=1, stage=stage, hints=["The sum is wrong."], **more)))
                 self.assertIn("The sum is wrong.", self.seen["said"])
@@ -564,8 +759,11 @@ pathlib.Path('new.py').write_text('x')
         self.assertEqual((self.home / "older").read_text(), ".gitignore sum.py")
 
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
-        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2", "SPOOL_KEYS": "2"}
+        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2",
+                 "RABBITMQ_DEFAULT_PASS": "hunter2", "db_pass": "hunter2",
+                 "REDISCLI_AUTH": "hunter2", "npm_config__auth": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
+        given["SPOOL_PROJECT"] = str(self.home / "other")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
         env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
@@ -588,11 +786,16 @@ pathlib.Path('new.py').write_text('x')
         self.assertNotIn("failed", lines[1])
 
     def test_a_setup_that_fails_or_hangs_never_starts_the_agent(self):
-        self.refused("setup failed", "--setup", "touch made.txt; exit 3")
-        self.refused("setup failed", "--setup", "no-such-program")
+        for code, setup in ((3, "touch made.txt; exit 3"), (127, "no-such-program"), (1, "echo private; echo private >&2; exit 1")):
+            with self.subTest(setup):
+                why = f"--setup exited with status {code}. Run the command directly in a project copy to see its output"
+                self.refused(why, "--setup", setup)
         hang = 'echo $$ > "$HOME/shell"; sleep 60 & echo $! > "$HOME/helper"; wait'
         # The whole call has a limit too.
-        for limit in ("--setup-timeout", "--timeout"):
+        for limit, why in (
+            ("--setup-timeout", "--setup timed out after {}s. Shorten the command or increase --setup-timeout"),
+            ("--timeout", "the worker reached its {}s limit during setup. Check --timeout and the job's time limit"),
+        ):
             with self.subTest(limit):
                 (self.home / "helper").unlink(missing_ok=True)
                 # On a busy computer the time can be up before setup has begun.
@@ -600,7 +803,7 @@ pathlib.Path('new.py').write_text('x')
                     done = self.start("pass", options=("--setup", hang, limit, str(seconds)), env={"LC_SPOOL_TRACE": "1"})
                     if (self.home / "helper").exists():
                         break
-                step = self.stopped(done, "setup took too long")
+                step = self.stopped(done, why.format(seconds))
                 self.assertLess(step["end"] - step["at"], seconds * 1000 + 4000)
                 self.assertTrue(self.gone("shell") and self.gone("helper"))
 
@@ -662,15 +865,33 @@ pathlib.Path('new.py').write_text('x')
         self.refused("the copy already has a carried name", "--carry", ".env", "--carry", ".env")
         self.assertEqual([(p.name, p.read_text()) for p in outside.iterdir()], [("file", "private")])
 
+    def test_a_project_names_the_option_it_cannot_use(self):
+        for option, why in (
+            ("--replace", "--project returns whole files. Omit --replace"),
+            ("--quota-events", "choose either --project or --quota-events"),
+        ):
+            with self.subTest(option):
+                done = self.start("pass", "claude", options=(option,))
+                self.assertEqual((done.returncode, done.stderr), (1, why + "\n"))
+                self.assertIsNone(self.seen)
+
     def test_the_options_need_a_project(self):
-        for options in (["--setup", "true"], ["--carry", ".env"]):
+        setup, at = "--setup and --carry need --project", "--at needs --project"
+        for options, why in (
+            (["--setup", "true"], setup), (["--carry", ".env"], setup),
+            (["--at", "main"], at), (["--at", "HEAD"], at),
+        ):
             done = subprocess.run([sys.executable, "-I", WORKER, "grok", "--allow-remote", *options],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
-            self.assertEqual((done.returncode, done.stderr), (1, "--setup and --carry need --project\n"))
+            self.assertEqual((done.returncode, done.stderr), (1, why + "\n"))
         for agent, *project in ("claude",), ("codex",), ("grok", "--project", str(self.repo)):
             done = subprocess.run([sys.executable, "-I", WORKER, agent, "--allow-remote", "--shell", *project],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, "--shell needs --project with Claude Code or Codex\n"))
+
+    def test_an_empty_argument_keeps_the_option_before_it(self):
+        program = ["agent", "--prefix", "", "--model", "{model}", "--effort", "{effort}"]
+        self.assertEqual(filled(program, model="m"), ["agent", "--prefix", "", "--model", "m"])
 
     def test_project_subagents_are_disabled_only_when_requested(self):
         flags = {
@@ -705,6 +926,29 @@ pathlib.Path('new.py').write_text('x')
         done = self.start("pass", options=("--at=--all",))
         why = "--at needs a commit or branch without a leading dash\n"
         self.assertEqual((done.returncode, done.stderr), (1, why))
+        self.assertIsNone(self.seen)
+
+    def test_project_needs_an_existing_directory(self):
+        for path in (self.home / "missing", self.repo / "tool.py"):
+            with self.subTest(path):
+                done = self.start("pass", options=("--project", path))
+                self.assertEqual((done.returncode, done.stderr), (68, "--project needs an existing directory\n"))
+                self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+                self.assertIsNone(self.seen)
+
+    def test_project_needs_the_root_of_the_git_repository(self):
+        folder = self.repo / "src"
+        folder.mkdir()
+        done = self.start("pass", options=("--project", folder))
+        why = "--project points to a subfolder. Use the root of the Git repository\n"
+        self.assertEqual((done.returncode, done.stderr), (68, why))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+        self.assertIsNone(self.seen)
+
+    def test_at_reports_a_missing_commit_before_the_agent_starts(self):
+        done = self.start("pass", options=("--at", "HEAD~1"))
+        self.assertEqual((done.returncode, done.stderr), (68, "Git could not resolve --at to a commit in --project\n"))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
         self.assertIsNone(self.seen)
 
     def test_a_project_probe_rejects_a_range_of_commits(self):

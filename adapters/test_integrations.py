@@ -121,6 +121,19 @@ class Integrations(unittest.TestCase):
             self.assertEqual(result["sources"][name], scan.source("missing"))
         self.assertTrue(result["refresh"])
 
+    def test_inventory_timeout_covers_cli_lookups(self):
+        from concurrent.futures import Future
+
+        # Let the wait expire with every job still pending.
+        with (
+            patch("integrations.background", side_effect=lambda *args: Future()),
+            patch("integrations.wait"),
+            patch("integrations.executable", return_value=None) as lookup,
+        ):
+            sources = scan.inventory(False)["sources"]
+        lookup.assert_not_called()
+        self.assertEqual(sources, {key: scan.source("failed") for key in SOURCES})
+
     def test_failed_cli_lookup_preserves_other_inventory_sources(self):
         def lookup(name, path):
             if name == "codex":
@@ -447,6 +460,8 @@ class Integrations(unittest.TestCase):
                 (root / f"{package}-1.dist-info").mkdir()
             for i in range(80):
                 (root / f"pkg_{i}-1.dist-info").mkdir()
+            for i in range(80):
+                (root / f"openai-extra_{i}-1.dist-info").mkdir()
             with (
                 patch("integrations.sysconfig.get_path", return_value=temp),
                 patch("integrations.site.getusersitepackages", return_value=temp),
@@ -485,6 +500,42 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
             self.assertEqual(normcase.call_count, 0)
+
+    def test_python_sdks_skip_full_name_lowercasing_for_other_site_entries(self):
+        lowered = []
+
+        class Name(str):
+            def lower(self):
+                lowered.append(self)
+                return super().lower()
+
+        class Entries(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def entry(name, marker=False):
+            return SimpleNamespace(
+                name=Name(name),
+                path=name,
+                is_dir=lambda follow_symlinks=False, marker=marker: marker,
+            )
+
+        files = [entry("openai-1.dist-info", marker=True)]
+        files.extend(entry(f"package_{i}.py") for i in range(32))
+        with tempfile.TemporaryDirectory() as temp:
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.os.scandir", return_value=Entries(files)),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+        full = [name for name in lowered if len(name) > len(".dist-info")]
+        self.assertEqual(full, ["openai-1.dist-info"])
 
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
@@ -633,6 +684,24 @@ class Integrations(unittest.TestCase):
         self.assertEqual(substitute.call_count, 0)
         self.assertEqual(resolved[:4], ["google-drive", "phantom-secrets", "github", None])
 
+    def test_labels_normalize_case_and_separators_in_one_pass(self):
+        passes = []
+
+        class Name(str):
+            def lower(self):
+                passes.append(self)
+                return Name(super().lower())
+
+            def translate(self, table):
+                passes.append(self)
+                return Name(super().translate(table))
+
+        for alias, expected in scan.ALIASES.items():
+            passes.clear()
+            name = Name(alias.upper().replace("-", "_"))
+            self.assertEqual(scan.label(name), expected)
+            self.assertEqual(len(passes), 1, name)
+
     def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
         for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
             self.assertEqual(
@@ -741,6 +810,26 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE.encode(), child.stdin.getvalue())
         requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
         self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
+
+    def test_mcp_skips_rows_when_a_limit_blocks_the_next_page(self):
+        for pages, spare_bytes in [(2, 1024), (3, 0)]:
+            child = wire(
+                response(2, apps=[APP]),
+                response(3, marketplaces=[]),
+                page(4, SERVER, cursor="first"),
+                page(5, *([SERVER] * 160), cursor=PRIVATE),
+            )
+            found = {}
+            with (
+                patch("integrations.MAX_PAGES", pages),
+                patch("integrations.LIMIT", len(child.stdout.getvalue()) + spare_bytes),
+                patch("integrations.mcp", wraps=scan.mcp) as project,
+            ):
+                with self.assertRaises(ValueError):
+                    scan.server(child, found)
+            self.assertEqual(project.call_count, 1)
+            self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+            self.safe(found)
 
     def test_mcp_skips_rows_when_the_cursor_repeats(self):
         child = wire(
@@ -1075,10 +1164,42 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_missing_stdout_skips_the_inventory(self):
+        err = io.StringIO()
+        with (
+            patch("integrations.inventory", return_value={}) as inventory,
+            redirect_stdout(None),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(scan.main(["--refresh"]), 1)
+        inventory.assert_not_called()
+        self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
+
+    def test_inventory_output_errors_suggest_a_writable_destination(self):
+        for method in ("write", "flush"):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("integrations.inventory", return_value={}) as inventory,
+                patch.object(out, method, side_effect=OSError(PRIVATE)),
+                redirect_stderr(err),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(scan.main(["--refresh"]), 1)
+            inventory.assert_called_once_with(True)
+            self.assertEqual(
+                err.getvalue(),
+                "Could not write the integration inventory. "
+                "Redirect stdout to a writable file and retry.\n",
+            )
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
-            (["--refresh"], "Retry without --refresh"),
-            ([], "Check local environment and retry."),
+            (["--refresh"], "Retry without --refresh to check local SDKs only."),
+            (
+                [],
+                "From the adapters directory, run python3 -I -S integrations.py "
+                "to retry the local SDK check in isolated mode.",
+            ),
         ]:
             out, err = io.StringIO(), io.StringIO()
             with (
@@ -1088,8 +1209,7 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.main(args), 1)
             self.assertNotIn(PRIVATE, err.getvalue())
-            self.assertIn("Integration inventory unavailable.", err.getvalue())
-            self.assertIn(expected, err.getvalue())
+            self.assertEqual(err.getvalue(), f"Integration inventory unavailable. {expected}\n")
             self.assertEqual(out.getvalue(), "")
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
@@ -1116,6 +1236,8 @@ class Integrations(unittest.TestCase):
             (False, b"  --json   Print\n", "ok", 2),
             (True, b"  --all   List every scope\n", "unsupported", 3),
             (True, b"  --json   Print\n", "failed", 3),
+            (True, b"  -j,--json   Print\n", "failed", 3),
+            (True, b"  -j --json   Print\n", "failed", 3),
         ]:
 
             def fake_run(command, cwd, env, deadline, found=None):
@@ -1234,6 +1356,24 @@ class Integrations(unittest.TestCase):
             result = scan.scan("codex", "/binary", ["codex_apps"], 1, r"C:\tools")
         self.assertEqual(result["codex_apps"], scan.source("failed"))
         self.assertEqual(cli.call_count, 1)
+
+    def test_windows_refresh_requires_a_fully_qualified_systemroot(self):
+        from pathlib import PureWindowsPath
+
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.Path", PureWindowsPath),
+            patch.dict(os.environ, HOME=r"C:\Users\me"),
+            patch("integrations.run_cli", return_value=b"") as cli,
+        ):
+            for root in ("", "Windows", "C:Windows", r"\Windows"):
+                os.environ["SYSTEMROOT"] = root
+                result = scan.scan("codex", "/binary", ["codex_apps"], 1, r"C:\tools")
+                self.assertEqual(result["codex_apps"], scan.source("failed"), root)
+            cli.assert_not_called()
+            os.environ["SYSTEMROOT"] = r"D:\Windows"
+            scan.scan("codex", "/binary", ["codex_apps"], 1, r"C:\tools")
+        self.assertEqual(cli.call_args[0][2]["SYSTEMROOT"], r"D:\Windows")
 
     def test_refresh_without_path_uses_the_system_default(self):
         with (
@@ -1415,6 +1555,23 @@ class Integrations(unittest.TestCase):
                 self.assertEqual([v["id"] for v in row["items"]], [label])
             self.assertEqual(value["sources"]["node_sdks"]["state"], "missing")
 
+    def test_cli_reads_small_chunks_and_keeps_replies_at_the_limit(self):
+        full = b"x" * (128 * 1024)
+        for reply, limit in [(b"  plugin\n", scan.LIMIT), (full, len(full))]:
+            child = SimpleNamespace(stdout=io.BytesIO(reply), wait=lambda: 0)
+            with (
+                patch("integrations.WINDOWS", True),
+                patch("integrations.LIMIT", limit),
+                patch("integrations.time.monotonic", return_value=0),
+                patch("integrations.subprocess.Popen", return_value=child),
+                patch.object(child.stdout, "read", wraps=child.stdout.read) as read,
+            ):
+                raw = scan.run_cli(["claude", "--help"], ".", {}, 5)
+            self.assertEqual(raw, reply)
+            sizes = [call.args[0] for call in read.call_args_list]
+            self.assertGreater(min(sizes), 0)
+            self.assertLessEqual(max(sizes), 64 * 1024)
+
     def test_provider_wait_and_output_size_are_bounded(self):
         import time
 
@@ -1526,14 +1683,15 @@ class Integrations(unittest.TestCase):
             find.assert_called_once_with("codex.exe", path=scan.search_path())
 
     def test_node_sdk_directory_check_rejects_windows_junctions(self):
-        tag = 0xA0000003
-        junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
-        with (
-            patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", tag, create=True),
-            patch("integrations.os.stat", return_value=junction) as check,
-        ):
-            self.assertFalse(scan.real_directory("node_modules"))
-        check.assert_called_once_with("node_modules", follow_symlinks=False)
+        mount, other = 0xA0000003, 0x9000001A
+        for tag in (mount, other):
+            junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
+            with (
+                patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", mount, create=True),
+                patch("integrations.os.stat", return_value=junction) as check,
+            ):
+                self.assertFalse(scan.real_directory("node_modules"))
+            check.assert_called_once_with("node_modules", follow_symlinks=False)
 
     def test_windows_node_sdks_resolve_the_executable_once(self):
         with tempfile.TemporaryDirectory() as temp:

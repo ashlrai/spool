@@ -158,6 +158,10 @@ fn serve(seen: Arc<Mutex<Vec<Value>>>) -> String {
                 )
             } else if text.starts_with("POST /api/cloud/link") {
                 (200, json!({"linked": true}))
+            } else if text.starts_with("POST /api/cloud/unlink") {
+                let nobody = body.contains(r#""factory_id":"""#);
+                let error = if nobody { "missing" } else { "unlinked" };
+                (400, json!({"error": error}))
             } else if text.starts_with("POST /api/cloud/writer") {
                 if text.contains(&format!("Bearer {TOKEN}")) {
                     (
@@ -638,4 +642,94 @@ fn a_computer_that_changes_its_account_gets_an_id_of_its_own_for_it() {
     let out = factory.spool(&url, &["link"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+/// What this computer keeps about the cloud.
+fn kept(factory: &Factory) -> Value {
+    let file = factory.home.path().join("spool/cloud.json");
+    serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+}
+
+/// Who works on the queue, as the lease says it.
+fn holds(holder: &str, last_beat: u64) -> Option<(u16, Value)> {
+    Some((
+        200,
+        json!({"holder":holder,"epoch":1,"at":100,"last_beat":last_beat}),
+    ))
+}
+
+#[test]
+fn a_factory_is_unlinked_and_the_next_link_begins_anew() {
+    let factory = signed_in();
+    let done = Some((200, json!({"unlinked":true,"factory_id":"mine"})));
+    let (url, asked) = answers(vec![holds("laptop", 99), done]);
+    let out = factory.spool(&url, &["unlink"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{error}");
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["linked"], false);
+    let all = asked.lock().unwrap().clone();
+    assert_eq!(all, ["POST /api/cloud/writer", "POST /api/cloud/unlink"]);
+    assert_eq!(kept(&factory), json!({"token":TOKEN,"factory_id":""}));
+
+    // Said once more, or after somebody was quicker on the page of the account.
+    for factory in [factory, signed_in()] {
+        let out = factory.spool(&serve(Arc::default()), &["unlink"]);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{error}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["summary"], "This factory is not linked.");
+    }
+}
+
+#[test]
+fn nobody_leaves_the_cloud_while_the_other_computer_works_on_the_queue() {
+    for command in ["unlink", "logout"] {
+        let factory = signed_in();
+        let (url, asked) = answers(vec![holds("standby", 99), None]);
+        let out = factory.spool(&url, &[command]);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{command}: {error}");
+        assert!(error.contains("the other computer works"), "{error}");
+        assert_eq!(asked.lock().unwrap().len(), 1, "{command}");
+        assert_eq!(kept(&factory)["token"], TOKEN);
+
+        // It had the queue last, and is gone for a while.
+        let (url, asked) = answers(vec![holds("standby", 10), Some((200, json!({})))]);
+        assert!(factory.spool(&url, &[command]).status.success());
+        assert_eq!(asked.lock().unwrap().len(), 2, "{command}");
+    }
+}
+
+#[test]
+fn a_computer_that_signs_out_forgets_its_token_and_keeps_its_id() {
+    let factory = signed_in();
+    // Without an answer the token still counts there, so nobody may think that it is over.
+    let (url, _) = answers(vec![holds("laptop", 99), None]);
+    let out = factory.spool(&url, &["logout"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("still signed in"), "{error}");
+    assert_eq!(kept(&factory)["token"], TOKEN);
+
+    // The second time the page of the account has ended it already.
+    let ended = Some((200, json!({"signed_out":true})));
+    for said in [ended, Some((401, json!({"error":"signed_out"})))] {
+        let factory = signed_in();
+        let (url, asked) = answers(vec![holds("laptop", 99), said]);
+        let out = factory.spool(&url, &["logout"]);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{error}");
+        assert_eq!(asked.lock().unwrap()[1], "POST /api/cloud/logout");
+        assert_eq!(kept(&factory), json!({"token":"","factory_id":"mine"}));
+        let out = factory.spool("http://127.0.0.1:9", &["status"]);
+        let said: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(said["error"], "sign in with `spool cloud login` first");
+        // Whoever signs in again has the same factory as before.
+        let again = Some((200, json!({"device_token":"another"})));
+        let (url, _) = answers(vec![started(), again]);
+        assert!(factory.spool(&url, &["login"]).status.success());
+        let now = json!({"token":"another","factory_id":"mine"});
+        assert_eq!(kept(&factory), now);
+    }
 }

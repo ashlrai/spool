@@ -846,7 +846,7 @@ impl<'a> Project<'a> {
         }
         let mut kept = Kept::take(room.memory, &group.id, &[])?;
         // From nothing, or what an earlier try built would not be opened again.
-        Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
+        Kept::clear(&kept.dir, Path::new(""), &[], &mut |_| false)?;
         kept.was = Files::new();
         kept.lay(&room.source, files)?;
         let [reads, lists] = notes(&kept.dir)?;
@@ -966,8 +966,7 @@ impl<'a> Project<'a> {
 }
 
 fn rejection(room: &Room, id: &str, otherwise: impl FnOnce() -> String) -> Result<Rejection> {
-    let log = fs::read(room.log(id))?;
-    let said = String::from_utf8_lossy(&log);
+    let said = read_log(&room.log(id))?;
     let why = if said.to_lowercase().contains("not a git repository") {
         "It asks for Git, and a check runs in a plain folder".into()
     } else {
@@ -1132,6 +1131,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         tools: vec![],
     };
     let files = room.source.files(&room.source.tree(None)?)?;
+    let mut files = room.source.as_they_lie(files)?;
+    let ways_out = ways_out(&room.source, &files)?;
+    files.retain(|path, _| !ways_out.contains(path));
     let known = |p: &str, mode: &str| {
         let any = |ends: &str| ends.split(' ').any(|end| p.ends_with(end));
         let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));
@@ -1170,8 +1172,10 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     }
 
     let mut works = vec![];
-    for tool in tools(&files, &found) {
-        if let Some(said) = version(&tool, repo) {
+    let all = tools(&files, &found);
+    let asked = outside(&room.source, &all, &[&argv(ALL)], &files)?;
+    for (tool, said) in all.into_iter().zip(asked) {
+        if let Some(said) = said {
             room.tools.push((tool[0].clone(), said));
             works.push(tool);
         }
@@ -1184,7 +1188,8 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     loop {
         let mut staged = vec![];
         for mut draft in batch(&mut found, jobs) {
-            let probe = project.stage(&room, &mut draft)?;
+            let probe = project.stage(&room, &mut draft);
+            let probe = probe.unwrap_or_else(|why| Err((format!("{why:#}"), String::new())));
             staged.push((draft, probe));
         }
         if staged.is_empty() {
@@ -1251,6 +1256,11 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     plan.tools.retain(|tool| works.contains(tool));
     while !drafts.is_empty() {
         plan.groups = drafts.iter().map(|d| d.group.clone()).collect();
+        for group in &mut plan.groups {
+            // Such a link stops every check that gets it.
+            let links = ways_out.iter().map(|path| format!("!{path}"));
+            group.needs.extend(links);
+        }
         let raw = serde_json::to_vec(&plan)?;
         let said = run_all(repo, None, Some(&raw), memory, jobs, Choice::default())?;
         out["unsteady"] = said["unsteady"].clone();

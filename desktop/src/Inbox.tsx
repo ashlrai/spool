@@ -4,7 +4,7 @@ import { helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
-import { draftsOf } from './lasting'
+import { draftsOf, late } from './lasting'
 import { absolute, count, duration, elapsed, named, workerName } from './model'
 import { Slide } from './motion'
 import { nameOf, services } from './names'
@@ -17,14 +17,16 @@ import './inbox.css'
 export function asks({session,snapshot}:App):Entry[]{
   const pool=(ask:string,why:string,label:string):Entry[]=>[{id:'pool',kind:'pool',ask,why,waiting:0,answers:[{id:'open',label,open:'pool',away:false}]}]
   return [...!session||session.access.trusted?[]:session.changed?
-    pool('Allow the new version of your pool file?','It changed since you allowed it, so you can only look for now. '+differences(session.changed),'Allow this version'):
+    pool('Allow the new version of your pool file?','It changed since you allowed it, so for now you can only look, pause and stop. '+differences(session.changed),'Allow this version'):
     pool('Do you trust the pool file of this factory?','Until then you can only look, and no agent runs.','Review access'),
   ...snapshot?.inbox?.entries??[]]
 }
 /** The question, and what else an agent said with it. Everybody else's words are Spool's own. */
 function parts({snapshot}:App,{kind,ask}:Entry):[string,string?]{
   const own=/^(question|message)$/.test(kind)&&(kind==='question'?/^[^?]{1,200}\?/:/^.{1,200}?[.!?](?=\s|$)/).exec(ask)?.[0]
-  return own?[own,ask.slice(own.length).trim()]:[snapshot&&kind!=='question'&&kind!=='message'?named(ask,snapshot):ask]
+  // What a step of the leader says stands in quotes, and goes out word for word.
+  const quote=kind==='step'?ask.indexOf('“'):-1,end=quote<0?ask.length:quote
+  return own?[own,ask.slice(own.length).trim()]:[snapshot&&kind!=='question'&&kind!=='message'?named(ask.slice(0,end),snapshot)+ask.slice(end):ask]
 }
 /** Whom it is about: who asks, the account or tool that it needs, or whose job it is. */
 function about({snapshot}:App,{from,provider,account,job}:Entry,size:number,profile:Profile):[ReactNode,string?]{
@@ -38,8 +40,9 @@ function about({snapshot}:App,{from,provider,account,job}:Entry,size:number,prof
   return mark?[<Brand id={mark} size={size}/>,account?nameOf(account):tool?.label]:[null]
 }
 const brief=(seconds:number)=>duration(seconds).split(' ')[0]
-/** Whether one answer can be for both. The engine says so for all that have a question in common. */
-const alike=(a:Entry,b:Entry)=>a.kind===b.kind&&(a.all?.ask??a.ask)===(b.all?.ask??b.ask)&&a.answers.map(x=>x.label).join()===b.answers.map(x=>x.label).join()
+/** Whether one answer can be for both. The engine says so for all that have a question in common. Two
+ * steps of the leader can begin with the same words and go on with others. */
+const alike=(a:Entry,b:Entry)=>a.kind===b.kind&&(a.kind!=='step'||a.why===b.why)&&(a.all?.ask??a.ask)===(b.all?.ask??b.ask)&&a.answers.map(x=>x.label).join()===b.answers.map(x=>x.label).join()
 
 /** Where a person does what Spool cannot. */
 function go(app:App,{job,account,key,provider,host}:Entry,to:string){
@@ -229,7 +232,10 @@ export function Inbox({app,first=false,compact=false,children}:{app:App;first?:b
     mine.current=!!section.current?.contains(document.activeElement)
     note({says})
     let failed
-    try{await app.call({op:'answer',ids:all.map(e=>e.id).join(),...said});for(const e of all)delete draft[e.id]}catch(e){failed=e instanceof Error?e.message:String(e)}
+    try{
+      const answered=await app.call<{pending?:boolean}|null>({op:'answer',ids:all.map(e=>e.id).join(),...said})
+      for(const e of all)if(answered?.pending)late.set(e.id,draft);else delete draft[e.id]
+    }catch(e){failed=e instanceof Error?e.message:String(e)}
     await app.pull();note(failed===undefined?undefined:{failed})
   }
   const pick=(id:string)=>{setAt(id);section.current?.focus()}

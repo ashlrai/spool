@@ -309,6 +309,9 @@ pub(crate) struct Verdict {
     pub crash: Option<&'static str>,
     /// The other computer that proved it.
     pub computer: Option<String>,
+    /// What the check printed when it failed, for the person whose check it is. When a guard
+    /// failed there is nothing here.
+    pub said: Option<Vec<u8>>,
 }
 
 /// How one command of a check went, and what a `Verdict` says about it.
@@ -325,6 +328,7 @@ impl Verdict {
             hints: vec![],
             crash,
             computer: None,
+            said: None,
         }
     }
 }
@@ -2069,12 +2073,14 @@ impl Engine<'_> {
                 return Ok(Verdict {
                     hints: self.mission.verify_hints.keys().cloned().collect(),
                     computer,
+                    said: Some(out.stdout),
                     ..Verdict::new(false, crash)
                 });
             }
             return Ok(Verdict {
                 hints: feedback::select(&self.mission.verify_hints, &out.stdout),
                 computer,
+                said: Some(out.stdout),
                 ..Verdict::new(false, crash)
             });
         }
@@ -2133,7 +2139,7 @@ impl Engine<'_> {
 
     /// Whether this is Spool's own command, and whether it proves a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
-        let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
+        let own = crate::upkeep::program().is_ok_and(|spool| Path::new(&command[0]) == spool);
         let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
         (own, own && proof)
     }
@@ -2548,6 +2554,7 @@ impl Engine<'_> {
                 hints,
                 crash,
                 computer,
+                ..
             } = if changed {
                 let said = queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check));
                 if let Err(why) = &said {

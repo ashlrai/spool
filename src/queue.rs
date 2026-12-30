@@ -21,6 +21,7 @@ mod workspace;
 pub use advance::Plan;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
+pub(crate) use work::app_allows;
 
 use crate::{
     activity::{self, Spent},
@@ -605,7 +606,7 @@ impl Snapshot {
         history: Option<(&str, &str)>,
         off: Option<&BTreeSet<String>>,
     ) -> Result<Self> {
-        let root = parent.join(&mission.root).canonicalize()?;
+        let root = mission.home(parent)?;
         mission.root = root.clone();
         let files = mission.snapshot(parent)?;
         if let Some((history, hint)) = history {
@@ -1287,7 +1288,7 @@ impl Queue<'_> {
             Ok::<_, anyhow::Error>(p.to_str().context("expected a UTF-8 path")?.to_owned())
         };
         let mut verify = vec![
-            text(&std::env::current_exe()?)?,
+            text(&crate::upkeep::program()?)?,
             "prove".into(),
             "--original".into(),
             text(&original)?,
@@ -1394,9 +1395,14 @@ impl Queue<'_> {
 
     fn frozen(&self, entry: &Entry) -> Result<Snapshot> {
         let snapshot = self.stored_snapshot(entry)?;
-        let verifier = snapshot.mission.verifier(&self.path(&entry.id))?;
+        // One of its files that is gone changed too. Agents can ask about a job, and the names of
+        // these files are not for them, so this says no more.
+        let verifier = snapshot.mission.verifier(&self.path(&entry.id)).ok();
+        let known = verifier
+            .map(|verifier| hash(&(&snapshot.mission, &snapshot.files, &verifier)))
+            .transpose()?;
         ensure!(
-            hash(&(&snapshot.mission, &snapshot.files, &verifier))? == entry.identity.input_sha256,
+            known.is_some_and(|known| known == entry.identity.input_sha256),
             "frozen mission or verifier changed"
         );
         Ok(snapshot)
@@ -2013,6 +2019,12 @@ pub(crate) fn can_return(state: &Path, id: &str) -> bool {
 pub(crate) fn is_first(state: &Path, id: &str) -> bool {
     let job = Queue::new(state).get(id);
     job.is_ok_and(|entry| entry.first.is_some())
+}
+
+/// Whether a job still has a place in line.
+pub(crate) fn in_line(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.waits())
 }
 
 /// A job that was queued for an answer waits for the person again.

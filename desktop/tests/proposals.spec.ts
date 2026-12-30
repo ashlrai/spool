@@ -71,7 +71,9 @@ async function factory(page:Page,options:{status?:Row['status'];trusted?:boolean
       case 'chooseProposal':return fixture.cancel?null:{pool_sha256:poolSha256,offer_sha256:offerSha256,request:packet}
       case 'shareProposal':return fixture.entry=row('offered')
       case 'proposalRequest':return tamper==='packet'?{...packet,private_note:'never copy'}:packet
-      case 'importProposal':return fixture.cancel?null:fixture.entry=row('submitted','file')
+      case 'importProposal':
+        if(tamper==='answer')throw Error('the answer edits a file outside writable')
+        return fixture.cancel?null:fixture.entry=row('submitted','file')
       case 'reviewProposal':{
         const receipt=sample??review(entry!,fixture.diff)
         if(tamper==='submission')receipt.submission_sha256=sha('wrong')
@@ -84,7 +86,9 @@ async function factory(page:Page,options:{status?:Row['status'];trusted?:boolean
           fixture.entry=row('checking')
           throw Error('Private verifier output')
         }
-        return fixture.entry=row(fixture.outcome==='failed'?'failed':'verified',entry!.source)
+        fixture.entry=row(fixture.outcome==='failed'?'failed':'verified',entry!.source)
+        return fixture.outcome!=='failed'?fixture.entry:{...fixture.entry,reason:'check_failed',
+          why:'The check does not pass on the new files.',output:'line one\nmean of nothing is 1'}
       case 'proposalPatch':return {id:entry!.id,patch:tamper==='patch'?'other bytes':fixture.diff,patch_sha256:sha(fixture.diff)}
       case 'saveProposalPacket':
       case 'saveProposalPatch':{
@@ -305,6 +309,8 @@ test('verification that never started needs an explicit refresh, fresh review an
   await button('Run local verification').click()
   await expect(view).toContainText('Result unconfirmed')
   await expect(view).toContainText('Submitted')
+  // No check has run, so the reason is Spool's own.
+  await expect(view).toContainText('Spool says: Verification could not start')
   // The failure handler's automatic status read does not release the hold.
   await button('Review diff').click()
   await expect(dialog).toContainText('Check already requested')
@@ -328,6 +334,21 @@ test('verification that never started needs an explicit refresh, fresh review an
   expect(errors).toEqual([])
 })
 
+test('a response that is refused says why, and nothing else about it changes',async({page})=>{
+  const {button,view,fixture,dialog,errors}=await factory(page,{status:'offered'})
+  fixture.tamper='answer'
+  await button('Open packet').click()
+  await dialog.getByRole('button',{name:/^Import/}).click()
+  await expect(view.getByRole('alert')).toHaveText('The response was not imported: the answer edits a file outside writable')
+  await expect(view).toContainText('Offered')
+  fixture.tamper=''
+  await button('Open packet').click()
+  await dialog.getByRole('button',{name:/^Import/}).click()
+  await expect(view).toContainText('Response imported')
+  await expect(view.getByRole('alert')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 for(const outcome of ['failed','interrupted']){
   test(outcome+' verification cannot be retried or copied',async({page})=>{
     const {button,view,fixture,dialog,calls,copies,errors}=await factory(page,{status:'submitted'})
@@ -336,7 +357,8 @@ for(const outcome of ['failed','interrupted']){
     await dialog.getByRole('checkbox').check()
     await button('Run local verification').click()
     if(outcome==='failed'){
-      await expect(view).toContainText('Verification failed')
+      await expect(view).toContainText('Verification failed. The check does not pass on the new files.')
+      await expect(view.locator('pre')).toHaveText('line one\nmean of nothing is 1')
       await button('Review diff').click()
       await expect(dialog).toContainText('Assertion failed at line 17')
       await button('Done').click()

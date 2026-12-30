@@ -70,7 +70,7 @@ export function Notices({app}:{app:App}){
     {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool<ChevronRight size={16}/></button>}
     <UpdateFor app={app} why={readError}/>
     {changed&&<div className="notice warn" role="status">
-      <p title={session?.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
+      <p title={session?.file}><b>The pool file changed since you allowed it, so for now you can only look, pause and stop.</b> {differences(changed)}</p>
       <button className="btn" disabled={app.pendingOp} onClick={app.allow}>Allow this version</button></div>}
     {other&&<div className="notice" role="status"><p>{other.says}</p>
       <button className="link" disabled={app.pendingOp} onClick={()=>app.openFactory(other.id)}>Open it</button>

@@ -48,6 +48,9 @@ pub(crate) struct Choice {
     /// What the app has to show now. It gets that once.
     #[arg(long, hide = true, conflicts_with_all = ["about", "quiet", "app"])]
     next: bool,
+    /// A version of the pool file that waits for a yes, which only the app knows.
+    #[arg(long, hide = true, requires = "next")]
+    pool_waits: Option<String>,
 }
 
 impl Choice {
@@ -216,9 +219,11 @@ pub(crate) fn waits(state: &Path, inbox: &Value) -> Result<Value> {
 }
 
 pub(crate) fn choose(state: &Path, inbox: &Value, choice: Choice) -> Result<Value> {
-    let entries = rows(inbox, "entries");
+    let mut entries = rows(inbox, "entries");
     if choice.next {
-        let told = next(state, inbox, &[APP])?;
+        let pool = choice.pool_waits.map(|pool| format!("pool-{pool}"));
+        entries.extend(pool.map(|id| json!({"id":id,"kind":"pool"})));
+        let told = next(state, &json!({"entries":entries}), &[APP])?;
         return Ok(json!({"version":1,"notice":told.map(|(_, notice)| notice)}));
     }
     if !choice.looks() {

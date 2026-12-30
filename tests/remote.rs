@@ -5,6 +5,7 @@ mod fenced;
 
 use fenced::{fenced, skipped};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -1205,6 +1206,47 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
 }
 
 #[test]
+fn a_server_that_starts_before_the_yes_in_the_app_acts_only_after_it() {
+    // The leader was chosen in a version that had this worker.
+    let flags = [
+        "--start",
+        "--leader",
+        "gone",
+        "--allowed-pool",
+        "allowed.json",
+    ];
+    let factory = Factory::new(&flags);
+    let token = factory.join();
+    let (status, state) = factory.get("/api/state", &token);
+    assert_eq!(status, 200, "{state}");
+    for action in ["pause", "resume"] {
+        let action = json!({"action":action,"id":null});
+        assert_eq!(factory.post("/api/queue", &token, action).0, 200);
+    }
+    let start = || factory.post("/api/start", &token, json!({"hours":0}));
+    let (status, said) = start();
+    assert_eq!(
+        (status, &said["error"]),
+        (
+            409,
+            &json!("The pool changed. Allow the new version in the app")
+        )
+    );
+
+    let place = factory.root().join("pool.json").canonicalize().unwrap();
+    let version = [
+        place.as_os_str().as_encoded_bytes(),
+        &[0],
+        &fs::read(&place).unwrap(),
+    ]
+    .concat();
+    let yes = json!({"workspace":{"token":format!("{:x}", Sha256::digest(version)),"access":{"trusted":true}}});
+    fs::write(factory.root().join("allowed.json"), yes.to_string()).unwrap();
+    let (status, said) = start();
+    assert_eq!(status, 200, "{said}");
+}
+
+#[test]
 fn a_shift_from_a_phone_uses_only_a_pool_that_the_app_allowed() {
     let factory = Factory::new(&["--start", "--allowed-pool", "nobody-allowed-it.json"]);
     let token = factory.join();
@@ -1563,6 +1605,50 @@ fn a_chat_hears_when_its_message_could_not_be_recorded() {
     fs::remove_dir(&seen).unwrap();
     assert!(!chat.ask("status").contains("is paused"));
     assert!(chat.ask("pause").contains("Paused"));
+}
+
+#[test]
+fn a_chat_says_who_may_not_work_and_that_no_news_was_read() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let path = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["here"]["billing"] = json!("subscription");
+    fs::write(&path, pool.to_string()).unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    let flags = ["--start", "--leader", "solo", "--chat-adapter", "chat.py"];
+    factory.serve(&flags);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+
+    // Before, both answers were those of a factory in which everybody works.
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    for what in ["Which jobs need attention?", "run"] {
+        let said = chat.ask(what);
+        assert!(
+            said.contains("Without solo") && said.contains("--all-in --live"),
+            "{said}"
+        );
+    }
+
+    let said = chat.ask("news");
+    assert!(said.contains("no page was read"), "{said}");
+    let news = |unread: Option<&str>| {
+        let entry = json!({"source":"codex","title":"1.2","at":null,"url":"https://example.test",
+            "text":unread,"found_at":1});
+        let feed = json!({"url":"https://example.test","read_at":1,"failing":false});
+        let news = json!({"version":1,"checked_at":1,"sources":{"codex":feed},
+            "entries":{"codex-1":entry},"findings":[]});
+        fs::write(factory.root().join(".spool/news.json"), news.to_string()).unwrap();
+        chat.ask("news")
+    };
+    assert!(news(Some("Fixes.")).contains("no agent read them yet"));
+    assert_eq!(news(None), "Nothing upstream needs you.");
 }
 
 #[test]

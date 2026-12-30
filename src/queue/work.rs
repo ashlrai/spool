@@ -22,6 +22,7 @@ use crate::{
     teammates, upkeep,
 };
 use edited::Source;
+pub(crate) use edited::app_allows;
 use std::{
     cell::Cell,
     collections::BTreeSet,

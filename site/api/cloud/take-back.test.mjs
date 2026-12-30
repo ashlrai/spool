@@ -7,6 +7,7 @@ import { handler as signout } from '../auth/signout.mjs'
 import { POST as connect } from './connect.mjs'
 import { POST as revoke } from './connect/revoke.mjs'
 import { POST as link } from './link.mjs'
+import { POST as logout } from './logout.mjs'
 import { GET as resources } from './resources.mjs'
 import { useStore } from './state.mjs'
 import { GET as status } from './status.mjs'
@@ -88,4 +89,14 @@ test('whoever lost a computer signs out everything at once, and nobody else', as
   assert.equal(await store.sessionByHash(session.session_hash, Date.now()), null)
   assert.equal(await store.deviceByHash('h', Date.now()), null, 'a code that was allowed would still sign a computer in')
   assert.deepEqual(await signedIn('bob'), [false, true])
+})
+
+test('a computer signs itself out, and the other ones stay', async () => {
+  const store = await world()
+  await store.saveInstallation({ user_id: 'ann', installation_id: 'desk', token_hash: sha256('desk-computer') })
+  assert.equal((await ask(logout, web('ann'), {}))[0], 401)
+  assert.deepEqual(await ask(logout, computer('ann'), {}), [200, { signed_out: true }])
+  assert.deepEqual(await ask(logout, computer('ann'), {}), [401, { error: 'signed_out' }])
+  assert.ok(await store.installationByToken(sha256('desk-computer')))
+  assert.ok(await store.sessionByHash(sha256('ann-web'), Date.now()))
 })

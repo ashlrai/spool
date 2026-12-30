@@ -289,6 +289,10 @@ fn why(out: &Output) -> String {
     error["error"].as_str().unwrap().into()
 }
 
+fn said<'a>(entry: &'a Value, key: &str) -> &'a str {
+    entry[key].as_str().unwrap()
+}
+
 /// What can be answered, by the names of the answers.
 fn answers(entry: &Value) -> Vec<&str> {
     let all = entry["answers"].as_array().unwrap().iter();
@@ -583,6 +587,37 @@ fn a_stopped_queue_distinguishes_blocked_from_ready_work_without_changing_its_ac
     f.became("two", "held", "execution_error");
     assert_eq!(f.kinds(), ["held", "held"]);
     assert!(f.calls().is_empty(), "no agent was executed");
+}
+
+#[test]
+fn a_job_whose_sandbox_does_not_start_says_so() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    let pool = fs::read(f.root().join("pool.json")).unwrap();
+    let mut pool: Value = serde_json::from_slice(&pool).unwrap();
+    pool["check_inside"] = json!(["false"]);
+    f.write("pool.json", &pool);
+    f.became("one", "held", "execution_error");
+    // What the queue says of it is what everybody else hears of this sandbox.
+    let why = f.json(&["doctor"])["checks"]["blocked"].take();
+    assert!(why.is_string(), "{why}");
+    f.change(".spool/queue/jobs/one/receipt.json", |receipt| {
+        receipt["why"] = why.clone();
+    });
+    let entry = f.entry("held");
+    let ask = entry["ask"].as_str().unwrap();
+    assert!(
+        ask.starts_with("The sandbox for checks does not start."),
+        "{ask}"
+    );
+    for key in ["why", "best"] {
+        let says = entry[key].as_str().unwrap();
+        assert!(!says.contains("good"), "nothing was made: {says}");
+    }
+    assert!(entry["why"].as_str().unwrap().contains("spool doctor"));
+    // It goes on as any other job that is held.
+    f.answer(&entry, "I repaired it");
+    assert_eq!(f.job("one")["status"], "queued");
 }
 
 #[test]
@@ -1982,6 +2017,30 @@ fn what_waits_is_told_once_together_and_only_to_who_turned_it_on() {
 }
 
 #[test]
+fn a_pool_file_that_waits_for_a_yes_is_told_once_for_each_version() {
+    let f = Factory::new(&["codex"]);
+    let next =
+        |pool: &str| f.json(&["inbox", "tell", "--next", "--pool-waits", pool])["notice"].take();
+    // Also for somebody who only wants to hear what jobs wait for, since no agent goes on.
+    f.json(&["inbox", "tell", "--app", "on", "--about", "stops"]);
+    for version in ["one", "two"] {
+        assert_eq!(next(version), Value::Null);
+        later(&f, 601);
+        let notice = next(version);
+        assert_eq!(
+            (&notice["title"], &notice["body"], &notice["ids"]),
+            (
+                &json!("Something needs you"),
+                &json!("A new pool file."),
+                &json!(format!("pool-{version}"))
+            )
+        );
+        later(&f, 601);
+        assert_eq!(next(version), Value::Null);
+    }
+}
+
+#[test]
 fn a_job_that_breaks_off_again_is_told_again() {
     let f = Factory::new(&["codex"]);
     let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
@@ -2417,6 +2476,48 @@ fn with_all_in_the_leader_answers_a_question_about_code() {
     let calls = f.calls();
     let goal = calls.last().unwrap()["goal"].as_str().unwrap();
     assert!(goal.contains("The operator answers: quiet"), "{goal}");
+}
+
+#[test]
+fn a_step_of_the_leader_is_shown_whole() {
+    let f = Factory::new(&["a", "b"]);
+    f.json(&["pool", "--off", "b"]);
+    f.add("other", json!({"allow_resources":["b"]}));
+    f.add("name", json!({}));
+    let short = "Keep the old names and add --fast.";
+    let start = "Keep the names as they are.\n".repeat(20);
+    let long = ["Then write them down.", "Then add --fast."].map(|end| format!("{start}{end}"));
+    let note = |text: &str| json!({"do":"note","to":"other","text":text,"why":"Both jobs touch the options."});
+    let idea =
+        json!({"do":"idea","to":"core","text":"Export\u{202e} twice as fast.","why":"It is slow."});
+    let steps = json!([note(short), note(&long[0]), note(&long[1]), idea]);
+    f.write("steps-asks", &steps);
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    let entries = f.inbox();
+    let steps: Vec<_> = entries.iter().filter(|e| e["kind"] == "step").collect();
+    assert_eq!(steps.len(), 4, "{entries:?}");
+    let of = |part: &str| *steps.iter().find(|e| e.to_string().contains(part)).unwrap();
+    let first = of("old names");
+    assert_eq!(first["ask"], format!("Tell other: “{short}”?"));
+    assert_eq!(first["why"], "Both jobs touch the options.");
+    assert_eq!(first["job"], "other");
+    // One that is long begins the question, and all of it stands below.
+    for (text, end) in [(&long[0], "write them down"), (&long[1], "add --fast")] {
+        let entry = steps[1..].iter().find(|e| said(e, "why").contains(end));
+        let entry = entry.unwrap();
+        let (ask, line) = (said(entry, "ask"), text.replace('\n', " "));
+        assert!(ask.starts_with("Tell other: “Keep the names") && ask.ends_with("…”?"));
+        assert!(ask.chars().count() < 130, "{ask}");
+        let why = format!("Both jobs touch the options. All of it: “{line}”");
+        assert_eq!(entry["why"], why);
+    }
+    // What would show it in another order is marked.
+    let ask = "Give core an idea: “Export\u{fffd} twice as fast.”?";
+    assert_eq!(of("twice as fast")["ask"], ask);
+    f.answer(first, "Do it");
+    let notes = f.json(&["queue", "notes", "other"])["notes"].clone();
+    assert_eq!(notes[0]["text"], short);
 }
 
 #[test]

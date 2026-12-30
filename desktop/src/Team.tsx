@@ -671,7 +671,7 @@ const holdReasons=new Map([
   ['capacity','Waiting for account capacity'],['access_or_model','Check worker access or model'],
   ['probe_required','Readiness check required'],['no_solo_action','Solo route required'],
   ['delivery_pending','Local delivery pending'],['unsettled','Unsettled reservation'],
-  ['claimed','Already claimed'],['existing_turn','Existing turn'],['interrupted','Interrupted'],
+  ['claimed','Already claimed'],['existing_turn','Existing turn'],['failed_turn','Its answer failed'],['interrupted','Interrupted'],
   ['queue_receipt','Already in the queue. Reopen the factory to restore the link.'],
   ['reply_conflict','Conflicting reply'],['unverified_receipt','Receipt needs verification'],
 ])

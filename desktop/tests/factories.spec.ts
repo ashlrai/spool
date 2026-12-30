@@ -141,16 +141,21 @@ test('a changed pool file stays open to look at and needs one answer',async({pag
     actions:Object.fromEntries(Object.entries(pool.actions).filter(([id])=>id!=='fable'))}))
   const line=changes(page)
   await soon(page,expect=>expect(line).toBeVisible())
-  await expect(line).toHaveText('The pool file changed since you allowed it, so you can only look for now. '+
+  await expect(line).toHaveText('The pool file changed since you allowed it, so for now you can only look, pause and stop. '+
     'New agents: Grok. No longer there: Claude Fable. Runs differently: Codex. Higher limits: OpenAI. Also different: routes.')
   await expect(page.getByRole('heading',{name:'Queue',exact:true})).toBeAttached()
   await shot(page,'changed')
-  // It does nothing yet, and says the reason only once.
+  // To hold back new jobs needs no yes.
+  await button(page,'Pause new work').click()
+  await expect.poll(()=>native.cli('status').queue.paused).toBe(true)
+  native.cli('queue','resume')
+  await soon(page,expect=>expect(button(page,'Pause new work')).toBeVisible())
+  // It starts nothing yet, and says the reason only once.
   await button(page,'Home').click()
   await expect(home(page)).toBeAttached()
   await expect(page.getByRole('row',{name:/^tidy-the-parser.*Verified/})).toBeVisible()
   await expect(asks(page).getByRole('heading')).toHaveText('Allow the new version of your pool file?')
-  await expect(asks(page)).toContainText('so you can only look for now. New agents: Grok. No longer there: Claude Fable.')
+  await expect(asks(page)).toContainText('so for now you can only look, pause and stop. New agents: Grok. No longer there: Claude Fable.')
   await expect(line).toHaveCount(0)
   await expect(page.getByText(look)).toHaveCount(0)
   await button(page,'Run queue').click()
