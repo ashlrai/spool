@@ -627,6 +627,17 @@ class GlmTests(unittest.TestCase):
                 self.invoke(b"", "--fetch", *MAPS, reason="Try again later")
         self.assertEqual(self.connection.close.call_count, 4)
 
+    def test_repeated_usage_counts_are_converted_once(self):
+        details = [{"modelCode": "search", "usage": count % 2} for count in range(100)]
+        row = dict(MCP, usageDetails=details)
+        raw = json.dumps(envelope(row, WEEK))
+        if hasattr(glm_usage.integer, "cache_clear"):
+            glm_usage.integer.cache_clear()
+        convert = self.mock("glm_usage.int", wraps=int, create=True)
+        rows = glm_usage.DECODER.decode(raw)["data"]["limits"]
+        self.assertEqual(rows, [row, WEEK])
+        self.assertEqual(convert.call_count, 8)
+
     def test_numbers_are_not_scanned_again_after_json_parsing(self):
         details = [{"modelCode": "search", "usage": count} for count in range(100)]
         row = dict(MCP, usageDetails=details)
