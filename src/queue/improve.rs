@@ -650,6 +650,9 @@ struct Change {
     /// The half it is in, until it counts for the trial of a part of its request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lot: Option<Lot>,
+    /// Jobs this change takes back or whose lines it undoes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    undoes: Vec<String>,
 }
 
 impl Change {
@@ -664,9 +667,11 @@ impl Change {
     /// Write down how long each part of its way took. `sent` is the request that
     /// brought it to the branch `to`, if it did not only land here.
     fn arrived(&self, state: &Path, to: &str, sent: Option<flow::Sent>) -> Result<()> {
-        let Some(asked) = self.asked_at else {
-            // From before this was measured.
-            return Ok(());
+        let asked = match self.asked_at {
+            Some(asked) => asked,
+            // A take-back has no request of its own. From before this was measured.
+            None if self.angle == look::UNDO => self.at,
+            None => return Ok(()),
         };
         let way = flow::Way {
             job: &self.job,
@@ -677,6 +682,7 @@ impl Change {
             approved: self.approved_at,
             landed: self.at,
             sent,
+            undoes: &self.undoes,
         };
         flow::arrived(state, &way)
     }
@@ -1305,9 +1311,15 @@ impl Round<'_> {
         let (before, after, brief) = self.q.verified(entry)?;
         let writer = entry.writer.clone().context("missing writer")?;
         let held = look::held(&self.tree, &before, &after, &brief);
+        let mut undoes = look::undone_jobs(&self.tree, &before, &after);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
         change.by = Some(writer);
+        // A repair rewrites the fault. That is not undoing the change.
+        if let Some(repairs) = &change.repairs {
+            undoes.retain(|job| job != repairs);
+        }
+        change.undoes = undoes;
         if let Some(why) = held {
             change.why = Some(why);
             change.turn(State::Refused);

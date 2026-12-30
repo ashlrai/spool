@@ -120,6 +120,7 @@ that was refused or taken back is not in it.
 - **Share** is the part's share of all that time, and **Slowest** has the three jobs that
   waited longest there.
 - **Day before** says the same about the 24 hours before.
+- **Week** counts landed changes of the last seven days that were taken back or undone within seven days, and the share of those landed changes. A change undone after eight days is not counted.
 
 | Part | From | To |
 | --- | --- | --- |
