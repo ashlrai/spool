@@ -9,7 +9,7 @@ import {POST as link} from './cloud/link.mjs'
 import {GET as status} from './cloud/status.mjs'
 import {POST as heartbeat} from './cloud/heartbeat.mjs'
 import {POST as lease} from './cloud/lease.mjs'
-import {POST as checkpoint} from './cloud/checkpoint.mjs'
+import {GET as checkpointGet, POST as checkpoint} from './cloud/checkpoint.mjs'
 import {GET as grantsGet, POST as grantsPost} from './cloud/grants.mjs'
 import {useStore} from './cloud/state.mjs'
 import {sha256} from '../lib/cloud.mjs'
@@ -28,6 +28,7 @@ const routes = [
   ['POST', '/api/cloud/heartbeat', heartbeat],
   ['POST', '/api/cloud/lease', lease],
   ['POST', '/api/cloud/checkpoint', checkpoint],
+  ['GET', '/api/cloud/checkpoint', checkpointGet],
 ]
 const leaks = ['vault', 'SESSION_SECRET', process.env.SESSION_SECRET, 'provider_token', 'gho_', 'sess_test']
 

@@ -27,7 +27,7 @@ async function bearer(request, store) {
 }
 
 /** A database that does not answer must not look as if somebody were signed out. */
-async function answered(work) {
+export async function answered(work) {
   try {
     return await work()
   } catch (error) {
@@ -42,7 +42,8 @@ export const route = (method, work) => request => answered(async () => {
   if (request.method !== method) return json({error: 'method'}, 405)
   const store = await cloudStore()
   const user = await bearer(request, store)
-  return user ? work({user, store, body: await bodyOf(request)}) : json({error: 'signed_out'}, 401)
+  if (!user) return json({error: 'signed_out'}, 401)
+  return work({user, store, body: await bodyOf(request), query: new URL(request.url).searchParams})
 })
 
 /** Whether somebody asks more often in a minute than a person or a waiting command does. */

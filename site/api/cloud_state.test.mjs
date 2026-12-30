@@ -7,7 +7,7 @@ import {POST as link} from './cloud/link.mjs'
 import {GET as status} from './cloud/status.mjs'
 import {POST as heartbeat} from './cloud/heartbeat.mjs'
 import {POST as lease} from './cloud/lease.mjs'
-import {POST as checkpoint} from './cloud/checkpoint.mjs'
+import {GET as checkpointGet, POST as checkpoint} from './cloud/checkpoint.mjs'
 import {useStore} from './cloud/state.mjs'
 import {sha256} from '../lib/cloud.mjs'
 import {memoryStore} from '../lib/store.mjs'
@@ -92,14 +92,15 @@ test('link, lease and checkpoint written by one request are visible to the next'
   assert.equal(claimed.status, 200)
   const stored = await call(checkpoint, 'POST', '/api/cloud/checkpoint', {
     token: owner,
-    body: {factory_id: 'fac_1', jobs: []},
+    body: {factory_id: 'fac_1', jobs: [{id: 'repair-the-vault'}]},
   })
   assert.equal(stored.status, 200)
   const report = await call(status, 'GET', '/api/cloud/status', {token: owner})
   assert.equal(report.body.link.factory_id, 'fac_1')
   assert.equal(report.body.lease.epoch, 1)
   assert.equal(kept.checkpoint.user_id, 'usr_owner')
-  assert.equal(JSON.parse(kept.checkpoint.body).factory_id, 'fac_1')
+  const read = await call(checkpointGet, 'GET', '/api/cloud/checkpoint?factory_id=fac_1', {token: owner})
+  assert.deepEqual([read.status, read.body], [200, {factory_id: 'fac_1', jobs: [{id: 'repair-the-vault'}]}])
 })
 
 test('another user cannot read or write the factory', async () => {
@@ -125,6 +126,10 @@ test('another user cannot read or write the factory', async () => {
     body: {factory_id: 'fac_1', jobs: []},
   })
   assert.equal(stored.status, 400)
+  const read = await call(checkpointGet, 'GET', '/api/cloud/checkpoint?factory_id=fac_1', {token: other})
+  assert.equal(read.status, 400)
+  const none = await call(checkpointGet, 'GET', '/api/cloud/checkpoint?factory_id=fac_1', {token: owner})
+  assert.equal(none.status, 404)
 })
 
 test('a stale epoch is refused', async () => {
