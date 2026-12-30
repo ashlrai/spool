@@ -13,7 +13,8 @@ Read one JSON object from standard input, for example
                  "reverted_at": null, "disputed": false}]}
 
 Job and user IDs are integers or nonblank strings. Attempts keep the original
-job_id. A repository and positive PR number identify one set of ledger facts.
+job_id. A case-insensitive GitHub repository name and positive PR number
+identify one set of ledger facts. Repository names are returned in lower case.
 checks_passed covers all required checks. changed_files is a nonnegative count.
 Times are nonnegative Unix seconds, with null for no merge or revert. The
 window defaults to seven days and includes its last second. Prices and caps
@@ -73,9 +74,13 @@ def job_owners(jobs):
 def candidates(ledger, owners, now, window):
     seen, first, disputes = {}, {}, set()
     for row in ledger:
-        repo, number, job = row["repository"], row["number"], identifier(row["job_id"])
-        if not isinstance(repo, str) or not repo.strip() or type(number) is not int or number < 1:
-            raise ValueError("expected a repository and positive PR number")
+        repo, number = row["repository"], row["number"]
+        if not isinstance(repo, str) or not repo.strip():
+            raise ValueError("expected a nonblank repository")
+        repo = repo.strip().casefold()
+        if type(number) is not int or number < 1:
+            raise ValueError("expected a positive PR number")
+        job = identifier(row["job_id"])
         if job not in owners:
             raise ValueError("unknown job_id")
         merged, reverted = row["merged_at"], row["reverted_at"]
@@ -88,7 +93,9 @@ def candidates(ledger, owners, now, window):
         passed, disputed = row["checks_passed"], row["disputed"]
         if type(passed) is not bool or type(disputed) is not bool:
             raise ValueError("checks_passed and disputed must be booleans")
-        changed = credit.seconds(row["changed_files"], "changed_files")
+        changed = row["changed_files"]
+        if type(changed) is not int or changed < 0:
+            raise ValueError("changed_files must be a nonnegative integer")
         facts = job, merged, reverted, passed, disputed, changed
         if seen.setdefault((repo, number), facts) != facts:
             raise ValueError("conflicting ledger entries for the same pull request")
@@ -140,7 +147,8 @@ def plan(data):
             shadow = price
         outcomes.append(dict(user_id=user, repository=repo, job_id=job, number=number,
                              merged_at=merged, idempotency_key=idempotency_key(key),
-                             status=status, shadow_usd=shadow, billable_usd=shadow if enabled else 0))
+                             status=status, shadow_usd=shadow,
+                             billable_usd=shadow if enabled else 0))
     total = sum(used.values()) * price
     return dict(shadow_usd=total, billable_usd=total if enabled else 0, outcomes=outcomes)
 

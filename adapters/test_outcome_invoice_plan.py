@@ -45,14 +45,14 @@ class OutcomeInvoiceTests(unittest.TestCase):
 
     def test_split_prs_and_repeated_attempts_share_one_job_key(self):
         first = pr(7, attempt=1)
-        later = pr(2, merged_at=1100, attempt=2)
+        later = pr(2, merged_at=1100, attempt=2, repository="Org/Repo")
         plan = self.plan([later, first, first])
         self.assertEqual(plan, self.plan([first, later]))
         self.assertEqual(plan["billable_usd"], 5)
         outcome, = plan["outcomes"]
         self.assertEqual((outcome["job_id"], outcome["number"]), ("j1", 7))
         self.assertTrue(outcome["idempotency_key"])
-        retry, = self.plan([later])["outcomes"]
+        retry, = self.plan([later], enabled=False, price_usd=2)["outcomes"]
         self.assertEqual(retry["idempotency_key"], outcome["idempotency_key"])
 
     def test_pending_through_the_last_second_of_the_revert_window(self):
@@ -81,7 +81,7 @@ class OutcomeInvoiceTests(unittest.TestCase):
         self.assertEqual(other["billable_usd"], 5)
         self.assertEqual(plan["billable_usd"], 5)
 
-    def test_cap_in_merge_order_per_user_and_utc_month_across_repositories(self):
+    def test_cap_in_merge_order_per_user_and_utc_month(self):
         february = 31 * 86_400
         rows = [pr(9, merged_at=february - 1), pr(8, "j2", merged_at=february - 1),
                 pr(7, "j3", merged_at=february - 1),
@@ -93,6 +93,15 @@ class OutcomeInvoiceTests(unittest.TestCase):
         self.assertEqual(plan["billable_usd"], 15)
         self.assertEqual(len({r["idempotency_key"] for r in plan["outcomes"]}), 4)
 
+    def test_repositories_share_an_exact_decimal_cap_but_have_distinct_keys(self):
+        rows = [pr(1, repository="org/" + name) for name in "dcba"]
+        plan = self.plan(rows, price_usd=0.1, monthly_cap=0.3)
+        self.assertEqual(plan["billable_usd"], Decimal("0.3"))
+        self.assertEqual([(r["repository"], r["status"]) for r in plan["outcomes"]],
+                         [("org/a", "billable"), ("org/b", "billable"),
+                          ("org/c", "billable"), ("org/d", "capped")])
+        self.assertEqual(len({r["idempotency_key"] for r in plan["outcomes"]}), 4)
+
     def test_disabled_billing_shows_only_capped_shadow_amounts(self):
         rows = [pr(1), pr(2, "j2")]
         plan = self.plan(rows, enabled=False, monthly_cap=5)
@@ -101,9 +110,14 @@ class OutcomeInvoiceTests(unittest.TestCase):
                          [(5, 0), (0, 0)])
 
     def test_malformed_input_cannot_produce_a_partial_invoice(self):
-        for data in (b"{", b"[]", request([], enabled="false"), request([], price_usd=-1),
+        conflict = request([pr(1)])
+        conflict["jobs"].append({"id": "j1", "user_id": "u2"})
+        for data in (b"{", b"[]", b"\xff", conflict, request([], enabled="false"),
+                     request([], now=True), request([], price_usd=-1),
+                     request([], monthly_cap=float("nan")), request([], revert_window_seconds=-1),
                      request([pr(1), pr(2, "missing")]), request([pr(1), pr(2, checks_passed=1)]),
-                     request([pr(1), pr(1, "j2")])):
+                     request([pr(1), pr(2, disputed="false")]), request([pr(1), pr(1, "j2")]),
+                     request([pr(1, changed_files=True)]), request([pr(1, reverted_at=999)])):
             with self.subTest(data=data):
                 result = command(data)
                 self.assertEqual(result.returncode, 2)
