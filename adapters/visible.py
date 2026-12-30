@@ -90,9 +90,9 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        const label = match ? null : line.replace(/:$/, '');
-        const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
-                             : namePattern.test(label);
+        let name = match ? match[1] : line.replace(/:$/, '');
+        const usable = (!match || match[2].length <= 40) &&
+            (name === undefined ? !!previous : namePattern.test(name));
         const skip = !usable || line.length > 160 || isExcluded(el);
         // With no label waiting, skipped text changes nothing and needs no layout read.
         if (skip && !previous) continue;
@@ -109,11 +109,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             r.right > innerWidth || r.bottom > innerHeight) continue;
         if (hidden(el)) continue;
         if (!match) {
-            previous = {text:label, el:el, rect:r};
+            previous = {text:name, el:el, rect:r};
             continue;
         }
         if (hit(r) !== el) continue;
-        let name = match[1];
         // On a lower line, an amount outside the label's column belongs to another label.
         if (!name && r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
