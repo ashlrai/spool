@@ -62,6 +62,7 @@ mod quota;
 mod rehearsal;
 mod remote;
 mod report;
+mod requests;
 mod rests;
 mod roster;
 mod sandbox;
@@ -256,6 +257,8 @@ enum Command {
     Contribute(contribute::Options),
     /// Let safe changes from strangers land in your project.
     Receive(contribute::receive::Options),
+    /// Take work that people want on GitHub, Linear, Jira or Slack.
+    Requests(requests::Options),
     /// Count what a project on GitHub has proven, and who wrote it.
     Numbers(numbers::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
@@ -832,6 +835,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Improve { action } = cmd {
         let report = queue::improve::run(&pool, state, action)?;
         return go_on(report, &path, state, false, lease);
+    }
+    if let Command::Requests(options) = cmd {
+        return requests::run(&options, state);
     }
     if let Command::Receive(options) = cmd {
         return contribute::receive::run(&options, &pool, state);
