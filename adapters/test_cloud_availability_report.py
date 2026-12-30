@@ -1,5 +1,6 @@
 """Measure availability through the report's stdin and stdout."""
 
+from decimal import Decimal
 import json
 from pathlib import Path
 import subprocess
@@ -50,6 +51,22 @@ class CloudAvailabilityReportTests(unittest.TestCase):
             writer_overlaps=[dict(start=40, end=70, hosts=["laptop", "standby"])],
         )])
 
+    def test_overlap_follows_host_changes_and_skips_unpaid_time(self):
+        row, = self.report(10, 90, [factory((0, 35), (45, 100))], [
+            writer("a", 0, 100), writer("b", 0, 60), writer("c", 60, 100),
+            writer("d", 55, 65),
+        ])
+        self.assertEqual(row["available_seconds"], 70)
+        self.assertEqual(row["availability_percent"], 100)
+        self.assertEqual(row["outages"], [])
+        self.assertEqual(row["writer_overlaps"], [
+            dict(start=10, end=35, hosts=["a", "b"]),
+            dict(start=45, end=55, hosts=["a", "b"]),
+            dict(start=55, end=60, hosts=["a", "b", "d"]),
+            dict(start=60, end=65, hosts=["a", "c", "d"]),
+            dict(start=65, end=90, hosts=["a", "c"]),
+        ])
+
     def test_outages_stop_at_cancellation_and_resume_at_renewal(self):
         row, = self.report(10, 190, [factory((140, 200), (25, 70), (45, 100))], [
             writer("laptop", 55, 69), writer("standby", 175, 210),
@@ -74,6 +91,20 @@ class CloudAvailabilityReportTests(unittest.TestCase):
         self.assertTrue(all(not r["writer_overlaps"] for r in rows))
         self.assertEqual(rows[1]["availability_percent"], 0)
 
+    def test_renewal_does_not_split_an_outage_just_over_30_seconds(self):
+        result = self.invoke(
+            b'{"start":2000000000,"end":2000000100,"writers":[],"factories":['
+            b'{"user_id":"u1","factory_id":"f1","entitled":['
+            b'{"start":2000000000,"end":2000000020},'
+            b'{"start":2000000020,"end":2000000030.000000001}]}]}'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row, = json.loads(result.stdout, parse_float=Decimal)["factories"]
+        self.assertEqual(row["outages"], [
+            dict(start=2000000000, end=Decimal("2000000030.000000001"),
+                 duration_seconds=Decimal("30.000000001"), over_30_seconds=True),
+        ])
+
     def test_no_entitled_time_has_null_availability(self):
         rows = self.report(10, 20, [factory(), factory((0, 10), (20, 30), user="u2")],
                            [writer("a", 0, 30), writer("b", 0, 30)])
@@ -89,8 +120,15 @@ class CloudAvailabilityReportTests(unittest.TestCase):
     def test_malformed_input_exits_two_without_a_partial_report(self):
         data = dict(start=0, end=60, factories=[factory((0, 60))], writers=[])
         for bad in (
-            b"{", [], {}, dict(data, start=True), dict(data, end=0),
+            b"{", b'"\xff"', [], {}, dict(data, start=True), dict(data, end=0),
+            b'{"start":0,"start":1,"end":60,"factories":[],"writers":[]}',
+            b'{"start":0,"end":60,"factories":[],"writers":[],"extra":NaN}',
+            dict(data, writers={}), dict(data, factories=[None]),
+            dict(data, factories=[factory(), factory()]),
+            dict(data, factories=[factory(user="")]),
             dict(data, factories=[factory((20, 10))]),
+            dict(data, writers=[writer("a", -1, 30)]),
+            dict(data, writers=[writer("a", 0, 30, user="u2")]),
             dict(data, writers=[writer("a", 0, 10), writer(" ", 20, 30)]),
         ):
             with self.subTest(bad=bad):

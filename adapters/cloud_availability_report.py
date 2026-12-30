@@ -47,6 +47,13 @@ def unique_fields(pairs):
     return obj
 
 
+def finite_number(text):
+    value = Decimal(text)
+    if not value.is_finite():
+        raise ValueError("expected a finite JSON number")
+    return value
+
+
 def rows(obj, field):
     items = obj.get(field)
     if not isinstance(items, list) or not all(isinstance(row, dict) for row in items):
@@ -145,12 +152,24 @@ def report(data):
     ]}
 
 
+def encode(value):
+    # A float can erase nanoseconds from the end of an outage.
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ",".join(map(encode, value)) + "]"
+    if isinstance(value, dict):
+        fields = (json.dumps(key) + ":" + encode(item) for key, item in value.items())
+        return "{" + ",".join(fields) + "}"
+    return json.dumps(value, allow_nan=False)
+
+
 def main():
     try:
-        # Compare decimal timestamps before rounding any output to floats.
         data = json.loads(sys.stdin.buffer.read().decode("utf-8"),
-                          object_pairs_hook=unique_fields, parse_float=Decimal)
-        output = json.dumps(report(data), default=float, allow_nan=False)
+                          object_pairs_hook=unique_fields, parse_float=finite_number,
+                          parse_constant=finite_number)
+        output = encode(report(data))
     except (ValueError, ArithmeticError, RecursionError) as error:
         print(f"invalid input: {error}", file=sys.stderr)
         return 2
