@@ -893,7 +893,7 @@ mod tests {
             json!({"job":job,"family":kind,"way":way,"at":at,"ms":1,"passed":passed}).to_string()
         };
         let state = tempfile::tempdir().unwrap();
-        assert_eq!(by_week(state.path(), 4, now).unwrap(), [json!(0); 0]);
+        assert!(by_week(state.path(), 4, now).unwrap().is_empty());
         fs::create_dir(state.path().join("queue")).unwrap();
         let lines = [
             // Four weeks ago, which is one too many.
