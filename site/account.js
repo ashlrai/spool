@@ -76,10 +76,11 @@ async function signOut(csrf) {
 }
 
 async function approve(csrf) {
-  const code = $('device-code').value.trim().toUpperCase()
-  const { response, body } = await api('/api/auth/device/approve', {
+  const code = $('device-code').value.trim()
+  const cloud = location.pathname === '/cloud/device'
+  const { response, body } = await api(cloud ? '/api/cloud/device/confirm' : '/api/auth/device/approve', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ user_code: code, csrf }),
+    body: JSON.stringify(cloud ? { user_code: code } : { user_code: code.toUpperCase(), csrf }),
   })
   status(response.ok ? 'The command line can finish signing in.' : (body.error || 'That code is not waiting'))
 }
@@ -92,6 +93,7 @@ if (location.origin === 'https://spoolsf.com') {
     loadAccount().then(account => {
       if (!account) {
         $('device-signin').hidden = false
+      $('device-signin').querySelector('a').href = '/api/auth/github?next=' + encodeURIComponent(location.pathname)
         return
       }
       $('device-form').hidden = false

@@ -107,12 +107,12 @@ const list = parse(read('docs/README.md')).find(block => block.type === 'table')
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/pricing.md', '/pricing'], ['site/account.md', '/account'], ['site/account-device.md', '/account/device'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/pricing.md', '/pricing'], ['site/account.md', '/account'], ['site/account-device.md', '/account/device'], ['site/cloud-device.md', '/cloud/device'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
 /** What the website has of its own folder as it is. */
-const kept = name => !/^\.|\.(mjs|json|md|js|css|sql)$|^(out|api|lib|index\.html|404\.html|account\.html|account-device\.html)$/.test(name)
+const kept = name => !/^\.|\.(mjs|json|md|js|css|sql)$|^(out|api|lib|cloud|index\.html|404\.html|account\.html|account-device\.html|cloud-device\.html)$/.test(name)
 
 /** Where a link in a file of the repository leads on the website. What is not here is on GitHub,
     also the parts of the README, because the first page has others. */
@@ -404,6 +404,14 @@ page('site/account-device.md', '/account/device', {
 ${read('site/account-device.html')}
 <script type="module" src="${accountJs}"></script>`,
 })
+page('site/cloud-device.md', '/cloud/device', {
+  title: 'Allow this computer - Spool', words: 'Allow this computer', article: false,
+  about: 'Approve a Spool Cloud command-line sign-in with the code it shows.',
+  nodes: crumbs(['Spool', '/'], ['Account', '/account'], ['Allow this computer', '/cloud/device']),
+  main: `<link rel="stylesheet" href="${accountCss}">
+${read('site/cloud-device.html')}
+<script type="module" src="${accountJs}"></script>`,
+})
 
 page('site/contact.md', '/contact', {
   title: 'Contact the Spool team', words: 'Contact the Spool team', article: false,
@@ -480,7 +488,7 @@ write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
   size: `${Math.round(full.length / 1000)} KB`,
   'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status, page }) => `- ${name}: ${status ? status + '. ' : ''}${how} [Guide](${away(page, '')})`).join('\n')}`).join('\n\n'),
-  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
+  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
 const skill = read('skills/spool/SKILL.md'), skillAt = '/.well-known/agent-skills/spool/SKILL.md'

@@ -263,7 +263,7 @@ class Site(unittest.TestCase):
         self.assertRegex(page.source, r'/contact\.\w+\.js')
         policies = [h["value"] for r in json.loads((SITE / "vercel.json").read_text())["headers"] for h in r["headers"] if h["key"] == "Content-Security-Policy"]
         self.assertTrue(all("form-action 'none'" in value or "form-action 'self'" in value for value in policies))
-        self.assertTrue(all("form-action 'none'" in value for r in json.loads((SITE / "vercel.json").read_text())["headers"] if r.get("source") not in ("/account", "/account/device") for h in r["headers"] if h["key"] == "Content-Security-Policy" for value in [h["value"]]))
+        self.assertTrue(all("form-action 'none'" in value for r in json.loads((SITE / "vercel.json").read_text())["headers"] if r.get("source") not in ("/account", "/account/device", "/cloud/device") for h in r["headers"] if h["key"] == "Content-Security-Policy" for value in [h["value"]]))
 
     def test_home_links_to_pairing_for_a_running_factory(self):
         self.assertIn('<a href="/docs/phone">Pair your phone</a>', HOME.source)
@@ -297,7 +297,7 @@ class Site(unittest.TestCase):
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -430,7 +430,7 @@ class Site(unittest.TestCase):
                 self.assertEqual([step["position"] for step in steps], list(range(1, len(steps) + 1)))
                 self.assertEqual(steps[-1]["item"], OURS + address)
                 article = graph.get("TechArticle")
-                self.assertEqual(article is None, address in ("/docs", "/changelog", "/contact", "/account", "/account/device"), address)
+                self.assertEqual(article is None, address in ("/docs", "/changelog", "/contact", "/account", "/account/device", "/cloud/device"), address)
                 if article:
                     self.assertEqual((article["url"], article["headline"]), (OURS + address, steps[-1]["name"]))
                     self.assertEqual(article["dateModified"], DAYS.get(address, "2026-01-01"))
@@ -659,7 +659,7 @@ class Site(unittest.TestCase):
         for name in ("site.0123abcd.js", "docs.0123abcd.css"):
             self.assertIn("immutable", str([rule["headers"] for rule in config["headers"] if re.fullmatch(rule["source"], f"/{name}")]))
         for rule in config["headers"]:
-            if rule["source"] == "/((?!numbers$)(?!contact$)(?!pricing$)(?!account$)(?!account/device$).+)":
+            if rule["source"] == "/((?!numbers$)(?!contact$)(?!pricing$)(?!account$)(?!account/device$)(?!cloud/device$).+)":
                 continue  # Explicit single negative lookahead for the noncanonical paths.
             self.assertNotRegex(re.sub(r"\([^()]*\)", "", rule["source"]), r"[][{}*+?]")
         # Vercel skips a build when this command succeeds.
@@ -706,6 +706,8 @@ class Site(unittest.TestCase):
             "api/auth/device/start.mjs", "api/auth/device/poll.mjs", "api/auth/device/approve.mjs",
             "api/account.mjs", "api/account/entitlements.mjs", "api/account/quota.mjs",
             "api/billing/checkout.mjs", "api/billing/portal.mjs", "api/billing/webhook.mjs",
+            "api/cloud/device.mjs", "api/cloud/link.mjs", "api/cloud/status.mjs",
+            "api/cloud/heartbeat.mjs", "api/cloud/lease.mjs", "api/cloud/checkpoint.mjs",
         })
 
         def applies(part, host, accept, query):
@@ -713,7 +715,7 @@ class Site(unittest.TestCase):
             return value is not None and ("value" not in part or re.fullmatch(part["value"], value))
 
         for path in ("/", "/numbers", "/look", "/numbers.md", "/index.md", "/index.html", "/numbers.html",
-                     "/numbers/", "/Numbers", "/contact", "/contact.md", "/contact.html", "/contact/", "/Contact", "/account", "/account/device", "/account.md", "/api/contact", "/api/latest-numbers", "/api/latest-stars", "/docs/about", "/images/a.svg", "/missing"):
+                     "/numbers/", "/Numbers", "/contact", "/contact.md", "/contact.html", "/contact/", "/Contact", "/account", "/account/device", "/account.md", "/cloud/device", "/api/contact", "/api/latest-numbers", "/api/latest-stars", "/docs/about", "/images/a.svg", "/missing"):
             for host in ("spoolsf.com", "spool.ashlr.ai", "www.spoolsf.com", "preview.invalid", None):
                 for accept in ("text/html", "application/json, text/markdown", "*/*", None):
                     for query in ({}, {"look": ""}, {"look": "1"}):
@@ -721,8 +723,8 @@ class Site(unittest.TestCase):
                                     and all(applies(p, host, accept, query) for p in r.get("has", []))
                                     and not any(applies(p, host, accept, query) for p in r.get("missing", []))
                                     for h in r["headers"] if h["key"] == "Content-Security-Policy"]
-                        live = host == "spoolsf.com" and path in ("/", "/numbers", "/contact", "/account", "/account/device") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
-                        self.assertEqual(selected, [home_enabled if live and path == "/" else contact_enabled if live and path == "/contact" else account_enabled if live and path in ("/account", "/account/device") else enabled if live else strict], (path, host, accept, query))
+                        live = host == "spoolsf.com" and path in ("/", "/numbers", "/contact", "/account", "/account/device", "/cloud/device") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
+                        self.assertEqual(selected, [home_enabled if live and path == "/" else contact_enabled if live and path == "/contact" else account_enabled if live and path in ("/account", "/account/device", "/cloud/device") else enabled if live else strict], (path, host, accept, query))
         self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
 
 
