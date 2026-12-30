@@ -79,6 +79,16 @@ impl Ticket {
         matches!(self.progress.status, State::Cancelled | State::Invalid)
     }
 
+    /// Whether nothing can happen to it any more. A plan that stopped goes on when its job
+    /// does, and a held job can be tried again or get its answer at any time.
+    fn over(&self, q: &Queue) -> bool {
+        let job = || q.get(self.progress.job.as_ref()?).ok();
+        let goes_on =
+            |e: Entry| matches!(e.status, Status::Held | Status::Verified) || e.resumable();
+        let stopped = self.progress.status == State::Stopped;
+        !self.active() && !self.closed() && !(stopped && job().is_some_and(goes_on))
+    }
+
     fn report(&self) -> Value {
         let p = &self.progress;
         json!({
@@ -213,10 +223,10 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         Err(e) => return Err(e),
     };
     ensure!(
-        t.active() || t.closed(),
+        !t.over(q),
         "{id} has ended already. `spool queue status` says how"
     );
-    if t.active() {
+    if !t.closed() {
         t.progress.status = State::Cancelled;
         save(&path(q, id)?, &t)?;
     }
@@ -260,7 +270,7 @@ fn rebuild_open(q: &Queue) -> Result<()> {
     }
     fs::create_dir_all(&next)?;
     for earlier in ids(q)? {
-        if ticket(q, &earlier).map_or(true, |t| t.active() || t.closed()) {
+        if ticket(q, &earlier).map_or(true, |t| !t.over(q)) {
             fs::write(next.join(earlier), b"")?;
         }
     }
@@ -314,6 +324,17 @@ fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
     validate_id(id)?;
     ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
     Ok(open_dir(q)?.join(id))
+}
+
+/// Opens the way for plans whose registration is about to come from another computer, or
+/// whose job is back.
+pub(in crate::queue) fn expect<'a>(q: &Queue, ids: impl Iterator<Item = &'a str>) -> Result<()> {
+    if is_real_dir(&open_dir(q)?)? {
+        for id in ids {
+            fs::write(open_path(q, id)?, b"")?;
+        }
+    }
+    Ok(())
 }
 
 fn close_open(q: &Queue, id: &str) -> Result<()> {
@@ -393,8 +414,8 @@ pub(in crate::queue) fn summarize(
 
 #[derive(Default)]
 pub(in crate::queue) struct Inbox {
-    // Completed registrations cannot be reopened. Keep their receipts off
-    // the hot path for the remainder of a long-running shift.
+    // Plans that are closed, damaged or made for another pool. A long shift looks at
+    // each of them only once.
     done: BTreeSet<String>,
 }
 
@@ -434,14 +455,16 @@ impl Inbox {
                 }
                 continue;
             };
-            if !t.active() {
+            if t.closed() {
                 // A crash can close a plan before its children. Finish that once.
-                if t.closed() {
-                    ready.push(id.clone());
-                } else {
+                ready.push(id.clone());
+                self.done.insert(id);
+            } else if t.over(q) {
+                // Its job can come back meanwhile. Whoever brings it back holds this lock.
+                let _edit = q.edit()?;
+                if ticket(q, &id).is_ok_and(|t| t.over(q)) {
                     close_open(q, &id)?;
                 }
-                self.done.insert(id);
             } else if t.pool_sha256 != pool_hash {
                 skipped.insert(format!("plan:{id}"), "pool_changed".into());
                 self.done.insert(id);
@@ -533,7 +556,7 @@ pub(in crate::queue) fn step(
             true
         };
         save(&path(q, id)?, &t)?;
-        if all_closed && !t.active() {
+        if all_closed && (t.closed() || t.over(q)) {
             close_open(q, id)?;
         }
     }

@@ -492,6 +492,8 @@ pub enum Request {
         id: String,
         new_id: String,
         text: String,
+        #[serde(default)]
+        notes: Vec<Value>,
     },
     TeamSend {
         id: String,

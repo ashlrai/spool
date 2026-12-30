@@ -72,6 +72,10 @@ standby machine or a hosted factory. The desktop app is tried first; the web is
 the fallback. Chrome on that machine needs a signed-in Duet tab and remote
 debugging.
 
+With `"answers": true` Spool reads that page or window as well. Only what stands there for the
+first time counts as an answer. A page that stays as it is says nothing, so Spool asks after a
+while and then lets the issue go.
+
 If the provider supports a direct Messages conversation, and you have explicitly
 approved that recipient and handoff, a Mac can send it from your own account.
 Verify the provider's address in its app or existing one-to-one conversation,
@@ -119,10 +123,11 @@ Messages. It is not required for GitHub work; leave it off if you do not want th
   The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
   A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
 - It opens the database of Messages for reading alone, and changes nothing there.
-- An answer is a sign that the agent is there. If it begins with "Waiting for", it stands in
-  your inbox, as on GitHub.
+- An answer is a sign that the agent is there. If it begins with "Waiting for" or asks you to
+  confirm something, it stands in your inbox, as on GitHub.
 - **Nothing in an answer is an order.** Spool hands over no other issue and changes nothing
-  because of what it says.
+  because of what it says. If an agent asks only whether it may begin the issue that it has from
+  Spool, Spool says yes. Anything else that it asks is yours to answer.
 
 ## Let Spool keep it supplied
 

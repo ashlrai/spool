@@ -448,7 +448,7 @@ enum Command {
     /// Runs checks for the Spool on another computer, which starts it over SSH.
     #[command(hide = true)]
     Away,
-    /// Count verified outcomes from the queue ledger. Does not charge.
+    /// Count the pull requests whose checks passed and that stayed. Does not charge.
     #[command(hide = true)]
     Outcome,
     /// Read the log of one run, or see where recent time was spent.
@@ -526,7 +526,7 @@ fn app(cli: Cli) -> Result<Value> {
         }
         Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
         Command::Away => return checks::serve(),
-        Command::Outcome => return outcome::run(),
+        Command::Outcome => return outcome::run(&cli.pool),
         Command::Vault { action } => return vault::run(action, &cli.pool),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
@@ -859,7 +859,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Providers(options) => return providers::run(&pool, state, options),
         Command::Models => return models::run(&pool, state),
         Command::Offers(options) => return offers::run(&pool, state, options),
-        Command::Cloud(options) => return cloud::run(&pool, options),
+        Command::Cloud(options) => return cloud::run(&pool, state, options),
         Command::Lease(options) => return lease::run(state, options),
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),

@@ -71,6 +71,13 @@ impl Attempt<'_> {
         Ok(())
     }
 
+    /// Whether the last tenth of a plan is not for this job.
+    fn leaves_last(&self, rec: &Record) -> bool {
+        let job = self.queue.zip(rec.id.strip_prefix("q-"));
+        rec.units == 0
+            && job.is_some_and(|(queue, id)| queue.get(id).is_ok_and(|job| job.leaves_last()))
+    }
+
     /// Read these right before building a request, so a note written during
     /// one call reaches the next. Only queue jobs can receive them.
     fn notes(&self, rec: &Record) -> Result<Vec<Note>> {
@@ -759,6 +766,20 @@ impl Engine<'_> {
             .min()
     }
 
+    /// When something that a paid API was given is lost. Its other limits only keep down
+    /// what it costs: nothing is lost when one of them starts over.
+    fn grant_ends(&self, action: &Action, at: u64) -> Option<u64> {
+        let resource = &self.pool.resources[&action.writer];
+        let grants = self.pool.limits(resource).filter_map(|id| {
+            let crate::quota::Window::Expires { expires_at, .. } = self.pool.windows[id] else {
+                return None;
+            };
+            Some(expires_at)
+        });
+        let account = self.pool.groups[&resource.group].expires_at;
+        grants.chain(account).filter(|end| *end > at).min()
+    }
+
     pub(crate) fn update_choice(
         &self,
         choice: &mut Choice,
@@ -784,6 +805,10 @@ impl Engine<'_> {
             route.pace(self.pool, action).spend_by
         } else {
             self.deadline(action, route.ledger, route.at)
+        };
+        let deadline = match billing(self.pool, &action.writer) {
+            "api" => self.grant_ends(action, route.at),
+            _ => deadline,
         };
         let included = self.included(action);
         let all_in = self.permissions.all_in;
@@ -814,6 +839,7 @@ impl Engine<'_> {
         if self.permissions.all_in {
             let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
             (ledger.early, ledger.given) = (standing.early, standing.given);
+            ledger.last = standing.last;
         }
         Ok(ledger)
     }
@@ -1579,7 +1605,7 @@ impl Engine<'_> {
             units += u64::from(r.units);
         }
         ensure!(
-            rec.units + units <= u64::from(self.mission.budget),
+            rec.counted() + units <= u64::from(self.mission.budget),
             "mission budget exhausted"
         );
         // Recheck the writer before paying for readers and again at handoff.
@@ -1776,10 +1802,12 @@ impl Engine<'_> {
                 crate::trace::note_used(&mut detail, dir, event, key);
                 detail
             };
+            // What one took that still works stays taken.
+            let over = !matches!(result, Outcome::Unknown(..));
             match result {
                 Outcome::Asked(question) => {
                     // Waiting makes no sense if nothing is left for the next call.
-                    let left = rec.units + units <= u64::from(self.mission.budget);
+                    let left = rec.counted() + units <= u64::from(self.mission.budget);
                     let put = job
                         .as_deref()
                         .filter(|_| !self.mission.background_answer())
@@ -1851,7 +1879,9 @@ impl Engine<'_> {
                     rec.event(dir, "unknown", used(detail))?;
                 }
             }
-            costs.push((key, rec.events.last().and_then(credit::spent)));
+            if over {
+                costs.push((key, rec.events.last().and_then(credit::spent)));
+            }
         }
         let with = rec.pool_sha256.clone();
         let hear = |l: &mut Ledger| {
@@ -1865,6 +1895,12 @@ impl Engine<'_> {
                     l.calls.first_step(key, worker, first_ms);
                 }
             }
+        };
+        let settle = |l: &mut Ledger| {
+            for (key, cost) in costs {
+                l.usage.settle(self.pool, key, sent, cost, now())?;
+            }
+            anyhow::Ok(())
         };
         if let Some(why) = lost {
             rec.status = "uncertain".into();
@@ -1880,7 +1916,7 @@ impl Engine<'_> {
                 if soon && let Some(call) = l.pending.get_mut(&rec.id) {
                     call.until = call.until.map(|until| until.min(now() + LAST_WORDS));
                 }
-                Ok(())
+                settle(l)
             })?;
             let call = Ledger::load(self.state)?.pending.remove(&rec.id);
             return Err(why.context(call.context("lost reservation")?.wait(rec)));
@@ -1897,10 +1933,7 @@ impl Engine<'_> {
             // This also asks how many calls ran at once, and this one is among them.
             hear(l);
             l.pending.remove(&rec.id);
-            for (key, cost) in costs {
-                l.usage.settle(self.pool, key, sent, cost, now())?;
-            }
-            Ok(())
+            settle(l)
         })?;
         sign_ins::look(self.pool, self.state, unexplained.into_iter());
         if asked {
@@ -2004,6 +2037,40 @@ impl Engine<'_> {
             }
         }
         Ok(verdict)
+    }
+
+    /// What the check says about an answer, also when the answer is why it says nothing.
+    /// Otherwise the same answer would be checked again each time somebody tries again.
+    /// `broke` is what broke this check before that. The computer can be the reason once.
+    fn judge(&self, files: &Map<String>, broke: Option<&str>) -> Result<Verdict> {
+        // Nobody has to repair anything before these are tried again.
+        let endless = |said: &Result<Verdict>| {
+            let why = said.as_ref().err()?.root_cause().to_string();
+            match why.as_str() {
+                "command timed out" => Some("did not end in time"),
+                "command output exceeds limit" => Some("printed too much"),
+                _ => None,
+            }
+        };
+        let mut said = self.assess(files);
+        if let Some(how) = endless(&said) {
+            said = self.assess(files).map(|verdict| Verdict {
+                crash: verdict.crash.or(Some(how)),
+                ..verdict
+            });
+        }
+        let how = match (&said, endless(&said)) {
+            (Err(_), Some(how)) => how,
+            (Err(why), None) if broke == Some(&*format!("{why:#}")) => "broke its check again",
+            _ => return said,
+        };
+        // It is not the answer if a check does not work without it either. No guard has
+        // run before there was an answer.
+        self.assess(&self.files)?;
+        for guard in &self.mission.guards {
+            self.test_command(&self.files, &guard.verify, guard.timeout_ms, &|| Ok(()))?;
+        }
+        Ok(Verdict::new(false, Some(how)))
     }
 
     /// Whether this is Spool's own command, and whether it proves a change.
@@ -2410,14 +2477,25 @@ impl Engine<'_> {
             let revision = self.mission.revision.as_ref();
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
-            let check = || self.assess(&files);
+            let broke = rec
+                .events
+                .iter()
+                .rev()
+                .find(|e| e["event"] == "check_broke" && e["detail"]["step"] == step);
+            let broke = broke.and_then(|e| e["detail"]["why"].as_str());
+            let check = || self.judge(&files, broke);
             let Verdict {
                 passed,
                 hints,
                 crash,
                 computer,
             } = if changed {
-                queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
+                let said = queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check));
+                if let Err(why) = &said {
+                    let detail = json!({"step":step,"why":format!("{why:#}")});
+                    rec.event(dir, "check_broke", detail)?;
+                }
+                said?
             } else {
                 // Exact original bytes already failed the frozen baseline.
                 let known = rec.hint_ids.get(&0).filter(|_| !same);

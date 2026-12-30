@@ -1,6 +1,6 @@
 //! Provision one fixed, public adapter over an existing trusted SSH route.
 //! The peer never receives pool data, provider settings or sign-in material.
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod common;
 
 use crate::{

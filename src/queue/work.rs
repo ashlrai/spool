@@ -252,7 +252,7 @@ impl Task {
     }
 
     fn meter_keys(&self, pool: &Pool, permissions: &Permissions) -> Result<BTreeSet<String>> {
-        let left = u64::from(self.mission.budget).saturating_sub(self.entry.units);
+        let left = u64::from(self.mission.budget).saturating_sub(self.entry.counted());
         Ok(self
             .candidates(pool, permissions)?
             .into_iter()
@@ -1584,8 +1584,9 @@ fn consume(
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
             // Every place waits for the last job, so each stops after the call that runs.
-            // The next version goes on with it.
-            queue.changing.store(pause, Ordering::Release);
+            // The next version goes on with it, or the next round of a shift that is kept.
+            let round = !ends && timed && Instant::now() >= end && crate::service::goes_on();
+            queue.changing.store(pause || round, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
                 stopping = true;
@@ -1976,10 +1977,7 @@ fn consume(
                             entries: jobs.as_slice(),
                             slots: room(&active),
                         };
-                        ledger.leaves_last = e.ordinary()
-                            && e.units == 0
-                            && e.binding.is_none()
-                            && e.identity.revises.is_none();
+                        ledger.leaves_last = e.leaves_last() && e.binding.is_none();
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.

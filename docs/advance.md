@@ -54,7 +54,7 @@ plans that run side by side different files.
 | `ready` | Only without `--enqueue`: the next job is not handed in yet, because the time was up or the queue is paused |
 | `verified` | Every check passes. Take the patch |
 | `already_passing` | There was nothing to do |
-| `stopped` | A job failed, is held or was given up. `job` says which one |
+| `stopped` | A job failed, is held or was given up. `job` says which one. If it was held, the plan goes on after `spool queue retry` or its answer |
 | `budget_exhausted` | What is left does not pay for the next job |
 | `no_matching_action` | No worker that is switched on may do the next job |
 | `invalid` | A file or a check changed, or a check broke |
