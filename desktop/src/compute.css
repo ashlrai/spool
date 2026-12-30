@@ -29,7 +29,8 @@
 .computeIdentity>.inlineName{color:var(--ink);font-weight:550;min-width:0;white-space:nowrap}
 .computeIdentity svg{color:var(--soft);width:20px}
 .computeGrid small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.computeMachine>.computeCapacity{grid-column:1/-1;min-width:0;white-space:normal;overflow-wrap:anywhere;color:var(--soft);font-size:12px;padding-bottom:4px}
+.computeMachine>.computeCapacity{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 16px;min-width:0;white-space:normal;overflow-wrap:anywhere;color:var(--soft);font-size:12px;padding-bottom:4px}
+.computeMachine>.computeCapacity>span{min-width:0}
 .computeDetail h2{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .computeWarning{display:flex;align-items:center;gap:8px;color:var(--warn);margin-bottom:12px}
 .computeLine{display:block;position:relative;color:var(--brand);pointer-events:none}

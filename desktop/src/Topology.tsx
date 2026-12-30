@@ -186,7 +186,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
     return r.mode==='working'&&(!current||w?.target&&!targetCalls(r).length)?{...r,mode:'unread' as const,state:'Activity unconfirmed'}:r
   }),[s,app.now,current])
   const unrouted=useMemo(()=>{const routed=new Set(rows.map(r=>accountFor(s,r)?.id));return [...new Map((s.accounts??[]).filter(a=>mapAccount(a)&&!routed.has(a.id)).map(a=>[a.id,a])).values()]},[rows,s])
-  const {spots,wires,shared,height}=useMemo(()=>draw(rows,s),[rows,s])
+  const {spots,wires,shared,height:wideHeight}=useMemo(()=>draw(rows,s),[rows,s])
   /** By worker, what the person does with its account outside Spool. A session is on this computer only. */
   const yours=useMemo(()=>new Map(rows.filter(r=>r.host==='This computer'&&!s.workers[r.worker!]?.target).flatMap(r=>{
     const account=s.accounts?.find(a=>a.workers.includes(r.worker!)),now=app.now
@@ -197,7 +197,23 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
   const [active,setActive]=useState<string|null>(null),[over,setOver]=useState<Spot|null>(null),[open,setOpen]=useState(false)
   const activeSpot=spots.find(n=>n.key===active)?.key??spots[0]?.key??null
   const {data:compute,error:computeError}=useReport<ComputeReport>(app,{op:'compute',refresh:false},15000)
-  const place=columns(width,spots.some(n=>n.column===2),shared),mid=height/2,slim=width<700
+  // When the page is narrower than the three-column map, turn its columns into
+  // successive groups. The threads follow the left gutter rather than cutting
+  // through the cards. The same nodes, links and keyboard order remain available.
+  const compact=width<548,compactY=new Map<string,number>()
+  let lastY=102
+  if(compact)spots.forEach((n,i)=>{
+    if(i)lastY+=card+(n.column===spots[i-1].column?0:14)
+    compactY.set(n.key,lastY)
+  })
+  const y=(n:Spot)=>compactY.get(n.key)??n.y
+  const height=compact?lastY+38:wideHeight,mid=compact?32:height/2,slim=width<700&&!compact
+  const place=compact?[0,1,2].map(()=>({x:60,end:width-4,width:Math.max(0,width-64)})):columns(width,spots.some(n=>n.column===2),shared)
+  const route=(from:Spot,to:Spot)=>compact
+    ?'M'+place[from.column].x+' '+y(from)+'C'+(from.column===0?22:40)+' '+y(from)+' '+(from.column===0?22:40)+' '+y(to)+' '+place[to.column].x+' '+y(to)
+    :'M'+place[from.column].end+' '+y(from)+bend(place[from.column].end,y(from),place[to.column].x,y(to))
+  const spoolRoute=(n:Spot)=>compact?'M29 '+(mid+38)+'C8 '+(mid+38)+' 8 '+y(n)+' '+place[n.column].x+' '+y(n)
+    :'M58 '+mid+bend(58,mid,place[n.column].x,y(n))
   const live=rows.filter(r=>r.mode==='working'),used=new Set<Mode>(rows.map(r=>r.mode==='busy'?'ready':r.mode))
   const lit=over&&new Set(over.rows.map(r=>r.key))
   const faded=(list:Row[])=>(lit&&!list.some(r=>lit.has(r.key)))||(shown&&!list.some(r=>shown.has(r.worker!)))?' tpFade':''
@@ -215,7 +231,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
     const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
     const own=column?rows.map(r=>yours.get(r.key)).find(Boolean):undefined
     // Leave room for the separate outside activity label.
-    const brief=state==='Activity unconfirmed'&&(slim||own)?'Unknown':width<900?state.replace(/ of \d+/,''):state
+    const brief=state==='Activity unconfirmed'&&(width<700||own)?'Unknown':width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
     const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
     const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
@@ -234,19 +250,20 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
   }
   return <div className="tpMap">
     <div className="tpScroll" style={{maxHeight:open?undefined:tallest}} hidden={!rows.length}>
-      <div className="tpBox" ref={box} style={{height}} role="group" aria-label="Fleet map. The arrow keys move between computers, execution targets, tools and models." onKeyDown={keys} onPointerLeave={()=>setOver(null)}>
+      <div className="tpBox" ref={box} style={{height,minWidth:0}} role="group" aria-label="Fleet map. The arrow keys move between computers, execution targets, tools and models." onKeyDown={keys} onPointerLeave={()=>setOver(null)}>
         <svg width={width} height={height} aria-hidden>
-          {spots.filter(n=>n.column===0).map(n=><path key={n.key} className={'tpWire'+faded(n.rows)} d={'M58 '+mid+bend(58,mid,at(n).x,n.y)}/>)}
+          {spots.filter(n=>n.column===0).map(n=><path key={n.key} className={'tpWire'+faded(n.rows)} d={spoolRoute(n)}/>)}
           {wires.map(({key,from,to,rows:list})=>{
             const share=list.find(r=>r.left?.share!=null)?.left?.share
             return <path key={key} className={'tpWire tp-'+bestMode(list)+faded(list)} strokeWidth={1.4+(share??0)*(shared?.012:.026)}
-              d={'M'+at(from).end+' '+from.y+bend(at(from).end,from.y,at(to).x,to.y)}/>
+              d={route(from,to)}/>
           })}
           {wires.filter(w=>w.to.column===1&&w.rows.some(r=>yours.has(r.key))&&!w.rows.some(r=>r.mode==='working')).map(({key,from,to,rows:list})=>
-            <g key={'you'+key} data-thread={list[0].mark} className={faded(list)}><path className="tpLive tpYou" d={'M'+at(from).end+' '+from.y+bend(at(from).end,from.y,at(to).x,to.y)}/></g>)}
+            <g key={'you'+key} data-thread={list[0].mark} className={faded(list)}><path className="tpLive tpYou" d={route(from,to)}/></g>)}
           {live.map(row=>{
             // One thread from Spool to the model. It passes behind the cards.
-            const path=spots.filter(n=>n.rows.includes(row)).reduce<{d:string;x:number;y:number}>((p,n,i,all)=>
+            const through=spots.filter(n=>n.rows.includes(row))
+            const path=compact?through.map((n,i)=>i?route(through[i-1],n):spoolRoute(n)).join(' '):through.reduce<{d:string;x:number;y:number}>((p,n,i,all)=>
               ({d:p.d+bend(p.x,p.y,at(n).x,n.y)+'H'+(at(n).end-(i===all.length-1?20:0)),x:at(n).end,y:n.y}),{d:'M58 '+mid,x:58,y:mid}).d
             return <g key={row.key} data-thread={row.mark} className={faded([row])}><path className="tpLive" d={path}/></g>
           })}
@@ -260,7 +277,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
             :!host?.sample?{label:notRead,detail:unread}
             :host.sample.observed_at>app.now?{label:'Clock ahead',detail:'Observation time is ahead of this clock.'}
             :!freshCompute(host,app.now)?{label:'Last reading',detail:'The last machine reading is historical.'}:null
-          return <MapSpot key={n.key} n={n} i={i} active={activeSpot} query={query} s={s} now={app.now} current={current}
+          return <MapSpot key={n.key} n={compact?{...n,y:y(n)}:n} i={i} active={activeSpot} query={query} s={s} now={app.now} current={current}
             sample={host?.sample??null} reading={reading}
             slim={slim} at={at(n)} faded={faded(n.rows)} say={say} onPick={onPick} setOver={setOver} setActive={setActive}/>
         })}

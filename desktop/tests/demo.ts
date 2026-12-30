@@ -105,6 +105,9 @@ const sample=(host:number,ago:number):ComputeSample=>({version:1,platform:host==
 const hosts=['local','studio','cedar'], each=<T,>(make:(host:number)=>T)=>Object.fromEntries(hosts.map((id,host)=>[id,make(host)]))
 const compute={...head,machines:each(host=>({sample:sample(host,20),workers:[['opus','grok','agy'],['qwen'],['local']][host],fresh:true,scan_failed:false,trend:Array.from({length:30},(_,i)=>sample(host,(30-i)*60)),
   disk_forecast:host?null:{bytes_per_hour:3*gb,full_at:now+9*hour},
+  does:['checks and builds on 6 cores','2 runs from here','nothing from here'][host],
+  could_take:['8 cores','3 cores','nothing, it is busy'][host],
+  last_hour:host?['','2 checks and 1 proof in 18m','nothing'][host]:undefined,
   idle_models:host?[]:['oMLX holds 19.3 GB of memory and has not worked for 3h 12m. With an Idle Timeout in its settings it gives that back by itself.']})),
   spool:{cores_in_use:6,cores_allowed:14,cores_left:4,work_waits:false}}
 const tool=(current:string|null,available:string|null=current,manager='npm')=>({manager,current,available,state:!current?'missing':current===available?'current':'available',detail:current===available?'':'newer_release',observed_at:now-900})
@@ -143,7 +146,24 @@ const spend=(days:number)=>({summary:'',total:{...costs(212e6,184.2e6,601,21.4e6
   unpriced:{'The tool told nothing.':{unpriced_calls:41}},days:Array.from({length:days},(_,i)=>({...costs(3e7,(14+(i*37)%23)*1e6,60,(1+(i*5)%7)*7e5),day_start:(Math.floor(now/day)-days+1+i)*day}))})
 const analytics=(days:number)=>({...head,spend:spend(days),days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
   workers:Object.fromEntries(writers.map((id,i)=>[id,stats(300>>i)])),groups:Object.fromEntries(['claude','xai','google','cognition','studio'].map((id,i)=>[id,stats(320>>i)])),models:Object.fromEntries(['claude-made-up-5','qwen-coder-30b'].map((id,i)=>[id,stats(300>>i)])),
-  coverage:{records:900,unreadable:0,truncated:false,ungrouped_calls:0,unmodeled_calls:0,unattributed_units:0}})
+  coverage:{records:900,unreadable:0,truncated:false,ungrouped_calls:0,unmodeled_calls:0,unattributed_units:0},
+  way:{says:'A change takes 65 min from the idea to main. The longest part is waiting for the pull request before it, 20 min.',
+    does:'The loop is shortening waiting for the pull request before it.',
+    from:'The average of 18 changes in the last day',longest:'sending',
+    parts:[
+      {part:'idea',what:'waiting for its turn',share_bps:308,mean_ms:120_000,slowest:[{job:job(0,'',0).id,ms:240_000},{job:job(1,'',0).id,ms:180_000}]},
+      {part:'place',what:'waiting for an agent with room',share_bps:1231,mean_ms:480_000,slowest:[{job:job(2,'',0).id,ms:900_000},{job:job(4,'',0).id,ms:720_000}]},
+      {part:'agent',what:'the work of its agent',share_bps:2308,mean_ms:900_000,slowest:[{job:'fix-the-rounding-of-totals',ms:1_500_000},{job:job(5,'',0).id,ms:1_200_000}]},
+      {part:'proof',what:'its own test',share_bps:615,mean_ms:240_000,slowest:[{job:job(6,'',0).id,ms:360_000}]},
+      {part:'again',what:'another try after that test failed',share_bps:462,mean_ms:180_000,slowest:[{job:job(8,'',0).id,ms:420_000}]},
+      {part:'judge',what:'waiting for a judge and the verdict',share_bps:308,mean_ms:120_000,slowest:[{job:job(3,'',0).id,ms:300_000}]},
+      {part:'landing',what:'waiting to land here',share_bps:462,mean_ms:180_000,slowest:[{job:job(9,'',0).id,ms:240_000}]},
+      {part:'sending',what:'waiting for the pull request before it',share_bps:3077,mean_ms:1_200_000,slowest:[{job:job(10,'',0).id,ms:2_400_000},{job:job(11,'',0).id,ms:1_800_000},{job:job(12,'',0).id,ms:1_500_000}]},
+      {part:'repair',what:'sending it again after a failed check or a conflict',share_bps:308,mean_ms:120_000,slowest:[{job:job(13,'',0).id,ms:300_000}]},
+      {part:'computer',what:'waiting for a computer at GitHub',share_bps:462,mean_ms:180_000,slowest:[{job:job(14,'',0).id,ms:360_000}]},
+      {part:'github',what:'the checks at GitHub',share_bps:462,mean_ms:180_000,slowest:[{job:job(15,'',0).id,ms:300_000}]},
+    ]},
+  places:{says:'The places of the agents were at work for 37% of the last day. Most of the rest, 31%: no job was waiting.'}})
 const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:false,
   workers:Object.fromEntries(writers.map((id,i)=>[id,{calls:300>>i,traced:280>>i,ms:(9-i)*hour*1000,time:{thinking:(4-i%3)*hour*900,editing:hour*700,testing:hour*1200,reading:hour*300,waiting:i*hour*150},untold_ms:hour*90}])),
   waste:[['retry','python -m pytest'],['reread','src/dates.py'],['idle',null],['failed_check',null]].map(([kind,target],i)=>({kind,worker:pick(writers,i),target,count:40-i*7,ms:(30-i*6)*minute*1000,runs:over.slice(i,i+3).map(j=>j.run)}))}
