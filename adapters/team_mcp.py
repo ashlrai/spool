@@ -603,7 +603,10 @@ def main():
         return 2
     try:
         Server(native, sys.stdout.buffer, args.structured).serve(sys.stdin.buffer)
-    except (BrokenPipeError, KeyboardInterrupt):
+    except (OSError, ValueError):
+        print("Cannot read MCP input.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
         return 1
     return 0
 

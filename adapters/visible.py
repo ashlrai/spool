@@ -58,7 +58,8 @@ _PREAMBLE = r"""
             if (concealed.has(p)) { result = concealed.get(p); break; }
             path.push(p);
             const style = getComputedStyle(p);
-            if (style.visibility !== 'visible') invisible.add(p);
+            const mask = style.webkitTextSecurity;
+            if (style.visibility !== 'visible' || (mask && mask !== 'none')) invisible.add(p);
             if (p === el && invisible.has(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
                 /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
@@ -158,8 +159,9 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
     const tables = Array.from(document.querySelectorAll('table')).filter(table => {
-        if (!table.tHead || table.tHead.rows.length !== 1) return false;
-        const headers = Array.from(table.tHead.rows[0].cells);
+        const head = table.tHead, headerRows = head && head.rows;
+        if (!headerRows || headerRows.length !== 1) return false;
+        const headers = Array.from(headerRows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
@@ -509,7 +511,9 @@ def observe(argv):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
     require_option(_valid_label(args.label))
-    require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
+        raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
+                       "(1 to 100000000000000) and retry.")
     def check_reset(at):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "

@@ -723,6 +723,15 @@ class Readiness(unittest.TestCase):
             self.addCleanup(item.stop)
         self.assertEqual(access.executable("codex"), self.root / program)
 
+    def test_repeated_path_entries_are_validated_once(self):
+        spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, PATH=os.pathsep.join([str(self.root)] * 40)), \
+                patch.object(Path, "is_absolute", autospec=True, side_effect=Path.is_absolute) as absolute:
+            spec.loader.exec_module(fresh)
+        self.assertEqual(absolute.call_count, 1)
+        self.assertEqual(fresh.SEARCH, (self.root,))
+
     def test_repeated_path_entries_are_searched_once(self):
         folders = [self.root / "first", self.root / "second"]
         spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)

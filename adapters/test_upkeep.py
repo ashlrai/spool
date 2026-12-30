@@ -328,6 +328,19 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.probed("claude", self.claude.path, self.root)
 
+    def test_metadata_skips_a_body_known_to_exceed_the_limit(self):
+        class Response(io.BytesIO):
+            @property
+            def length(self):
+                return self.getbuffer().nbytes - self.tell()
+
+        data = b"x" * u.LIMIT
+        self.assertEqual(u.read_metadata(Response(data)), data)
+        response = Response(data + b"x")
+        with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+            u.read_metadata(response)
+        self.assertEqual(response.tell(), 0)
+
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
@@ -1991,6 +2004,19 @@ time.sleep(60)"""
                     images = u.process_images(self.root)
                 resolve.assert_called_once_with("/nowhere/bin/gemini")
                 self.assertIn(target, images)
+
+    def test_a_failed_node_scan_is_ignored_only_if_all_nodes_exited(self):
+        gemini = u.Install("gemini", "0.74.0", "npm", self.brew / "bin/gemini", self.brew)
+        rows = b"22 node\n33 /usr/bin/node"
+        live = {33}
+        with (
+            patch.object(u, "command", side_effect=[rows, u.Refusal("command_failed")] * 2),
+            patch.object(u, "alive", side_effect=lambda pid: pid in live),
+        ):
+            with self.assertRaisesRegex(u.Refusal, "process_state_unavailable"):
+                u.ensure_stopped(gemini, self.root)
+            live.clear()
+            u.ensure_stopped(gemini, self.root)
 
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {

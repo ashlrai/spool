@@ -804,6 +804,16 @@ class Import(unittest.TestCase):
         chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))
         self.assertEqual(chosen["memories"][0]["bytes"], len(ANS.encode()))
 
+    def test_coding_agent_transcripts_require_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        for agent in ("Claude Code", "Codex", "Devin"):
+            answer = agent + ": " + ANS
+            self.note.write_text("User: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(agent=agent), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_copied_chat_page_requires_a_single_selected_answer(self):
         for mark in ("", "##### "):
             self.note.write_text(mark + "You said:\nPRIVATE_QUESTION\n" + mark + "ChatGPT said:\n" + ANS)

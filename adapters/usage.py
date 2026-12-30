@@ -264,7 +264,11 @@ def agy_limits(data, group):
     if selected is None:
         raise Reason("The configured agy group is not in the usage report. List the exact "
                      "group names with --inventory.")
-    require("error" not in selected and selected.get("disabled", False) is False)
+    disabled = selected.get("disabled", False)
+    require("error" not in selected and type(disabled) is bool)
+    if disabled:
+        raise Reason("The configured agy group is disabled. Use --inventory instead of "
+                     "--group and --map to find an enabled group.")
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
     return unique([(item["window"], item) for item in buckets])
@@ -463,6 +467,7 @@ def read_codex(child, *, want_models=True):
         # limits count without it.
         with suppress(Exception):
             found = {}
+            names = set()
             # Spool's worker always goes to OpenAI, whatever the settings name.
             for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 require(len(found) < 800)
@@ -471,6 +476,8 @@ def read_codex(child, *, want_models=True):
                 default = row.get("isDefault", False)
                 require(type(default) is bool)
                 require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
+                require(model not in names)
+                names.add(model)
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours. A new model with only those is left out,
                 # and the others are as good as before.
@@ -497,7 +504,6 @@ def read_codex(child, *, want_models=True):
                             require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
-                require(model not in found)
                 found[model] = uses
                 if default:
                     require("default" not in found)
@@ -549,8 +555,11 @@ def agy_models(binary, cwd, env, timeout=10):
     for match in _AGY_MODEL.finditer(said):
         # The first character of the label takes at most four UTF-8 bytes.
         start = match.end()
-        label = said[start:start + 4].decode(errors="replace")
-        if not label or label[0].isspace():
+        if start == len(said):
+            continue
+        first = said[start]
+        label = chr(first) if first < 128 else said[start:start + 4].decode(errors="replace")[0]
+        if label.isspace():
             continue
         name = match.group(1).decode()
         if "orchestrator" in name or name in models:

@@ -121,6 +121,19 @@ class Integrations(unittest.TestCase):
             self.assertEqual(result["sources"][name], scan.source("missing"))
         self.assertTrue(result["refresh"])
 
+    def test_inventory_timeout_covers_cli_lookups(self):
+        from concurrent.futures import Future
+
+        # Let the wait expire with every job still pending.
+        with (
+            patch("integrations.background", side_effect=lambda *args: Future()),
+            patch("integrations.wait"),
+            patch("integrations.executable", return_value=None) as lookup,
+        ):
+            sources = scan.inventory(False)["sources"]
+        lookup.assert_not_called()
+        self.assertEqual(sources, {key: scan.source("failed") for key in SOURCES})
+
     def test_failed_cli_lookup_preserves_other_inventory_sources(self):
         def lookup(name, path):
             if name == "codex":
@@ -1133,6 +1146,7 @@ class Integrations(unittest.TestCase):
             (False, b"  --json   Print\n", "ok", 2),
             (True, b"  --all   List every scope\n", "unsupported", 3),
             (True, b"  --json   Print\n", "failed", 3),
+            (True, b"  -j,--json   Print\n", "failed", 3),
         ]:
 
             def fake_run(command, cwd, env, deadline, found=None):
@@ -1449,6 +1463,23 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(row["state"], "ok", key)
                 self.assertEqual([v["id"] for v in row["items"]], [label])
             self.assertEqual(value["sources"]["node_sdks"]["state"], "missing")
+
+    def test_cli_reads_small_chunks_and_keeps_replies_at_the_limit(self):
+        full = b"x" * (128 * 1024)
+        for reply, limit in [(b"  plugin\n", scan.LIMIT), (full, len(full))]:
+            child = SimpleNamespace(stdout=io.BytesIO(reply), wait=lambda: 0)
+            with (
+                patch("integrations.WINDOWS", True),
+                patch("integrations.LIMIT", limit),
+                patch("integrations.time.monotonic", return_value=0),
+                patch("integrations.subprocess.Popen", return_value=child),
+                patch.object(child.stdout, "read", wraps=child.stdout.read) as read,
+            ):
+                raw = scan.run_cli(["claude", "--help"], ".", {}, 5)
+            self.assertEqual(raw, reply)
+            sizes = [call.args[0] for call in read.call_args_list]
+            self.assertGreater(min(sizes), 0)
+            self.assertLessEqual(max(sizes), 64 * 1024)
 
     def test_provider_wait_and_output_size_are_bounded(self):
         import time
