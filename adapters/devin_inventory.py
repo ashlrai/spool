@@ -281,6 +281,10 @@ def inventory(included_only=False):
                         "Could not start the Devin CLI; "
                         "check that it is installed and executable and try again"
                     ) from err
+                if os.name == "posix" and result.returncode < 0:
+                    raise FailedCommand(
+                        f"`devin {' '.join(args[:2])}` was terminated by signal {-result.returncode}"
+                    )
                 # An old version can end its help with an error. That is no reason to stop.
                 if result.returncode != 0 and args != ("--help",):
                     raise FailedCommand(

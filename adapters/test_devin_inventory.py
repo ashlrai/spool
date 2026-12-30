@@ -981,6 +981,28 @@ class DevinCommandTests(unittest.TestCase):
                 ],
             )
 
+    @unittest.skipUnless(os.name == "posix", "POSIX signal return codes")
+    def test_signal_stops_inventory_even_when_the_command_wrote_output(self):
+        for target in ("--help", "auth status", "models list"):
+            self.args.clear()
+
+            def cli(argv, **options):
+                done = self.command(argv, **options)
+                if " ".join(argv[1:3]) == target:
+                    done.returncode = -signal.SIGTERM
+                return done
+
+            with (
+                patch("subprocess.run", side_effect=cli),
+                self.assertRaises(devin.FailedCommand) as stopped,
+            ):
+                devin.inventory()
+            self.assertEqual(
+                str(stopped.exception),
+                f"`devin {target}` was terminated by signal {signal.SIGTERM.value}",
+            )
+            self.assertEqual(" ".join(self.args[-1][:2]), target)
+
     def test_help_ending_in_an_error_still_shows_its_features(self):
         real = self.command
 
