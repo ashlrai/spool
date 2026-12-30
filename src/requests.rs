@@ -120,6 +120,8 @@ struct Ask {
     script: &'static str,
     args: Vec<String>,
     key: Option<(String, String)>,
+    /// The file that the script reads. Whoever holds the lock writes it.
+    settings: Option<(PathBuf, Value)>,
 }
 
 pub fn run(options: &Options, state: &Path) -> Result<Value> {
@@ -130,6 +132,9 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(options.for_seconds);
     let ask = options.from.ask(&folder)?;
     let _alone = lock(&folder.join(format!(".{}.lock", ask.name)))?;
+    if let Some((file, settings)) = &ask.settings {
+        save(file, settings)?;
+    }
     loop {
         let began = Instant::now();
         let out = ask.once();
@@ -187,6 +192,7 @@ impl Place {
                     .map(ToString::to_string)
                     .collect(),
                 key: Some(key),
+                settings: None,
             })
         };
         match self {
@@ -204,17 +210,15 @@ impl Place {
                     }
                 }
                 let file = folder.join(format!(".{place}.json"));
-                save(
-                    &file,
-                    &json!({"repository":repo,"name":name,"limit":AT_ONCE,
-                    "templates":missions,"drafts":out}),
-                )?;
-                let file = file.to_str().context("expected a UTF-8 path")?;
+                let settings = json!({"repository":repo,"name":name,"limit":AT_ONCE,
+                    "templates":missions,"drafts":out});
+                let path = file.to_str().context("expected a UTF-8 path")?;
                 Ok(Ask {
                     name: place,
                     script: GITHUB,
-                    args: vec![file.into(), "--fetch".into()],
+                    args: vec![path.into(), "--fetch".into()],
                     key: None,
+                    settings: Some((file, settings)),
                 })
             }
             Self::Linear { team, with, key: k } => {
@@ -253,6 +257,7 @@ impl Place {
                     script: SLACK,
                     args,
                     key: Some(key(SLACK_KEY, "slack.com")?),
+                    settings: None,
                 })
             }
         }

@@ -73,6 +73,7 @@ Repeat `--person` for more people. The token of your Slack app is in `SPOOL_SLAC
 vault under that name. The app has to be in the channel and may read its history, which is
 `channels:read` and `channels:history`, or `groups:read` and `groups:history` for a private one.
 Messages of bots, edited messages and channels that you share with another company are left out.
+The first look takes the newest hundred messages, and one after a long pause the newest 4,000.
 
 ## Keep it going
 

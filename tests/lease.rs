@@ -30,6 +30,8 @@ impl Factory {
             .arg(self.0.path().join("pool.json"))
             .args(["--json", "lease", "--at", &at.to_string()])
             .args(args)
+            .env_remove("SPOOL_LEASE_URL")
+            .env_remove("SPOOL_LEASE_TOKEN")
             .current_dir(self.0.path())
             .output()
             .unwrap();
@@ -46,6 +48,8 @@ impl Factory {
             .arg(self.0.path().join("pool.json"))
             .args(["--json", "lease", "--at", &at.to_string()])
             .args(args)
+            .env_remove("SPOOL_LEASE_URL")
+            .env_remove("SPOOL_LEASE_TOKEN")
             .current_dir(self.0.path())
             .output()
             .unwrap();
@@ -125,6 +129,8 @@ fn at_once(factory: &Factory, jobs: &[String]) -> usize {
             .arg(factory.0.path().join("pool.json"))
             .args(["--json", "lease", "--at", "1001", "dispatch"])
             .args(["--host", "laptop", "--epoch", "1", "--job", job])
+            .env_remove("SPOOL_LEASE_URL")
+            .env_remove("SPOOL_LEASE_TOKEN")
             .current_dir(factory.0.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

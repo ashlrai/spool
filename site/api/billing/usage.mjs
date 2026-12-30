@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { currentSession, readEntitlement } from '../../lib/account.mjs'
+import { currentSession } from '../../lib/account.mjs'
 import { equal, fail, hostOk, json, readJson, secretOk, sha256 } from '../../lib/cloud.mjs'
 import { planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
@@ -8,6 +8,7 @@ import { openStore } from '../../lib/store.mjs'
 const path = '/api/billing/usage'
 const meters = ['hosted_factory_hour', 'agent_run', 'compute_minute', 'verified_outcome']
 const count = value => Number.isSafeInteger(value) && value >= 0
+const amount = value => Number.isFinite(value) && value >= 0
 const unavailable = () => fail('Usage is unavailable', 503)
 
 function valid(row) {
@@ -40,9 +41,26 @@ async function record(request, options) {
   return json(result)
 }
 
-function summary(pricing, plan, totals, now, period) {
+function outcomeEstimate(settings, used, billable) {
+  const price = used ? settings?.price_usd : 0
+  const cap = used ? settings?.monthly_cap : 0
+  if (!amount(price) || !amount(cap)) return null
+  // A decimal cap can divide just below a whole fee, e.g. 0.30 / 0.10.
+  const limit = price === 0 ? used : cap / price
+  const fees = Math.min(used, Math.floor(limit + limit * Number.EPSILON))
+  const estimated = Math.round(fees * price * 100)
+  return { used, estimated_cents: estimated, billable_cents: billable ? estimated : 0, capped: fees < used }
+}
+
+function summary(pricing, plan, interval, totals, now, period) {
   const seats = plan.per_seat ? plan.min_seats : 1
   if (!count(seats) || !seats) return unavailable()
+  const price = plan.contact ? null : interval === 'year' ? plan.annual_usd : plan.monthly_usd
+  if (price !== null && !amount(price)) return unavailable()
+  const subscription = price === null ? null : Math.round(price * seats * 100)
+  const annual = interval === 'year' ? subscription : null
+  const fee = annual === null ? subscription : Math.round(annual / 12)
+  const lines = [{ kind: 'plan', amount_cents: fee }]
   const rates = plan.id === 'payg' ? pricing.payg_usd : pricing.overage_usd
   const usage = {}, alerts = []
   let overage = 0
@@ -53,25 +71,31 @@ function summary(pricing, plan, totals, now, period) {
     const included = allowance === null ? null : allowance * seats
     const extra = included === null ? 0 : Math.max(0, used - included)
     const rate = extra && plan.billing?.usage !== false ? rates?.[meter] : 0
-    if (!Number.isFinite(rate) || rate < 0) return unavailable()
+    if (!amount(rate)) return unavailable()
     // Pay as you go can cost a fraction of a cent per minute.
     const cents = extra * rate * 100
     overage += cents
     usage[meter] = { used, included, extra, overage_cents: Math.round(cents) }
+    if (meter !== 'verified_outcome') lines.push({ kind: 'overage', meter, amount_cents: usage[meter].overage_cents })
     for (const percent of pricing.alert_percents ?? [50, 80, 100]) {
       if (included > 0 && used * 100 >= included * percent) alerts.push({ kind: 'included', meter, percent })
     }
   }
 
+  const outcome = outcomeEstimate(pricing.outcome, usage.verified_outcome.used, plan.billing?.outcome === true)
+  if (!outcome) return unavailable()
+  lines.push({ kind: 'outcome', meter: 'verified_outcome', amount_cents: outcome.billable_cents })
+  const total = cents => fee === null ? null : fee + cents + outcome.billable_cents
+  const overageCents = Math.round(overage)
   const year = now.getUTCFullYear(), month = now.getUTCMonth()
   const start = Date.UTC(year, month), end = Date.UTC(year, month + 1)
   const elapsed = now - start
   const projected = elapsed ? Math.round(overage * (end - start) / elapsed) : 0
-  const fee = plan.monthly_usd === null ? null : Math.round(plan.monthly_usd * seats * 100)
   return json({
     period, plan: plan.id, seats, seats_estimated: plan.per_seat === true,
-    meters: usage, overage_cents: Math.round(overage), alerts,
-    projection: { is_projection: true, overage_cents: projected, total_cents: fee === null ? null : fee + projected },
+    meters: usage, overage_cents: overageCents, alerts,
+    invoice_preview: { interval, annual, outcome, lines, total_cents: total(overageCents) },
+    projection: { is_projection: true, overage_cents: projected, total_cents: total(projected) },
   })
 }
 
@@ -90,13 +114,14 @@ async function report(request, options) {
   if (!current) return fail('Sign in required', 401)
   if (!ctx.pricing) return unavailable()
   const userId = current.user.user_id
-  const { planId } = await readEntitlement(ctx.store, userId, ctx.pricing)
+  const entitlement = await ctx.store.entitlement(userId)
+  const interval = entitlement?.interval === 'year' ? 'year' : 'month'
   const pricing = options.pricing ?? JSON.parse(source)
-  const plan = planById(pricing, planId)
+  const plan = planById(pricing, entitlement?.plan || ctx.pricing.defaultPlan)
   if (!plan) return unavailable()
   const date = new Date(now)
   const period = date.toISOString().slice(0, 7)
-  return summary(pricing, plan, await ctx.store.meterTotals(userId, period), date, period)
+  return summary(pricing, plan, interval, await ctx.store.meterTotals(userId, period), date, period)
 }
 
 export function handler(options = {}) {
