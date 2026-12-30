@@ -379,7 +379,12 @@ def destinations(source, mappings):
         key, dest = mapping.split("=")
         require_text(key, compact=True)
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
-        require(key not in found and dest not in used)
+        if key in found:
+            raise InvalidCommand(f"--map repeats LABEL {key!r}. Map each label only once")
+        if dest in used:
+            raise InvalidCommand(
+                f"--map repeats WINDOW {dest!r}. Give each label a different window"
+            )
         require(source == "claude" or key == ("weekly" if source == "grok" else "credit"))
         found[key] = dest
         used.add(dest)
@@ -498,6 +503,8 @@ def main():
     try:
         # A mapping that can never be accepted must not cost a capture on every run.
         mapped = destinations(args.source, args.map)
+    except InvalidCommand:
+        raise
     except Exception:
         raise InvalidCommand(
             "--map must use unique LABEL=WINDOW pairs whose WINDOW is 1-96 letters, "

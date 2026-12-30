@@ -1226,6 +1226,14 @@ class Dashboard(unittest.TestCase):
         for source, options, expected in (
             ("claude", ["--timezone", "America/Nowhere", "--map", "This week=main"], "--timezone 'America/Nowhere'"),
             ("claude", [*zone, "--map", "This week"], "--map must use unique LABEL=WINDOW pairs"),
+            (
+                "claude", [*zone, "--map", "This week=main", "--map", "This week=other"],
+                "--map repeats LABEL 'This week'. Map each label only once",
+            ),
+            (
+                "claude", [*zone, "--map", "This week=main", "--map", "24-hour limit=main"],
+                "--map repeats WINDOW 'main'. Give each label a different window",
+            ),
             ("claude", [*zone], "required: --map"),
             ("claude", [*zone, "--map", "This week=main", "--unknown"], "unrecognized arguments: --unknown"),
             ("openai", [*zone, "--map", "credit=grant"], "--account is required"),
