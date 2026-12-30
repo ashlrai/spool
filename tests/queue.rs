@@ -873,6 +873,26 @@ fn landing_plan_compares_jobs_with_the_base_without_writing() {
         ])
     );
     assert_eq!(plan["base"], p.git(&["rev-parse", "HEAD"]));
+    assert_eq!(p.git(&["status", "--porcelain"]), " M docs/names.py");
+
+    // Only the notes had changed on the previous commit, exactly as in the job.
+    let earlier = p.land(&["both", "--plan", "--onto", "HEAD~1"]);
+    assert_eq!(earlier["base"], p.git(&["rev-parse", "HEAD~1"]));
+    assert_eq!(
+        earlier["base_check"],
+        json!([{"id":"both","status":"review","files":["docs/notes.txt"]}])
+    );
+
+    // Removing the file is different from clearing it.
+    p.git(&["rm", "-q", "docs/notes.txt"]);
+    p.commit("Remove the notes");
+    let missing = p.land(&["clear", "--plan"]);
+    assert_eq!(
+        missing["base_check"],
+        json!([{"id":"clear","status":"review","files":["docs/notes.txt"]}])
+    );
+    let refused = p.land_from(".", &["top", "--plan", "--onto", "nowhere"], 2);
+    assert_eq!(refused, p.land_from(".", &["top", "--onto", "nowhere"], 2));
     assert_eq!(p.git(&["branch"]), "* main");
     assert_eq!(p.git(&["worktree", "list"]).lines().count(), 1);
     assert!(!p.0.root().join(".spool/land").exists());
