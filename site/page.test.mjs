@@ -1240,7 +1240,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Allow the command line')
   }))
 
-  test('Whoever has a plan manages it, and is offered no second one', () => withPage({ bypassCSP: true }, async page => {
+  test('Whoever has a plan manages it, and is offered no second one', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
     const plan = { id: 'pro', name: 'Pro', status: 'past_due', subscribed: true }
     await page.route('**/api/account', route => route.fulfill({ json: {
       user: { login: 'someone' }, csrf: 'c', plan, factories: [],
