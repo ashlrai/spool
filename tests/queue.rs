@@ -3008,6 +3008,189 @@ fn an_oversized_wire_request_is_excluded_before_reservation() {
     assert_eq!(q.all()[0]["pending"], false);
 }
 
+const SPLIT_WORKER: &str = r#"
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1,state="available",evidence="worker_ready")))
+    sys.exit(0)
+req = json.load(sys.stdin)
+job = Path(".").resolve().name
+with (root / "calls").open("a") as log:
+    print(req.get("goal","")[:40], len(json.dumps(req)), file=log)
+if (root / "hold").exists():
+    (root / "started").touch()
+    while not (root / "release").exists():
+        pass
+edits = {name: "ok\n" for name in req["writable"]}
+print(json.dumps(dict(brief="done", edits=edits)))
+"#;
+
+fn oversized_queue(limit: usize) -> Queue {
+    let q = Queue::new();
+    let worker = q.root().join("split-worker.py");
+    fs::write(&worker, SPLIT_WORKER).unwrap();
+    q.edit_pool(|pool| {
+        pool["resources"]["a"]["context_bytes"] = json!(limit);
+        pool["resources"]["a"]["command"] = json!(["python3", "-I", "-S", worker, "a"]);
+        pool["resources"]["b"]["disabled"] = json!(true);
+        pool["resources"]["s"]["disabled"] = json!(true);
+        pool["resources"]["t"]["disabled"] = json!(true);
+    });
+    q
+}
+
+fn add_split_job(q: &Queue, id: &str, left: usize, right: usize) {
+    let dir = q.root().join(id);
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("a"), format!("{}\n", "x".repeat(left))).unwrap();
+    fs::write(dir.join("b"), format!("{}\n", "y".repeat(right))).unwrap();
+    let mission = json!({
+        "version":1,"family":"repair","goal":"Make both files ok.",
+        "root":".","files":["a","b"],"writable":["a","b"],
+        "budget":2,"timeout_ms":20000,
+        "verify":["python3","-c","from pathlib import Path; raise SystemExit(0 if Path('a').read_text()=='ok\\n' and Path('b').read_text()=='ok\\n' else 1)"]
+    });
+    fs::write(dir.join("m.json"), mission.to_string()).unwrap();
+    q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
+}
+
+fn job_ids(q: &Queue) -> Vec<String> {
+    q.all()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_oversized_job_splits_and_keeps_the_original_checks() {
+    let q = oversized_queue(393_216);
+    add_split_job(&q, "wide", 220_000, 220_000);
+    let report = q.json(&["work"]);
+    let ids = job_ids(&q);
+    assert!(ids.iter().any(|id| id == "wide-s1"), "{ids:?} {report}");
+    assert!(ids.iter().any(|id| id == "wide-s2"), "{ids:?}");
+    assert!(ids.iter().any(|id| id == "wide-join"), "{ids:?}");
+    q.status("wide", "verified", 2);
+    let parent = q.json(&["describe", "wide"]);
+    assert_eq!(parent["files"], json!(["a", "b"]));
+    let join = q.json(&["describe", "wide-join"]);
+    assert_eq!(
+        join["files"],
+        json!(["a", "b"]),
+        "the last job still sees every file"
+    );
+    let patch = q.invoke(&["patch", "wide"], 0);
+    assert!(patch.contains("ok"), "{patch}");
+    let calls = q.calls();
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    let again = q.json(&["work"]);
+    assert_eq!(q.calls().lines().count(), 2, "{again}");
+    assert_eq!(
+        job_ids(&q)
+            .into_iter()
+            .filter(|id| id.starts_with("wide-s"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn an_already_blocked_oversized_job_splits_once_across_restarts() {
+    let q = oversized_queue(393_216);
+    add_split_job(&q, "held", 220_000, 220_000);
+    let receipt = q.root().join(".spool/queue/jobs/held/receipt.json");
+    let mut row: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    row["status"] = json!("blocked");
+    row["reason"] = json!("no_eligible_route");
+    row["why"] = json!(
+        "Nobody can take this job now.\nInput too large on every considered route: writer minimum request 426911 bytes, largest rejected limit 393216 bytes. Split into smaller jobs with the same checks."
+    );
+    fs::write(&receipt, row.to_string()).unwrap();
+    fs::write(q.root().join("hold"), "").unwrap();
+    let mut first = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    let start = Instant::now();
+    while !q.root().join(".spool/queue/jobs/held-s1").exists() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no split");
+        thread::sleep(Duration::from_millis(20));
+    }
+    q.wait("started");
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let ids = job_ids(&q);
+    assert!(ids.iter().any(|id| id == "held-s1"), "{ids:?}");
+    assert_eq!(
+        ids.iter().filter(|id| id.starts_with("held-s")).count(),
+        2,
+        "{ids:?}"
+    );
+    let started = q.calls().lines().count();
+    assert!(started >= 1, "{}", q.calls());
+    let mut second = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("started");
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        q.calls().lines().count(),
+        started,
+        "a running child must not start twice: {}",
+        q.calls()
+    );
+    fs::write(q.root().join("release"), "").unwrap();
+    let start = Instant::now();
+    while q.json(&["status", "held"])["status"] != "verified" {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{}",
+            q.json(&["status", "--all"])
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    second.kill().unwrap();
+    let _ = second.wait();
+    let done = q.json(&["status", "held"]);
+    assert_eq!(done["status"], "verified", "{done}");
+    assert!(done["units"].as_u64().unwrap() >= 2, "{done}");
+    assert_eq!(
+        job_ids(&q)
+            .into_iter()
+            .filter(|id| *id == "held-s1" || *id == "held-s2" || *id == "held-join")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn an_indivisible_oversized_job_stays_blocked() {
+    let q = oversized_queue(393_216);
+    let dir = q.root().join("one");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("a"), format!("{}\n", "x".repeat(430_000))).unwrap();
+    let mission = json!({
+        "version":1,"family":"repair","goal":"Make the file ok.",
+        "root":".","files":["a"],"writable":["a"],
+        "budget":2,"timeout_ms":20000,
+        "verify":["python3","-c","from pathlib import Path; raise SystemExit(0 if Path('a').read_text()=='ok\\n' else 1)"]
+    });
+    fs::write(dir.join("m.json"), mission.to_string()).unwrap();
+    q.invoke(&["add", "one/m.json", "--id", "one"], 0);
+    let report = q.json(&["work"]);
+    assert_eq!(report["counts"], json!({"blocked":1}), "{report}");
+    q.status("one", "blocked", 0);
+    let why = q.json(&["status", "one"])["why"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        why.contains("393216") || why.contains("Input too large"),
+        "{why}"
+    );
+    assert!(!job_ids(&q).iter().any(|id| id.starts_with("one-s")));
+    assert!(q.calls().is_empty());
+}
+
 #[test]
 fn drain_reconsiders_a_reset_crossed_during_a_later_poll_without_waiting_for_a_future_one() {
     let q = metered("ok");
