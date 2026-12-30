@@ -7,9 +7,13 @@
 //! a job's goal and notes.
 use super::*;
 use crate::{spec::digest, transport};
+use std::io::Read;
 
 /// Reads a pull request and says what it still asks for.
 const SCRIPT: &str = include_str!("../../adapters/pr_review_repairs.py");
+
+/// Drafts a repair from the checks already read and the owner's hints.
+const CHECKS: &str = include_str!("../../adapters/pr_check_repairs.py");
 
 /// Finds the lines of a change that notes are on, and says so to the agent.
 const LINES: &str = include_str!("../../adapters/diff_notes.py");
@@ -189,11 +193,102 @@ impl Queue<'_> {
              comment is open from the people of the project on a file of this job. Left out: \
              {strangers} from others, {outside} on other files, {long} too long"
         );
-        Ok(Asked {
+        let mut asked = Asked {
             text: format!("{words}{gap}{draft}"),
             told: json!({"number":number, "commit":said["head"], "failed_checks":said["failed"],
                 "comments":count("kept"), "left_out":{"from_others":strangers, "on_other_files":outside, "too_long":long}}),
-        })
+        };
+        if let Some(hints) = self
+            .check_hints(job, number, &said, &snapshot.mission)
+            .context("cannot read check hints")?
+        {
+            if asked.text.len() + 2 + hints.len() <= notes::MAX_BYTES {
+                asked.text.push_str("\n\n");
+                asked.text.push_str(&hints);
+            } else {
+                asked.told["hints_left_out"] = json!(true);
+            }
+        }
+        Ok(asked)
+    }
+
+    fn check_hints(
+        &self,
+        job: &str,
+        number: u64,
+        pull: &Value,
+        mission: &Mission,
+    ) -> Result<Option<String>> {
+        let file = match open_receipt(&self.dir.join("check-hints.json")) {
+            Ok(file) => file,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        // The adapter also drafts for null hints. Decide from the same copy it reads,
+        // keeping one byte past its file limit so it can refuse an oversized file.
+        let mut raw = Vec::new();
+        file.take((4 << 20) + 1).read_to_end(&mut raw)?;
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        fs::write(dir.join("check-hints.json"), &raw)?;
+        let head = &pull["head"];
+        let failed = pull["failed"].as_array().context("missing check names")?;
+        let checks: Vec<_> = failed
+            .iter()
+            .map(|name| json!({"name":name, "status":"completed", "conclusion":"failure", "head_sha":head}))
+            .collect();
+        save(
+            &dir.join("checks.json"),
+            &json!({"version":1, "number":number, "head_sha":head, "checks":checks}),
+        )?;
+        save(
+            &dir.join("mission.json"),
+            &json!({"version":1, "goal":mission.goal, "files":mission.files,
+                "writable":mission.writable, "verify":mission.verify}),
+        )?;
+        let argv = [
+            transport::PYTHON,
+            "-I",
+            "-S",
+            "-B",
+            "-X",
+            "utf8",
+            "-c",
+            CHECKS,
+            "--checks",
+            "checks.json",
+            "--job",
+            job,
+            "--mission",
+            "mission.json",
+            "--hints",
+            "check-hints.json",
+        ];
+        let out = improve::Hub::call(dir, &argv, b"")?;
+        let reply: Value = transport::object(&out.stdout).context("invalid repair draft")?;
+        ensure!(
+            out.success,
+            "{}",
+            reply["refused"]["action"]
+                .as_str()
+                .unwrap_or("repair adapter failed")
+        );
+        let Some(draft) = reply["draft"]["text"].as_str() else {
+            return Ok(None);
+        };
+        let hints: Value = serde_json::from_slice(&raw)?;
+        let matched = failed.iter().filter_map(Value::as_str).any(|name| {
+            hints["checks"][name]
+                .as_str()
+                .is_some_and(|hint| !hint.trim().is_empty())
+        });
+        Ok(matched.then(|| draft.to_owned()))
     }
 
     /// The operator's words from standard input, and after them the notes on lines.
