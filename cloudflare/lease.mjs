@@ -3,9 +3,12 @@ export const OFFLINE = 25
 
 const hosts = new Set(['laptop', 'standby'])
 
-/** `other` is when the one without the lease last spoke, and `works` whether its holder is meant to. */
+/** `other` is when the one without the lease last spoke. `works` is whether the holder is meant to,
+ * and `other_works` the same of the other one. */
 export function empty() {
-  return {epoch: 1, holder: 'laptop', last_beat: 0, checkpoint: false, started: [], other: 0, works: true}
+  return {
+    epoch: 1, holder: 'laptop', last_beat: 0, checkpoint: false, started: [], other: 0, works: true, other_works: true,
+  }
 }
 
 function refuse(error, status = 409) {
@@ -29,6 +32,7 @@ export function apply(book, action, at) {
       next.works = action.works !== false
     } else {
       next.other = at
+      next.other_works = action.works !== false
     }
     return {ok: true, status: 200, book: next}
   }
@@ -42,7 +46,7 @@ export function apply(book, action, at) {
       next.holder = action.host
       next.started = []
       next.other = 0
-      next.works = true
+      next.works = next.other_works = true
     }
     next.checkpoint = false
     next.last_beat = at
@@ -74,6 +78,7 @@ export function apply(book, action, at) {
     next.started = []
     next.last_beat = at
     next.other = at
+    next.works = next.other_works = true
     return {ok: true, status: 200, book: next}
   }
 
