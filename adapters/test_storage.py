@@ -1093,6 +1093,8 @@ sys.stdin.read()"""
                                        "it and everything inside belong to this user, can be read and lie on one disk, "
                                        "and clean again"})
 
+    # Windows gives every file the same owner, and the listing of a folder has no inode there.
+    @unittest.skipUnless(POSIX, "owners")
     def test_what_somebody_else_left_in_the_temp_folder_is_not_named(self):
         # Every Linux has such folders there, and nobody can do anything about them.
         self.file(self.temp / "image.iso", BLOCK * 6)
