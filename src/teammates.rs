@@ -77,10 +77,7 @@ pub struct Teammate {
     /// Its number or mail address in Messages. With it Spool may write to it from this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     messages: Option<String>,
-    /// The app Spool talks in when there is no Messages address, by the name in a worker's list.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    app: Option<String>,
-    /// The worker whose app list allows that app.
+    /// The worker whose app list allows `app`. Without this any worker that lists the app may be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker: Option<String>,
     /// Reach Claude Duet on the web when the desktop app is not available.
@@ -95,6 +92,19 @@ pub struct Teammate {
     /// Whether it may merge its own pull requests once every check has passed.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     merges: bool,
+    /// Always there: Spool keeps it supplied. `persistent` is the same.
+    #[serde(
+        default,
+        alias = "persistent",
+        skip_serializing_if = "crate::spec::is_false"
+    )]
+    unlimited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idle: Option<u64>,
 }
 
 impl Teammate {
@@ -131,21 +141,6 @@ impl Teammate {
             "`messages` of teammate {name} has to be a number such as +15550100000 or a mail address"
         );
         ensure!(
-            self.app.is_some() == self.worker.is_some(),
-            "`app` and `worker` of teammate {name} belong together"
-        );
-        ensure!(
-            self.app.as_deref().is_none_or(|app| {
-                line(app, 80) == app && !app.is_empty() && !app.chars().any(char::is_control)
-            }),
-            "`app` of teammate {name} has to be one line of at most 80 letters"
-        );
-        self.worker.as_deref().map_or(Ok(()), identifier)?;
-        ensure!(
-            self.messages.is_none() || self.app.is_none(),
-            "teammate {name} is reached either in Messages or in its app, not both"
-        );
-        ensure!(
             !self.answers || self.messages.is_some() || self.app.is_some() || self.web,
             "`answers` of teammate {name} needs `messages`, `app` or `web` too"
         );
@@ -153,8 +148,10 @@ impl Teammate {
             !self.web || self.kind == "claude-duet",
             "`web` of teammate {name} is only for Claude Duet"
         );
+        self.worker.as_deref().map_or(Ok(()), identifier)?;
         ensure!(
             self.work.is_none()
+                || self.unlimited
                 || self
                     .work()
                     .is_some_and(|(_, l)| line(l, 50) == l && !l.is_empty()),
@@ -164,7 +161,7 @@ impl Teammate {
             self.project.is_some() || self.file.is_some(),
             "teammate {name} needs a project or a file, where its work can be seen"
         );
-        Ok(())
+        talk::check_feed(self, name)
     }
 
     /// Where it leaves its signs. The rest of the entry says nothing about them.
@@ -173,30 +170,22 @@ impl Teammate {
     }
 
     /// The project and the label, for one that Spool keeps supplied.
-    pub(crate) fn work(&self) -> Option<(&str, &str)> {
+    fn work(&self) -> Option<(&str, &str)> {
         self.reach()?;
         Some((self.project.as_deref()?, self.work.as_deref()?))
     }
 
     /// How Spool reaches it: Messages, an allowed app, or Duet on the web.
     pub(crate) fn reach(&self) -> Option<()> {
-        (self.messages.is_some() || self.app().is_some() || self.web).then_some(())
+        (self.messages.is_some() || self.app.is_some() || self.web).then_some(())
     }
 
     pub(crate) fn web(&self) -> bool {
         self.web
     }
 
-    pub(crate) fn messages(&self) -> Option<&str> {
-        self.messages.as_deref()
-    }
-
     pub(crate) fn app(&self) -> Option<(&str, &str)> {
         Some((self.app.as_deref()?, self.worker.as_deref()?))
-    }
-
-    pub(crate) fn answers(&self) -> bool {
-        self.answers
     }
 
     /// What people call it.
@@ -562,7 +551,7 @@ pub(crate) fn asking(pool: &Pool, state: &Path) -> Vec<Asking> {
     let all: Map<Seen> = read(&path(state)).unwrap_or_default();
     let waits = |(name, seen): (String, Seen)| {
         let of = pool.teammates.get(&name)?;
-        let own = of.work().is_some() && of.leaves() == seen.of.leaves();
+        let own = (of.work().is_some() || of.feed().is_some()) && of.leaves() == seen.of.leaves();
         if !own || seen.state(now()) != "waits" {
             return None;
         }
@@ -598,7 +587,7 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
             ..Seen::default()
         });
         // Without an answer to this one, GitHub still counts.
-        seen.closed = heard.closed && of.answers();
+        seen.closed = heard.closed && of.answers;
         if let Some((at, asks)) = heard.last.get(name) {
             seen.heard([Sign {
                 at: *at,
@@ -653,22 +642,23 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
     let scope = real_activity_dir(state)
         .then(|| Some((hash(pool).ok()?, hash(&state.canonicalize().ok()?).ok()?)))
         .flatten();
-    let talks = talk::doing(state);
     let rows = pool.teammates.iter().map(|(name, of)| {
         let none = Seen::default();
         let seen = all.get(name).filter(|seen| seen.of.leaves() == of.leaves()).unwrap_or(&none);
         let last = seen.last.as_ref();
         let known = agents::ALL.iter().find(|agent| agent.id == of.kind);
-        let (assignment, answer) = talks.get(name).cloned().unwrap_or((None, None));
         let row = json!({
             "kind":of.kind,"name":of.name.as_ref().or(known.map(|k| &k.name)),
             "mark":of.mark.as_ref().or(known.map(|k| &k.mark)),"state":seen.state(at),"seen_at":last.map(|l| l.at),"seen":last.map(|l| &l.what),
             "url":last.and_then(|l| l.url.as_ref()),"asks":last.and_then(|l| l.asks.as_ref()),
             "open":seen.open,"checked_at":seen.checked_at,"failed":seen.failed,
             "quiet":seen.quiet(at).then_some(true),
-            "assignment":assignment,"answer":answer,
             "activity":scope.as_ref().and_then(|(pool,state_sha)| local_activity(pool,state_sha,of,state,name,at)),
-            "closed":(of.answers() && seen.closed).then_some(true),
+            "closed":(of.answers && seen.closed).then_some(true),
+            "unlimited":of.unlimited.then_some(true),
+            "channel":of.channel.as_ref(),
+            "assignment":talk::assignment(state, name),
+            "reply":talk::reply(state, name),
         });
         (name.clone(), row)
     });
@@ -774,17 +764,24 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     Ok(out)
 }
 
+/// Look, then keep unlimited teammates supplied. The queue shift does this too.
+pub fn feed(pool: &Pool, state: &Path) -> Result<()> {
+    look(pool, state)?;
+    talk::go_on(pool, state)
+}
+
 /// Look now and then, until the answer of this is dropped.
 pub fn follow(pool: &Pool, state: &Path) -> Sender<()> {
     let (stop, stopped) = channel();
     if pool.teammates.is_empty() || crate::storage::trial(state) {
         return stop;
     }
+    let wait = talk::every(pool);
     let (pool, state) = (pool.clone(), state.to_owned());
     thread::spawn(move || {
         loop {
             let _ = look(&pool, &state).and_then(|()| talk::go_on(&pool, &state));
-            if stopped.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout) {
+            if stopped.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
                 break;
             }
         }

@@ -488,7 +488,10 @@ pub fn table(data: &Value) -> String {
                 .as_u64()
                 .map(|n| format!("#{n}"))
                 .unwrap_or_else(|| "-".into());
-            let answer = row["answer"].as_str().unwrap_or("-");
+            let answer = row["answer"]
+                .as_str()
+                .or(row["reply"].as_str())
+                .unwrap_or("-");
             out += &format!("\nTeammate {name}  {issue}  {answer}");
         }
     }
