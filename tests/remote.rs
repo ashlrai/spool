@@ -1965,7 +1965,7 @@ fn a_chat_hears_of_a_job_that_stopped_again_after_somebody_let_it_go_on() {
     factory.json(&["queue", "add", "m.json", "--id", "short"]);
     factory.json(&["queue", "work"]);
     factory.until("news", || news().len() > before);
-    assert_eq!(news()[before], "Work has stopped. 1 verified change");
+    assert_eq!(news()[before], "Work has stopped. 1 verified job");
 }
 
 #[test]
