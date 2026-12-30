@@ -14,11 +14,19 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     path::Path,
+    sync::{Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
 const FRESH: Duration = Duration::from_secs(30);
+/// A worker on another computer that says nothing for this long is not refused. Its
+/// computer sleeps, or the line to it swallows everything.
+const SILENCE: Duration = Duration::from_secs(2);
+
+/// Workers whose computer gave no answer, by all that the pool says of them, and when each
+/// was last asked.
+static SILENT: Mutex<Map<Instant>> = Mutex::new(Map::new());
 
 pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()> {
     let r = &pool.resources[id];
@@ -162,6 +170,44 @@ impl Observation {
         result
     }
 
+    /// The same, but one whose computer gave no answer a moment ago keeps nobody waiting.
+    /// It is asked again beside the work.
+    fn soon(pool: &Pool, id: &str) -> Self {
+        let Some((host, key)) = pool.resources[id]
+            .host
+            .clone()
+            .zip(hash(&pool.resources[id]).ok())
+        else {
+            return Self::observe(pool, id);
+        };
+        let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(last) = silent.get_mut(&key) else {
+            drop(silent);
+            return Self::hear(pool, id, key);
+        };
+        if last.elapsed() >= FRESH {
+            *last = Instant::now();
+            let (pool, id) = (pool.clone(), id.to_owned());
+            let _ = thread::Builder::new().spawn(move || Self::hear(&pool, &id, key));
+        }
+        Self {
+            host: Some(host),
+            ..Self::unknown("probe_failed")
+        }
+    }
+
+    /// Ask it, and remember whether its computer said anything.
+    fn hear(pool: &Pool, id: &str, key: String) -> Self {
+        let seen = Self::observe(pool, id);
+        let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.evidence == "probe_failed" && seen.started.elapsed() >= SILENCE {
+            silent.insert(key, Instant::now());
+        } else {
+            silent.remove(&key);
+        }
+        seen
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.state == "available"
     }
@@ -243,7 +289,7 @@ pub fn inspect<'a>(
         return Map::new();
     }
     inspect_with(pool, state, permissions, ids, |id| {
-        Observation::observe(pool, id)
+        Observation::soon(pool, id)
     })
 }
 
@@ -274,7 +320,7 @@ pub(crate) fn inspect_dispatch<'a>(
                 result.recovery = true;
                 result
             } else {
-                Observation::observe(pool, id)
+                Observation::soon(pool, id)
             }
         },
     )
@@ -299,7 +345,7 @@ fn recovery_probe(pool: &Pool, state: &Path, id: &String, first: bool) -> Observ
     let (Ok(()), Some(end)) = (claimed, lease) else {
         return Observation::unknown("recovery_pending");
     };
-    let result = Observation::observe(pool, id);
+    let result = Observation::soon(pool, id);
     if change(state, |ledger| {
         rests::finish_probe(ledger, id, end, result.ready(), now());
         Ok(())
