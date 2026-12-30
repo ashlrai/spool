@@ -376,7 +376,7 @@ def downloaded(install):
             and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
         ):
             apps.append((app, order, order.parent))
-    ready = []
+    ready = {}
     roots = {}
     installed = None
     with suppress(Exception):
@@ -391,8 +391,16 @@ def downloaded(install):
             _, new = bundle_info(app, install.tool)
             newer = number(new)
             if installed is not None and newer > installed:
-                ready.append((newer, new, int(mark.stat().st_mtime)))
-    return max(ready)[1:] if ready else None
+                ready.setdefault((newer, new), []).append(mark)
+    # An update can disappear. Among copies of the same version, keep the latest.
+    for key in sorted(ready, reverse=True):
+        stamps = []
+        for mark in ready[key]:
+            with suppress(Exception):
+                stamps.append(int(mark.stat().st_mtime))
+        if stamps:
+            return key[1], max(stamps)
+    return None
 
 
 def https_feed(url):

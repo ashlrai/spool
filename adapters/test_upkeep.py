@@ -1144,6 +1144,36 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(u.downloaded(install)[0], "1.261244")
         self.assertEqual(calls, [install.current])
 
+    def test_downloaded_stops_reading_timestamps_at_the_newest_readable_version(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261200")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        apps = []
+        # Two copies of each version except the newest.
+        for i in range(41):
+            app = self.bundle(sparkle / f"{i}/x/Aibo.app", "claude-duet", f"1.{261201 + i // 2}")
+            os.utime(app.parent, (1000 + i, 1000 + i))
+            apps.append(app)
+        marks = [app.parent for app in apps]
+        install = u.mac_app("claude-duet")
+        calls = []
+        missing = None
+        stat = Path.stat
+
+        def counted(path, *args, **kwargs):
+            if path in marks:
+                calls.append(path)
+                if path == missing:
+                    raise FileNotFoundError
+            return stat(path, *args, **kwargs)
+
+        with patch.object(Path, "glob", return_value=apps), patch.object(Path, "stat", counted):
+            self.assertEqual(u.downloaded(install), ("1.261221", 1040))
+            self.assertEqual(calls, [marks[-1]])
+            calls.clear()
+            missing = marks[-1]
+            self.assertEqual(u.downloaded(install), ("1.261220", 1039))
+            self.assertCountEqual(calls, marks[-3:])
+
     def test_downloaded_ignores_an_unreadable_installed_version(self):
         install = u.Install("claude-duet", None, "app", u.MAC_APPS / "Claude Duet.app")
         self.assertIsNone(u.downloaded(install))
