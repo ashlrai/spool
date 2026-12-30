@@ -46,8 +46,8 @@ In the app, the same looks like this:
 </picture>
 
 What is too late within an hour comes first, then what stops the whole factory, such as a
-red `main` or a full disk, and then what most jobs wait for. A thing that is settled in
-another way goes from the list by itself.
+full disk or a pull request of the loop whose checks fail, and then what most jobs wait
+for. A thing that is settled in another way goes from the list by itself.
 
 | Where | How |
 | --- | --- |
