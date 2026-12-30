@@ -191,6 +191,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
       if (previous === snapshot && Date.now() < deadline) {
+        state.sampledPage = page;
         return { rows, offer, observed_at };
       }
       previous = snapshot;
@@ -202,7 +203,9 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
       state.closing = true;
       await chrome.tabs.remove(tab.id);
-      if (owned.get(tab.id) !== state) throw new Error();
+      // An allowed redirect keeps ownership but invalidates the reading.
+      if (owned.get(tab.id) !== state ||
+          (state.sampledPage && (!state.loaded || state.url !== state.sampledPage))) throw new Error();
     } finally {
       owned.delete(tab.id);
     }
