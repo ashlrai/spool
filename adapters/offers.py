@@ -3,10 +3,10 @@
 Input comes from the scoped Usage dialog. This process never changes an
 account or reads a browser profile. Meter arithmetic lives in dashboard.py.
 """
+import importlib.util
 import json
 import os
 import re
-import runpy
 import sys
 import time
 from datetime import datetime
@@ -15,7 +15,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parent
-METER = runpy.run_path(str(ROOT / "dashboard.py"))
+# The import loader keeps the compiled code, so each run does not compile it again.
+_SPEC = importlib.util.spec_from_file_location("offers_dashboard", ROOT / "dashboard.py")
+_DASHBOARD = sys.modules[_SPEC.name] = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_DASHBOARD)
+METER = dict(vars(_DASHBOARD))
 require = METER["require"]
 
 MONTHS = {name: number for number, name in enumerate(

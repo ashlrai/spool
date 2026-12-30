@@ -538,6 +538,24 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"takes no arguments", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_repeated_runs_compile_the_dashboard_once(self):
+        program = (
+            "import runpy, sys\n"
+            "sys.pycache_prefix, script = sys.argv[1:]\n"
+            "del sys.argv[1:]\n"
+            "sys.addaudithook(lambda event, args: event == 'compile' and "
+            "str(args[1]).endswith('dashboard.py') and sys.stderr.write('compiled\\n'))\n"
+            "runpy.run_path(script, run_name='__main__')\n")
+        compiles = 0
+        with tempfile.TemporaryDirectory() as cache:
+            for _ in range(10):
+                run = subprocess.run([sys.executable, "-I", "-S", "-c", program, cache, str(SCRIPT)],
+                                     input=json.dumps(current()).encode(), capture_output=True, timeout=60)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(run.stdout)["remaining_bps"], 3000)
+                compiles += run.stderr.count(b"compiled")
+        self.assertEqual(compiles, 1)
+
     def test_duplicate_json_keys_are_rejected(self):
         body = json.dumps(current())
         payload = ('{"timezone":"PRIVATE",' + body[1:]).encode()
