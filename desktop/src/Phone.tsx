@@ -14,20 +14,22 @@ const ago=(at:number)=>{
 }
 
 function Permissions({app,policy,set}:{app:App;policy:PhonePolicy;set:(p:PhonePolicy)=>void}){
+  const waits=!app.session?.access.trusted
   const all=!!app.session?.access.allIn
   const leaders=policy.leaders.length?policy.leaders:app.leaders
   const preference=leaders.length?workerName(leaders[0]):''
   return <div className="phoneChoices">
-    <CheckRow title="Start work" checked={policy.start} onChange={start=>set({...policy,start})}
+    <CheckRow title="Start work" checked={policy.start} disabled={waits} onChange={start=>set({...policy,start})}
       detail={`Up to 8 hours at a time, using ${all?'your subscriptions and computers':'local models only'}, as set on this computer.`}/>
-    <CheckRow title="Message the leader" checked={!!policy.leaders.length} disabled={!app.leaders.length&&!policy.leaders.length}
+    <CheckRow title="Message the leader" checked={!!policy.leaders.length} disabled={waits||!app.leaders.length&&!policy.leaders.length}
       onChange={on=>set({...policy,leaders:on?app.leaders:[]})}
       detail={preference?`${policy.leaders.length?'First preference':'If enabled, first preference'}: ${preference}${leaders.length>1?', with '+(leaders.length-1)+' more allowed':''}. Who answered is shown in the conversation.`:'Choose a leader on this computer first.'}/>
   </div>
 }
 
 export function PhoneAccess({app}:{app:App}){
-  const {call}=app
+  // While a new version of the pool waits for a yes, this only shows access and takes it away.
+  const {call}=app,trusted=!!app.session?.access.trusted
   const [status,setStatus]=useState<PhoneStatus>()
   // The leader may only be known after this has opened.
   const [chosen,setDraft]=useState<PhonePolicy>()
@@ -52,9 +54,9 @@ export function PhoneAccess({app}:{app:App}){
   useEffect(()=>{
     alive.current=true
     setPair(undefined);setPairChecked(false);setStatus(undefined)
-    run('Checking',()=>call<PhoneStatus>({op:'phone'}),s=>{setStatus(s);if(s.running)fresh()})
+    run('Checking',()=>call<PhoneStatus>({op:'phone'}),s=>{setStatus(s);if(s.running&&trusted)fresh()})
     return()=>{alive.current=false;generation.current++}
-  },[call,run,fresh])
+  },[call,run,fresh,trusted])
 
   const on=!!status?.running
   const phones=(status?.devices??[]).filter(d=>!d.chat)
@@ -86,6 +88,7 @@ export function PhoneAccess({app}:{app:App}){
         <button aria-pressed={tab==='page'} onClick={()=>setTab('page')}><Smartphone size={14}/>Phone page</button>
         <button aria-pressed={tab==='chats'} onClick={()=>setTab('chats')}><MessageCircle size={14}/>Chat apps</button>
       </div></div>
+      {status&&!trusted&&<p role="status">Your pool file changed. {on?'Until you allow the new version, a phone can only watch, write notes and pause.':'Allow the new version before you turn this on.'}</p>}
       {tab==='chats'?<>
         <Chats app={app} on={on} leader={!!(status?.policy??draft).leaders.length}/>
         {status&&<section><h3>What a linked chat or phone may do</h3><p>Every one can watch, send notes, pause and stop. You can also let it:</p>
@@ -145,7 +148,7 @@ export function PhoneAccess({app}:{app:App}){
       {busy&&busy!=='Connecting'&&<span className="caption push" role="status"><Spin text={busy}/></span>}
       {on?<><button className="btn" disabled={!!busy} onClick={()=>save(null)}>Turn off</button><button className="btn primary" onClick={app.close}>Done</button></>
         :<><button className="btn" onClick={app.close}>Cancel</button>
-          <button className="btn primary" data-focus disabled={!status||!!busy} onClick={()=>save(draft)}>Turn on</button></>}
+          <button className="btn primary" data-focus disabled={!status||!trusted||!!busy} onClick={()=>save(draft)}>Turn on</button></>}
     </div>
   </Modal>
 }

@@ -108,11 +108,15 @@ impl Bridge {
         serde_json::from_slice(&read_limited(&self.data.join("phone.json")).ok()?).ok()
     }
 
+    /// What this person let a phone do with this version of the pool or, while that one
+    /// waits for their answer, with the one before it.
     fn phone_policy(&self, ws: &Workspace) -> Option<PhonePolicy> {
-        // A pool that changed must be reviewed again before a phone can act
-        // on it, exactly like the rest of its access.
         let saved = self.consent()?;
-        (ws.access.trusted && saved.token == ws.token).then_some(saved.policy)
+        let of = match ws.access.trusted {
+            true => Some(ws.token.clone()),
+            false => self.allowed_version(&ws.file),
+        };
+        (of == Some(saved.token)).then_some(saved.policy)
     }
 
     /// Let a phone do with a new version of the pool what it could with an old one.
@@ -128,7 +132,7 @@ impl Bridge {
     /// pause. It starts nothing from a pool that changed.
     fn phone_waits(&self, ws: &Workspace, served: &str) -> bool {
         !ws.access.trusted
-            && self.consent().is_some_and(|saved| saved.token == served)
+            && self.phone_policy(ws).is_some()
             && self.allowed_version(&ws.file).as_deref() == Some(served)
     }
 
@@ -137,9 +141,10 @@ impl Bridge {
         let Ok(mut phone) = self.phone.lock() else {
             return;
         };
-        let wanted = self
-            .phone_policy(ws)
-            .and_then(|policy| arguments(ws, &policy, &self.access(&ws.file)).ok());
+        // A pool that changed must be reviewed again before a phone can act
+        // on it, exactly like the rest of its access.
+        let policy = self.phone_policy(ws).filter(|_| ws.access.trusted);
+        let wanted = policy.and_then(|policy| arguments(ws, &policy, &self.access(&ws.file)).ok());
         if let Some(server) = &mut phone.server
             && matches!(server.child.try_wait(), Ok(None))
             && (self.phone_waits(ws, &server.token)

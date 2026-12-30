@@ -979,12 +979,12 @@ impl Bridge {
                 );
                 call(&["activity", "--all", "--minutes", &minutes.to_string()])
             }
-            Request::Phone {} => {
-                ws.trusted()?;
-                self.phone_status(&ws)
-            }
+            // To see it and to take it away needs no yes to a new version of the pool.
+            Request::Phone {} => self.phone_status(&ws),
             Request::PhoneAccess { policy } => {
-                ws.trusted()?;
+                if policy.is_some() {
+                    ws.trusted()?;
+                }
                 self.phone_access(&ws, policy)
             }
             Request::PhonePair {} => {
@@ -992,7 +992,9 @@ impl Bridge {
                 self.phone_pair(&ws)
             }
             Request::PhoneConnect { on } => {
-                ws.trusted()?;
+                if on {
+                    ws.trusted()?;
+                }
                 self.phone_connect(&ws, on)
             }
             Request::News {} => call(&["news", "status"]),
@@ -1012,10 +1014,7 @@ impl Bridge {
                 call(&args)
             }
             Request::NewsDismiss { id } => call(&["news", "dismiss", identifier(&id)?]),
-            Request::ChatApps {} => {
-                ws.trusted()?;
-                call(&["remote", "chat", "list"])
-            }
+            Request::ChatApps {} => call(&["remote", "chat", "list"]),
             Request::ChatAdd {
                 service,
                 secret,
@@ -1030,13 +1029,9 @@ impl Bridge {
                 call(&["remote", "chat", "link", identifier(&service)?])
             }
             Request::ChatRemove { service } => {
-                ws.trusted()?;
                 call(&["remote", "chat", "remove", identifier(&service)?])
             }
-            Request::PhoneRevoke { id } => {
-                ws.trusted()?;
-                self.phone_revoke(&ws, &id)
-            }
+            Request::PhoneRevoke { id } => self.phone_revoke(&ws, &id),
             keys @ (Request::Keys {}
             | Request::KeyAdd { .. }
             | Request::KeyImport { .. }

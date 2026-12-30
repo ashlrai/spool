@@ -818,7 +818,8 @@ fn a_phone_watches_a_changed_pool_and_acts_once_it_is_allowed() -> Result<()> {
         let token = app.current()?.pool.clone().unwrap().token;
         app.handle(&token, request)
     };
-    // How many servers there were, and whether the last one runs and may act.
+    // How many servers there were, whether the last one runs, and whether this person
+    // let a phone start work.
     let phone = || -> Result<_> {
         ask(Request::Bootstrap {})?;
         let status = app.phone_status(&app.selected()?.unwrap())?;
@@ -837,22 +838,44 @@ fn a_phone_watches_a_changed_pool_and_acts_once_it_is_allowed() -> Result<()> {
     limit(2)?;
     assert_eq!(phone()?, (2, true, true));
     limit(4)?;
-    assert_eq!(phone()?, (2, true, false));
+    assert_eq!(phone()?, (2, true, true));
     ask(Request::Allow {})?;
     assert_eq!(phone()?, (3, true, true));
 
     // It ends with another factory, and with the access of its own.
     limit(5)?;
-    assert_eq!(phone()?, (3, true, false));
+    assert_eq!(phone()?, (3, true, true));
     ask(Request::OpenFactory { id: other })?;
     assert_eq!(phone()?, (3, false, false));
     ask(Request::OpenFactory { id: first })?;
-    assert_eq!(phone()?, (3, false, false));
+    assert_eq!(phone()?, (3, false, true));
     ask(Request::Allow {})?;
     assert_eq!(phone()?, (4, true, true));
+    // To take it away needs no yes to the new version, and to give more does.
+    limit(6)?;
+    assert_eq!(phone()?, (4, true, true));
+    let refused = |request| ask(request).unwrap_err().to_string();
+    let policy = json!({"start":true,"leaders":[]});
+    let on = || request(json!({"op":"phoneAccess","policy":policy}));
+    for more in [on(), request(json!({"op":"phonePair"}))] {
+        assert!(refused(more).starts_with("Review this pool"));
+    }
+    let gone = refused(request(json!({"op":"phoneRevoke","id":"lost"})));
+    assert_eq!(gone, "no phone has that ID");
+    ask(request(json!({"op":"chatApps"})))?;
+    let off = ask(request(json!({"op":"phoneAccess","policy":null})))?;
+    assert_eq!(
+        (&off["running"], &off["policy"]),
+        (&json!(false), &Value::Null)
+    );
+    ask(Request::Allow {})?;
+    assert_eq!(phone()?, (4, false, false));
+
+    ask(on())?;
+    assert_eq!(phone()?, (5, true, true));
     let access = Access::default();
     ask(Request::Settings { access })?;
-    assert_eq!(phone()?, (4, false, false));
+    assert_eq!(phone()?, (5, false, false));
     Ok(())
 }
 

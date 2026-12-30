@@ -60,7 +60,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[atWork,'at work'],work:[q?.counts.queued??0,'waiting']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
-    ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
+    ['Phone',Smartphone,()=>{if(app.session?.changed||app.requireTrust())app.open({type:'phone'})}],
     ['Customize',SlidersHorizontal,customize],
     ['Settings'+(updates?', '+updates+(updates===1?' update':' updates')+' waiting':''),Settings2,()=>app.open({type:'access'})],
   ]
