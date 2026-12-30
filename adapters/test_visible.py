@@ -1360,13 +1360,21 @@ class VisibleTests(unittest.TestCase):
         self.observe(expected=246)
         first, second = self.spawn.call_args_list
         self.assertEqual(first.args[0][:-3], second.args[0][:-3])
-        self.assertEqual(first.args[0][-3:], ["chrome", URL, LABEL])
-        self.assertEqual(second.args[0][-3:], ["safari", self.args[3], self.args[5]])
+        self.assertEqual(first.args[0][-3:], ["chrome", URL, "stdin"])
+        self.assertEqual(second.args[0][-3:], ["safari", self.args[3], "stdin"])
         self.assertNotIn(LABEL, first.args[0][4])
-        self.assertEqual(first.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(first.kwargs["stdin"], subprocess.PIPE)
         self.assertEqual(first.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(set(first.kwargs["env"]), {"PATH"})
         self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
+
+    def test_private_label_never_reaches_the_browser_command_line(self):
+        visible.read_visible("chrome", URL, PRIVATE)
+        argv = self.spawn.call_args.args[0]
+        self.assertTrue(all(PRIVATE not in word for word in argv))
+        self.assertEqual(argv[-1], "stdin")
+        self.assertEqual(self.child.stdin.write.call_args.args[0],
+                         json.dumps([PRIVATE], separators=(",", ":")).encode() + b"\n")
 
     def test_untrusted_label_never_reaches_the_browser_command(self):
         for label in ("", " credits", "Promotional credits\n", "a" * 97,
@@ -1630,12 +1638,14 @@ class VisibleTests(unittest.TestCase):
         for account in ("Sample   Org", "-e Another Org"):
             self.assertEqual(visible.capture_dashboard("chrome", "openai", account), rows)
         first, second = self.spawn.call_args_list
-        self.assertEqual(first.args[0][:-1], second.args[0][:-1])
-        self.assertEqual(first.args[0][-1], "Sample Org")
-        self.assertEqual(first.args[0][-4:-1], ["--", "chrome", visible._PROFILES["openai"][0]])
-        self.assertEqual(second.args[0][-1], "-e Another Org")
-        self.assertNotIn("Sample Org", first.args[0][4])
+        self.assertEqual(first.args[0], second.args[0])
+        self.assertEqual(first.args[0][-1], "stdin")
+        self.assertEqual(first.args[0][-3:-1], ["chrome", visible._PROFILES["openai"][0]])
+        self.assertTrue(all("Sample Org" not in word for word in first.args[0]))
+        self.assertTrue(all("Another Org" not in word for word in first.args[0]))
         self.assertIn("querySelectorAll('button", first.args[0][4])
+        self.assertEqual([call.args[0] for call in self.child.stdin.write.call_args_list],
+                         [b'["Sample Org"]\n', b'["-e Another Org"]\n'])
 
     def test_dashboard_rejects_unknown_scopes_before_reading(self):
         cases = (

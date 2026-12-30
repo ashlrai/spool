@@ -262,9 +262,21 @@ _METERS = r"""
 # again after the read to reject a focus change, navigation or switched tab.
 _JXA = r"""
 ObjC.import('AppKit');
+ObjC.import('Foundation');
 function run(argv) {
     const scripts = FIXED_PROGRAMS;
-    const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
+    const chrome = argv[0] === 'chrome', urls = argv[1].split(' ');
+    let label;
+    if (argv[2] === 'stdin') {
+        const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+        const text = $.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding);
+        if (!text) return '';
+        try {
+            const extra = JSON.parse(ObjC.unwrap(text));
+            if (!Array.isArray(extra) || extra.length !== 1 || typeof extra[0] !== 'string') return '';
+            label = extra[0];
+        } catch (_) { return ''; }
+    }
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
         const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -374,10 +386,18 @@ def _read(browser, script, url, limit, *extra):
     if sys.platform != "darwin":
         raise _Problem("Reading the browser directly is only supported on macOS.")
     require(browser in ("chrome", "safari"))
-    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url, *extra]
+    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url]
+    payload = b""
+    if extra:
+        argv.append("stdin")
+        payload = json.dumps(list(extra), separators=(",", ":")).encode() + b"\n"
     try:
-        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={"PATH": "/usr/bin:/bin"}) as process:
+            if payload:
+                process.stdin.write(payload)
+                process.stdin.close()
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
             data = b""
