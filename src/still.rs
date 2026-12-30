@@ -471,7 +471,9 @@ impl Looker {
         };
         let known = |event: &Event| {
             let mut all = last.events.iter().chain(&last.young);
-            let old = all.find(|old| old.kind == event.kind && old.key == event.key);
+            // Spool can crash in one place and then in another. Those are two.
+            let one = |old: &Event| event.kind != CRASH || old.said == event.said;
+            let old = all.find(|old| old.kind == event.kind && old.key == event.key && one(old));
             old.map(|old| old.since)
         };
         let mut idle = free;
@@ -776,4 +778,48 @@ pub(crate) fn told(state: &Path) -> Option<Value> {
     });
     let rows: Vec<_> = rows.collect();
     (!rows.is_empty()).then_some(Value::Array(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    #[test]
+    fn a_crash_in_another_place_is_another_one() {
+        let place = tempfile::tempdir().unwrap();
+        let (state, reports) = (place.path().join(".spool"), place.path().join("reports"));
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(&reports).unwrap();
+        let pool = json!({"version":1,"default":"a","groups":{},"resources":{},"actions":{}});
+        let pool: Pool = serde_json::from_value(pool).unwrap();
+        let mut looker = Looker {
+            crashes: Crashes::of(&reports),
+            ..Looker::default()
+        };
+        let at = now();
+        let mut look = |name: &str, symbol: &str, minutes: u64| {
+            let frames = json!([{"symbol":format!("_RNvNtCscHMvH7jFKnv_5spool{symbol}")}]);
+            let data = json!({"procName":"spool", "parentProc":"launchd", "faultingThread":0,
+                "exception":{"signal":"SIGSEGV"}, "threads":[{"frames":frames}]});
+            let path = reports.join(name);
+            fs::write(&path, format!("{}\n{data}", json!({"app_name":"spool"}))).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(at - minutes * MINUTE);
+            file.set_modified(time).unwrap();
+            looker.see(&pool, &state, |_| 0, at).unwrap();
+            let events = looker.last.events.iter();
+            let mut all: Vec<_> = events.map(|e| (e.id.clone(), at - e.since)).collect();
+            all.sort_by_key(|(_, ago)| Reverse(*ago));
+            all
+        };
+        let first = look("one.ips", "5queue4work", 50);
+        assert_eq!(first[0].1, 50 * MINUTE);
+        // The same again is the same one, so nobody hears of it twice.
+        assert_eq!(look("again.ips", "5queue4work", 30), first);
+        let both = look("two.ips", "5store4save", 1);
+        assert_eq!((both.len(), &both[0]), (2, &first[0]));
+        assert_eq!(both[1].1, MINUTE);
+        assert_ne!(both[1].0, first[0].0);
+    }
 }
