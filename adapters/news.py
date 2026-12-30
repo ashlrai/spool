@@ -3358,8 +3358,15 @@ def poetry_test_fix(clone, relative, name, fixed):
         raise ValueError("this Poetry writes the lockfile in another form than the Poetry that made it")
     lock_check_fix("Poetry", poetry_packages, before, after, name, fixed)
     patch = python_patch(clone, "Poetry", {root / "poetry.lock", *moved})
-    extra = ["--all-extras"] if re.search(rb"(?m)^optional = true", before) else []
-    installed = poetry_command(root, workspace, ["install", *extra], check=False)
+    # The tests can need what is left out unless somebody asks for it.
+    off = re.findall(r"(?m)^\[tool\.poetry\.group\.([^.\]\r\n]+)\][^\n]*\n(?:[^\[\r\n][^\n]*\n|\r?\n)*?optional\s*=\s*true",
+                     (root / "pyproject.toml").read_bytes().decode("utf-8"))
+    install = ["install", *(["--with", ",".join(group.strip(" \"'") for group in off)] if off else []),
+               *(["--all-extras"] if re.search(rb"(?m)^optional = true", before) else [])]
+    installed = poetry_command(root, workspace, install, capture=True, errors=True, check=False)
+    if installed.returncode and b"project could not be installed" in installed.stdout:
+        # An application that is no package. That is only a warning before Poetry 2.
+        installed = poetry_command(root, workspace, [*install, "--no-root"], check=False)
     if installed.returncode:
         raise ValueError(f"poetry install exited {installed.returncode}")
     return python_test(clone, relative, name, fixed, patch, ["poetry", "run", "python", "-m", "pytest"],

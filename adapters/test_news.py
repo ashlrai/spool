@@ -592,6 +592,7 @@ class PoetryRepairTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.command, self.version, self.day, self.ran = news.repair_command, "2.5.4", "", []
+        self.package, self.installs = True, []
         self.registry = {
             "direct": {"1.0.0": {}, "1.0.1": {}, "1.4.0": {}, "2.0.1": {"helper": ">=1"}},
             "helper": {"1.0.0": {}},
@@ -669,6 +670,10 @@ class PoetryRepairTests(unittest.TestCase):
                                                    b"versions of middle match >1.0.0,<2.0.0, version solving failed.\n")
             path.write_text(re.sub(r'(?ms)^\[\[package\]\]\nname = "python"\n.*?(?=^\[)', "", path.read_text(encoding="utf-8")), encoding="utf-8")
         if args[1] == "install":
+            self.installs.append(" ".join(args[2:]))
+            if not self.package and "--no-root" not in args:
+                return subprocess.CompletedProcess(args, 1, b"\nError: The current project could not be installed: No file/folder "
+                                                           b"found for package fixture\nIf you do not want to install ...\n")
             for name, version in locked.items():
                 place = Path(env["VIRTUAL_ENV"]) / "lib" / "python3.13" / "site-packages" / f"{name}-{version}.dist-info"
                 place.mkdir(parents=True)
@@ -698,6 +703,16 @@ class PoetryRepairTests(unittest.TestCase):
                 self.assertNotIn("brought_by", repair)
                 self.assertNotIn("also_changed", repair)
                 self.assertEqual(self.ran[-1], "run python -m pytest")
+
+    def test_all_that_the_tests_may_need_is_installed(self):
+        # An application is often no package, and Poetry 2 takes that for an error.
+        self.package = False
+        self.project('direct = "^1.0"\n\n[tool.poetry.group.test]\noptional = true\n\n[tool.poetry.group.test.dependencies]\n'
+                     'pytest = ">=8"\n\n[tool.poetry.group.docs]\n\n[tool.poetry.group.docs.dependencies]\nhelper = "1.0.0"\n'
+                     '\n[tool.poetry.group."type check"]\noptional=true\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", "1.0.1"))
+        self.assertEqual(self.installs, ["--with test,type check", "--with test,type check --no-root"])
 
     def test_a_range_without_the_fix_moves_in_its_own_form_and_nothing_else_does(self):
         self.fixes["direct"] = ["2.0.1"]
