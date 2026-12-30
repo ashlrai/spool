@@ -13,7 +13,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import Steps
+from worker import COUNTS, Steps
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -321,6 +321,17 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         models = {"one": dict(input_tokens=5, output_tokens=2), "two": "unknown"}
         steps.feed(dict(type="result", modelUsage=models))
         self.assertEqual(steps.used(), [dict(model="one", input=5, output=2)])
+
+    def test_missing_and_empty_usage_do_not_scan_token_names(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        with patch("worker.COUNTS", wraps=COUNTS) as names:
+            for n in range(100):
+                steps.spend(dict(type="assistant", message=dict(id=n)))
+            self.assertEqual(names.items.call_count, 0)
+            steps.spend(dict(type="result", modelUsage={"m": {}}, usage=dict(input_tokens=5, output_tokens=2)))
+        self.assertEqual(names.items.call_count, 1)
+        self.assertEqual(steps.used(), [dict(input=5, output=2)])
 
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
