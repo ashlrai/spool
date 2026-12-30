@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { origin, randomToken, sessionCookie, sha256 } from '../../lib/cloud.mjs'
-import { memoryStore } from '../../lib/store.mjs'
+import { memoryStore, openStore } from '../../lib/store.mjs'
 import { handler } from './usage.mjs'
 
 const url = origin + '/api/billing/usage'
@@ -97,4 +97,77 @@ test('concurrent deliveries and duplicates within a batch share the same key', a
   const usage = await (await get()).json()
   assert.equal(usage.meters.agent_run.used, 100)
   assert.deepEqual(usage.alerts.map(alert => alert.percent), [50])
+})
+
+test('Team uses its minimum seats and reports outcomes without pricing them', async () => {
+  const { post, get } = await setup('team')
+  const response = await post([
+    { ...record, units: 640 },
+    { ...record, meter: 'hosted_factory_hour', units: 1461 },
+    { ...record, meter: 'verified_outcome', units: 30 },
+  ])
+  assert.equal(response.status, 200)
+  const { seats, seats_estimated, meters, alerts, overage_cents, projection } = await (await get()).json()
+  assert.equal(seats, 2)
+  assert.equal(seats_estimated, true)
+  assert.equal(meters.hosted_factory_hour.included, 1460)
+  assert.equal(meters.agent_run.included, 800)
+  assert.equal(meters.compute_minute.included, 16000)
+  assert.deepEqual(alerts.filter(row => row.meter === 'agent_run').map(row => row.percent), [50, 80])
+  assert.equal(meters.verified_outcome.used, 30)
+  assert.equal(meters.verified_outcome.overage_cents, 0)
+  assert.equal(overage_cents, 8)
+  assert.equal(projection.total_cents, 3900 * 2 + 16)
+})
+
+test('pay as you go keeps fractional cents until totaling and unlimited usage has no extra units', async () => {
+  const { post, get, options } = await setup('payg')
+  await post([{ ...record, meter: 'compute_minute', units: 5 }, { ...record, units: 1 }])
+  const payg = await (await get()).json()
+  assert.equal(payg.overage_cents, 6 + 15)
+  assert.deepEqual(payg.alerts, [])
+  await options.store.saveEntitlement({ user_id: 'u1', plan: 'enterprise', status: 'active' })
+  const unlimited = await (await get()).json()
+  assert.deepEqual(unlimited.meters.compute_minute, { used: 5, included: null, extra: 0, overage_cents: 0 })
+  assert.deepEqual(unlimited.alerts, [])
+  assert.equal(unlimited.overage_cents, 0)
+})
+
+test('usage follows file and inline pricing overrides, including at the start of a UTC month', async () => {
+  const { post, get, options } = await setup()
+  const included = { hosted_factory_hours: 10, agent_runs: 90, compute_minutes: 20 }
+  const plans = [{ id: 'pro', name: 'Pro', monthly_usd: 3, included }]
+  options.env.SPOOL_PRICING_FILE = 'custom.json'
+  options.read = file => {
+    assert.equal(file, 'custom.json')
+    return JSON.stringify({ plans, overage_usd: { agent_run: 0.05 } })
+  }
+  options.now = () => Date.parse('2028-02-01T00:00:00Z')
+  await post([record])
+  const fromFile = await (await get()).json()
+  assert.equal(fromFile.overage_cents, 50)
+  assert.equal(fromFile.projection.total_cents, 300)
+  options.env.SPOOL_PRICING = JSON.stringify({ plans, overage_usd: { agent_run: 0.02 } })
+  assert.equal((await (await get()).json()).overage_cents, 20)
+  options.env.SPOOL_PRICING = '{'
+  assert.equal((await get()).status, 503)
+})
+
+test('the database retries only rows still missing after a competing insert', async () => {
+  const env = { DATABASE_URL: 'postgres://example.neon.tech/test' }
+  const inserts = []
+  const store = openStore({ env, fetcher: async (_, { body }) => {
+    const { query, params } = JSON.parse(body)
+    if (query.startsWith('INSERT INTO meters')) {
+      inserts.push(JSON.parse(params[0]))
+      if (inserts.length === 1) return new Response('', { status: 409 })
+      return Response.json({ rows: [] })
+    }
+    const winner = { ...record, sequence: '0', units: '100', known: 'u1' }
+    return Response.json({ rows: inserts.length ? [winner] : [] })
+  } })
+  const next = { ...record, sequence: 1 }
+  assert.deepEqual(await store.recordUsage([record, next]), { inserted: 1, duplicates: 1 })
+  assert.deepEqual(await store.recordUsage([{ ...record, units: 99 }]), { error: 'conflict' })
+  assert.deepEqual(inserts, [[record, next], [next]])
 })
