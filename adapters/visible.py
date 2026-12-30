@@ -550,12 +550,19 @@ def observe(argv):
     parser.add_argument("--url", choices=PAGES, required=True)
     parser.add_argument("--label", required=True)
     parser.add_argument("--window", required=True)
-    parser.add_argument("--reset-at", required=True, type=int)
+    parser.add_argument("--reset-at", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--limit-cents", type=int)
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
+    try:
+        args.reset_at = int(args.reset_at)
+    except ValueError:
+        args.reset_at = None
+    if args.reset_at is None:
+        raise _Problem("Invalid --reset-at. Use a future Unix timestamp in seconds "
+                       "and retry.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")

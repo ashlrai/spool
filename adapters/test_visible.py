@@ -1544,6 +1544,13 @@ class VisibleTests(unittest.TestCase):
         self.read.side_effect = [b"$12", b".34\n", b""]
         self.observe(expected=246)
 
+    def test_invalid_reset_time_says_to_use_unix_seconds(self):
+        for reset in ("tomorrow", "2027-01-01", str(RESET) + ".0"):
+            self.args[9] = reset
+            self.observe(error=("Invalid --reset-at. Use a future Unix timestamp in seconds "
+                                "and retry.\n"))
+        self.spawn.assert_not_called()
+
     def test_expired_reset_time_says_to_set_a_future_time(self):
         self.args[9] = str(NOW)
         self.observe(error=EXPIRED_RESET)
