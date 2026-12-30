@@ -125,7 +125,7 @@ pub(crate) fn is_observed(pool: &Pool, id: &str) -> bool {
 pub fn validate(pool: &Pool) -> Result<()> {
     let mut assigned = BTreeSet::new();
     for (id, c) in &pool.collectors {
-        identifier(id)?;
+        named("collector", id)?;
         ensure!(
             c.command.first().is_some_and(|s| !s.trim().is_empty())
                 && c.command.iter().all(|s| !s.contains('\0'))
@@ -133,7 +133,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
             "invalid collector {id}"
         );
         for name in &c.env {
-            identifier(name)?;
+            named(format_args!("env of collector {id}:"), name)?;
         }
         for name in &c.windows {
             ensure!(
@@ -143,6 +143,45 @@ pub fn validate(pool: &Pool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Sources that are asked less often than their readings count, for a person. A pool with one
+/// goes on, but the account rests for a part of each round and nothing else says why.
+pub(crate) fn slow_sources(pool: &Pool) -> Option<Vec<String>> {
+    let mut slow = vec![];
+    for (name, c) in &pool.collectors {
+        let Some(every) = c.every_seconds else {
+            continue;
+        };
+        let short = c
+            .windows
+            .iter()
+            .filter_map(|id| match pool.windows.get(id) {
+                // With an estimate, work goes on without a reading.
+                Some(Window::Observed {
+                    max_age_seconds,
+                    estimate: false,
+                    ..
+                }) if every >= *max_age_seconds && quota::users(pool, id).next().is_some() => {
+                    Some((*max_age_seconds, id.as_str()))
+                }
+                _ => None,
+            });
+        let short: Vec<_> = short.collect();
+        let Some((age, _)) = short.iter().min() else {
+            continue;
+        };
+        let ids: Vec<_> = short.iter().map(|(_, id)| *id).collect();
+        slow.push(format!(
+            "Source {name} is asked every {every} seconds, but its readings of {} count for {age}. \
+             Then its account gets no work until the next one. In the pool file, write \
+             \"every_seconds\": {} for {name}, or give it a new window with \"max_age_seconds\": {}.",
+            ids.join(", "),
+            age / 2,
+            every.saturating_mul(3)
+        ));
+    }
+    (!slow.is_empty()).then_some(slow)
 }
 
 fn window_unchanged(before: &Ledger, ledger: &Ledger, id: &str) -> bool {
@@ -736,6 +775,9 @@ pub(crate) fn snapshot(
     }
     if !failed.is_empty() {
         report["failed"] = json!(failed);
+    }
+    if let Some(slow) = slow_sources(pool) {
+        report["slow_sources"] = json!(slow);
     }
     Ok(report)
 }

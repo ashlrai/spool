@@ -1,7 +1,7 @@
 //! A page is read by people, who copy commands from it, and becomes a page of the website.
 //! What a stranger adds is compared with what may stand there, not with what may not: there
 //! is always one more way to write a link.
-use super::{PROGRAMS, Part, addresses, each, kept};
+use super::{PROGRAMS, Part, addresses, each, kept, named};
 use crate::queue::improve::code;
 use std::collections::BTreeSet;
 
@@ -106,10 +106,57 @@ fn entity(line: &str) -> bool {
     })
 }
 
-/// Only Spool itself, or a comment, with nothing for the shell.
-fn harmless(text: &str) -> bool {
-    (text.starts_with("spool ") || text.starts_with('#') || text.is_empty())
-        && !text.contains(['|', ';', '&', '$', '>', '<', '`'])
+/// A name on the internet with nothing behind it looks like the name of a file. So whatever
+/// does not end like one that people write about in a project counts.
+fn site(line: &str) -> Option<&str> {
+    const FILES: [&str; 32] = [
+        "css", "csv", "env", "exe", "gz", "html", "ini", "jpg", "js", "json", "jsonl", "jsx",
+        "lock", "log", "md", "patch", "pdf", "plist", "png", "py", "rb", "rs", "sql", "svg",
+        "toml", "ts", "tsx", "txt", "xml", "yaml", "yml", "zip",
+    ];
+    let ends = |c: char| !(c.is_alphanumeric() || ".-_/".contains(c));
+    line.split(ends)
+        .map(|part| part.trim_matches(['.', '-', '_', '/']))
+        .filter(|part| named(part))
+        .find(|part| !FILES.iter().any(|end| part.ends_with(&format!(".{end}"))))
+}
+
+/// A comment, a command that only shows something, or one that this page has already, with
+/// nothing for the shell. `had` is every word that stood in a command here.
+fn harmless(text: &str, had: &BTreeSet<&str>) -> bool {
+    const SHOW: [&str; 7] = [
+        "doctor",
+        "factories",
+        "help",
+        "inbox",
+        "map",
+        "status",
+        "usage",
+    ];
+    const BELOW: [&str; 4] = ["describe", "list", "show", "status"];
+    const HOW: [&str; 4] = ["--help", "--json", "--list", "--refresh"];
+    if text.contains(['|', ';', '&', '$', '>', '<', '`']) {
+        return false;
+    }
+    if text.starts_with('#') || text.is_empty() {
+        return true;
+    }
+    let words: Vec<_> = text.split_whitespace().collect();
+    let Some(("spool", words)) = words.split_first().map(|(first, rest)| (*first, rest)) else {
+        return false;
+    };
+    let how = |words: &[&str]| words.iter().all(|word| HOW.contains(word));
+    let shows = match words {
+        [first, rest @ ..] if SHOW.contains(first) => how(rest),
+        [_, second, rest @ ..] if BELOW.contains(second) => {
+            let name = |word: &&str| word.starts_with(|c: char| c.is_alphanumeric());
+            let names = rest.iter().take_while(|word| name(word)).count();
+            names < 2 && how(&rest[names..])
+        }
+        _ => false,
+    };
+    // Behind `--` stands a program of its own.
+    shows || !words.contains(&"--") && words.iter().all(|word| had.contains(word))
 }
 
 pub(super) fn page(part: &Part) -> Option<String> {
@@ -123,6 +170,13 @@ pub(super) fn page(part: &Part) -> Option<String> {
     let ends: BTreeSet<_> = part.was.lines().flat_map(targets).collect();
     let known: BTreeSet<_> = part.was.lines().map(str::trim).collect();
     let shown: BTreeSet<_> = part.was.lines().filter_map(spans).flatten().collect();
+    let was_code = part.was.lines().zip(&was).filter(|(_, code)| **code);
+    let had: BTreeSet<_> = was_code
+        .map(|(line, _)| line)
+        .chain(shown.iter().copied())
+        .filter(|text| text.trim().starts_with("spool "))
+        .flat_map(str::split_whitespace)
+        .collect();
     for (at, line) in &part.added {
         let text = line.trim();
         if let Some(new) = addresses(line).into_iter().find(|a| !links.contains(a)) {
@@ -157,7 +211,7 @@ pub(super) fn page(part: &Part) -> Option<String> {
             }
             vec![]
         } else if is[*at] || deep {
-            if !harmless(text) && !known.contains(text) {
+            if !harmless(text, &had) && !known.contains(text) {
                 return Some("it shows a new command or a new example.".into());
             }
             vec![text]
@@ -179,9 +233,12 @@ pub(super) fn page(part: &Part) -> Option<String> {
             return Some(format!("it tells people to run {}.", code(name)));
         }
         // One word is a name. With more it is something to type.
-        let types = |run: &&str| run.trim().contains(' ') && !harmless(run.trim());
+        let types = |run: &&str| run.trim().contains(' ') && !harmless(run.trim(), &had);
         if !is[*at] && !deep && runs.iter().any(|run| types(run) && !shown.contains(run)) {
             return Some("it shows a new command or a new example.".into());
+        }
+        if let Some(new) = site(line).filter(|site| !part.was.contains(site)) {
+            return Some(format!("it leads to a new address, {}.", code(new)));
         }
     }
     None

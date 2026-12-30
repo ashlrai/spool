@@ -68,15 +68,17 @@ def deadline(*_):
 def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
+    # The first entry is the connection, or None if the timeout came first.
     connections = []
     key = plan_key()  # A delayed worker must not read another job's key.
-    timed_out = False
-    pending = background(lambda: None if timed_out else fetch(connections, key))
+    pending = background(lambda: None if connections else fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
-        timed_out = True
-        for connection in connections:
+        connections.append(None)
+        connection = connections[0]
+        if connection is not None:
+            connection.auto_open = False  # close() alone lets request() reconnect.
             connection.close()
         raise
 
@@ -114,10 +116,12 @@ def fetch(connections=None, key=None):
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
-    if connections is not None:
-        connections.append(connection)
     with ExitStack() as cleanup:
         cleanup.callback(connection.close)
+        if connections is not None:
+            connections.append(connection)
+            if connections[0] is None:  # Timed out while preparing TLS.
+                raise TimeoutError()
         connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
@@ -201,7 +205,8 @@ def limits(raw):
     except KeyError:
         require("success" in data or "error" in data)
     else:
-        require(type(code) is int)
+        if type(code) is not int:
+            raise QuotaError("The code field in the quota response must be an integer.")
         if code not in (0, 200):
             refuse(code)
     success = data.get("success", True)
@@ -245,8 +250,15 @@ def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
         require(isinstance(row, dict))
-        kind = row["type"]
-        require(isinstance(kind, str))
+        try:
+            kind = row["type"]
+        except KeyError:
+            kind = None
+        if not isinstance(kind, str):
+            raise QuotaError(
+                "A quota entry type is missing or is not a string. "
+                "Check the plan in Z.ai before retrying."
+            )
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
         unit = row.get("unit")
@@ -271,7 +283,10 @@ def readings(rows, now, *, summary=False, mapped=False):
             )
         used = row.get("percentage")
         if type(used) is Real:
-            used = number(used.text)
+            try:
+                used = number(used.text)
+            except (ArithmeticError, ValueError):
+                used = None
         if type(used) not in (int, Decimal) or not (0 <= used <= 100):
             raise QuotaError(
                 "A model quota percentage is missing or invalid. "
@@ -409,11 +424,11 @@ def show(line, out, err):
         line += "\n"
         require(out.write(line) == len(line))
         out.flush()
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         try:
             if err is not None:  # print(file=None) would write to stdout.
                 print("Could not write the quota result to standard output.", file=err)
-        except (OSError, ValueError):
+        except (OSError, TypeError, ValueError):
             pass
         return False
     return True

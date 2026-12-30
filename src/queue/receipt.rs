@@ -13,7 +13,7 @@ struct Held {
 
 /// The stage of a held proof, and only from this program's own `prove`.
 pub(crate) fn proof_stage(command: &[String], raw: &[u8]) -> Option<&'static str> {
-    let own = std::env::current_exe().ok()?;
+    let own = crate::upkeep::program().ok()?;
     if Path::new(command.first()?) != own || command.get(1).map(String::as_str) != Some("prove") {
         return None;
     }

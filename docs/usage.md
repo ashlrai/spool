@@ -360,10 +360,25 @@ python3 -I screen_usage.py devin --map weekly=devin-max-week --host studio
 `--host` reads it on another computer, by the name that `ssh` has for it. Devin starts in
 the empty folder that it trusts there, `~/spool-home/devin` or the one after `--folder`.
 A new pool has these commands with `--track grok-cli` and `devin-max-cli`. In another one,
-put them under `collectors`, as in [your own source](#your-own-source), with
-`"every_seconds": 600`. Add `HOME` to `env`, and `SSH_AUTH_SOCK` for another computer. If a
-new version of a tool shows it in another way, the last reading counts until it is too old,
-and `spool usage --refresh` says why.
+add the source yourself, such as this one for Grok:
+
+```json
+{
+  "windows": {"grok-cli-week": {"kind": "observed", "limit": 100, "max_age_seconds": 1800}},
+  "collectors": {
+    "grok": {"command": ["python3", "-I", "/opt/factory/screen_usage.py", "grok", "--map", "weekly=grok-cli-week"],
+             "env": ["HOME"], "windows": ["grok-cli-week"], "every_seconds": 600}
+  },
+  "groups": {"grok": {"windows": ["grok-cli-week"]}}
+}
+```
+
+The group and `windows` keep their other lines. Here Spool starts the tool every ten minutes,
+and a reading counts for thirty. The window `grok-week` of a pool made with `--track grok`
+counts for only five, and its times [stay fixed](#limits-of-your-own), so take it out. For
+another computer, add `SSH_AUTH_SOCK` to `env`. If a new version of a tool shows it in
+another way, the last reading counts until it is too old, and `spool usage --refresh` says
+why.
 
 ## Devin from another source
 
@@ -412,7 +427,8 @@ same form to `spool observe`.
 With `every_seconds`, Spool asks a slow source only once in that time and repeats its last
 answer until then. If that was a failure and you repaired what it says, as by signing in,
 `spool usage --refresh --collector NAME` asks it again at once. `max_age_seconds` of its
-windows has to be longer.
+windows has to be longer, or their account gets no work until the next answer. `spool usage`
+and `spool doctor` name such a source.
 
 A source that has no reading ends with an error and can say why. `spool usage --refresh`
 shows that sentence, and nothing else that a source writes:

@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, path::Path};
 /// a replacement is known. A path that was never in the project stays, so the
 /// area can wait for it.
 pub(super) fn fit(listed: &[Area], tree: &Tree) -> Result<Vec<Area>> {
-    let gone = deleted(tree)?;
+    let gone = deleted(listed, tree)?;
     let mut out = Vec::new();
     for area in listed {
         if let Some(area) = one(area, &tree.dir, &gone) {
@@ -153,25 +153,38 @@ fn called_test(name: &str) -> bool {
     file.starts_with("test_") || file.ends_with("_test.py") || file.starts_with("check")
 }
 
-fn deleted(tree: &Tree) -> Result<BTreeSet<String>> {
+/// Listed paths that are not there and that the project once had. A history can have many
+/// thousands of others, so Git is asked about these alone, and only if there are any.
+fn deleted(listed: &[Area], tree: &Tree) -> Result<BTreeSet<String>> {
+    let names = |a: &Area| [&a.files[..], &a.tests, &a.read].concat();
+    let mut asked: Vec<_> = listed.iter().flat_map(names).collect();
+    asked.retain(|name| !tree.dir.join(name).is_file());
+    if asked.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     let out = tree.git(
         &[
+            // A name is no pattern.
+            "--literal-pathspecs",
             "log",
+            "HEAD",
+            // They can be too many for a command line.
+            "--stdin",
+            // Also what came and went on a branch that was merged.
+            "--full-history",
             "--diff-filter=D",
             "--pretty=format:",
             "--name-only",
             "--no-renames",
+            // Without this it puts a name with a letter such as ö in quotes.
+            "-z",
         ],
-        &[],
+        format!("--\n{}\n", asked.join("\n")).as_bytes(),
     )?;
     if !out.success {
         return Ok(BTreeSet::new());
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.replace('\\', "/"))
-        .collect())
+    let names = text.split('\0').filter(|name| !name.is_empty());
+    Ok(names.map(str::to_owned).collect())
 }

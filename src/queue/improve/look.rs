@@ -18,6 +18,8 @@ const WAIT: u64 = 600;
 const TRIES: usize = 2;
 /// The angle of a change that takes another one back. No worker writes it.
 pub const UNDO: &str = "undo";
+/// The angle of a repair of the whole request. It can be about any file.
+pub const REPAIR: &str = "repair";
 const HOMELESS: &str = "Nobody repairs it, because no area of the program has its files.";
 /// A job that rewrites lines a landed job wrote this recently has to say why.
 pub const DAYS: u64 = 3;
@@ -132,6 +134,12 @@ pub fn waits(p: &Round) -> bool {
     unread.any(|c| affordable || c.judge.is_some())
 }
 
+fn nobody(log: &mut [Change], pile: Vec<usize>) {
+    for index in pile {
+        log[index].why = Some(NOBODY.into());
+    }
+}
+
 /// Ask about what landed. Returns true when a judge was asked.
 pub fn ask(p: &mut Round) -> Result<bool> {
     let idle = !p.progress.log.iter().any(|c| c.state.open());
@@ -145,18 +153,27 @@ pub fn ask(p: &mut Round) -> Result<bool> {
     }
     let mut moved = false;
     for ((judges, again), mut pile) in piles {
-        let log = &mut p.progress.log;
         if judges.is_empty() {
-            for index in pile {
-                log[index].why = Some(NOBODY.into());
-            }
+            nobody(&mut p.progress.log, pile);
             continue;
         }
+        let log = &p.progress.log;
         let out = pile.iter().any(|index| log[*index].judge.is_some());
         let first = pile.iter().map(|index| log[*index].at).min();
-        let judges = p.awake(&judges);
         let due = idle || pile.len() >= MANY || first.is_some_and(|at| now() >= at + WAIT);
-        if !out && due && !judges.is_empty() && p.affords(0) {
+        // GitHub is asked only when somebody could begin.
+        if out || !due || !p.affords(0) || p.awake(&judges).is_empty() {
+            continue;
+        }
+        let Some(judges) = p.readers(judges) else {
+            continue;
+        };
+        if judges.is_empty() {
+            nobody(&mut p.progress.log, pile);
+            continue;
+        }
+        let judges = p.awake(&judges);
+        if !judges.is_empty() {
             // The largest changes can hide the most.
             pile.sort_by_key(|index| p.progress.log[*index].angle != TENFOLD);
             // One that no judge can answer about keeps few others back.
@@ -172,14 +189,6 @@ pub fn ask(p: &mut Round) -> Result<bool> {
 /// One call that reads these changes, or as many of them as each judge has
 /// room for, sized against the full serialized request envelope.
 fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
-    let public = p.public();
-    let judges: Vec<_> = judges
-        .into_iter()
-        .filter(|id| {
-            let resource = &p.pool.resources[id];
-            (!p.pool.groups[&resource.group].shared || public) && resource.units <= 2
-        })
-        .collect();
     let limits: BTreeSet<_> = judges
         .iter()
         .map(|id| p.pool.resources[id].input_limit())
@@ -436,12 +445,15 @@ fn mend(p: &mut Round) {
             continue;
         }
         let fault = change.fault.clone().unwrap_or_default();
+        let home = home(p, &change);
+        // Files outside every area have none that could come back.
+        let tries_left = tries.len() < TRIES && (home.is_some() || change.angle != REPAIR);
         if tries.iter().any(|c| c.angle == UNDO) {
             let why = "Nobody could repair it, and it can no longer be taken back.";
             p.progress.log[index].why = Some(why.into());
-        } else if tries.len() < TRIES {
+        } else if tries_left {
             // An area can get another name or be split. Then whoever has its files repairs it.
-            let Some(area) = home(p, &change) else {
+            let Some(area) = home else {
                 p.progress.log[index].why = Some(HOMELESS.into());
                 continue;
             };

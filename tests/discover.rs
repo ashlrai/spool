@@ -683,6 +683,31 @@ fn combined_shift_validates_authority_before_draining_other_jobs() {
 }
 
 #[test]
+fn only_a_find_that_cannot_be_read_stops_a_campaign_and_it_is_named() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 3, 2);
+    let jobs = d.root().join(".spool/queue/jobs");
+    fs::create_dir_all(jobs.join("old")).unwrap();
+    fs::write(jobs.join("notes"), "mine").unwrap();
+    let report = d.run(COMBINED);
+    assert_eq!(report["counts"], json!({"verified":2}), "{report}");
+    assert_eq!(report["discovery"]["granted_units"], 2);
+
+    // What this one was granted is part of the budget.
+    let find = report["jobs"][0]["id"].as_str().unwrap();
+    fs::write(jobs.join(find).join("receipt.json"), "{").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .arg("queue")
+        .args(COMBINED)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    let named = PathBuf::from("queue/jobs").join(find);
+    assert!(stderr.contains(named.to_str().unwrap()), "{stderr}");
+}
+
+#[test]
 fn timed_shift_dispatches_while_the_next_checker_is_running_and_stops_both() {
     let d = suite(&[(&["a"], 1), (&["b"], 1)], 3, 2);
     d.prepend(

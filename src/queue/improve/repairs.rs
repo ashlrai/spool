@@ -60,11 +60,33 @@ impl Ecosystem {
         }
     }
 
-    fn accepts(self, files: &[String]) -> bool {
-        // Where its range allows the fixed version, only the lock of npm or Cargo changes.
+    /// The folders of the projects whose two files this area may change, "" for the root.
+    fn projects(self, area: &Area) -> Vec<String> {
+        let [one, other] = *self.files() else {
+            unreachable!("an ecosystem has two files")
+        };
+        let folder = |file: &String| {
+            let folder = file.strip_suffix(one)?;
+            let whole = folder.is_empty() || folder.ends_with('/');
+            (whole && area.files.contains(&format!("{folder}{other}")))
+                .then(|| folder.trim_end_matches('/').to_owned())
+        };
+        area.files.iter().filter_map(folder).collect()
+    }
+
+    /// With the names of the files as they are in the folder of the project.
+    fn accepts(self, mut files: Vec<String>) -> bool {
+        // A workspace has one lock, and each of its packages has a manifest of its own.
+        match self {
+            Self::Npm => files.retain(|file| !file.ends_with("/package.json")),
+            Self::Cargo => files.retain(|file| !file.ends_with("/Cargo.toml")),
+            _ => (),
+        }
+        // Where its range allows the fixed version, only the lock changes.
         let alone = match self {
             Self::Npm => "package-lock.json",
             Self::Cargo => "Cargo.lock",
+            Self::Rubygems => "Gemfile.lock",
             Self::Go => "go.mod",
             _ => return files == self.files(),
         };
@@ -92,9 +114,7 @@ pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
                 .with_context(|| format!("unknown {name} repair area: {id}"))?;
             let files = ecosystem.files();
             ensure!(
-                files
-                    .iter()
-                    .all(|file| area.files.iter().any(|name| name == file)),
+                !ecosystem.projects(area).is_empty(),
                 "{name} repair area {id} must allow {} and {}",
                 files[0],
                 files[1]
@@ -168,33 +188,40 @@ pub(super) fn pass(
     scan: impl Fn(&Path, Ecosystem) -> Result<Value>,
 ) -> Result<Value> {
     let mut reports = Vec::new();
+    let mut projects = Vec::new();
     for ecosystem in ECOSYSTEMS {
-        let (area, into) = ecosystem.settings(program);
-        if let Some(area) = area {
-            if stopped()? {
-                break;
-            }
-            let scan = |dir: &Path| {
-                if stopped()? {
-                    Ok(json!({"status":"stopped","repairs":[]}))
-                } else {
-                    scan(dir, ecosystem)
-                }
-            };
-            let report = match checkout.zip(into) {
-                Some((tree, target)) => scan_target(tree, repo, target, scan),
-                None => scan(repo),
-            }
-            .and_then(|report| finish(repo, ecosystem, area, into, report, stopped));
-            reports.push((ecosystem.name(), report));
+        if let (Some(id), into) = ecosystem.settings(program) {
+            let area = program.area(id).context("unknown repair area")?;
+            let folders = ecosystem.projects(area);
+            projects.extend(folders.into_iter().map(|at| (ecosystem, area, into, at)));
         }
     }
+    let single = projects.len() == 1;
+    for (ecosystem, area, into, folder) in projects {
+        if stopped()? {
+            break;
+        }
+        let scan = |dir: &Path| {
+            if stopped()? {
+                Ok(json!({"status":"stopped","repairs":[]}))
+            } else {
+                scan(&dir.join(&folder), ecosystem)
+            }
+        };
+        let report = match checkout.zip(into) {
+            Some((tree, target)) => scan_target(tree, repo, target, scan),
+            None => into
+                .map_or(Ok(()), |target| deliverable(repo, target))
+                .and_then(|()| scan(repo)),
+        }
+        .and_then(|report| finish(repo, ecosystem, area, &folder, into, report, stopped));
+        let name = match folder.as_str() {
+            "" => ecosystem.name().to_owned(),
+            folder => format!("{} in {folder}", ecosystem.name()),
+        };
+        reports.push((name, report));
+    }
     if stopped()? {
-        let single = ECOSYSTEMS
-            .iter()
-            .filter(|eco| eco.settings(program).0.is_some())
-            .count()
-            == 1;
         let mut report = if single {
             let mut report = reports.pop().map_or_else(
                 || json!({"version":1,"proposed":0}),
@@ -218,6 +245,16 @@ pub(super) fn pass(
     }
 }
 
+/// Say what keeps the pull requests from being opened before the long test and not after it.
+fn deliverable(repo: &Path, target: &str) -> Result<()> {
+    let ship = ship::Ship::repair_prs(target);
+    Tree::detached(repo, "HEAD", |tree| {
+        let base = tree.text(&["rev-parse", "HEAD"])?;
+        ship::Hub::new(&ship, tree, repo).repair_repo(&base)?;
+        Ok(())
+    })
+}
+
 fn scan_target(
     tree: &Tree,
     repo: &Path,
@@ -235,10 +272,10 @@ fn scan_report(result: Result<Value>) -> Value {
     result.unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}))
 }
 
-fn combine(reports: Vec<(&str, Result<Value>)>) -> Value {
+fn combine(reports: Vec<(String, Result<Value>)>) -> Value {
     let reports = reports
         .into_iter()
-        .map(|(name, result)| (name.to_owned(), scan_report(result)))
+        .map(|(name, result)| (name, scan_report(result)))
         .collect::<serde_json::Map<_, _>>();
     let sum = |key| {
         reports
@@ -260,7 +297,8 @@ fn combine(reports: Vec<(&str, Result<Value>)>) -> Value {
 fn finish(
     repo: &Path,
     ecosystem: Ecosystem,
-    area: &str,
+    area: &Area,
+    folder: &str,
     into: Option<&str>,
     mut report: Value,
     stopped: &dyn Fn() -> Result<bool>,
@@ -268,7 +306,7 @@ fn finish(
     let proposals = if stopped()? {
         vec![]
     } else {
-        propose(repo, ecosystem, area, into, &report, stopped)?
+        propose(repo, ecosystem, area, folder, into, &report, stopped)?
     };
     let proposed = proposals
         .iter()
@@ -300,7 +338,8 @@ fn finish(
 fn propose(
     repo: &Path,
     ecosystem: Ecosystem,
-    area: &str,
+    area: &Area,
+    folder: &str,
     into: Option<&str>,
     report: &Value,
     stopped: &dyn Fn() -> Result<bool>,
@@ -334,14 +373,14 @@ fn propose(
                     tree,
                     base,
                     ecosystem,
-                    area,
+                    (area, folder),
                     repair,
-                    hub.as_ref().zip(forge.as_deref()),
+                    hub.as_ref().zip(forge.as_ref()),
                     stopped,
                 )
                 .unwrap_or_else(|error| {
                     json!({
-                        "area":area, "package":repair["package"], "version":repair["version"],
+                        "area":area.id, "package":repair["package"], "version":repair["version"],
                         "status":"failed", "reason":format!("{error:#}")
                     })
                 }),
@@ -355,9 +394,9 @@ fn proposal(
     tree: &Tree,
     base: &str,
     ecosystem: Ecosystem,
-    area: &str,
+    (area, folder): (&Area, &str),
     repair: &Value,
-    delivery: Option<(&ship::Hub<'_>, &str)>,
+    delivery: Option<(&ship::Hub<'_>, &(String, String))>,
     stopped: &dyn Fn() -> Result<bool>,
 ) -> Result<Value> {
     let name = ecosystem.name();
@@ -368,10 +407,15 @@ fn proposal(
     };
     let (package, version, fixed) = (field("package")?, field("version")?, field("fixed")?);
     let patch = field("patch")?;
-    let id = hash(&(base, package, version, fixed))?;
+    // The same package can be in two projects of one repository.
+    let package_here = match folder {
+        "" => package.to_owned(),
+        folder => format!("{package} in {folder}"),
+    };
+    let id = hash(&(base, &package_here, version, fixed))?;
     let branch = format!("spool/{name}-repairs/{id}");
     let reference = format!("refs/heads/{branch}");
-    let mut row = json!({"area":area, "package":package, "version":version, "branch":branch});
+    let mut row = json!({"area":area.id, "package":package, "version":version, "branch":branch});
     let exists = || {
         tree.git(&["show-ref", "--verify", "--quiet", &reference], &[])
             .map(|out| out.success)
@@ -381,17 +425,38 @@ fn proposal(
         row["status"] = json!("already_proposed");
         return Ok(row);
     }
-    let title = format!("Repair {name} {package} from {version} to {fixed}");
+    let place = match folder {
+        "" => String::new(),
+        folder => format!(" in {folder}"),
+    };
+    let title = format!("Repair {name} {package} from {version} to {fixed}{place}");
     let change = (patch.as_bytes().to_vec(), title.clone());
     let commit = tree
         .stack(base, &[change], false)?
         .pop()
         .flatten()
         .with_context(|| format!("tested {name} repair no longer applies"))?;
+    let inside = |file: String| {
+        let name = Path::new(&file).strip_prefix(folder).ok()?;
+        area.files
+            .contains(&file)
+            .then(|| name.to_str().map(str::to_owned))?
+    };
+    let changed = tree.files(&commit)?;
+    let files: Option<Vec<_>> = changed.iter().cloned().map(inside).collect();
     ensure!(
-        ecosystem.accepts(&tree.files(&commit)?),
+        files.is_some_and(|files| ecosystem.accepts(files)),
         "{name} repair changed files outside its area"
     );
+    if let Some((_, (_, tip))) = delivery {
+        for file in &changed {
+            let at = |commit| tree.git(&["rev-parse", &format!("{commit}:{file}")], &[]);
+            ensure!(
+                at(base)?.stdout == at(tip)?.stdout,
+                "`{file}` changed on GitHub while this was tested. The next look tests it again"
+            );
+        }
+    }
     let created = !known
         && tree
             .git(&["update-ref", &reference, &commit, ""], &[])?
@@ -404,7 +469,7 @@ fn proposal(
     } else {
         bail!("cannot create {name} repair proposal {branch}");
     }
-    if let Some((hub, repo)) = delivery {
+    if let Some((hub, (repo, _))) = delivery {
         let on = tree.text(&["rev-parse", "--verify", &reference])?;
         if on != commit {
             let expected = tree.text(&["rev-parse", &format!("{commit}^{{tree}}")])?;
@@ -440,15 +505,20 @@ fn proposal(
                 askers.join(", ")
             )
         };
+        let newer = repair["go_version_upgrade"]["to"]
+            .as_str()
+            .map_or(String::new(), |go| {
+                format!("\n\nThe fixed version needs Go {go}, so `go.mod` asks for that now.")
+            });
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
                 .join(", "),
-            ecosystem.test()
+            repair["test_command"].as_str().unwrap_or(ecosystem.test())
         );
-        let cause = hash(&(hub.target(), package, version))?;
+        let cause = hash(&(hub.target(), &package_here, version))?;
         let head = format!("spool/{name}-repair-prs/{cause}");
         if stopped()? {
             return Ok(row);
@@ -463,7 +533,7 @@ fn proposal(
                 continue;
             };
             // Its name is made from what it stands on. With more in it, it is somebody's own.
-            let own = format!("{made}{}", hash(&(from, package, version, fixed))?);
+            let own = format!("{made}{}", hash(&(from, &package_here, version, fixed))?);
             if old == own && old != reference {
                 tree.git(&["update-ref", "-d", old, commit], &[])?;
             }
@@ -516,7 +586,7 @@ case "$1 $2" in
     if [ "$op" = list ]; then
       for file in ${target:-*}."$id".body; do
         if [ -f "$file" ]; then
-          printf '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false,"baseRefName":"%s"}]\n' "${file%%.*}"
+          printf '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false,"baseRefName":"%s","state":"%s"}]\n' "${file%%.*}" "$(cat state 2>/dev/null || echo OPEN)"
           exit 0
         fi
       done
@@ -528,6 +598,7 @@ case "$1 $2" in
       cat > "$target.$id.body"
       echo 'https://github.example/fixture/project/pull/7'
     fi;;
+  'pr edit') test "$3 $4 $6 $7 $8 $9" = '7 --title --body-file - --repo github.example/fixture/project'; cat > edited;;
   *) exit 1;;
 esac
 "#,
@@ -714,6 +785,110 @@ esac
         assert_eq!(mixed["status"], "error");
         assert_eq!(branch_count()?, 5);
 
+        // Others merge while the repairs are tested. Only the same files are in the way.
+        for (target, file, opened) in [("busy", "README.md", 2), ("clash", "package-lock.json", 0)]
+        {
+            git(&["push", "-q", "origin", &format!("HEAD:{target}")])?;
+            config["npm_repair_prs"] = json!(target);
+            save(&program, &config)?;
+            let moved = prepare(&program, |repo| {
+                fs::write(root.join(file), "merged by somebody else\n")?;
+                git(&["add", "--", file])?;
+                git(&["commit", "-qm", "Merged meanwhile"])?;
+                git(&["push", "-q", "origin", &format!("HEAD:{target}")])?;
+                git(&["reset", "-q", "--hard", newer.as_str()])?;
+                against_other(repo)
+            })?;
+            assert_eq!(moved["opened"], opened, "{moved}");
+            let clash = moved["proposals"][0]["reason"].as_str().unwrap_or_default();
+            assert_eq!(
+                clash.contains("`package-lock.json` changed"),
+                opened == 0,
+                "{moved}"
+            );
+        }
+        // Once one repair is merged, the other one does not fit into the lockfile any more.
+        git(&["push", "-q", "origin", "HEAD:renew"])?;
+        config["npm_repair_prs"] = json!("renew");
+        save(&program, &config)?;
+        let both = prepare(&program, against_other)?;
+        assert_eq!(both["opened"], 2, "{both}");
+        let [merged, waits] = [0, 1].map(|at| {
+            let branch = &both["proposals"][at]["delivery"]["branch"];
+            branch.as_str().unwrap().to_owned()
+        });
+        git(&["fetch", "-q", "origin", &merged])?;
+        git(&["push", "-q", "origin", "FETCH_HEAD:renew"])?;
+        git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
+        let base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        fs::write(root.join("package-lock.json"), "a 1.0.1\nb 1.0.1\n")?;
+        let fresh = git(&["diff", "--binary", "HEAD"])?;
+        git(&["reset", "-q", "--hard"])?;
+        let left = |repo: &Path| {
+            let mut report = scan(repo)?;
+            report["base"] = json!(base);
+            report["repairs"] = json!([report["repairs"][1]]);
+            report["repairs"][0]["patch"] = json!(fresh);
+            Ok(report)
+        };
+        let there = || git(&["ls-remote", "origin", &format!("refs/heads/{waits}")]);
+        let old = there()?;
+        // A closed one stays as it is, and so does one that somebody else worked on.
+        fs::write(root.join("state"), "CLOSED")?;
+        let closed = prepare(&program, left)?;
+        assert_eq!(
+            closed["proposals"][0]["delivery"]["status"],
+            "already_opened"
+        );
+        fs::remove_file(root.join("state"))?;
+        let old = old.split_whitespace().next().unwrap();
+        let tree = format!("{old}^{{tree}}");
+        let theirs = git(&["commit-tree", &tree, "-p", old, "-m", "Theirs"])?;
+        let theirs = format!("{}:refs/heads/{waits}", theirs.trim());
+        git(&["push", "-q", "origin", &theirs])?;
+        let theirs = there()?;
+        let worked = prepare(&program, left)?;
+        assert_eq!(
+            worked["proposals"][0]["delivery"]["status"],
+            "already_opened"
+        );
+        assert_eq!(there()?, theirs);
+        git(&[
+            "push",
+            "-q",
+            "-f",
+            "origin",
+            &format!("{old}:refs/heads/{waits}"),
+        ])?;
+        assert!(!root.join("edited").exists());
+        let renewed = prepare(&program, left)?;
+        let row = &renewed["proposals"][0];
+        assert_eq!(row["delivery"]["status"], "renewed", "{renewed}");
+        let new = git(&["rev-parse", row["branch"].as_str().unwrap()])?;
+        assert!(there()?.starts_with(new.trim()));
+        assert_eq!(
+            git(&["rev-parse", &format!("{}^", new.trim())])?.trim(),
+            base
+        );
+        assert!(fs::read_to_string(root.join("edited"))?.contains("OSV-b"));
+        let again = prepare(&program, left)?;
+        assert_eq!(
+            again["proposals"][0]["delivery"]["status"],
+            "already_opened"
+        );
+        git(&["reset", "-q", "--hard", newer.as_str()])?;
+
+        // What stands in the way of a pull request is said before the long test.
+        config["npm_repair_prs"] = json!("nowhere");
+        save(&program, &config)?;
+        let refused = prepare(&program, |_| panic!("tested for nothing"));
+        let refused = refused.unwrap_err().to_string();
+        assert!(
+            refused.contains("needs the tested baseline at origin/nowhere"),
+            "{refused}"
+        );
+        assert_eq!(branch_count()?, 9);
+
         git(&["push", "-q", "origin", "HEAD:retry"])?;
         config["npm_repair_prs"] = json!("retry");
         save(&program, &config)?;
@@ -722,7 +897,7 @@ esac
         assert_eq!(failed["opened"], 0);
         assert_eq!(failed["status"], "error");
         assert_eq!(failed["proposals"][0]["reason"], "`gh pr` failed");
-        assert_eq!(branch_count()?, 7);
+        assert_eq!(branch_count()?, 11);
         fs::remove_file(root.join("retry.fail"))?;
         git(&["commit", "--allow-empty", "-qm", "New retry baseline"])?;
         git(&["push", "-q", "origin", "HEAD:retry"])?;
@@ -734,7 +909,7 @@ esac
         })?;
         assert_eq!(retry["opened"], 2, "{retry}");
         assert_ne!(retry["status"], "error");
-        assert_eq!(branch_count()?, 7);
+        assert_eq!(branch_count()?, 11);
 
         let go_mod = "module example.org/project\n\nrequire (\n\texample.org/a v1.0.0\n\texample.org/b v1.0.0\n)\n";
         fs::write(root.join("go.mod"), go_mod)?;
@@ -766,7 +941,7 @@ esac
             assert!(matches!(ecosystem, Ecosystem::Go));
             Ok(json!({"base":go_base,"repairs":[
                 {"status":"tested","package":"example.org/a","version":"1.0.0","fixed":"1.0.1","patch":first_go,
-                 "advisories":["GO-2026-0001"],"test_exit":0,"reached":"imported",
+                 "advisories":["GO-2026-0001"],"test_exit":0,"reached":"imported","go_version_upgrade":{"from":"1.23","to":"1.25.0"},
                  "reachability_location":{"file":"main.go","line":3},"reachability_method":"Static scan of committed Go source"},
                 {"status":"tested","package":"example.org/b","version":"1.0.0","fixed":"1.0.1","patch":second_go,
                  "advisories":["GO-2026-0002"],"test_exit":0,"reached":"unknown",
@@ -842,6 +1017,8 @@ esac
             ] {
                 assert!(body.contains(evidence), "{body}");
             }
+            let newer = body.contains("needs Go 1.25.0, so `go.mod` asks for that now.");
+            assert_eq!(newer, module == "a", "{body}");
         }
         assert_eq!(super::prepare(&program, go_scan)?["opened"], 0);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&go_base));
@@ -901,6 +1078,7 @@ esac
                  "reachability_location":{"file":"src/lib.rs","line":1},"reachability_method":"Static scan of committed Rust use declarations"},
                 {"status":"tested","package":"beta","version":"1.0.0","fixed":"1.0.1","patch":second_cargo,
                  "advisories":["RUSTSEC-2026-0002"],"test_exit":0,"reached":"not imported",
+                 "test_command":"cargo test --locked --color never --workspace",
                  "reachability_method":"Static scan of committed Rust use declarations"},
                 {"status":"tests_failed","package":"gamma"}
             ]}))
@@ -963,7 +1141,11 @@ esac
             for evidence in [
                 advisory,
                 "Fixed version: `1.0.1`",
-                "cargo test --locked --color never` passed",
+                if name == "alpha" {
+                    "cargo test --locked --color never` passed"
+                } else {
+                    "cargo test --locked --color never --workspace` passed"
+                },
                 if name == "alpha" {
                     "Reached: imported (`src/lib.rs:1`)"
                 } else {
@@ -993,7 +1175,8 @@ esac
                 Ecosystem::Rubygems,
                 ["ruby-a", "ruby-b"],
                 [
-                    "gem 'ruby-a', 'FIRST'\ngem 'ruby-b', 'SECOND'\n",
+                    // Without a version in the Gemfile only the lock changes.
+                    "gem 'ruby-a', 'FIRST'\ngem 'ruby-b'\n",
                     "GEM\n  specs:\n    ruby-a (FIRST)\n    ruby-b (SECOND)\n",
                 ],
                 "bundle exec rake test",
@@ -1128,6 +1311,102 @@ esac
         }
         assert_eq!(super::prepare(&program, scan)?["opened"], 0);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&base));
+        Ok(())
+    }
+
+    #[test]
+    fn each_folder_with_a_project_that_the_area_names_gets_its_own_repairs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let git = |args: &[&str]| -> Result<String> {
+            let out = transport::project_git(&root, args, &[], None)?;
+            ensure!(out.success, "git {} failed in the fixture", args[0]);
+            Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
+        };
+        git(&["init", "-q"])?;
+        let folders = ["", "app", "tools/site"];
+        for folder in folders {
+            fs::create_dir_all(root.join(folder))?;
+            for file in FILES {
+                fs::write(root.join(folder).join(file), "{\"a\": \"1.0.0\"}\n")?;
+            }
+        }
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "Three projects"])?;
+        let base = git(&["rev-parse", "HEAD"])?;
+        let patch = |file: &Path| -> Result<String> {
+            fs::write(root.join(file), "{\"a\": \"1.0.1\"}\n")?;
+            let patch = format!("{}\n", git(&["diff", "--binary", "HEAD"])?);
+            git(&["checkout", "-q", "."])?;
+            Ok(patch)
+        };
+        let lock = "package-lock.json";
+        // The lock of the third one is not in the area, so the loop may not change it.
+        let mut config = json!({"version":1,"repo":".","budget":1,"npm_repairs":"deps","areas":[{
+            "id":"deps","files":[lock,"package.json","app/package-lock.json","app/package.json","tools/site/package.json"],
+            "tests":["test.js"],"test":["npm","test"]
+        }]});
+        let program = root.join("improve.json");
+        save(&program, &config)?;
+        let scan = |project: &Path| {
+            let folder = project.strip_prefix(&root)?;
+            Ok(json!({"base":base,"repairs":[
+                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":patch(&folder.join(lock))?}
+            ]}))
+        };
+        let report = prepare(&program, scan)?;
+        assert_eq!(report["proposed"], 2, "{report}");
+        let changed = |name: &str| {
+            let row = &report["ecosystems"][name]["proposals"][0];
+            git(&[
+                "show",
+                "--format=%s",
+                "--name-only",
+                row["branch"].as_str().unwrap(),
+            ])
+        };
+        assert_eq!(
+            changed("npm")?,
+            "Repair npm a from 1.0.0 to 1.0.1\n\npackage-lock.json"
+        );
+        assert_eq!(
+            changed("npm in app")?,
+            "Repair npm a from 1.0.0 to 1.0.1 in app\n\napp/package-lock.json"
+        );
+
+        // The workspaces of a project share its lock. The area says which of them may change.
+        for (files, status) in [
+            (
+                json!([lock, "package.json", "app/package.json"]),
+                "proposed",
+            ),
+            (json!([lock, "package.json"]), "failed"),
+        ] {
+            config["areas"][0]["files"] = files;
+            save(&program, &config)?;
+            let report = prepare(&program, |_| {
+                fs::write(root.join(lock), "{\"a\": \"1.0.2\"}\n")?;
+                let both = patch(Path::new("app/package.json"))?;
+                Ok(json!({"base":base,"repairs":[
+                    {"status":"tested","package":"c","version":"1.0.0","fixed":status,"patch":both}
+                ]}))
+            })?;
+            assert_eq!(report["proposals"][0]["status"], status, "{report}");
+        }
+
+        // A repair of one project may not change another one.
+        config["areas"][0]["files"] = json!(["app/package-lock.json", "app/package.json"]);
+        save(&program, &config)?;
+        let astray = prepare(&program, |_| {
+            Ok(json!({"base":base,"repairs":[
+                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":patch(Path::new(lock))?}
+            ]}))
+        })?;
+        let reason = &astray["proposals"][0]["reason"];
+        assert_eq!(
+            reason, "npm repair changed files outside its area",
+            "{astray}"
+        );
         Ok(())
     }
 
