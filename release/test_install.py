@@ -1570,6 +1570,23 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((beside / cache / "data").read_bytes(), b"saved")
         self.assertEqual((app.base / transaction / "data").read_bytes(), b"saved")
 
+    def test_a_damaged_staged_update_is_downloaded_again_on_retry(self):
+        path = Path(self.install("v1.0.0")["path"])
+        before = path.read_bytes()
+        self.release("v1.1.0")
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env):
+            with patch.object(updater, "in_use", return_value=True):
+                updater.Keeper(self.home, self.target).run("due")
+            staged = Path(self.app().run("status", None)["path"])
+            staged.write_bytes(b"x" * staged.stat().st_size)
+            failed = updater.Keeper(self.home, self.target).run("pause")
+            self.assertEqual(failed["places"][str(path)]["reason"], "digest_mismatch")
+            self.assertEqual(path.read_bytes(), before)
+            with patch.object(updater.time, "time", return_value=failed["next_at"]):
+                updater.Keeper(self.home, self.target).run("due")
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+
     def test_a_failed_update_retries_after_the_clock_moves_back(self):
         path = self.install("v1.0.0")["path"]
         self.release("v1.1.0")

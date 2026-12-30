@@ -1863,6 +1863,7 @@ class Keeper:
                   else published(kind, self.target, source=source))
         require(newest and newest["tag"] == "v" + number, "tag_mismatch")
         known = bool(staged and staged["slot"] == old.get("slot") and old["version"] == row["version"]
+                     and old.get("reason") != "digest_mismatch"
                      and all(staged.get(key) == value for key, value in newest.items()))
         # What was checked and only waits is checked again when it is exchanged.
         if not known:
