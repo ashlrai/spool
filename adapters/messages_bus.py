@@ -52,17 +52,21 @@ def run(cmd, env=None, timeout=10, **opts):
     return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", env={"PATH": "/usr/bin:/bin"} if env is None else env, timeout=timeout, **opts)
 
 
+def capture(cmd, env=None):
+    try:
+        return run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def packet(args, action, reviewed=None):
     check(action in ("preview", "claim"))
     cmd = [str(args.spool), "--pool", str(args.pool), "bus", "--expect-pool",
            args.expect_pool, action, "--id", args.id]
     if action == "claim":
         cmd.extend(["--expect", args.expect])
-    try:
-        completed = run(cmd, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    except (OSError, subprocess.TimeoutExpired):
-        raise Hold("engine_unavailable") from None
-    check(completed.returncode >= 0, "engine_unavailable")
+    completed = capture(cmd, env={})
+    check(completed is not None and completed.returncode >= 0, "engine_unavailable")
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
     try:
@@ -99,11 +103,8 @@ def available(name):
     if sys.platform != "darwin":
         return False
     # A missing Shortcut must not consume the only claim.
-    try:
-        listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024:
+    listed = capture([SHORTCUTS, "list"])
+    if listed is None or listed.returncode != 0 or len(listed.stdout) > 1024 * 1024:
         return False
     exact = re.compile(rb"(?:\A|[\n\r])" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
     first = re.search(exact, listed.stdout)
