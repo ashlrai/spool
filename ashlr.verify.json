@@ -130,6 +130,7 @@
     "desktop/tests/menubar.spec.ts",
     "desktop/tests/native.ts",
     "desktop/tests/network-native.spec.ts",
+    "desktop/tests/parity.spec.ts",
     "desktop/tests/providers.spec.ts",
     "desktop/tests/team.spec.ts",
     "desktop/tests/topology.spec.ts",
