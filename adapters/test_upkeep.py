@@ -1488,6 +1488,9 @@ class UpkeepTests(unittest.TestCase):
                 patch.object(u, "alive", side_effect=lambda pid: stays):
             for row, why in (((13, 12, "14:59", "/bin/sh"), "busy_inside"),
                              ((13, 1, "00:01", helper), "busy_inside"),
+                             ((13, 12, "00-00:00:01", "/bin/sh"), "busy_inside"),
+                             ((13, 12, "bad-00:00:01", "/bin/sh"), "process_state_unavailable"),
+                             ((13, 12, "15:60", "/bin/sh"), "process_state_unavailable"),
                              ((13, 20, "05:00:00", str(bot / "Contents/Resources/codex")), "used_elsewhere"),
                              ((os.getpid(), 12, "05:00:00", "/usr/bin/python3"), "asked_from_inside")):
                 table = [*rests, row]
