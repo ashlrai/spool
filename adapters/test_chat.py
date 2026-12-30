@@ -392,6 +392,10 @@ class ChatTests(unittest.TestCase):
                      self.letter(box))
         self.assertIsNone(box.parse(raw))
 
+    def test_an_old_apple_address_needs_no_mail_server_setup(self):
+        box = chat.Email(dict(EMAIL, person="me@mac.com"))
+        self.assertEqual((box.imap, box.smtp), ("imap.mail.me.com", "smtp.mail.me.com"))
+
     def test_a_mail_secret_cannot_carry_imap_commands(self):
         for secret in ("pass\r\nNOOP\r\n", "pass\nlogin x y", "pass\t"):
             self.trouble("bad_secret", lambda: chat.Email(dict(EMAIL, secret=secret)))

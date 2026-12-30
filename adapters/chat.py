@@ -500,6 +500,7 @@ class Email:
         "googlemail.com": ("imap.gmail.com", "smtp.gmail.com"),
         "icloud.com": ("imap.mail.me.com", "smtp.mail.me.com"),
         "me.com": ("imap.mail.me.com", "smtp.mail.me.com"),
+        "mac.com": ("imap.mail.me.com", "smtp.mail.me.com"),
         "fastmail.com": ("imap.fastmail.com", "smtp.fastmail.com"),
     }
 
