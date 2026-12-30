@@ -72,8 +72,10 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | --- | --- |
 | A question of an agent | One of its choices, **You decide**, or your own words |
 | Work that somebody [asked for](requests.md) on GitHub, or in Linear, Jira or Slack | Give it to an agent, no, or read it there |
+| Such work that no agent did, because its [check passed already](requests.md#the-check-has-to-be-able-to-fail) | Try it again with a changed check, or leave it |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
-| A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
+| A job whose check broke | Try it again, or cancel it |
+| A job that needs a file as it was | Try it again, cancel it, or see which file it is |
 | A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |
 | A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |

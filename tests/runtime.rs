@@ -348,7 +348,10 @@ fn an_answer_that_breaks_its_check_is_checked_once_more_and_not_again() {
     let mut p = Project::new();
     answers(&mut p, &["bad", "new"], "grep -qx bad code && exit 2");
     let stopped = p.run(2);
-    assert_eq!(stopped["error"], "verifier infrastructure failure: Some(2)");
+    assert_eq!(
+        stopped["error"],
+        "the check ended with code 2, and only 0 and 1 are answers. Run it yourself to see what it says"
+    );
     // Somebody may have repaired it, so the answer gets a second chance. It is the
     // answer when the check still works without it.
     let resume = ["resume", "m.json", "--id", "test"];

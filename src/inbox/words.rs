@@ -77,7 +77,7 @@ pub(super) const WORDS: &[Words] = &[
         answers: &[
             way("again", "Try {it} again", "An agent starts over as soon as one is free.{cost}", "An agent tries {work} again."),
             way("go", "Drop {it}", "Nothing is lost, since no change was made. You find {it} under Work, Failed.", "You dropped {work}."),
-            way("open", "See what happened", "Each try, and what its check said.", ""),
+            way("open", "See what happened", "Each try, and whether its check passed.", ""),
             way("text", "Say what should change", "An agent starts over with your words.", "An agent tries {work} again, with your words."),
         ],
         best: "It comes first because the work is still missing.",
@@ -110,6 +110,15 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because somebody asked where you told Spool to look.",
         nothing: NO_AGENT },
+    Words { of: "passing", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("again", "I changed its check, so try again", "It becomes a new job with the mission as that file has it now.", "An agent does it once one has room."),
+            way("go", "Leave it", "Nobody does it here. What was written there stays.", "You left it."),
+            way("open", "See which check it needs", "An example that fails until somebody did the work.", ""),
+        ],
+        best: "It comes first because somebody asked for it and nobody did it.",
+        nothing: NO_AGENT },
     Words { of: "stale", several: "jobs",
         ask: "Cancel {work}?",
         why: "It was approved for the pool as it was, and only you can approve it again.",
@@ -133,6 +142,7 @@ pub(super) const WORDS: &[Words] = &[
         answers: &[
             way("retry", "I put it back", "The next agent with room goes on with it.", "{work} {is} in line again."),
             CANCEL,
+            way("open", "See which file it is", "It says what changed since the job was added.", ""),
         ],
         best: "It comes first because the work can go on after it.",
         nothing: "If you do nothing, the work waits." },

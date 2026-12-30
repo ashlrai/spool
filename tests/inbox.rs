@@ -733,7 +733,22 @@ fn a_job_that_broke_off_is_tried_again_or_cancelled() {
     fs::write(&check, "lax").unwrap();
     f.work();
     let entry = f.entry("changed");
-    assert_eq!(labels(&entry), ["I put it back", "Cancel it"]);
+    let answers = ["I put it back", "Cancel it", "See which file it is"];
+    assert_eq!(labels(&entry), answers);
+    let which = ["queue", "describe", "four"];
+    assert_eq!(entry["answers"][2]["run"], json!(which));
+    // The report of a job never has a private path, and its owner can ask for that.
+    let short = f.job("four")["why"].as_str().unwrap().to_owned();
+    assert!(
+        short.contains("describe four") && !short.contains("/check"),
+        "{short}"
+    );
+    let why = why(&f.command(&which).output().unwrap());
+    let check_path = check.canonicalize().unwrap();
+    assert!(
+        why.contains(&format!("{} changed", check_path.display())),
+        "{why}"
+    );
     fs::write(&check, "strict").unwrap();
     f.answer(&entry, "retry");
     f.work();

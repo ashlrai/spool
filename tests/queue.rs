@@ -2135,6 +2135,36 @@ fn known_quota_stops_can_handoff_or_pause_without_duplicate_spend() {
     assert_eq!(q.calls(), "quota s\nindependent a\n");
 }
 
+#[test]
+fn a_job_for_which_every_plan_is_used_up_waits_for_room() {
+    let q = Queue::new();
+    q.edit_pool(|pool| {
+        pool["windows"] = json!({"short":{"kind":"rolling","seconds":600,"limit":1}});
+        pool["groups"]["a"]["windows"] = json!(["short"]);
+        pool["groups"]["b"]["windows"] = json!(["short"]);
+        pool["resources"]["off"] = pool["resources"]["b"].clone();
+        pool["resources"]["off"]["disabled"] = json!(true);
+        pool["actions"]["off"] = json!({"writer":"off"});
+    });
+    q.add("first", &["a"], 1);
+    q.add("second", &["a", "b"], 0);
+    q.json(&["work"]);
+    let job = q.json(&["status", "second"]);
+    // Before, it had said that no worker qualifies, as if nobody ever would.
+    let said = (&job["status"], &job["reason"]);
+    assert_eq!(said, (&json!("blocked"), &json!("waiting_for_capacity")));
+    let why = job["why"].as_str().unwrap();
+    assert!(
+        why.contains("quota exhausted") && why.contains("starts over"),
+        "{why}"
+    );
+
+    // One that is off or missing gets no room with time.
+    q.add("nobody", &["off"], 0);
+    q.json(&["work"]);
+    assert_eq!(q.json(&["status", "nobody"])["reason"], "no_agent_allowed");
+}
+
 /// Nobody worked on it, and it cost nothing.
 #[test]
 fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {

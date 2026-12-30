@@ -60,7 +60,8 @@ python3 $A/github_requests.py requests.json --fetch
 ```
 
 The first run only remembers where it began. `--since 2026-12-30T00:00:00Z` takes older ones,
-too. With `"pull_request"` beside `"mention"`, a pull request gets a template of its own.
+too, in the first run or a later one. With `"pull_request"` beside `"mention"`, a pull request
+gets a template of its own.
 
 **Slack.** Messages in one channel from the people you name. Each begins with a mention of the
 Slack member that Spool uses, then the name of a template, then the request. `templates` is a

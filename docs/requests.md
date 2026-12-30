@@ -28,6 +28,31 @@ who asks can choose a command, a file or a check, and nothing starts without you
 
 Spool only reads there. It writes no comment, moves no issue and sends no message.
 
+## The check has to be able to fail
+
+An agent only begins once a check of the mission fails, and is done once all of them pass. The
+tests that you have pass already, whatever somebody asks for. So let the agent add a test, and let
+[`spool prove`](news.md) be the check. It passes once there is a new
+test that fails without the change and passes with it:
+
+```json
+{
+  "version": 1,
+  "family": "fix",
+  "goal": "Do what is asked for below. Add a test to test_export.py that fails without your change.",
+  "root": "../my-project",
+  "files": ["export.py", "test_export.py"],
+  "writable": ["export.py", "test_export.py"],
+  "verify": ["spool", "prove", "--original", "/path/to/my-project", "--test-file", "test_export.py",
+             "--", "python3", "-m", "unittest"],
+  "verify_hints": {"no-new-test": "Add a test to test_export.py."}
+}
+```
+
+`--original` is your project itself, so write its whole path. If a check passes before anybody
+began, no agent does anything, and your inbox asks what to do. The mission of that one request is a
+file of its own. Change its `verify`, then answer that you did.
+
 ## GitHub
 
 You need [`gh`](https://cli.github.com), signed in with an account that can read the project.
