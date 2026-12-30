@@ -1595,9 +1595,9 @@ fn consume(
                 // Say so where everyone looks, unless somebody deleted it all.
                 if queue.dir.exists() {
                     let _edit = queue.edit()?;
-                    // An update lets a new shift start while these jobs finish.
-                    let hand_over = crate::service::handover::wanted(queue.state);
-                    queue.drain(false, hand_over)?;
+                    // Only a kept shift hears this. The next one has another version or other
+                    // options, or its supervisor is gone. It starts while these jobs finish.
+                    queue.drain(false, true)?;
                 }
             }
             let handing_back = handback()?;
@@ -1611,7 +1611,12 @@ fn consume(
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
             // Every place waits for the last job, so each stops after the call that runs.
             // The next version goes on with it, or the next round of a shift that is kept.
-            let round = !ends && timed && Instant::now() >= end && crate::service::goes_on();
+            // A shift that only finishes its jobs would keep all others from that round.
+            let goes_on = match finishing.is_some() {
+                true => crate::service::kept(),
+                false => !ends && crate::service::goes_on(),
+            };
+            let round = timed && Instant::now() >= end && goes_on;
             queue.changing.store(pause || round, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
