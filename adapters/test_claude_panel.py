@@ -1312,6 +1312,15 @@ for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
 precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
+for landmark in ["AXLandmarkForm","AXLandmarkNavigation"] {
+    let secret = node("AXStaticText",["AXValue":"Secret"])
+    let region = node("AXGroup",["AXSubrole":landmark],[secret])
+    reads = [:]
+    childReads = [:]
+    valueReads = [:]
+    precondition(!confirms([region]))
+    precondition(childReads[region] == nil && reads[secret] == nil && valueReads[secret] == nil)
+}
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
