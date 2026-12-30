@@ -1405,6 +1405,19 @@ class DevinCommandTests(unittest.TestCase):
         for entries in seen:
             self.assertEqual(entries, [str(self.home), "/opt/homebrew/bin", "/usr/local/bin"])
 
+    def test_inventory_never_takes_the_cli_from_the_current_directory(self):
+        # As on Windows, a bare name is found in the current directory first.
+        def which(cmd, path=None):
+            return cmd if os.path.dirname(cmd) else os.path.join(os.curdir, cmd)
+
+        with (
+            patch.object(devin.os, "name", "nt"),
+            patch.object(devin, "Path", type(self.home)),
+            patch("shutil.which", side_effect=which),
+        ):
+            report, _ = devin.inventory()
+        self.assertEqual(report["plan"], "max")
+
     def test_inventory_without_an_absolute_path_entry_reports_a_missing_cli(self):
         # Windows adds no fallback entry, and which() would search the current directory.
         message = "Devin CLI not found; install it or add it to PATH and try again"
