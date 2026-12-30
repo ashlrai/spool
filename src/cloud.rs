@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
+    process::{Child, ChildStdout, Stdio},
     thread,
     time::Duration,
 };
@@ -377,16 +378,36 @@ impl Lease {
 
     /// What the lease answers. A refusal is an error in its own words.
     pub(crate) fn ask(&self, action: &Value) -> Result<Value> {
-        let url = format!("{}/lease/{}", self.url.trim_end_matches('/'), self.factory);
+        Line::default().ask(self, action)
+    }
+}
+
+/// A connection to a lease that stays open, so a word every few seconds starts no program and
+/// greets nobody anew.
+#[derive(Default)]
+pub(crate) struct Line(Option<(Child, BufReader<ChildStdout>)>);
+
+impl Line {
+    pub(crate) fn ask(&mut self, lease: &Lease, action: &Value) -> Result<Value> {
+        let url = format!(
+            "{}/lease/{}",
+            lease.url.trim_end_matches('/'),
+            lease.factory
+        );
         let raw = if url.starts_with("https://") {
-            lease_https(&url, &self.token, action)?
+            let asked = json!({"url": url, "token": lease.token, "body": action});
+            let said = self.pass(&asked);
+            if said.is_err() {
+                self.hang_up();
+            }
+            said?
         } else {
-            http("POST", &url, Some(&self.token), Some(action))?
+            http("POST", &url, Some(&lease.token), Some(action))?
         };
         let value: Value =
             serde_json::from_str(&raw).context("the cloud lease did not answer with JSON")?;
         ensure!(
-            !raw.contains(&self.token),
+            !raw.contains(&lease.token),
             "the cloud lease reply must not print the lease token"
         );
         if let Some(error) = value.get("error").and_then(Value::as_str) {
@@ -394,33 +415,76 @@ impl Lease {
         }
         Ok(value)
     }
+
+    /// One line with the question, and one with the answer.
+    fn pass(&mut self, asked: &Value) -> Result<String> {
+        const SILENT: &str = "the cloud lease did not answer";
+        if self.0.is_none() {
+            let mut child = transport::isolated_python(LINE)
+                .context("Python 3 is needed for https")?
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let answers = BufReader::new(child.stdout.take().context(SILENT)?);
+            self.0 = Some((child, answers));
+        }
+        let (child, answers) = self.0.as_mut().context(SILENT)?;
+        let mut line = asked.to_string();
+        line.push('\n');
+        child
+            .stdin
+            .as_mut()
+            .context(SILENT)?
+            .write_all(line.as_bytes())?;
+        let mut answer = String::new();
+        answers.read_line(&mut answer)?;
+        let answer: Value = serde_json::from_str(&answer).context(SILENT)?;
+        Ok(answer.as_str().context(SILENT)?.to_owned())
+    }
+
+    fn hang_up(&mut self) {
+        if let Some((mut child, _)) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.hang_up();
+    }
+}
+
+/// An answer that is no text means that there was none.
+const LINE: &str = r#"
+import http.client, json, sys, urllib.parse
+line = None
+def ask(asked):
+    global line
+    url = urllib.parse.urlsplit(asked["url"])
+    head = {"Content-Type": "application/json", "User-Agent": "spool-cloud-lease",
+            "Authorization": "Bearer " + asked["token"]}
+    while True:
+        old = line is not None
+        line = line or http.client.HTTPSConnection(url.netloc, timeout=20)
+        try:
+            line.request("POST", url.path, json.dumps(asked["body"]).encode(), head)
+            return line.getresponse().read().decode()
+        except (OSError, http.client.HTTPException):
+            line.close()
+            line = None
+            # The other side can have hung up since the last word.
+            if not old:
+                return None
+for asked in sys.stdin:
+    print(json.dumps(ask(json.loads(asked))), flush=True)
+"#;
 
 /// Post one lease action to the Cloudflare Worker, if this computer shares a lease.
 /// The device token is not used here, and the token of the lease is never printed.
 pub fn post_lease(state: &Path, action: Value) -> Result<Option<Value>> {
     let lease = Lease::load(state)?;
     lease.map(|lease| lease.ask(&action)).transpose()
-}
-
-fn lease_https(url: &str, token: &str, body: &Value) -> Result<String> {
-    let script = r#"
-import json, sys, urllib.error, urllib.request
-req = json.load(sys.stdin)
-data = json.dumps(req["body"]).encode()
-call = urllib.request.Request(req["url"], data=data, method="POST")
-call.add_header("Content-Type", "application/json")
-call.add_header("Authorization", "Bearer " + req["token"])
-call.add_header("User-Agent", "spool-cloud-lease")
-try:
-    with urllib.request.urlopen(call, timeout=20) as reply:
-        sys.stdout.write(reply.read().decode())
-except urllib.error.HTTPError as error:
-    sys.stdout.write(error.read().decode())
-"#;
-    let child = transport::isolated_python(script).context("Python 3 is needed for https")?;
-    let input = json!({"url": url, "token": token, "body": body});
-    let out = transport::run(child, input.to_string().as_bytes(), 25_000, 64 << 20)?;
-    ensure!(out.success, "the cloud lease did not answer");
-    Ok(String::from_utf8(out.stdout)?)
 }

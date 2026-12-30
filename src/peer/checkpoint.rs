@@ -10,6 +10,7 @@
 use super::common::{self, Common};
 use crate::{
     queue::Queue,
+    spec::digest,
     store::{self, Ledger},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -20,6 +21,7 @@ use std::{
     fs,
     io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 const VERSION: u8 = 1;
@@ -44,6 +46,8 @@ const RUN_FILES: &[&str] = &["record.json"];
 const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
 /// Lists of the plans that are still open. Each computer makes its own from the plans.
 const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
+/// Where `spool queue discover` keeps what each of its campaigns may do.
+pub(super) const CAMPAIGNS: &str = "discovery";
 /// Where a factory keeps what it took from another one last.
 const COMMON: &str = "common.json";
 /// How the names of files begin that are not finished yet. A crash can leave one behind.
@@ -66,6 +70,9 @@ pub struct Checkpoint {
     pub active: Vec<String>,
     pub plans: Vec<Named>,
     pub registered: Vec<Named>,
+    /// What the jobs of each `spool queue discover` were approved for, as a fingerprint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub campaigns: Vec<Named>,
     pub runs: Vec<Run>,
 }
 
@@ -92,8 +99,12 @@ pub struct Named {
 
 impl Checkpoint {
     /// Each folder of the queue whose files are taken as they are.
-    pub fn named(&self) -> [(&'static str, &Vec<Named>); 2] {
-        [("plans", &self.plans), ("registered", &self.registered)]
+    pub fn named(&self) -> [(&'static str, &Vec<Named>); 3] {
+        [
+            ("plans", &self.plans),
+            ("registered", &self.registered),
+            (CAMPAIGNS, &self.campaigns),
+        ]
     }
 }
 
@@ -105,20 +116,97 @@ pub fn export(state: &Path) -> Result<Value> {
 const SPLIT: [&str; 4] = ["jobs", "runs", "plans", "registered"];
 /// All the rest of it.
 pub(crate) const HEAD: &str = "head";
+/// Two changes right after each other can carry the same time. After this long there is only one.
+const SETTLED: Duration = Duration::from_secs(2);
+
+/// When a job last changed, and its run. Every file in there is written beside and then put into
+/// its place, which changes the folder too.
+type Stamp = [Option<SystemTime>; 2];
 
 /// A checkpoint in parts: one for each job, run and plan, and `head`. Little of it changes from
-/// one time to the next, so only that has to be sent.
-pub(crate) fn parts(state: &Path) -> Result<BTreeMap<String, String>> {
-    let mut whole = export(state)?;
-    let mut parts = BTreeMap::new();
-    for folder in SPLIT {
-        for row in whole[folder].take().as_array().into_iter().flatten() {
-            let id = row["id"].as_str().context("a part without a name")?;
-            parts.insert(format!("{folder}/{id}"), row.to_string());
+/// one time to the next, so only that is read again and has to be sent.
+#[derive(Default)]
+pub(crate) struct Parts {
+    /// The parts of the checkpoint, each with the hash of its text.
+    pub hashes: BTreeMap<String, String>,
+    /// The texts that were read and not sent yet, each under its hash.
+    pub texts: BTreeMap<String, String>,
+    /// The same as the hash of the head, without the time that is in it.
+    pub head: String,
+    seen: BTreeMap<String, (Stamp, Option<String>)>,
+}
+
+impl Parts {
+    pub fn read(&mut self, state: &Path) -> Result<()> {
+        let root = state_root(state)?;
+        let mut before = std::mem::take(self);
+        self.texts = std::mem::take(&mut before.texts);
+        let stamp = |id: &str, run: Option<&String>| -> Stamp {
+            let changed = |path: PathBuf| fs::metadata(path).and_then(|file| file.modified()).ok();
+            [
+                changed(root.join("queue/jobs").join(id)),
+                run.and_then(|run| changed(root.join("runs").join(run))),
+            ]
+        };
+        let settled = |stamp: &Stamp| {
+            let old = |at: &SystemTime| at.elapsed().is_ok_and(|age| age > SETTLED);
+            stamp.iter().flatten().all(old)
+        };
+        for id in job_names(&root)? {
+            let names = |run: Option<&String>| {
+                [
+                    Some(format!("jobs/{id}")),
+                    run.map(|run| format!("runs/{run}")),
+                ]
+            };
+            if let Some((at, run)) = before.seen.get(&id)
+                && *at == stamp(&id, run.as_ref())
+            {
+                for name in names(run.as_ref()).into_iter().flatten() {
+                    if let Some(hash) = before.hashes.get(&name) {
+                        self.hashes.insert(name, hash.clone());
+                    }
+                }
+                self.seen.insert(id, (*at, run.clone()));
+                continue;
+            }
+            // First the time, so what changes while this reads is read again.
+            let known = before.seen.get(&id).and_then(|(_, run)| run.clone());
+            let at = stamp(&id, known.as_ref());
+            let (job, run) = read_job(&root, &id)?;
+            let run_id = run.as_ref().map(|run| run.id.clone());
+            let [job_name, run_name] = names(run_id.as_ref());
+            self.add(job_name.unwrap_or_default(), serde_json::to_string(&job)?);
+            if let (Some(name), Some(run)) = (run_name, run) {
+                self.add(name, serde_json::to_string(&run)?);
+            }
+            if known == run_id && settled(&at) {
+                self.seen.insert(id, (at, run_id));
+            } else {
+                // Read once more the next time.
+                self.seen.insert(id, ([None, None], run_id));
+            }
         }
+        let mut head = serde_json::to_value(rest(&root)?)?;
+        for folder in SPLIT {
+            for row in head[folder].take().as_array().into_iter().flatten() {
+                let id = row["id"].as_str().context("a part without a name")?;
+                self.add(format!("{folder}/{id}"), row.to_string());
+            }
+        }
+        self.add(HEAD.into(), head.to_string());
+        head["made_at"] = Value::Null;
+        self.head = digest(head.to_string().as_bytes());
+        let used: BTreeSet<_> = self.hashes.values().collect();
+        self.texts.retain(|hash, _| used.contains(hash));
+        Ok(())
     }
-    parts.insert(HEAD.into(), whole.to_string());
-    Ok(parts)
+
+    fn add(&mut self, name: String, text: String) {
+        let hash = digest(text.as_bytes());
+        self.hashes.insert(name, hash.clone());
+        self.texts.insert(hash, text);
+    }
 }
 
 /// Makes one checkpoint of its parts again.
@@ -359,39 +447,54 @@ fn gone(removed: std::io::Result<()>) -> Result<()> {
 
 fn collect(state: &Path) -> Result<Checkpoint> {
     let root = state_root(state)?;
-    let mut jobs = Vec::new();
-    let mut runs = Vec::new();
-    let jobs_dir = root.join("queue").join("jobs");
-    if exists_dir(&root, &jobs_dir)? {
-        for id in names(&root, &jobs_dir)? {
-            job_id(&id)?;
-            let dir = jobs_dir.join(&id);
-            ensure!(is_dir(&root, &dir)?, "job {id} is not a directory");
-            let files = job_files(&root, &dir)?;
-            if let Some(run) = run_of(&files) {
-                run_id(&run)?;
-                let run_dir = root.join("runs").join(&run);
-                if exists_dir(&root, &run_dir)? {
-                    runs.push(Run {
-                        id: run,
-                        files: run_files(&root, &run_dir)?,
-                    });
-                }
-            }
-            jobs.push(Job { id, files });
-        }
+    let mut checkpoint = rest(&root)?;
+    for id in job_names(&root)? {
+        let (job, run) = read_job(&root, &id)?;
+        checkpoint.jobs.push(job);
+        checkpoint.runs.extend(run);
     }
-    jobs.sort_by(|a, b| a.id.cmp(&b.id));
+    let runs = &mut checkpoint.runs;
     runs.sort_by(|a, b| a.id.cmp(&b.id));
     runs.dedup_by(|a, b| a.id == b.id);
+    Ok(checkpoint)
+}
 
+fn job_names(root: &Path) -> Result<Vec<String>> {
+    let jobs = root.join("queue").join("jobs");
+    if !exists_dir(root, &jobs)? {
+        return Ok(Vec::new());
+    }
+    names(root, &jobs)
+}
+
+/// A job, and its run once it has one.
+fn read_job(root: &Path, id: &str) -> Result<(Job, Option<Run>)> {
+    job_id(id)?;
+    let dir = root.join("queue").join("jobs").join(id);
+    ensure!(is_dir(root, &dir)?, "job {id} is not a directory");
+    let files = job_files(root, &dir)?;
+    let mut run = None;
+    if let Some(id) = run_of(&files) {
+        run_id(&id)?;
+        let dir = root.join("runs").join(&id);
+        if exists_dir(root, &dir)? {
+            let files = run_files(root, &dir)?;
+            run = Some(Run { id, files });
+        }
+    }
+    let id = id.to_owned();
+    Ok((Job { id, files }, run))
+}
+
+/// All of it but the jobs and their runs.
+fn rest(root: &Path) -> Result<Checkpoint> {
     let mut active = Vec::new();
     let active_dir = root.join("queue").join("active");
-    if exists_dir(&root, &active_dir)? {
-        for id in names(&root, &active_dir)? {
+    if exists_dir(root, &active_dir)? {
+        for id in names(root, &active_dir)? {
             job_id(&id)?;
             let path = active_dir.join(&id);
-            ensure!(is_file(&root, &path)?, "active marker {id} is not a file");
+            ensure!(is_file(root, &path)?, "active marker {id} is not a file");
             active.push(id);
         }
         active.sort();
@@ -400,14 +503,15 @@ fn collect(state: &Path) -> Result<Checkpoint> {
     Ok(Checkpoint {
         version: VERSION,
         made_at: store::now(),
-        common: common_of(&root)?,
-        paused: paused(&root)?,
-        capacity: capacity(&root)?,
-        jobs,
+        common: common_of(root)?,
+        paused: paused(root)?,
+        capacity: capacity(root)?,
+        jobs: Vec::new(),
         active,
-        plans: named_json(&root, &root.join("queue").join("plans"))?,
-        registered: named_json(&root, &root.join("queue").join("registered"))?,
-        runs,
+        plans: named_json(root, &root.join("queue").join("plans"))?,
+        registered: named_json(root, &root.join("queue").join("registered"))?,
+        campaigns: named_json(root, &root.join("queue").join(CAMPAIGNS))?,
+        runs: Vec::new(),
     })
 }
 
@@ -429,6 +533,12 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
     }
     for plan in checkpoint.plans.iter().chain(&checkpoint.registered) {
         job_id(&plan.id)?;
+    }
+    for campaign in &checkpoint.campaigns {
+        job_id(&campaign.id)?;
+        let print = campaign.body.as_str().unwrap_or_default();
+        let hex = print.bytes().all(|b| b.is_ascii_hexdigit());
+        ensure!(print.len() == 64 && hex, "invalid campaign");
     }
     for run in &checkpoint.runs {
         run_id(&run.id)?;

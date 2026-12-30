@@ -1,6 +1,7 @@
 /**
  * The lease as it is deployed, for the tests: on this computer, with a stand-in for the one class that
  * only Cloudflare has. As a program it listens, prints where, and lives as long as its input is open.
+ * SPOOL_TEST_TURNS says how many times as quick its clock is.
  */
 import {register} from 'node:module'
 
@@ -54,6 +55,9 @@ export function standIn(token) {
 if (process.argv[1] === import.meta.filename) {
   const {createServer} = await import('node:http')
   const {fetch} = standIn(process.env.SPOOL_LEASE_TOKEN)
+  const {now} = Date
+  const began = now()
+  Date.now = () => began + (now() - began) * Number(process.env.SPOOL_TEST_TURNS ?? 1)
   const server = createServer(async (request, response) => {
     const parts = []
     for await (const part of request) parts.push(part)

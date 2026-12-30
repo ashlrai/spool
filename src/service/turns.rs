@@ -3,13 +3,13 @@
 //! what the other one did first, and whoever ends finishes what it began.
 use super::log;
 use crate::{
-    cloud::Lease,
+    cloud::{Lease, Line},
     lease::{HOSTS, OFFLINE},
-    peer::checkpoint::{self, HEAD},
+    peer::checkpoint::{self, HEAD, Parts},
     spec::digest,
     store::{now, save},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -22,7 +22,7 @@ use std::{
 };
 
 /// How often each computer says that it is there.
-const BEAT: Duration = Duration::from_secs(5);
+const BEAT: u64 = 5;
 /// Without a word from the lease for this long, nothing starts. The other computer waits longer.
 const TRUST: u64 = OFFLINE - 5;
 /// Whoever spoke within this time is there.
@@ -30,6 +30,13 @@ const THERE: u64 = 15;
 /// About how much is sent at once.
 const MUCH: usize = 4_000_000;
 const FILE: &str = "turns.json";
+
+/// Tests cannot wait that long. The stand-in for the lease has a clock that is as quick.
+fn pace() -> u32 {
+    let test = std::env::var("SPOOL_TEST_TURNS").ok();
+    let test = test.filter(|_| cfg!(debug_assertions));
+    test.and_then(|times| times.parse().ok()).unwrap_or(1)
+}
 
 /// What stays when the supervisor ends.
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -84,7 +91,9 @@ impl Turns {
             state: state.to_owned(),
             turns: turns.clone(),
             kept: Kept::load(state),
-            sent: BTreeMap::new(),
+            line: Line::default(),
+            parts: Parts::default(),
+            sent: None,
         };
         thread::spawn(move || side.run());
         turns
@@ -115,12 +124,11 @@ impl Turns {
     /// Somebody ended the work here, so nobody has to go on with it.
     pub fn leave(&self) {
         self.end();
-        let _ = self.beat(false);
+        let _ = self.lease.ask(&self.beat(false));
     }
 
-    fn beat(&self, works: bool) -> Result<Value> {
-        self.lease
-            .ask(&json!({"op": "beat", "host": self.lease.host, "works": works}))
+    fn beat(&self, works: bool) -> Value {
+        json!({"op": "beat", "host": self.lease.host, "works": works})
     }
 }
 
@@ -129,8 +137,10 @@ struct Side {
     state: PathBuf,
     turns: Turns,
     kept: Kept,
-    /// What the lease has of this queue, each part with its hash.
-    sent: BTreeMap<String, String>,
+    line: Line,
+    parts: Parts,
+    /// The parts that the lease has, and their head without its time.
+    sent: Option<(BTreeMap<String, String>, String)>,
 }
 
 impl Side {
@@ -143,7 +153,7 @@ impl Side {
                 }
                 self.say(self.kept.works, format!("{err:#}"));
             }
-            thread::sleep(BEAT);
+            thread::sleep(Duration::from_secs(BEAT) / pace());
         }
     }
 
@@ -151,15 +161,16 @@ impl Side {
         self.turns.lease.host == HOSTS[0]
     }
 
-    fn ask(&self, op: &str, epoch: &Value, more: Value) -> Result<Value> {
-        let mut action = json!({"op": op, "host": self.turns.lease.host, "epoch": epoch});
-        action.as_object_mut().unwrap().extend(
-            more.as_object()
-                .into_iter()
-                .flatten()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
-        self.turns.lease.ask(&action)
+    fn ask(&mut self, op: &str, epoch: &Value, mut more: Value) -> Result<Value> {
+        let lease = &self.turns.lease;
+        (more["op"], more["host"], more["epoch"]) = (op.into(), json!(lease.host), epoch.clone());
+        self.line.ask(lease, &more)
+    }
+
+    fn beat(&mut self) -> Result<(Value, bool)> {
+        let wanted = self.turns.lock().wanted;
+        let beat = self.turns.beat(wanted);
+        Ok((self.line.ask(&self.turns.lease, &beat)?, wanted))
     }
 
     /// Work may start here for a while.
@@ -167,7 +178,7 @@ impl Side {
         let mut shared = self.turns.lock();
         let at = now();
         (shared.from, shared.until) = if self.kept.shared {
-            (at, at + TRUST)
+            (at, at + TRUST / u64::from(pace()))
         } else {
             (0, u64::MAX)
         };
@@ -181,20 +192,18 @@ impl Side {
     }
 
     /// The other computer must not take over only because much is on its way.
-    fn still(&self, epoch: &Value) -> Result<()> {
-        let wanted = self.turns.lock().wanted;
-        let book = self.turns.beat(wanted)?;
+    fn still(&mut self, epoch: &Value) -> Result<()> {
+        let (book, _) = self.beat()?;
         ensure!(book["epoch"] == *epoch, "the other computer took over");
         let mut shared = self.turns.lock();
         if shared.until > 0 {
-            shared.until = shared.until.max(now() + TRUST);
+            shared.until = shared.until.max(now() + TRUST / u64::from(pace()));
         }
         Ok(())
     }
 
     fn step(&mut self) -> Result<()> {
-        let wanted = self.turns.lock().wanted;
-        let mut book = self.turns.beat(wanted)?;
+        let (mut book, wanted) = self.beat()?;
         let ago = |book: &Value, key: &str| {
             let at = |key: &str| book[key].as_u64().unwrap_or(0);
             at("at").saturating_sub(at(key))
@@ -231,14 +240,20 @@ impl Side {
         if !self.laptop() && ago(&book, "other") < THERE {
             // The laptop is back.
             if !self.rest() {
-                self.say(false, "The laptop is back. This computer finishes what it began.".into());
+                self.say(
+                    false,
+                    "The laptop is back. This computer finishes what it began.".into(),
+                );
                 return Ok(());
             }
             if book["checkpoint"] != true {
                 self.send(&epoch)?;
                 self.ask("checkpoint", &epoch, json!({}))?;
             }
-            self.say(false, "The laptop is back and goes on with the queue.".into());
+            self.say(
+                false,
+                "The laptop is back and goes on with the queue.".into(),
+            );
             return Ok(());
         }
         if book["checkpoint"] == true {
@@ -260,7 +275,8 @@ impl Side {
     fn take(&mut self, epoch: &Value) -> Result<()> {
         let checkpoint = self.ask("load_checkpoint", epoch, json!({}))?["checkpoint"].take();
         let own = checkpoint["host"] == self.turns.lease.host.as_str()
-            && fs::read_dir(self.state.join("queue/jobs")).is_ok_and(|mut jobs| jobs.next().is_some());
+            && fs::read_dir(self.state.join("queue/jobs"))
+                .is_ok_and(|mut jobs| jobs.next().is_some());
         if !checkpoint.is_null() && !own {
             let names: BTreeMap<String, String> =
                 serde_json::from_value(checkpoint["records"].clone())?;
@@ -275,9 +291,15 @@ impl Side {
                 }
                 let mut some = self.ask("get_parts", epoch, json!({"hashes": missing}))?;
                 let some: BTreeMap<String, String> = serde_json::from_value(some["parts"].take())?;
-                ensure!(!some.is_empty(), "the cloud lease lost a part of the checkpoint");
+                ensure!(
+                    !some.is_empty(),
+                    "the cloud lease lost a part of the checkpoint"
+                );
                 for (hash, text) in some {
-                    ensure!(digest(text.as_bytes()) == hash, "the cloud lease changed a part");
+                    ensure!(
+                        digest(text.as_bytes()) == hash,
+                        "the cloud lease changed a part"
+                    );
                     texts.insert(hash, text);
                 }
                 self.still(epoch)?;
@@ -288,9 +310,12 @@ impl Side {
                 .collect();
             let took = checkpoint::take(&self.state, &checkpoint::joined(&parts)?)
                 .context("cannot take over the queue of the other computer")?;
-            log(&self.state, json!({"event": "took_over", "jobs": took["jobs"]}));
+            log(
+                &self.state,
+                json!({"event": "took_over", "jobs": took["jobs"]}),
+            );
         }
-        self.sent.clear();
+        self.sent = None;
         self.kept.epoch = epoch.as_u64().context("the cloud lease names no turn")?;
         save(&Kept::path(&self.state), &self.kept)
     }
@@ -300,53 +325,61 @@ impl Side {
         if !self.state.join("queue").exists() {
             return Ok(());
         }
-        let parts = checkpoint::parts(&self.state)?;
-        let mut hashes: BTreeMap<_, _> = parts
-            .iter()
-            .map(|(name, text)| (name.clone(), digest(text.as_bytes())))
-            .collect();
-        // The time in it is always new.
-        let mut head: Value = serde_json::from_str(&parts[HEAD])?;
-        head["made_at"] = Value::Null;
-        let same = |sent: &BTreeMap<String, String>| {
-            sent.len() == hashes.len()
-                && sent.get(HEAD) == Some(&digest(head.to_string().as_bytes()))
-                && hashes.iter().all(|(name, hash)| name == HEAD || sent.get(name) == Some(hash))
+        self.parts.read(&self.state)?;
+        let hashes = &self.parts.hashes;
+        let same = |(sent, head): &(BTreeMap<String, String>, String)| {
+            let rest = |all: &BTreeMap<String, String>| {
+                let mut all = all.clone();
+                all.remove(HEAD);
+                all
+            };
+            *head == self.parts.head && rest(sent) == rest(hashes)
         };
-        if same(&self.sent) {
+        if self.sent.as_ref().is_some_and(same) {
+            self.parts.texts.clear();
             return Ok(());
         }
-        let save = || self.ask("save_checkpoint", epoch, json!({"records": hashes}));
-        let mut answer = save()?;
+        let records = json!({"records": hashes});
+        let mut answer = self.ask("save_checkpoint", epoch, records.clone())?;
         if answer["stored"] != true {
             let missing: Vec<String> = serde_json::from_value(answer["missing"].take())
                 .context("the cloud lease did not take the checkpoint")?;
-            let mut some = serde_json::Map::new();
+            let mut some = BTreeMap::new();
             let mut much = 0;
-            for (name, hash) in hashes.iter().filter(|(_, hash)| missing.contains(hash)) {
-                much += parts[name].len();
-                some.insert(hash.clone(), parts[name].clone().into());
+            for hash in missing {
+                let Some(text) = self.parts.texts.get(&hash) else {
+                    // It had this once. All of it is read again the next time.
+                    self.parts = Parts::default();
+                    bail!("the cloud lease lost a part of the checkpoint");
+                };
+                much += text.len();
+                some.insert(hash, text.clone());
                 if much > MUCH {
-                    self.ask("put_parts", epoch, json!({"parts": std::mem::take(&mut some)}))?;
+                    let parts = json!({"parts": std::mem::take(&mut some)});
+                    self.ask("put_parts", epoch, parts)?;
                     self.still(epoch)?;
                     much = 0;
                 }
             }
             self.ask("put_parts", epoch, json!({"parts": some}))?;
-            ensure!(
-                save()?["stored"] == true,
-                "the cloud lease did not take the checkpoint"
-            );
+            answer = self.ask("save_checkpoint", epoch, records)?;
         }
-        hashes.insert(HEAD.into(), digest(head.to_string().as_bytes()));
-        self.sent = hashes;
+        ensure!(
+            answer["stored"] == true,
+            "the cloud lease did not take the checkpoint"
+        );
+        self.parts.texts.clear();
+        self.sent = Some((self.parts.hashes.clone(), self.parts.head.clone()));
         Ok(())
     }
 
     /// For whoever asks how it goes. Written only when it is new.
     fn say(&mut self, works: bool, says: String) {
         if (self.kept.works, &self.kept.says) != (works, &says) {
-            log(&self.state, json!({"event": "turn", "works": works, "says": says}));
+            log(
+                &self.state,
+                json!({"event": "turn", "works": works, "says": says}),
+            );
             (self.kept.works, self.kept.says) = (works, says);
             let _ = save(&Kept::path(&self.state), &self.kept);
         }
