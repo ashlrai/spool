@@ -14,6 +14,7 @@ from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
+from io import BytesIO
 import json
 import os
 from os import pathsep
@@ -505,7 +506,7 @@ def spawn(command, cwd, env, *, pipe=False):
     )
 
 
-_AGY_MODEL = re.compile(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+_AGY_MODEL = re.compile(r"[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
 _MODEL_ROWS = 2000
 
 
@@ -532,22 +533,14 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.join()
         stop(child)
     models = {}
-    place = 0
-    start = 0
-    while start < len(said):
-        end = said.find(b"\n", start)
-        if end < 0:
-            end = len(said)
-        line = said[start:end].decode(errors="replace")
-        start = end + 1
-        match = next(_AGY_MODEL.finditer(line), None)
+    for line in BytesIO(said):
+        match = _AGY_MODEL.match(line.decode(errors="replace"))
         if match is None:
             continue
         name = match.group(1)
         if "orchestrator" in name or name in models:
             continue
-        models[name] = {"model": name, "place": place}
-        place += 1
+        models[name] = {"model": name, "place": len(models)}
         if len(models) == _MODEL_ROWS:
             break
     return models
