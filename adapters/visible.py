@@ -162,7 +162,8 @@ _TABLE = r"""
         const headers = Array.from(table.tHead.rows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                  : text(cell) === expected[i]) && plain(cell)) && visible(table);
+                                  : text(cell) === expected[i])) &&
+            headers.every(plain) && visible(table);
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
