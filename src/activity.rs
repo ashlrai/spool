@@ -150,7 +150,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
         (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
-        (Some("no_answer"), _) => "its model ended without a word",
+        (Some("no_answer"), _) => "its model gave no answer",
         (Some("transport"), _) => "it stopped before it was done",
         (Some(_), _) => "its answer broke off or contradicts itself",
     };
@@ -865,7 +865,7 @@ mod tests {
         }
         for (stage, words) in [
             ("signed_out", "nobody is signed in to it"),
-            ("no_answer", "its model ended without a word"),
+            ("no_answer", "its model gave no answer"),
             ("silent", "it showed no step"),
         ] {
             let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});

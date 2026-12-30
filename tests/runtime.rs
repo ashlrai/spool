@@ -882,6 +882,10 @@ fn a_worker_that_is_not_ready_says_what_to_do() {
             "Its workspace has to be an empty folder.",
         ),
         (
+            "sandbox_missing",
+            "Its sandbox needs bubblewrap and socat. On Debian and Ubuntu: sudo apt-get install bubblewrap socat",
+        ),
+        (
             "settings_missing",
             "This page names its keys and settings: https://github.com/ashlrai/spool/blob/main/docs/providers.md",
         ),
