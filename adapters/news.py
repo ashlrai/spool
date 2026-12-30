@@ -2654,7 +2654,8 @@ def gone(url, words):
 
 
 def offers(pages):
-    jobs = {url: background(gone, url, words) for url, words in pages.items()}
+    jobs = {url: background(gone, url, words) for url, words in pages.items()
+            if isinstance(words, list) and all(isinstance(word, str) for word in words)}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)
     return {url: job.result() for url, job in jobs.items() if job in done and not job.exception()}
 

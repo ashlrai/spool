@@ -2385,6 +2385,13 @@ class NewsTests(unittest.TestCase):
                 ("Grok 4", (2027, 1, 11)), ("Ends on November 2", (2026, 12, 31)), ("Older", (2025, 11, 30))])
         self.assertEqual(days(NOW, page)[0], ("Grok 4", (2026, 1, 31)))
 
+    def test_offers_skip_malformed_lists_before_fetching(self):
+        url = "https://maker.example/offer"
+        pages = {url: ["$7", "$9"], url + "/string": "$7", url + "/mixed": ["$7", None]}
+        with patch.object(news, "fetch", return_value="Ultra $7") as fetch:
+            self.assertEqual(news.offers(pages), {url: ["$9"]})
+        fetch.assert_called_once_with(url)
+
     def test_an_interrupted_offer_page_does_not_report_a_missing_amount(self):
         url = "https://maker.example/offer"
         with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:
