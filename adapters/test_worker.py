@@ -1,5 +1,6 @@
 """Offline worker contract tests. Fake CLI PATH, mock HTTPS and real loopback HTTP."""
 
+from contextlib import suppress
 import errno
 import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -327,6 +328,25 @@ class AdapterTests(unittest.TestCase):
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
 
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_a_second_account_in_a_folder_that_the_pool_names_is_used(self):
+        folders = dict(codex="CODEX_HOME", claude="CLAUDE_CONFIG_DIR", grok="GROK_HOME")
+        self.env.update({name: f"/accounts/{tool}" for tool, name in folders.items()}, ZAI_CODING_PLAN_KEY="KEY_STUB")
+        for name in (*folders, "glm"):
+            with self.subTest(name):
+                self.fake_cli("claude" if name == "glm" else name, f"""
+import json, os, pathlib
+seen = {{name: os.environ.get(name) for name in {[*folders.values()]!r}}}
+pathlib.Path(os.environ["HOME"], "folders").write_text(json.dumps(seen))
+""" + FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test"))
+                seen = json.loads((self.home / "folders").read_text())
+                if name == "glm":  # It has a plan of its own, and settings that nobody else uses.
+                    self.assertNotEqual(seen.pop("CLAUDE_CONFIG_DIR"), "/accounts/claude")
+                self.assertEqual({k: v for k, v in seen.items() if v}, {folders[name]: f"/accounts/{name}"} if name in folders else {})
+        self.fake_cli("grok", 'import os\nprint("You are logged in." if os.environ.get("GROK_HOME") == "/accounts/grok" else "You are not authenticated.")')
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+
     def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
         for name, extra, passed in [
             ("claude", ["--effort", "max"], ["--effort", "max"]),
@@ -642,6 +662,37 @@ print(json.dumps(dict(event="result", result=dict(
             self.assertEqual(result["edits"], {})
             self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
             self.assertLessEqual(len(result["brief"].encode()), 4096)
+
+    def test_an_agent_that_needs_nothing_asks_nothing(self):
+        def asks(text):
+            reply = dict(brief="Done.\n\n**Ask the operator:** " + text, edits={})
+            return worker.proposal(REQUEST, json.dumps(reply), None)["brief"]
+
+        # The same lines are in `src/inbox.rs`.
+        for text in (
+            "None", "none.", "N/A", "n/a.", "Nothing", "no", "No.", "-", "...", "None at this time.", "None at the moment",
+            "None needed.", "No questions", "No questions at this time.", "No further input needed from the operator.",
+            "No need to ask.", "Not applicable.", "**None.**", '"None."', "(none)", "`N/A`", "None, thanks!",
+            "**None.** The change is complete.", "None. I would merge it as it is.", "N/A - the fix is complete",
+            "Nothing — all tests pass.", "No questions: the names are clear.",
+        ):
+            with self.subTest(text), self.assertRaises(worker.Refusal):  # It changed nothing and asks nothing.
+                asks(text)
+            brief = "Done.\n\n**Ask the operator:** " + text
+            self.assertEqual(worker.proposal(REQUEST, json.dumps(dict(ANSWER, brief=brief)), None)["brief"], brief)
+        for text in (
+            "None of the names fit. I would take quiet.", "None. Or should I drop the old name?",
+            "Nothing says which name to use. I would take quiet.", "No test covers this. I would add one.",
+            "No. 5 is broken. I would leave it out.", "No input for this task. I would skip it.",
+            "No key is set, so I need one.", "No? I would keep it.", "No further action needed, but I need a key.",
+            "Not sure which name. I would take quiet.", "N of the names is free. I would take it.",
+        ):
+            with self.subTest(text):
+                self.assertTrue(asks(text).endswith(text))
+        self.assertTrue(asks("None of them?\n- yes\n- no"))
+        self.assertTrue(asks("Nothing\n- one\n- two"))
+        with self.assertRaises(worker.Refusal):
+            asks("None.\n\nWhich file did you mean by it?")
 
     def test_replacements_are_simultaneous_literal_splices_of_original_files(self):
         files = {"x.py": "🧰 αβ+\r\nEND", "a b.py": 'cost = "$1.00"\n', "guide": "read-only"}
@@ -1459,6 +1510,7 @@ for event in {events!r}:
             with self.subTest(stage=stage, code=code, events=events):
                 self.expect_stopped(stream(*events, code=code), stage)
         self.expect_ok(stream(began, answer, done))
+        self.expect_ok(stream("Update available", began, "", answer, "A notice", done))
         self.expect_stopped(stream(began, dict(type="turn.failed", error=dict(kind="authRequired")), code=1),
                             "signed_out")
         self.expect_pause(stream(began, dict(type="turn.failed", error=dict(quota=dict(resetsAtMs=1234000))), code=1),
@@ -1875,6 +1927,54 @@ HTTPServer((host, int(port)), Handler).serve_forever()
                 break
             time.sleep(0.01)
         self.assertFalse(worker.answers(port))
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time(self):
+        self.fake_cli("ollama", f"""
+import json, os, pathlib, socket, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+socket.getfqdn = str  # A real lookup takes seconds on some Macs.
+home = pathlib.Path(os.environ["HOME"])
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if b"SLOW" in self.rfile.read(int(self.headers["Content-Length"])):
+            (home / "asked").touch()
+            time.sleep(60)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(done=True, message=dict(content={json.dumps(ANSWER)!r}))).encode())
+    def log_message(self, *_): pass
+with open(home / "started", "a") as log:
+    print(os.getppid(), file=log)
+host, port = os.environ["OLLAMA_HOST"].split(":")
+ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
+""")
+        port, args = self.models()
+        self.env["TMPDIR"] = str(self.home)
+
+        def keepers():
+            return [int(pid) for pid in (self.home / "started").read_text().split()]
+
+        def end():
+            for pid in keepers():
+                with suppress(OSError):
+                    os.kill(pid, signal.SIGTERM)
+
+        self.addCleanup(end)
+        with subprocess.Popen([sys.executable, worker.__file__, *args, "m:7b", "--timeout", "60"], env=self.env, start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as first:
+            first.stdin.write(json.dumps(dict(REQUEST, goal="SLOW")).encode())
+            first.stdin.close()
+            until = time.monotonic() + 30
+            while not (self.home / "asked").exists():
+                self.assertLess(time.monotonic(), until)
+                time.sleep(0.02)
+            first.send_signal(signal.SIGALRM)  # As its clock does.
+            self.assertIn(b'"stage":"deadline"', first.stdout.read())
+        self.expect_ok(self.invoke(*args, "m:7b"))
+        (keeper,) = keepers()
+        if sys.platform == "linux":  # By this folder, a call around this one would take it for its own.
+            self.assertNotIn(b"TMPDIR=", Path(f"/proc/{keeper}/environ").read_bytes())
 
     def test_ollama_that_somebody_else_started_is_used_and_never_ended(self):
         port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}})
@@ -2657,6 +2757,7 @@ def load_tests(loader, tests, pattern):
             "test_ollama_generation_flags_are_provider_specific",
             # Another test could get the port that this one found free.
             "test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too",
+            "test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time",
             "test_a_server_ends_after_three_looks_without_a_model",
             "test_a_server_of_its_own_needs_ollama_and_another_port",
             "test_mock_org_apis",

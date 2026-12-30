@@ -401,8 +401,9 @@ uses, and the folder with the models:
 ```
 
 When nothing answers on that port, the worker starts Ollama there, with room for 65,536
-tokens in each request. It ends about eight minutes after the last answer. Between jobs
-the model then takes space on the disk only. A server that somebody else started is used
+tokens in each request. It ends about eight minutes after the last answer, also when the
+job that started it ran out of time. Between jobs the model then takes space on the disk
+only. A server that somebody else started is used
 and never ended. On Windows the server ends with each call, so every job loads the model
 again.
 
@@ -435,6 +436,8 @@ agent changed other files too, its summary names them.
   your `config.toml` for the same reason, so name its model with `--model`.
 - Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
   so an agent on a plan stays on the plan.
+- What the agent started and forgot, such as a server, ends with its call. On a Mac, one that
+  it set apart from itself can go on.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
 - `--replace` and `--quota-events` do not go with it.
 
