@@ -685,6 +685,8 @@ class Integrations(unittest.TestCase):
             ),
             (dict(id=3, error=dict(code=-32601, message=PRIVATE)), "unsupported"),
             (dict(id=3, error=dict(code=-32000, message=PRIVATE)), "failed"),
+            (dict(id=3, result=None), "failed"),
+            (dict(id=3, result=[PRIVATE]), "failed"),
         ]:
             child, found = wire(response(2, apps=[APP]), frame, page(4, SERVER)), {}
             scan.server(child, found)
