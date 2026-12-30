@@ -354,8 +354,10 @@ def node_sdks(path=None):
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
-    roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
-    if WINDOWS:
+    roots = {Path(binary).parent}
+    if not WINDOWS:
+        roots.add(Path(os.path.realpath(binary)).parent)
+    else:
         appdata = Path(os.environ.get("APPDATA", ""))
         if appdata.is_absolute() and real_directory(appdata):
             roots.add(appdata / "npm")

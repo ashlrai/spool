@@ -1535,6 +1535,23 @@ class Integrations(unittest.TestCase):
             self.assertFalse(scan.real_directory("node_modules"))
         check.assert_called_once_with("node_modules", follow_symlinks=False)
 
+    def test_windows_node_sdks_resolve_the_executable_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = str(root / "node.exe")
+            target = root / "nodejs" / "node.exe"
+            package = target.parent / "node_modules" / "openai"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text(PRIVATE)
+            with (
+                patch("integrations.WINDOWS", True),
+                patch.dict(os.environ, APPDATA=""),
+                patch("integrations.shutil.which", return_value=binary),
+                patch("integrations.os.path.realpath", return_value=str(target)) as resolve,
+            ):
+                self.assertEqual(scan.node_sdks(temp), scan.sdks(["openai"]))
+            resolve.assert_called_once_with(binary)
+
     def test_windows_node_sdks_check_default_npm_appdata_prefix(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
