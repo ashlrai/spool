@@ -559,6 +559,15 @@ class ChatTests(unittest.TestCase):
 
         return Mailbox()
 
+    def test_mail_keeps_only_200_subject_characters_for_replies(self):
+        box = chat.Email(EMAIL)
+        subject = "Fix auth " * 444 + "done"
+        row = box.parse(self.letter(box, Subject=subject, body=""))
+        self.assertEqual(row["text"], subject)
+        self.assertEqual(len(box.subjects[row["id"]]), 200)
+        reply = box.letter(box.me, "Done.", row["id"])
+        self.assertEqual(reply["Subject"], "Re: " + subject[:200])
+
     def test_mail_replies_keep_their_thread_and_never_answer_themselves(self):
         box = chat.Email(EMAIL)
         box.parse(self.letter(box, Subject="Fix\tauth"))

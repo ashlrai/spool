@@ -688,7 +688,8 @@ class Email:
         except STRANGE + (LookupError, OverflowError, RuntimeError, AssertionError):
             return None
         if key:
-            self.subjects[key] = subject
+            # An empty body still needs the full subject below.
+            self.subjects[key] = re.sub(r"[\r\n]+", " ", subject)[:200]
             if len(self.subjects) > 64:
                 self.subjects.pop(next(iter(self.subjects)))
         return dict(id=key, sender=self.me, chat=self.me, at=at,
@@ -775,7 +776,7 @@ class Email:
 
     def letter(self, chat, text, reply):
         m = EmailMessage()
-        subject = re.sub(r"[\r\n]+", " ", self.subjects.get(reply, "Spool"))[:200]
+        subject = self.subjects.get(reply, "Spool")
         if reply and not subject.lower().startswith("re:"):
             subject = "Re: " + subject
         m["Subject"], m["To"] = subject, chat
