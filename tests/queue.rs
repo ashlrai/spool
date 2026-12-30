@@ -3805,7 +3805,7 @@ fn a_file_that_needs_no_change_does_not_fail_a_split_job() {
 fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
     let q = oversized_queue(393_216);
     fs::write(q.root().join("text"), "broken on purpose\n").unwrap();
-    add_split_job(&q, "wide", 220_000, 220_000);
+    add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (3, 1));
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .current_dir(q.root().join("wide"))

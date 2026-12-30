@@ -505,10 +505,7 @@ fn publish_child(
     materialize(stage.path(), &body)?;
     let mut snapshot = Snapshot::frozen(child, stage.path(), cx.pool)?;
     snapshot.root = root.to_path_buf();
-    snapshot.identity.piece = Some(Piece {
-        of: entry.id.clone(),
-        last: false,
-    });
+    be_piece(queue, &mut snapshot, entry, false)?;
     queue.publish(id.into(), entry.priority, snapshot)?;
     Ok(())
 }
@@ -539,11 +536,23 @@ fn publish_join(queue: &Queue, pool: &Pool, parent: &Entry, plan: &Plan) -> Resu
     // Keep the original checks and the original capability requirements.
     let mut frozen = Snapshot::frozen(mission, stage.path(), pool)?;
     frozen.root = snapshot.root;
-    frozen.identity.piece = Some(Piece {
-        of: parent.id.clone(),
-        last: true,
-    });
+    be_piece(queue, &mut frozen, parent, true)?;
     queue.publish(plan.join.clone(), parent.priority, frozen)?;
+    Ok(())
+}
+
+/// Says of what it is a piece, and what its agent should do differently than an earlier job.
+fn be_piece(queue: &Queue, snapshot: &mut Snapshot, whole: &Entry, last: bool) -> Result<()> {
+    snapshot.identity.piece = Some(Piece {
+        of: whole.id.clone(),
+        last,
+    });
+    if let Some(sha) = &whole.identity.revision_sha256 {
+        let revision = read(&queue.path(&whole.id).join("revision.json"))?;
+        ensure!(hash(&revision)? == *sha, "changed revision");
+        snapshot.identity.revision_sha256 = Some(sha.clone());
+        snapshot.mission.revision = Some(revision);
+    }
     Ok(())
 }
 
