@@ -497,11 +497,9 @@ fn adopt(
 mod tests {
     use super::*;
 
-    #[test]
-    fn oversized_delivery_diff_keeps_bounded_diagnostic_evidence() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+    fn fixture_tree(dir: &std::path::Path) -> Result<Tree> {
         let tree = Tree {
-            dir: dir.path().into(),
+            dir: dir.into(),
             branch: "fixture".into(),
             strict: true,
             elsewhere: false,
@@ -509,6 +507,78 @@ mod tests {
         };
         tree.text(&["init", "-q"])?;
         tree.text(&["commit", "--allow-empty", "-qm", "base"])?;
+        Ok(tree)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_evidence_combines_identical_matrix_failures() -> Result<()> {
+        use std::{env, os::unix::fs::PermissionsExt, process::Command};
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        // Give only this test a local gh, without changing PATH for other tests.
+        let key = "SPOOL_REPAIR_LOG_FIXTURE";
+        if env::var_os(key).is_none() {
+            let gh = root.join("gh");
+            fs::write(&gh, "#!/bin/sh\necho \"$4\" >> reads\ncat \"$4\"\n")?;
+            fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))?;
+            let path = env::var_os("PATH").unwrap_or_default();
+            let dirs = std::iter::once(root.to_owned()).chain(env::split_paths(&path));
+            let out = Command::new(env::current_exe()?)
+                .args([
+                    "repair_evidence_combines_identical_matrix_failures",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env(key, "1")
+                .env("PATH", env::join_paths(dirs)?)
+                .env("HOME", root)
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return Ok(());
+        }
+
+        let tree = fixture_tree(root)?;
+        let ship = super::super::Ship::repair_prs("main");
+        let hub = Hub::new(&ship, &tree, root);
+        tree.text(&["update-ref", &hub.there(), "HEAD"])?;
+        fs::write(root.join("1"), "  missing file 12ms\n")?;
+        // The tail fits in a quarter of the budget, but not a fifth.
+        fs::write(
+            root.join("2"),
+            format!("{}\nother failure", "x".repeat(900)),
+        )?;
+        fs::write(root.join("3"), "missing file 3.5s\n")?;
+        let check = |name: &str, job: u8| json!({"name":name,"detailsUrl":format!("/job/{job}")});
+        let bad = [
+            &check("test (macOS)", 1),
+            &check("test (Windows)", 2),
+            &check("test (Linux)", 3),
+            &check("lint (a)", 4),
+            &check("lint (b)", 5),
+        ];
+        let request = Request::new(&hub, "HEAD", "HEAD", &bad)?;
+        let files = request.evidence(&hub, 4096, "repair", "", 1000)?.unwrap();
+        let logs = &files["checks.txt"];
+        assert_eq!(fs::read_to_string(root.join("reads"))?, "1\n2\n3\n4\n5\n");
+        assert_eq!(logs.matches("missing file").count(), 1);
+        assert!(logs.starts_with("\n## test (macOS), test (Linux)\n\n  missing file 12ms\n"));
+        assert!(logs.contains("## test (Windows)") && logs.contains("other failure"));
+        assert!(logs.contains("## lint (a)\n\nNo log was available."));
+        assert!(logs.contains("## lint (b)\n\nNo log was available."));
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_delivery_diff_keeps_bounded_diagnostic_evidence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = fixture_tree(dir.path())?;
         let base = tree.text(&["rev-parse", "HEAD"])?;
         fs::write(dir.path().join("small.txt"), "small change\n")?;
         tree.text(&["add", "small.txt"])?;
