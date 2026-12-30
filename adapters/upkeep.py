@@ -362,8 +362,12 @@ def downloaded(install):
     order = caches / (bundle + ".ShipIt") / "ShipItState.plist"
     sparkle = caches / bundle / "org.sparkle-project.Sparkle/Installation"
     # Sparkle unpacks the app. Squirrel also writes down which one it replaces.
-    apps = [(app, app.parent, sparkle) for app in sparkle.glob("*/*/*.app")]
+    apps = []
     with suppress(Exception):
+        require(sparkle.resolve(strict=True) == sparkle)
+        apps.extend((app, app.parent, sparkle) for app in sparkle.glob("*/*/*.app"))
+    with suppress(Exception):
+        require(order.parent.resolve(strict=True) == order.parent)
         raw = bounded(order)
         said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
         require(isinstance(said, dict))
@@ -375,21 +379,17 @@ def downloaded(install):
         app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
-            and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
+            and app.resolve(strict=True).is_relative_to(order.parent)
         ):
             apps.append((app, order, order.parent))
     ready = {}
-    roots = {}
     installed = None
     with suppress(Exception):
         installed = number(install.current)
-    for root in dict.fromkeys(root for _, _, root in apps):
-        with suppress(Exception):
-            roots[root] = root.resolve(strict=True)
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
-            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(roots[root]))
+            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(root))
             _, new = bundle_info(app, install.tool)
             newer = number(new)
             if installed is not None and newer > installed:

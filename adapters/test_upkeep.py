@@ -1184,6 +1184,26 @@ class UpkeepTests(unittest.TestCase):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_downloaded_skips_linked_cache_roots_before_reading(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        install = u.mac_app("grok-bot")
+        caches = self.home / "Library/Caches"
+        order = caches / "com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}))
+        sparkle = caches / "com.anysphere.sand/org.sparkle-project.Sparkle/Installation"
+        self.bundle(sparkle / "a/b/Grok Bot.app", "grok-bot", "1.16.0")
+        outside = sparkle.rename(self.root / "outside")
+        sparkle.symlink_to(outside)
+        self.assertEqual(u.downloaded(install)[0], "1.15.0")
+        outside = order.parent.rename(self.root / "other")
+        order.parent.symlink_to(outside)
+        with patch.object(Path, "glob") as scan, patch.object(u, "bounded") as read:
+            self.assertIsNone(u.downloaded(install))
+        scan.assert_not_called()
+        read.assert_not_called()
+
     def test_downloaded_resolves_a_shared_cache_root_once(self):
         self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
