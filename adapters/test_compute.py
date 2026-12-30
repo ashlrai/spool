@@ -98,6 +98,17 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(disk, dict(disk_total_bytes=1000 * m.GIB, disk_free_bytes=500 * m.GIB,
                                     disk_available_bytes=500 * m.GIB, disk_pressure="normal"))
 
+    def test_disk_only_explains_a_relative_home_path(self):
+        hint = ("Compute sampling could not measure space on the home volume. "
+                "Check that the home directory path is absolute and accessible, then try again.\n")
+        for folder, pressure, message in ((Path("private"), "unknown", hint), (Path.cwd(), "normal", "")):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(m.sys, "platform", "linux"), patch.object(m.Path, "home", return_value=folder), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(["--disk-only"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["disk_pressure"], pressure)
+            self.assertEqual(err.getvalue(), message)
+
     def test_disk_only_skips_compute_setup_on_linux_and_macos(self):
         for platform, kind, room in (("linux", m.Linux, 500), ("darwin", m.Mac, 600)):
             with patch.object(m.sys, "platform", platform), \

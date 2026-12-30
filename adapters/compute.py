@@ -843,6 +843,9 @@ def main(argv=()):
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
+            if report["disk_pressure"] == "unknown":
+                explain("Compute sampling could not measure space on the home volume. "
+                        "Check that the home directory path is absolute and accessible, then try again.")
         elif argv:
             explain("Compute sampling does not understand its arguments. "
                     "Run it with no arguments, or with --disk-only for only disk data.")
