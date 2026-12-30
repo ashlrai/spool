@@ -68,6 +68,8 @@ test('only the first valid job counts and every dependency must be known and fin
     {id: 'right', status: 'queued', depends_on: ['root', 'root']},
     {id: 'both', status: 'queued', depends_on: ['left', 'right']},
     {id: 'complete', status: 'done', depends_on: ['root']},
+    {id: 'cycle', status: 'queued', depends_on: ['back']},
+    {id: 'back', status: 'verified', depends_on: ['cycle']},
   ])
   const report = await call(status, 'status?ready=1')
   assert.equal(report.progress.ignored, 3)
@@ -89,6 +91,18 @@ test('failed and canceled ancestors appear once per queued job, even through a c
     {id: 3, failed: [2, 'bad']},
     {id: 'z', failed: [2, 'bad']},
   ])
+})
+
+test('a chain longer than the call stack carries both unlocks and failures', async () => {
+  const jobs = [{id: 0, status: 'queued'}, {id: 'bad', status: 'failed'}]
+  for (let id = 1; id <= 12_000; id++) {
+    jobs.push({id, status: 'waiting', depends_on: id === 1 ? [0, 'bad'] : [id - 1]})
+  }
+  jobs.push({id: 'end', status: 'queued', depends_on: [12_000]})
+  await save(jobs)
+  const report = await call(status, 'status?ready=1')
+  assert.deepEqual(report.ready, [{id: 0, unlocks: 12_001}])
+  assert.deepEqual(report.failed_dependencies, [{id: 'end', failed: ['bad']}])
 })
 
 test('ready breaks ties by id and keeps the first 20 after ranking', async () => {
