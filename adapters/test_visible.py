@@ -1639,6 +1639,14 @@ class VisibleTests(unittest.TestCase):
         self.observe(error=("The visible balance exceeds --limit-cents. Check the account and "
                             "label, verify the original grant amount in cents, and retry.\n"))
 
+    def test_percentage_above_100_is_reported_before_a_flag_mismatch(self):
+        for flag in ("--percent-used", "--percent-remaining"):
+            for result in (b"101%\n", b"101% remaining\n", b"100.000000001% used\n"):
+                self.read.return_value = result
+                self.observe([flag], error=(
+                    "The visible percentage exceeds 100%. Check the account and "
+                    "label, reload the page, and retry.\n"))
+
     def test_percentage_mismatch_names_the_matching_option(self):
         for shown, selected in (("remaining", "used"), ("used", "remaining")):
             self.read.return_value = f"30% {shown}\n".encode()
@@ -1654,7 +1662,7 @@ class VisibleTests(unittest.TestCase):
                        b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
-        for result in (b"101%\n", b"$45\n", b"101% remaining\n", b"-0.5%\n"):
+        for result in (b"$45\n", b"-0.5%\n"):
             self.read.return_value = result
             self.observe(["--percent-used"])
 
