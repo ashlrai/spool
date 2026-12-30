@@ -167,7 +167,7 @@ const analytics=(days:number)=>({...head,spend:spend(days),days,since:now-days*d
       {part:'computer',what:'waiting for a computer at GitHub',share_bps:462,mean_ms:180_000,slowest:[{job:job(14,'',0).id,ms:360_000}]},
       {part:'github',what:'the checks at GitHub',share_bps:462,mean_ms:180_000,slowest:[{job:job(15,'',0).id,ms:300_000}]},
     ]},
-  places:{says:'The places of the agents were at work for 37% of the last day. Most of the rest, 31%: no job was waiting.'}})
+  places:{says:'The places of the agents were at work for 37% of the 9h 12m that the queue ran in the last day. Most of the rest, 31%: no job was waiting.'}})
 const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:false,
   workers:Object.fromEntries(writers.map((id,i)=>[id,{calls:300>>i,traced:280>>i,ms:(9-i)*hour*1000,time:{thinking:(4-i%3)*hour*900,editing:hour*700,testing:hour*1200,reading:hour*300,waiting:i*hour*150},untold_ms:hour*90}])),
   waste:[['retry','python -m pytest'],['reread','src/dates.py'],['idle',null],['failed_check',null]].map(([kind,target],i)=>({kind,worker:pick(writers,i),target,count:40-i*7,ms:(30-i*6)*minute*1000,runs:over.slice(i,i+3).map(j=>j.run)}))}

@@ -100,7 +100,9 @@ systems do not let an ordinary account start it.
 - Through a socket, a check could ask a program outside to do something for it. The example
   hides the sockets in `/run` and `/tmp`, and with them any checker or program that is
   there. Docker Desktop has one in your home folder. If you use it, add
-  `"--tmpfs", "/home/me/.docker/desktop"` before `"--chdir"`.
+  `"--tmpfs", "/home/me/.docker/desktop"` before `"--chdir"`. LXD has one in
+  `/var/snap/lxd/common` or `/var/lib/lxd`, and Incus in `/var/lib/incus`. Whoever may ask
+  one of these can write anywhere on your computer, so add the ones that you have.
 - [`spool improve`](improve.md) tests each change in a copy of the whole project under
   `~/.cache/spool`. Create that folder, and add `"--bind"` with its full path, twice, before
   `"--chdir"`.

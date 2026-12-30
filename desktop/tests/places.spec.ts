@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { visit } from './app'
+import { demo } from './demo'
 import { createFleet, test } from './native'
 
 const rail=(page:Page)=>page.getByRole('navigation',{name:'Factory'})
@@ -23,7 +24,7 @@ test('five places hold every page, and each old number key still leads to its pa
   }
   for(const [key,place,name] of [['1','Home','All at rest'],['2','Live','Live'],['3','Work','Queue'],['4','Resources','Everything'],['5','Resources','Usage'],['6','Work','Changes'],
     ['7','Insights','Analytics'],['8','Resources','Compute'],['9','Resources','Connections']]){
-    await page.keyboard.press('Control+'+key)
+    await page.keyboard.press('ControlOrMeta+'+key)
     await expect(page.getByRole('heading',{level:1,name,exact:true})).toBeAttached()
     await expect(rail(page).locator('.navList [aria-current=page]')).toHaveAccessibleName(place)
   }
@@ -89,3 +90,16 @@ for(const [version,order] of [['0.1.5',every.filter(p=>p!=='improve')],['the las
     await go(page,'Resources')
     await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Compute','Connections'])
   })
+
+test('on a Mac the keys for commands are held with Command, and Control stays with the text',async({page})=>{
+  await page.addInitScript(()=>Object.defineProperty(navigator,'platform',{value:'MacIntel'}))
+  await demo(page)
+  const message=page.getByLabel('Message the leader'),press=(key:string,held:object)=>message.dispatchEvent('keydown',{key,bubbles:true,cancelable:true,...held})
+  await message.fill('What should')
+  for(const key of ['n','b','k','j'])await press(key,{ctrlKey:true})
+  await press('b',{metaKey:true})
+  await expect(page.locator('.shell.mini')).toHaveCount(1)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await press('k',{metaKey:true})
+  await expect(page.getByRole('dialog',{name:'Search and commands'})).toBeVisible()
+})

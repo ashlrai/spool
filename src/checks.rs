@@ -144,7 +144,7 @@ pub struct Plan {
     /// Commands whose output says which tools are installed, such as
     /// `rustc --version`. A new tool version means every pass is earned again.
     #[serde(default)]
-    tools: Vec<Vec<String>>,
+    pub(crate) tools: Vec<Vec<String>>,
     #[schemars(length(min = 1, max = 64))]
     groups: Vec<Group>,
 }
@@ -510,7 +510,9 @@ impl Source<'_> {
         }
         let set: Vec<_> = set.iter().flat_map(|one| ["-c", one]).collect();
         let git = |args: &[&str]| self.git_on(&index, &set, args, &[], 1 << 20);
-        git(&["add", "--all", "--", ":/"])?;
+        // What a build or an editor writes for a moment can be gone before Git reads it.
+        let look = || git(&["add", "--all", "--", ":/"]);
+        look().or_else(|_| look()).or_else(|_| look())?;
         Ok(String::from_utf8(git(&["write-tree"])?)?.trim().to_owned())
     }
 

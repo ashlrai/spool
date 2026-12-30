@@ -683,6 +683,11 @@ fn count(state: &Value, name: &str) -> usize {
     state["queue"]["counts"][name].as_u64().unwrap_or(0) as usize
 }
 
+/// The same with every earlier version of the pool. To edit the pool undoes no work.
+fn count_ever(state: &Value, name: &str) -> usize {
+    state["queue"]["all_counts"][name].as_u64().unwrap_or(0) as usize
+}
+
 /// The jobs that go on by themselves while the queue runs.
 fn waiting(state: &Value) -> usize {
     let states = ["queued", "blocked", "paused", "uncertain", "interrupted"];
@@ -845,10 +850,13 @@ fn jobs_text(state: &Value) -> String {
             )
         })
         .collect();
-    if rows.is_empty() {
-        "No jobs yet. Add one from your computer".into()
-    } else {
+    let before = state["queue"]["all_counts"].as_object();
+    if !rows.is_empty() {
         rows.join("\n")
+    } else if before.is_some_and(|all| !all.is_empty()) {
+        "No jobs since your pool changed".into()
+    } else {
+        "No jobs yet. Add one from your computer".into()
     }
 }
 
@@ -1199,8 +1207,8 @@ fn herald(server: &Weak<Server>) {
             last = None;
         } else if let Ok(state) = server.state_now() {
             let working = state["queue"]["consumer_active"] == true;
-            let failed = count(&state, "held") + count(&state, "failed");
-            let verified = count(&state, "verified");
+            let failed = count_ever(&state, "held") + count_ever(&state, "failed");
+            let verified = count_ever(&state, "verified");
             // A long standstill is told once. An agent that rests and a crash hold up nobody.
             let long = |row: &&Value| {
                 let since = row["since"].as_u64().unwrap_or(u64::MAX);

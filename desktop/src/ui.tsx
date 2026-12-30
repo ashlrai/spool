@@ -1,6 +1,6 @@
 import { useLasting } from './lasting'
 import { Brand, brandKey, workerMarks } from './brands'
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
 import { toolOf, why } from './inventory'
@@ -12,7 +12,10 @@ import type { App } from './useSpool'
 export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 
 /** The key that does the same with the command key, for screen readers and for the tip. */
-export const shortcut=(key:string)=>(navigator.platform.includes('Mac')?'Meta+':'Control+')+key
+const mac=()=>navigator.platform.includes('Mac')
+/** Whether the key for commands is held. In a text on a Mac, Control moves the cursor and deletes. */
+export const commanded=(e:{metaKey:boolean;ctrlKey:boolean})=>mac()?e.metaKey&&!e.ctrlKey:e.ctrlKey||e.metaKey
+export const shortcut=(key:string)=>(mac()?'Meta+':'Control+')+key
 export function IconButton({text,keys,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;keys?:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
   return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} aria-keyshortcuts={keys&&shortcut(keys)} onClick={run} disabled={disabled||busy}>
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
@@ -158,13 +161,18 @@ export function openDialog(dialog:HTMLDialogElement){
   dialog.querySelector<HTMLElement>('[data-focus]')?.focus()
   return ()=>dialog.close()
 }
+/** A press beside a dialog closes it, but not one that began in it: whoever marks text often lets go outside. */
+export function usePressOutside(close:()=>void){
+  const outside=useRef(false),on=(e:MouseEvent)=>e.target===e.currentTarget
+  return {onMouseDown:(e:MouseEvent)=>{outside.current=on(e)},onClick:(e:MouseEvent)=>{if(outside.current&&on(e))close()}}
+}
 /** `own` marks a title that is somebody's own name for a thing. It keeps the text face. */
 export function Modal({app,title,children,wide=false,own=false,close=app.close}:{app:App;title:string;children:ReactNode;wide?:boolean;own?:boolean;close?:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null)
   // Closed while still on the page, so focus returns to what opened it.
   useLayoutEffect(()=>openDialog(dialog.current!),[])
   return <dialog ref={dialog} aria-label={title} className={wide?'wide':''}
-    onKeyDown={e=>e.stopPropagation()} onClick={e=>{if(e.target===e.currentTarget)close()}}
+    onKeyDown={e=>e.stopPropagation()} {...usePressOutside(close)}
     onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}>
     <div className="modalContent">
       <div className="modalTitle"><h2 className={own?'own':undefined}>{title}</h2><IconButton icon={X} text="Close" run={close}/></div>

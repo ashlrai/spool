@@ -376,7 +376,8 @@ impl Usage {
             let (_, end) = c.window.period(c.last_at).ok()?;
             let limit = c.window.limit().max(1);
             let left = u128::from(limit.saturating_sub(c.used)) * 10_000 / u128::from(limit);
-            Some((id.clone(), Level::new(c.last_at, left as u64, end)))
+            let level = Level::new(c.last_at, left as u64, end);
+            Some((id.clone(), level.limit(limit)))
         })
     }
 
@@ -781,6 +782,13 @@ impl Usage {
             Window::Observed { .. } => balance.reset_at.or_else(|| at.checked_add(WEEK)),
             _ => balance.reset_at,
         }
+    }
+
+    /// Whether somebody read this limit since it last started over. Work can go on without
+    /// that if it is estimated.
+    pub(crate) fn read_since_reset(&self, pool: &Pool, id: &str, at: u64) -> bool {
+        let last = self.0.get(id).and_then(|counter| counter.observation);
+        !estimates(pool, id) || last.is_some_and(|last| at < last.reset_at)
     }
 
     pub fn priority(&self, pool: &Pool, key: &str, at: u64) -> Option<u64> {

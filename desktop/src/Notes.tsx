@@ -57,12 +57,14 @@ export function NoteList({app,job:j,notes,failure}:{app:App;job:Job;notes?:Notes
 }
 
 /** `send` says what to tell once the engine took the text, or nothing if it stays
-    here. `more` is what goes along, so the text can be empty. `about` takes the focus. */
-function Composer({app,label,placeholder,action,caption,full=false,more=false,about,send}:{app:App;label:string;placeholder:string;action:string;caption:string;full?:boolean;more?:boolean;about?:string;send:(text:string)=>Promise<string>}){
+    here. `more` is what goes along, so the text can be empty. `about` takes the focus, and
+    `heard` gets what stands in it so far. */
+function Composer({app,label,placeholder,action,caption,full=false,more=false,about,heard,send}:{app:App;label:string;placeholder:string;action:string;caption:string;full?:boolean;more?:boolean;about?:string;heard?:(text:string)=>void;send:(text:string)=>Promise<string>}){
   const [text,setText]=useState('')
   const box=useRef<HTMLTextAreaElement>(null)
   const bytes=new TextEncoder().encode(text.trim()).length
   useEffect(()=>{if(about)box.current?.focus()},[about])
+  useEffect(()=>heard?.(text),[heard,text])
   const ready=(!!text.trim()||more)&&bytes<=MAX&&!full&&!app.pendingOp
   const submit=()=>{if(ready)void app.perform(async()=>{
     const told=await send(text)
@@ -101,18 +103,20 @@ export function NoteBar({app,job:j,notes,sent}:{app:App;job:Job;notes?:Notes;sen
 
 /** Below a verified patch, for all of it and for the line that was pressed. */
 export function ReviseBar({app,job:j,notes,setNotes,place,add}:{app:App;job:Job;notes:LineNote[];setNotes:(n:LineNote[])=>void;place?:Place;add:(n:LineNote)=>void}){
+  // Who presses "Send back" means this one, too, although it is not in the list yet.
+  const [line,setLine]=useState(''),all=place&&line.trim()?[...notes,{...place,text:line.trim()}]:notes
   return <>
     {notes.length>0&&<ul className="lineNotes" aria-label="Notes on lines">{notes.map((n,i)=><li key={i} title={placeName(n)+'\n'+n.text}>
       <b>{placeName(n)}</b><span>{n.text}</span>
       <IconButton icon={X} text={'Take out the note on '+placeName(n)} run={()=>setNotes(notes.filter((_,k)=>k!==i))}/>
     </li>)}</ul>}
     {place&&<Composer app={app} label={'Note on '+placeName(place)} about={placeName(place)} action="Add note" placeholder="What should change here?"
-      caption={'On '+placeName(place)+'. Press the line again to leave it.'} send={async text=>{add({...place,text:text.trim()});return ''}}/>}
-    <Composer app={app} label="Comment on this patch" action="Send back" placeholder="What should change in this patch?" more={notes.length>0}
+      caption={'On '+placeName(place)+'. Press the line again to leave it.'} heard={setLine} send={async text=>{add({...place,text:text.trim()});return ''}}/>}
+    <Composer app={app} label="Comment on this patch" action="Send back" placeholder="What should change in this patch?" more={all.length>0}
       caption="Press a line to write about it. A new job makes the whole change again with your comments, and this one stays as it is."
       send={async text=>{
         const newId=revisionId(j.id,app.snapshot!.queue.jobs)
-        await app.call({op:'revise',id:j.id,newId,text,...(notes.length&&{notes})})
+        await app.call({op:'revise',id:j.id,newId,text,...(all.length&&{notes:all})})
         app.close()
         return 'Sent back as '+jobTitle(newId)+'. It waits in the queue.'
       }}/>

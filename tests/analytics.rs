@@ -400,6 +400,38 @@ fn separates_the_leaders_receipts_from_user_work() {
 }
 
 #[test]
+fn an_answer_that_nobody_asked_the_leader_for_is_no_verified_change() {
+    let p = Fleet::new();
+    let told = || json!({"used":[{"model":"claude-haiku-4-5","input":M}]});
+    let sent = |family: &str| json!({"family":family});
+    // They have no `lead.json`, also those that an older Spool left here.
+    for (id, family) in [
+        ("asks-0123456789abcdef01234567", "asks"),
+        ("repeats-0123456789abcdef01234567", "repeats"),
+        ("q-fix", "fix"),
+        // Somebody gave a run of their own such a name.
+        ("asks-mine", "docs"),
+    ] {
+        let run = paid(id, p.now, sent(family), ("reply", told()), Some(true));
+        p.save(id, &run);
+    }
+    let r = p.analytics(&[]);
+    for (part, n) in [("workload", 2), ("lead", 2)] {
+        for of in ["runs", "calls", "verified"] {
+            assert_eq!(r[part][of], n, "{part} {of}");
+        }
+    }
+    assert_eq!(r["workers"]["a"]["verified"], 2);
+    // It is paid for all the same, and in no average of what a change costs.
+    let spend = &r["spend"];
+    assert_eq!(spend["total"]["included_micro_usd"], 4 * M);
+    assert_eq!(spend["jobs"]["asks"]["included_micro_usd"], M);
+    assert_eq!(spend["total"]["finished"], 2);
+    let each = spend["per_finished_change"].as_object().unwrap();
+    assert_eq!(each.keys().collect::<Vec<_>>(), ["docs", "fix"]);
+}
+
+#[test]
 fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     let p = Fleet::new();
     let malformed = p.save("PRIVATE_malformed", &json!({"private":"PRIVATE_contents"}));
@@ -974,6 +1006,46 @@ fn a_question_to_the_person_is_not_for_nothing() {
     assert!(spend["total"]["lost_micro_usd"].is_null(), "{spend}");
     let summary = spend["summary"].as_str().unwrap();
     assert!(!summary.contains("For nothing"), "{summary}");
+}
+
+#[test]
+fn a_call_that_nobody_took_costs_nothing_and_hides_no_job() {
+    let p = Fleet::new();
+    let told = json!({"used":[{"model":"claude-haiku-4-5","input":M}]});
+    let out = json!({"stage":"signed_out"});
+    let refused = [
+        ("limit", "quota_paused", json!({})),
+        ("declined", "dispatch_declined", json!({})),
+        ("signed-out", "worker_stopped", out),
+        // Its limit came in the middle of its work.
+        ("late", "quota_paused", told.clone()),
+    ];
+    for (id, how, ended) in refused {
+        let mut run = paid(id, p.now, json!({}), ("reply", told.clone()), Some(true));
+        let events = run["events"].as_array_mut().unwrap();
+        // The same call once before, and that time it went like this.
+        let mut first = events[2..5].to_vec();
+        first[1]["event"] = json!(how);
+        let detail = first[1]["detail"].as_object_mut().unwrap();
+        detail.remove("used");
+        detail.extend(ended.as_object().unwrap().clone());
+        events.splice(2..2, first);
+        for (seq, event) in events.iter_mut().enumerate() {
+            event["seq"] = json!(seq);
+        }
+        run["units"] = json!(2);
+        p.save(id, &run);
+    }
+    let spend = p.analytics(&[])["spend"].take();
+    assert_eq!(spend["unpriced"], json!({}));
+    assert_eq!(spend["total"]["calls"], 8);
+    assert!(spend["total"]["unpriced_calls"].is_null(), "{spend}");
+    let summary = spend["summary"].as_str().unwrap();
+    assert!(!summary.contains("Without a price"), "{summary}");
+    // All of them passed, and the four calls that did it and the late one have a price.
+    let each = &spend["per_finished_change"]["fix"];
+    assert_eq!(each["finished"], 4, "{spend}");
+    assert_eq!(each["included_micro_usd"], 5 * M / 4);
 }
 
 #[test]
@@ -2041,7 +2113,7 @@ fn an_interrupted_summary_does_not_change_totals() {
     assert_eq!(again["coverage"]["reads"], 1);
     assert_eq!(counts["files_read"], 3, "{counts}");
     let restored: Value = serde_json::from_slice(&fs::read(&heads).unwrap()).unwrap();
-    assert_eq!(restored["version"], 1);
+    assert_eq!(restored["version"], 2);
     assert_eq!(p.analytics(&[])["workload"]["calls"], 1);
 }
 

@@ -32,7 +32,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-pub(crate) use tools::{stalled, stuck};
+pub(crate) use tools::{broken, seen, stalled, stuck};
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -791,7 +791,9 @@ pub fn standalone(action: Action, path: &Path) -> Result<Value> {
         _ => unreachable!(),
     };
     let mut out = json!({"version":1,"spool":keep::report(known)});
-    if done["status"] == "error" {
+    // One that could not look has ended as it should, but whoever asked has no answer.
+    let blind = done["status"] == "complete" && done["reason"].is_string();
+    if blind || done["status"] == "error" {
         out["status"] = json!("error");
         out["reason"] = json!(keep::why(done["reason"].as_str().unwrap_or("nothing said")));
     }

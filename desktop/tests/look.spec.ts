@@ -414,6 +414,13 @@ test('an agent that gives no answer leads to it',async({page})=>{
   await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
 })
 
+test('a shift without a key of its former terminal leads to the agents',async({page})=>{
+  const what='The shift goes on without the key MY_API_KEY for 4 minutes'
+  await boot(page,s=>{s.still=[{id:'keys-MY_API_KEY-1',kind:'keys',key:'MY_API_KEY',since:now-240,places:0,what,says:what+': it was set only where it first began.'}]})
+  await page.getByRole('main').getByRole('button',{name:'See the agents'}).click()
+  await expect(page.getByRole('heading',{level:1,name:'Everything'})).toBeAttached()
+})
+
 test('a shift that ended without being told to starts again with one press',async({page})=>{
   const what='The shift ended 4 minutes ago',says=what+': nobody told it to, and it left no word. Nothing runs that could start it again. spool queue again does.'
   const {snapshot,asked}=await boot(page,s=>{s.still=[{id:'ended-queue-1',kind:'ended',key:'queue',since:now-240,places:0,what,says}]})
@@ -424,6 +431,24 @@ test('a shift that ended without being told to starts again with one press',asyn
   await expect(page.getByText('It goes on with the options and the time it had.')).toBeVisible()
   expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'again'}])
   await expect(page.locator('.still')).toHaveCount(0)
+})
+
+test('in search the chosen line stays the same one when a job begins meanwhile',async({page})=>{
+  const {snapshot}=await boot(page,s=>{s.queue.jobs=[job('fix-parser-one','claude'),{...job('fix-parser-two','grok'),updated_at:now-90}]})
+  await page.getByRole('button',{name:'Search and commands'}).click()
+  const field=page.getByLabel('Search views, agents and jobs'),lines=page.getByRole('option'),chosen=page.getByRole('option',{selected:true})
+  await field.fill('parser')
+  await expect(lines).toHaveCount(2)
+  await expect(chosen).toContainText('one')
+  snapshot.queue.jobs.push({...job('fix-parser-three','codex'),updated_at:now-30})
+  await expect(lines).toHaveCount(3)
+  await expect(lines.first()).toContainText('three')
+  await expect(chosen).toContainText('one')
+  await field.press('ArrowDown')
+  await expect(chosen).toContainText('two')
+  snapshot.queue.jobs.push({...job('fix-parser-four','codex'),updated_at:now-20})
+  await expect(lines).toHaveCount(4)
+  await expect(chosen).toContainText('two')
 })
 
 test('a job can be cancelled while its agent works, and says so until that has ended',async({page})=>{
@@ -1081,7 +1106,7 @@ test('rows slide to a new place and a new one arrives, but not for whoever asked
 
 test('the text has four sizes, which the window draws, the settings offer and the keys change',async({page})=>{
   const {asked}=await boot(page),sizes=()=>asked.flatMap(r=>r.op==='textSize'?[r.percent]:[])
-  await page.keyboard.press('Control+,')
+  await page.keyboard.press('ControlOrMeta+,')
   const size=page.getByRole('dialog').getByRole('group',{name:'Text size'})
   await expect(size.getByRole('button',{name:'Normal',exact:true})).toHaveAttribute('aria-pressed','true')
   // The window has that size when it opens.
@@ -1090,10 +1115,10 @@ test('the text has four sizes, which the window draws, the settings offer and th
   await expect.poll(sizes).toEqual([115])
   await page.keyboard.press('Escape')
   // It ends at the last one.
-  for(const key of ['=','=','-'])await page.keyboard.press('Control+'+key)
+  for(const key of ['=','=','-'])await page.keyboard.press('ControlOrMeta+'+key)
   await expect.poll(sizes).toEqual([115,135,115])
-  await page.keyboard.press('Control+=')
-  await page.keyboard.press('Control+,')
+  await page.keyboard.press('ControlOrMeta+=')
+  await page.keyboard.press('ControlOrMeta+,')
   await expect(size.getByRole('button',{name:'Very large'})).toHaveAttribute('aria-pressed','true')
   // It is asked for again as soon as the app opens.
   asked.length=0

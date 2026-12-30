@@ -33,11 +33,13 @@ COMMANDS = {
     # The first line of its list of models tells it, and asks no model.
     "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
-# Nested shells often repeat PATH entries. Every provider would search them again.
-SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+# Nested shells often repeat PATH entries. Parse each spelling once.
+SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
+SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
                              if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
-SEARCH = tuple(dict.fromkeys(Path(os.path.realpath(p)) for p in SEARCH))
+# A link target can contain a separator that adds directories to a probe's PATH.
+SEARCH = tuple(dict.fromkeys(Path(p) for p in map(os.path.realpath, SEARCH) if os.pathsep not in p))
 PATH_LISTINGS = local()
 
 
@@ -54,14 +56,33 @@ def result(state="unknown", evidence="unavailable"):
     return {"state": state, "evidence": evidence}
 
 
-def path_listings():
+def path_listings(names=None):
     cache, lock = {}, Lock()
+    wanted = None
+    if names is not None:
+        # A Windows shim can rule out an executable later on PATH.
+        suffixes = (".exe", ".cmd", ".bat") if WINDOWS else ("",)
+        names = {name for name in names if isinstance(name, str)}
+        if "agy" in names:
+            names.add("antigravity")
+        wanted = {name + suffix for name in names for suffix in suffixes}
+
+    def scan(parent):
+        listed = set()
+        with os.scandir(parent) as files:
+            for entry in files:
+                name = entry.name.casefold()
+                if wanted is None or name in wanted:
+                    listed.add(name)
+                    if listed == wanted:
+                        break
+        return listed
 
     def entries(parent):
         with lock:
             if parent not in cache:
                 try:
-                    cache[parent] = {entry.casefold() for entry in os.listdir(parent)}
+                    cache[parent] = scan(parent)
                 except OSError:
                     cache[parent] = None
             return cache[parent]
@@ -99,17 +120,22 @@ def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
+    program = name + (".exe" if WINDOWS else "")
+    shims = (name + ".cmd", name + ".bat") if WINDOWS else ()
     for parent in SEARCH:
-        program = name + (".exe" if WINDOWS else "")
-        candidate = parent / program
         listed = entries(parent) if entries else None
-        present = listed is None or program.casefold() in listed
-        # Path.is_file can raise on an unreadable PATH entry and end the search.
-        if present and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-        if WINDOWS and any((listed is None or os.path.normcase(name + suffix) in listed)
-                           and os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
+        if listed is not None and not listed:
+            continue
+        if listed is None or program in listed:
+            candidate = parent / program
+            # Path.is_file can raise on an unreadable PATH entry and end the search.
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        if shims and any((listed is None or shim in listed)
+                         and os.path.isfile(parent / shim) for shim in shims):
             raise Unavailable()
+    if name == "agy":
+        return executable("antigravity")
     return None
 
 
@@ -135,7 +161,9 @@ def environment(folder, status):
     # Identity and help probes use an empty home. Only the exact documented
     # status command can see the host's default profile via the official CLI.
     home = Path.home() if status else folder
-    require(folder.is_absolute() and home.is_absolute())
+    # Windows network shares are absolute too.
+    for path in (folder, home):
+        require(path.is_absolute() and (not path.drive or re.fullmatch(r"[A-Za-z]:", path.drive)))
     env = dict(PATH=join_search_path(SEARCH), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
@@ -174,6 +202,7 @@ def run(exe, tool, args, folder, deadline):
         require(profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
         argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
+    require(until > time.monotonic())
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
@@ -197,37 +226,30 @@ def run(exe, tool, args, folder, deadline):
         if selectable:
             with child.stdout as stream, selectors.DefaultSelector() as selector:
                 selector.register(stream, selectors.EVENT_READ)
-                pieces, received, delay = [], 0, 0.1
-                while received <= limit:
+                body, delay = bytearray(), 0.1
+                while len(body) <= limit:
                     remaining = until - time.monotonic()
-                    if remaining <= 0:
-                        break
+                    require(remaining > 0)
                     if selector.select(min(delay, remaining)):
-                        piece = stream.read1(limit + 1 - received)
+                        piece = stream.read1(limit + 1 - len(body))
                         if not piece:
                             break
-                        pieces.append(piece)
-                        received += len(piece)
+                        body.extend(piece)
                         delay = 0.1
                     elif child.poll() is not None:
                         if not selector.select(0):
                             break
                     else:
                         delay *= 3
-                body = b"".join(pieces)
         else:
             reader = background(read)
             body = reader.result(timeout=max(0, until - time.monotonic()))
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
+        require(until > time.monotonic())
         if not WINDOWS:
             with suppress(OSError):
                 os.killpg(child.pid, signal.SIGKILL)
-        require(status or code == 0)
-        text = body.decode("utf8")
-        if "\x1b" in text:
-            text = re.sub(r"\x1b\[[0-9;]*m", "", text)
-        return code, text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
     except Exception:
         if child.returncode is None or not WINDOWS:
             with suppress(OSError):
@@ -239,6 +261,12 @@ def run(exe, tool, args, folder, deadline):
                 child.stdout.close()
         raise
 
+    require(status or code == 0)
+    text = body.decode("utf8")
+    if "\x1b" in text:
+        text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    return code, text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+
 
 def unique(pairs):
     value = dict(pairs)
@@ -249,26 +277,30 @@ def unique(pairs):
 def classify(tool, code, text):
     require(code in (0, 1) and text)
     signed_in = code == 0
+    # A trailing period alone cannot identify an account or login method.
+    detail = r"(?![\s.]*$)[^\r\n]{1,512}"
     if tool == "agy":
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"
         notes = rf"(?:{locked}(?:\r?\n|\r))*" if SSH else ""
-        state = r"Signed in as [^\r\n]{1,512}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"
+        state = rf"Signed in as {detail}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"
         require(re.fullmatch(notes + state + r"\r?\n?", text))
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
-        require(isinstance(data, dict) and type(data.get("loggedIn")) is bool)
-        require(data["loggedIn"] == signed_in)
-        require(not signed_in or data.get("authMethod") != "none")
+        require(isinstance(data, dict) and data.get("loggedIn") is signed_in)
+        if signed_in and "authMethod" in data:
+            method = data["authMethod"]
+            require(isinstance(method, str) and re.fullmatch(detail, method))
+            require(method.strip().casefold() != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
         warnings = rf"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
-        require(re.fullmatch(warnings + (r"Logged in using [^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
+        require(re.fullmatch(warnings + (rf"Logged in using {detail}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
         said, error = [], False
         for found in re.finditer(
-                r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.\r?$"
-                r"|(?i:\b(?:error|failed)\b)", text):
+                rf"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with {detail})\.\r?$"
+                r"|(?i:\b(?:error|failed|denied|locked|could not|unable to|timed out)\b)", text):
             if found.group(1):
                 said.append(found.group(1))
             else:
@@ -287,16 +319,17 @@ def classify(tool, code, text):
         require(lines)
         first, *rest = lines
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
-            re.fullmatch(r"(?:Logged in|Authenticated)(?: as .{1,512})?\.?", first))
+            re.fullmatch(rf"(?:Logged in|Authenticated)(?: as {detail})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if rest:
             body = "\n".join(rest)
-            require(not re.search(r"\b(?:logged in|(?:un)?authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
-            require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
+            require(not re.search(r"\b(?:(?:logged|signed) (?:in|out)|(?:un)?authenticated|invalid|"
+                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|"
+                                  r"unavailable|timeout|locked|offline|unable)\b"
                                   r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
@@ -316,15 +349,18 @@ def advertised(text, usage, name):
         # Native builds can name themselves after the launched .exe file.
         text = re.sub(r"(?im)^(usage(?::\s*| of )[a-z]+)\.exe\b", r"\1", text)
     agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
-    if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
+    if not agy_root and not re.search(r"(?m)^(?i:usage):\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False
     heading = "flags:" if usage == "agy login" else "(?:sub)?commands:"
     if usage == "devin":
         heading += "|setup:"
     if agy_root:
         heading += "|available subcommands:"
+    # Two spaces introduce a command description, which can also end in a colon.
+    next_heading = r"[ \t]+\S+(?: \S+)*:[ \t]*$"
     return bool(re.search(
-        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}{re.escape(name)}(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        rf"(?im)^(?:{heading})(?:\n(?!{next_heading})(?:[^\S\n].*)?)*\n"
+        rf"[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
     ))
 
@@ -336,7 +372,6 @@ def inspect(tool, deadline):
     if tool not in COMMANDS:
         return result(evidence="unsupported")
     args, version = COMMANDS[tool]
-    group = args[0]
     with tempfile.TemporaryDirectory() as temporary:
         # Each command gets its own folder, so no probe sees another's files.
         def identity():
@@ -357,18 +392,18 @@ def inspect(tool, deadline):
         matched = re.fullmatch(version, said)
         require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
-        if not advertised(command("--help")[1], tool, group):
-            return result(evidence="unsupported")
-        if args[1:] and not advertised(
-                command(group, "--help")[1], f"{tool} {group}", *args[1:]):
-            return result(evidence="unsupported")
+        for i, name in enumerate(args):
+            group = args[:i]
+            usage = " ".join((tool, *group))
+            if not advertised(command(*group, "--help")[1], usage, name):
+                return result(evidence="unsupported")
         return {**classify(tool, *command(*args)), "version": matched.group(1)}
 
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    entries = path_listings()
+    entries = path_listings(names)
     user = cached(posix_user)
 
     def probe(name):
@@ -393,13 +428,20 @@ def observe(names=COMMANDS):
 if __name__ == "__main__":
     def closed_pipe(kind):
         with suppress(OSError):
-            print(f"access.py could not write its {kind}: standard output is closed.", file=sys.stderr)
-        with suppress(OSError):
-            sys.stdout.close()
+            print(f"access.py could not write its {kind}: standard output is closed. "
+                  "Retry without the pipe or redirect output to a file.", file=sys.stderr)
+        if sys.stdout is not None:
+            with suppress(OSError):
+                sys.stdout.close()
         raise SystemExit(1)
 
-    helping = sys.argv[1:] in (["-h"], ["--help"])
-    if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
+    help_flags = ("-h", "--help")
+    helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
+    invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    # With stdout closed at startup, print silently discards its output.
+    if sys.stdout is None and (helping or invalid is None):
+        closed_pipe("usage" if helping else "report")
+    if helping or invalid is not None:
         names = ", ".join(COMMANDS)
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
                  "It prints the sign-in status of each as JSON.")
@@ -410,8 +452,17 @@ if __name__ == "__main__":
                 closed_pipe("usage")
             raise SystemExit(0)
         with suppress(BrokenPipeError):
-            print("No programs were checked: at least one name is not a valid program name.",
-                  file=sys.stderr)
+            if sys.argv[invalid] in help_flags:
+                print(f"No programs were checked because argument {invalid} is a help flag. "
+                      "Use -h or --help alone, or remove the flag to check programs.", file=sys.stderr)
+            elif re.search(r"[\\/]", sys.argv[invalid]):
+                print(f"No programs were checked because argument {invalid} looks like a path. "
+                      "Add the program's folder to PATH using an absolute path. "
+                      "Pass only the program name, such as codex.", file=sys.stderr)
+            else:
+                print(f"No programs were checked because argument {invalid} is not a valid program name. "
+                      "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",
+                      file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
     try:
