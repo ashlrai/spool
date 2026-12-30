@@ -596,7 +596,7 @@ struct Server {
     /// The chat services that are connected now.
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
-    numbers: Mutex<BTreeMap<String, Vec<Value>>>,
+    numbers: Mutex<chat::Numbers>,
     open: AtomicUsize,
 }
 
@@ -652,7 +652,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         shift: Mutex::new(()),
         asking: Mutex::new(None),
         lines: Default::default(),
-        numbers: Default::default(),
+        numbers: Mutex::new(chat::numbers(state)),
         open: AtomicUsize::new(0),
     });
     println!(
