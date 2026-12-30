@@ -315,18 +315,25 @@ class Call:
         for line in kept.split("\n"):
             body = line.rstrip("\r")
             if "\r" in body:
-                visible = ""
-                for part in body.split("\r"):
-                    if part:
-                        cover = sum(map(width, part))
+                chunks, covered = [], 0
+                for part in reversed(body.split("\r")):
+                    if not part or len(part) * 2 <= covered:
+                        continue
+                    if covered:
                         col, at = 0, 0
-                        while at < len(visible) and col < cover:
-                            col += width(visible[at])
+                        while at < len(part) and col < covered:
+                            col += width(part[at])
                             at += 1
-                        while at < len(visible) and width(visible[at]) == 0:
+                        while at < len(part) and width(part[at]) == 0:
                             at += 1
-                        visible = part + " " * (col - cover) + visible[at:]
-                line = visible + line[len(body):]
+                        if col > covered:
+                            chunks.append(" " * (col - covered))
+                            covered = col
+                        part = part[at:]
+                    if part:
+                        chunks.append(part)
+                        covered += sum(map(width, part))
+                line = "".join(chunks) + line[len(body):]
             shown.append(line)
         shown = "\n".join(shown)
         if len(shown) < len(kept):

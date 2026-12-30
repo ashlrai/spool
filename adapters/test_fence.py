@@ -766,6 +766,15 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(text.partition("\n")[2], shown)
                 self.assertIn(f"Without {left} overwritten characters.", text)
 
+    def test_carriage_return_folding_skips_overwritten_segments(self):
+        said = (b"a" * 20 + b"\r") * 100 + b"b" * 40 + b"\n"
+        call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)])
+        with patch("os.close"), patch("os.waitpid", return_value=(20, 0)), \
+                patch("fence.unicodedata.combining", wraps=fence.unicodedata.combining) as combining:
+            text = fence.Call.result(call)["content"][0]["text"]
+        self.assertEqual(text.partition("\n")[2], "b" * 40 + "\n")
+        self.assertLessEqual(combining.call_count, 40)
+
     def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
         reads = 0
 
