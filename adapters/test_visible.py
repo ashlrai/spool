@@ -1343,6 +1343,7 @@ class VisibleTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, str(caught.exception))
         self.assertNotIn(PRIVATE, repr(caught.exception))
         self.assertEqual(caught.exception.timeout, 5)
+        self.assertIsNone(caught.exception.__context__)
 
     def test_read_visible_decode_error_keeps_browser_output_private(self):
         self.read.return_value = PRIVATE.encode() + b"\xff\n"

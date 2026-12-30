@@ -386,11 +386,15 @@ def _read(browser, script, url, limit, *extra):
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
+            expired = None
             try:
                 status = process.wait(timeout=5)
             except subprocess.TimeoutExpired as error:
                 process.kill()
-                raise subprocess.TimeoutExpired(argv[0], error.timeout) from None
+                expired = subprocess.TimeoutExpired(argv[0], error.timeout)
+            # Raise outside the handler to keep the command out of the exception chain.
+            if expired is not None:
+                raise expired
             reader.join()
             if errors:
                 raise errors[0]
