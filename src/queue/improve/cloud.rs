@@ -7,7 +7,9 @@ use super::{
     ship::Hub,
 };
 use crate::{
-    Permissions, health,
+    Permissions,
+    engine::billing,
+    health,
     quota::Debit,
     spec::{Map, Pool, unlimited},
     store::{Ledger, change, now},
@@ -279,13 +281,25 @@ fn capped(pool: &Pool, id: &str) -> bool {
     !matches!(group.billing.as_str(), "api" | "credit") || group.limit < unlimited()
 }
 
+/// Probe and start in the same order, keeping the operator's order within each class.
+fn candidates(p: &Round, at: u64) -> Vec<String> {
+    let resting = &p.progress.tracker.offers.resting;
+    let mut ids = p.program.cloud.clone();
+    ids.retain(|id| resting.get(id).is_none_or(|(until, _)| at >= *until));
+    ids.sort_by_key(|id| match billing(p.pool, id) {
+        "local" => 0,
+        "subscription" => 1,
+        _ => 2,
+    });
+    ids
+}
+
 /// Whether one more offer has a place on a verified hosted worker.
 pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
     let at = now();
     let ledger = Ledger::load(p.q.state)?;
-    for id in &p.program.cloud {
-        let resting = &p.progress.tracker.offers.resting;
-        if resting.get(id).is_some_and(|(until, _)| at < *until) || !capped(p.pool, id) {
+    for id in &candidates(p, at) {
+        if !capped(p.pool, id) {
             continue;
         }
         let units = u64::from(p.pool.resources[id].units);
@@ -333,15 +347,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
         return Ok(None);
     };
     let job = offer.job.clone();
-    let rests = |id: &String| {
-        offers
-            .resting
-            .get(id)
-            .is_some_and(|(until, _)| now() < *until)
-    };
-    let mut ids = p.program.cloud.clone();
-    ids.retain(|id| !rests(id));
-    for id in ids {
+    for id in candidates(p, now()) {
         if !capped(pool, &id) {
             let why = "It is paid for each use, so its group needs a `limit` in the pool.";
             let rest = (now() + REST, why.to_owned());
