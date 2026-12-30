@@ -644,17 +644,6 @@ fn left(state: &Path, ledger: &mut Ledger) {
     }
 }
 
-/// A time for a person. No countdown, because a job that waits keeps this text.
-fn clock(until: u64, at: u64) -> String {
-    let (days, minutes) = ((until - at) / 86_400, until / 60 % 1_440);
-    let day = if days > 0 {
-        format!(" in {days}d")
-    } else {
-        String::new()
-    };
-    format!("{:02}:{:02} UTC{day}", minutes / 60, minutes % 60)
-}
-
 impl Ledger {
     pub fn paused_until(&self, group: &str, at: u64) -> Option<u64> {
         let claim = self.claude_offer.as_ref().and_then(|o| o.hold(group, at));
@@ -986,7 +975,7 @@ impl Ledger {
             "nobody is signed in for {key}"
         );
         if let Some(rest) = crate::rests::until(self, key, at) {
-            let until = clock(rest.until, at);
+            let until = crate::leftover::named(rest.until, at);
             anyhow::bail!("{key} rests until {until}, {}", rest.why());
         }
         ensure!(
@@ -999,7 +988,8 @@ impl Ledger {
             r.group
         );
         if let Some(until) = self.paused_until(&r.group, at) {
-            anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
+            let until = crate::leftover::named(until, at);
+            anyhow::bail!("group {} paused until {until}", r.group);
         }
         ensure!(
             !self.given.contains(&r.group),
@@ -2119,7 +2109,8 @@ mod tests {
         let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
         assert_eq!(l.paused_until("account", 899), Some(900));
         // People read this, also with a job that waits.
-        for (until, said) in [(900, "00:15 UTC"), (900 + 2 * 86_400, "00:15 UTC in 2d")] {
+        for until in [900, 900 + 2 * 86_400] {
+            let said = crate::leftover::named(until, 899);
             let mut l = l.clone();
             l.cooldowns.insert("account".into(), until);
             let refused = l.stage_at(&p, &["alias".into()], 899).unwrap_err();
@@ -2241,7 +2232,10 @@ mod tests {
         let refused = l.stage_at(&p, &["primary".into()], 102).unwrap_err();
         assert_eq!(
             refused.to_string(),
-            "primary rests until 00:11 UTC, its model has reached a limit of its own"
+            format!(
+                "primary rests until {}, its model has reached a limit of its own",
+                crate::leftover::named(700, 102)
+            )
         );
         l.stage_at(&p, &["alias".into()], 103)?;
         l.usage.observe(&p, "meter", 10_000, 900, 690, 690)?;

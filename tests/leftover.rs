@@ -826,3 +826,38 @@ fn a_plan_says_what_is_likely_left_and_how_many_usual_jobs_that_is() {
     }
     assert!(unknown["reset_at"].is_u64(), "{unknown}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_job_that_waits_says_on_which_day_its_account_goes_on() {
+    // The first day of 1970 was a Thursday. This place is five hours ahead of UTC.
+    let week = ["Thurs", "Fri", "Satur", "Sun", "Mon", "Tues", "Wednes"];
+    for hours in [23, 47] {
+        let plan = Plan::new();
+        let path = plan.0.path().join("mission.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["allow_resources"] = json!(["opus"]);
+        fs::write(&path, mission.to_string()).unwrap();
+        let until = (now() + hours * HOUR) / HOUR * HOUR;
+        fs::create_dir(plan.0.path().join(".spool")).unwrap();
+        let ledger = json!({"spent":{},"pending":{},"cooldowns":{"claude":until}});
+        plan.write(".spool/capacity.json", &ledger.to_string());
+        plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
+        plan.text(&["queue", "work", "--all-in"], "EAST-5", true);
+        let job = plan.cli(&["queue", "status", "one"]);
+        let there = until + 5 * HOUR;
+        let time = match there / HOUR % 24 {
+            0 => "12 AM".into(),
+            12 => "noon".into(),
+            hour @ ..12 => format!("{hour} AM"),
+            hour => format!("{} PM", hour - 12),
+        };
+        let day = week[(there / DAY % 7) as usize];
+        let said = format!("group claude paused until {day}day at {time}");
+        let why = job["why"].as_str().unwrap();
+        assert!(
+            why.lines().any(|line| line.ends_with(&said)),
+            "{said}: {why}"
+        );
+    }
+}
