@@ -2393,6 +2393,8 @@ impl Engine<'_> {
         if fresh {
             unused()?;
             fs::create_dir_all(&dir)?;
+        } else {
+            ensure!(dir.is_dir(), "there is no run called {id}");
         }
         let _guard = lock_run(&dir)?;
         if fresh {

@@ -577,6 +577,30 @@ fn what_nobody_knows_names_the_nearest_question() {
 }
 
 #[test]
+fn what_narrows_a_list_is_never_dropped_without_a_word() {
+    let f = Factory::new().worked();
+    for (asked, nearest) in [
+        (&["--failed"][..], "jobs --failed"),
+        (
+            &["--since", "2h", "--by", "good"],
+            "jobs --since 120m --by good",
+        ),
+        (&["good", "--state", "failed"], "jobs --state failed"),
+        (&["agents", "good", "--limit", "3"], "agents --limit 3"),
+    ] {
+        let said = f.run(&[&["map"][..], asked].concat()).unwrap_err();
+        assert!(
+            said.contains(&format!("`spool map {nearest}`")),
+            "{asked:?}: {said}"
+        );
+        let words: Vec<_> = nearest.split(' ').collect();
+        f.map(&words);
+        let told = f.told(&[&asked.join(" ")]);
+        assert_eq!(told["answers"][0]["nearest"], nearest, "{told}");
+    }
+}
+
+#[test]
 fn a_state_that_nothing_is_in_names_those_that_there_are() {
     let f = Factory::new().worked();
     let there = json!(["failed", "queued", "verified"]);

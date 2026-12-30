@@ -1280,8 +1280,9 @@ fn serve() -> std::process::ExitCode {
     );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
-    // What an agent reads there has many lines, also when something went wrong.
-    let hands = matches!(cli.command, Some(Command::Hands(_)));
+    // What an agent reads there has many lines, also when something went wrong. Whoever asks
+    // for JSON gets that.
+    let hands = matches!(cli.command, Some(Command::Hands(_))) && !cli.json;
     let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
     let text: Option<fn(&Value) -> String> = match &mut cli.command {
         // These two can be asked for in a pipe too.
