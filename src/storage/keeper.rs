@@ -11,6 +11,7 @@ use crate::{
 use anyhow::Result;
 use serde::Serialize;
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{
@@ -76,6 +77,7 @@ impl Keeper {
                 file: file.clone(),
                 host,
                 holds: keeper.holds.clone(),
+                unsaved: Cell::new(false),
             };
             thread::spawn(move || watch.run(&stopped, Some(known)));
         });
@@ -125,6 +127,8 @@ struct Watch {
     file: PathBuf,
     host: String,
     holds: Holds,
+    // Each watcher retries its own failed write, even if another has since saved.
+    unsaved: Cell<bool>,
 }
 
 impl Watch {
@@ -178,22 +182,26 @@ impl Watch {
     }
 
     /// Hold new jobs back from a full disk, and let go when there is room.
-    /// Without a reading everything stays as it is.
+    /// Without a reading the hold stays as it is.
     fn judge(&self, disk: Option<&Disk>, takes: Option<&Result<String>>) -> bool {
         let mut holds = self.holds.lock().expect("disk holds");
         let old = holds.get(&self.host);
-        let Some(disk) = disk else {
-            return old.is_some();
-        };
-        let full = disk.full() || old.is_some() && !disk.roomy();
-        let new = full.then(|| hold(&self.host, disk, takes));
+        let mut full = old.is_some();
+        let mut needs_save = self.unsaved.get();
+        if let Some(disk) = disk {
+            full = disk.full() || full && !disk.roomy();
+            let new = full.then(|| hold(&self.host, disk, takes));
+            if new.as_ref() != old {
+                match new {
+                    Some(hold) => holds.insert(self.host.clone(), hold),
+                    None => holds.remove(&self.host),
+                };
+                needs_save = true;
+            }
+        }
         // A full disk may have had no room for the file on the first try.
-        if new.as_ref() != old || full && !self.file.exists() {
-            match new {
-                Some(hold) => holds.insert(self.host.clone(), hold),
-                None => holds.remove(&self.host),
-            };
-            let _ = save(&self.file, &*holds);
+        if needs_save || full && !self.file.exists() {
+            self.unsaved.set(save(&self.file, &*holds).is_err());
         }
         full
     }
@@ -268,6 +276,7 @@ mod tests {
             file: dir.join("storage.json"),
             host: "studio".into(),
             holds: Holds::default(),
+            unsaved: Cell::new(false),
         }
     }
 
