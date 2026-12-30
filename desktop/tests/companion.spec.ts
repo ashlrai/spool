@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, home } from './app'
 import { createFleet, test } from './native'
 import { characters, type Cell } from '../src/looks/characters'
+import { picture, pictureText, type PictureScene } from '../src/looks/picture'
 import type { Scene } from '../src/looks/look'
 
 const text=(rows:(Cell|undefined)[][])=>rows.map(row=>row.map(c=>c?.sign??' ').join('').trimEnd()).join('\n')
@@ -25,17 +26,39 @@ test('the picture is the same everywhere, and only work moves',()=>{
   for(const [wide,high] of [[21,11],[36,20],[72,40]])expect(characters(work,1000,wide,high).length).toBe(high)
 })
 
+function terminal():PictureScene{
+  const account=(name:string,hue:PictureScene['accounts'][0]['hue'],left:number)=>({name,hue,left,says:left*100+'% left'})
+  const job=(n:number,name:string,start:number,end:PictureScene['threads'][0]['end']=null)=>({account:n,name,start,end,rests:false,steps:[9998.5]})
+  return {
+
+  accounts:[account('Claude subscription','claude',0.75),account('Codex subscription','codex',0),account('Antigravity','google',1)],
+  threads:[job(0,'fix-login',9200),job(2,'read-the-docs',9900),job(1,'dark-theme',7000,[8000,'passed']),
+    job(0,'old-exports',7000,[9000,'failed']),job(1,'gave-up',7000,[9000,'left'])],
+  span:3600,says:'2 agents at work',hint:'q leaves',dots:true}
+}
+
+test('the terminal picture is the same sign for sign',()=>{
+  const ascii=terminal(),quiet=terminal()
+  ascii.dots=false
+  quiet.threads=quiet.threads.filter(thread=>thread.end)
+  for(const [name,scene,wide,high] of [['work',terminal(),110,32],['letters',ascii,80,24],['quiet',quiet,60,20]] as const){
+    const shown=pictureText(picture(scene,10000,wide,high),wide)
+    expect(shown).toBe(readFileSync(join('..','tests','characters',name+'.txt'),'utf8').replace(/\r\n/g,'\n'))
+  }
+})
+
 /** The page alone, with a window that hears what it wishes. */
-async function open(page:Page,scene:Scene){
-  await page.addInitScript(scene=>{
+async function open(page:Page,scene:Scene,look?:string){
+  await page.addInitScript(({scene,look})=>{
     const own=window as unknown as {wishes:string[];scene:unknown;__TAURI_INTERNALS__:unknown}
     own.wishes=[];own.scene=scene
+    if(look)localStorage.setItem('spool.companion-look',look)
     own.__TAURI_INTERNALS__={invoke:async(command:string,{wish}:{wish:string})=>{
       if(command!=='companion')throw Error('Unknown invocation')
       own.wishes.push(wish)
       return own.scene
     }}
-  },scene)
+  },{scene,look})
   await page.setViewportSize({width:240,height:240})
   await page.goto('/companion.html')
 }
@@ -182,6 +205,11 @@ test('it is off until a person turns it on, and shows the jobs of the factory',a
   await expect(item).not.toBeChecked()
   await item.click()
   await expect(item).toBeChecked()
+  const looks=page.getByRole('group',{name:'Companion look'})
+  await expect(looks.getByRole('button',{name:'Characters'})).toHaveAttribute('aria-pressed','true')
+  await looks.getByRole('button',{name:'Drawn'}).click()
+  await expect(looks.getByRole('button',{name:'Drawn'})).toHaveAttribute('aria-pressed','true')
+  expect(await page.evaluate(()=>localStorage.getItem('spool.companion-look'))).toBe('drawn')
   expect(await native.invoke({token:'',request:{op:'companion'}})).toBe(true)
 
   writeFileSync(join(native.root,'hold'),'')
@@ -220,4 +248,59 @@ test('a long truthful summary stays legible in the smallest companion',async({pa
   await page.keyboard.press('Escape')
   await expect(tip).toHaveCount(0)
   expect(await wishes(page)).toEqual([])
+})
+
+const print=(page:Page)=>page.locator('canvas').evaluate((element:HTMLCanvasElement)=>element.toDataURL())
+const ink=(page:Page)=>page.locator('canvas').evaluate((element:HTMLCanvasElement)=>{
+  const {data}=element.getContext('2d')!.getImageData(0,0,element.width,element.height)
+  let n=0
+  for(let i=3;i<data.length;i+=4)if(data[i]>20)n++
+  return n
+})
+
+test('each look keeps a fixed state, and only work moves',async({page})=>{
+  await page.clock.setFixedTime(1_000_000)
+  await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'})
+  for(const look of ['characters','drawn'] as const){
+    await open(page,work,look)
+    await expect(page.locator('canvas')).toHaveAttribute('data-look',look)
+    const first=await print(page)
+    expect(await ink(page)).toBeGreaterThan(80)
+    await page.reload()
+    await expect(page.locator('canvas')).toHaveAttribute('data-look',look)
+    expect(await print(page)).toBe(first)
+    await open(page,{...work,threads:work.threads.slice(2)},look)
+    const rest=await print(page)
+    await page.clock.setFixedTime(1_300_000)
+    await page.reload()
+    expect(await print(page)).toBe(rest)
+    await page.clock.setFixedTime(1_000_000)
+  }
+})
+
+test('the drawn look stays readable on light and dark, small and large',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await open(page,work,'drawn')
+  for(const scheme of ['light','dark'] as const){
+    await page.emulateMedia({colorScheme:scheme,reducedMotion:'reduce'})
+    for(const size of [140,240,480]){
+      await page.setViewportSize({width:size,height:size})
+      await expect.poll(()=>ink(page)).toBeGreaterThan(40)
+      expect(await page.locator('canvas').evaluate((element:HTMLCanvasElement)=>{
+        const {data}=element.getContext('2d')!.getImageData(0,0,element.width,Math.min(24,element.height))
+        return data.some((_,i)=>i%4===3&&data[i]>20)
+      })).toBe(true)
+    }
+  }
+})
+
+test('a large companion draws the terminal picture',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'})
+  await open(page,work,'characters')
+  await page.setViewportSize({width:480,height:480})
+  await expect(page.locator('canvas')).toHaveAttribute('data-look','characters')
+  await expect.poll(()=>ink(page)).toBeGreaterThan(200)
+  const large=await print(page)
+  await page.setViewportSize({width:240,height:240})
+  await expect.poll(()=>print(page)).not.toBe(large)
 })
