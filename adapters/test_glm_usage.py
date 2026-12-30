@@ -240,6 +240,11 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_fetch_names_the_host_when_dns_lookup_fails(self):
+        self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch", reason="Could not resolve api.z.ai. Check DNS")
+        self.connection.close.assert_called_once_with()
+
     def test_socket_timeout_is_a_timeout_where_it_is_its_own_class(self):
         class SocketTimeout(OSError):
             """As on Python 3.9, not a TimeoutError."""
