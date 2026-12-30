@@ -2180,7 +2180,9 @@ def project_copy(args, request, room, agent_env):
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
     try:
-        commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+        revision = git(args.project, "rev-parse", "--show-prefix", "--verify", "--end-of-options", args.at + "^{commit}")
+        require(revision.startswith("\n"), "--project points to a subfolder. Use the root of the Git repository")
+        commit = revision.strip()
     except subprocess.CalledProcessError:
         raise Refusal("Git could not resolve --at to a commit in --project") from None
     source = ["."]
