@@ -2017,6 +2017,8 @@ def parse(argv):
             "Let --apply restart a Mac app while it is in use. "
             f"For person_at_work, retry after {REST // 60} minutes "
             "without keyboard or pointer input. "
+            "For app_in_front, switch to another app and leave the Mac idle "
+            f"for {REST // 60} minutes before retrying. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),

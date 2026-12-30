@@ -225,6 +225,10 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn(
             "For person_at_work, retry after 5 minutes without keyboard or pointer input.", text
         )
+        self.assertIn(
+            "For app_in_front, switch to another app and leave the Mac idle for 5 minutes before retrying.",
+            text,
+        )
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
