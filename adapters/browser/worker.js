@@ -10,7 +10,7 @@ const pages = {
 };
 const alarmName = "spool-usage";
 const marker = source => "paused." + source;
-const paused = "paused. Check sign-in, then toggle off and on.";
+const paused = "paused. Check sign-in, then close the tab Spool left open. Reads resume on the next poll.";
 const owned = new Map();
 const waiting = new Map();
 let generation = 0;
@@ -222,9 +222,8 @@ async function sample(profile, ticket) {
   const key = marker(profile.source);
   const left = (await chrome.storage.session.get(key))[key];
   // After a lost tab the mark names it. The pause ends once that tab is closed.
-  const kept = left === true || (left !== undefined &&
-    await chrome.tabs.get(left).then(() => true, () => false));
-  if (kept) return paused;
+  if (left === true) return "paused. Check sign-in, then toggle off and on.";
+  if (left !== undefined && await chrome.tabs.get(left).then(() => true, () => false)) return paused;
   if (generation !== ticket) return "off";
   if (left !== undefined) await chrome.storage.session.remove(key);
   await chrome.storage.session.set({ [key]: true });

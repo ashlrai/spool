@@ -334,9 +334,18 @@ test("alarm wakes a fresh worker, respects persistent pauses and continues other
   assert.deepEqual(disabled.session, {});
 });
 
+test("a pause without a saved tab ID still calls for a toggle", async () => {
+  const w = worker({ local: { enabled: true }, session: { "paused.claude": true } });
+  await w.restart();
+  assert.deepEqual(w.opened, []);
+  assert.match(w.titles.at(-1), /claude: paused\. Check sign-in, then toggle off and on\./);
+});
+
 test("a source paused by a lost tab resumes by itself once that tab is closed", async () => {
   const first = worker({ open: tab => { tab.url = "https://claude.ai/login"; } });
   await first.click();
+  const guidance = /claude: paused\. Check sign-in, then close the tab Spool left open\. Reads resume on the next poll\./;
+  assert.match(first.titles.at(-1), guidance);
   const alarm = first.timer();
   // A fresh worker still pauses while the tab left at the sign-in page is open.
   const wake = worker({ local: first.local, session: first.session });
@@ -344,7 +353,7 @@ test("a source paused by a lost tab resumes by itself once that tab is closed", 
   wake.chrome.tabs.get = async id => id === 1 ? { id } : get(id);
   await wake.chrome.alarms.onAlarm.fire(alarm);
   assert.deepEqual(wake.opened, []);
-  assert.match(wake.titles.at(-1), /claude: paused/);
+  assert.match(wake.titles.at(-1), guidance);
   // Closing that tab is enough. Nobody has to toggle the extension.
   wake.chrome.tabs.get = get;
   await wake.chrome.alarms.onAlarm.fire(alarm);
@@ -913,7 +922,7 @@ test("host rejection and native host failure tooltips tell the user what to run"
   assert.equal(pausedAndMissing.badges.at(-1), "!");
   assert.match(
     pausedAndMissing.titles.at(-1),
-    /claude: paused\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register\./,
+    /claude: paused\. Check sign-in, then close the tab Spool left open\. Reads resume on the next poll\. Native host unavailable\. Run spool browser status or spool browser register\./,
   );
   assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
 });
