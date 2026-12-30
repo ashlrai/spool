@@ -1769,6 +1769,7 @@ print(json.dumps(%r))
             b"gemini-empty\t\n"
             b"gemini-space\t\xc2\xa0Label\n"
             + "".join(f"  {name}\tLabel\n" for name in names).encode()
+            + b"gemini-trailing\t"
         )
         child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
         pattern = Mock(wraps=usage._AGY_MODEL)
@@ -1805,8 +1806,9 @@ print(json.dumps(%r))
         self.assertEqual(len(models), 2000)
 
     def test_agy_models_decodes_only_rows_up_to_the_wire_limit(self):
+        labels = ("Label", "\u00c9tiquette")
         rows = "".join(
-            f"gemini-4-neon-{i:05d}\tLabel\n" for i in range(20000)
+            f"gemini-4-neon-{i:05d}\t{labels[i % 2]}\n" for i in range(20000)
         ).encode()
         decoded = []
 
@@ -1827,6 +1829,7 @@ print(json.dumps(%r))
         ):
             models = usage.agy_models("agy", ".", {})
         self.assertEqual(len(models), 2000)
+        self.assertEqual(len(decoded), 1000)
         self.assertLess(sum(decoded), len(rows) // 2)
 
     def test_agy_models_joins_timer_before_reaping_child(self):

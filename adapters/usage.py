@@ -549,8 +549,11 @@ def agy_models(binary, cwd, env, timeout=10):
     for match in _AGY_MODEL.finditer(said):
         # The first character of the label takes at most four UTF-8 bytes.
         start = match.end()
-        label = said[start:start + 4].decode(errors="replace")
-        if not label or label[0].isspace():
+        if start == len(said):
+            continue
+        first = said[start]
+        label = chr(first) if first < 128 else said[start:start + 4].decode(errors="replace")[0]
+        if label.isspace():
             continue
         name = match.group(1).decode()
         if "orchestrator" in name or name in models:
