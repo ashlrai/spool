@@ -1167,6 +1167,7 @@ class ComputeTests(unittest.TestCase):
         for record, said in (
             ({"places": {"app": {"kind": "desktop", "version": "0.3.0"}, "cli": {"kind": "cli", "version": "0.2.0"}}}, "0.2.0"),
             ({"places": {"app": {"kind": "desktop", "version": "0.3.0"}}}, None),
+            ({"places": {"broken": {"kind": "cli"}, "cli": {"kind": "cli", "version": "0.2.0"}}}, "0.2.0"),
             ({"places": {"cli": {"kind": "cli", "version": "0.2.0 private-api-key"}}}, None),
             ([], None), (None, None),
         ):
