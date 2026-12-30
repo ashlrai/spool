@@ -366,6 +366,10 @@ pub struct Ledger {
     /// now, or it would be gone long before it ends.
     #[serde(skip)]
     pub given: std::collections::BTreeSet<String>,
+    /// Limits whose time begins with the first request, and there was none yet. The end that
+    /// their provider names until then is made up.
+    #[serde(skip)]
+    pub unbegun: std::collections::BTreeSet<String>,
     /// Accounts of `early` with less than a tenth left, and whether who asks has to leave
     /// that to judges and second tries.
     #[serde(skip)]
@@ -451,6 +455,8 @@ impl Clone for CloneCounter {
 
 /// A month and some days. A provider that names a later time is not believed.
 const LONGEST_LIMIT: u64 = 35 * 24 * 3600;
+/// How many seconds a refusal counts if nobody knows its end.
+const ASKS_AGAIN: u64 = 300;
 
 /// No call takes longer, and this leaves a minute for its last words.
 pub(crate) const LONGEST: u64 = 3660;
@@ -600,6 +606,12 @@ impl Ledger {
             .max(claim)
     }
 
+    /// The model of this worker has reached a limit of its own.
+    pub fn pause_worker(&mut self, key: &str, named: Option<u64>, at: u64) {
+        let named = named.filter(|end| (at + 1..at + LONGEST_LIMIT).contains(end));
+        crate::rests::limited(self, key, named.unwrap_or(at + ASKS_AGAIN), at);
+    }
+
     /// Pause every alias of an account after a confirmed quota stop, until its
     /// provider said that the limit starts over. A shorter deadline from a
     /// concurrent completion cannot undo a pause.
@@ -611,7 +623,7 @@ impl Ledger {
         // A short meter can expire in flight. Give each unknown deadline
         // the usual fallback so a longer sibling cannot mask it. Admission
         // still requires all the readings to be fresh after this pause.
-        let fallback = at.saturating_add(300);
+        let fallback = at.saturating_add(ASKS_AGAIN);
         // A reading of the same limit knows the time to the second. An early return
         // of the limit ends only a pause until that.
         let named = named
@@ -623,16 +635,23 @@ impl Ledger {
                     .find(|reset| reset.abs_diff(end) <= 300)
                     .unwrap_or(end)
             });
+        // A limit with something left is not what the provider meant. That may be the
+        // number of calls in a minute, so its week or month does not have to end first.
         let until = windows
             .into_iter()
             .map(|id| {
                 if self.unavailable.contains(id) && observed(pool, id) {
                     return fallback;
                 }
-                self.usage
+                let end = self
+                    .usage
                     .window_deadline(pool, id, at, 0)
                     .filter(|end| *end > at)
-                    .unwrap_or(fallback)
+                    .unwrap_or(fallback);
+                match self.usage.used_up(pool, id, key, at) {
+                    true => end,
+                    false => end.min(fallback),
+                }
             })
             .chain(pool.groups[group].expires_at.filter(|end| *end > at))
             .min();
@@ -896,8 +915,8 @@ impl Ledger {
             "nobody is signed in for {key}"
         );
         if let Some(rest) = crate::rests::until(self, key, at) {
-            let (calls, until) = (rest.calls, clock(rest.until, at));
-            anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
+            let until = clock(rest.until, at);
+            anyhow::bail!("{key} rests until {until}, {}", rest.why());
         }
         ensure!(
             r.computer().is_none_or(|host| !self.full.contains(host)),
@@ -1250,6 +1269,29 @@ impl Record {
         let last = self.events.iter().rposition(kind)?;
         let open = self.status != "abandoned" && self.events[last]["event"] == "dispatch";
         open.then_some(last)
+    }
+
+    /// The units of the calls that a provider refused because a limit was used up.
+    /// Nobody worked on them.
+    pub(crate) fn refused(&self) -> u64 {
+        let (mut call, mut units) = (None, 0);
+        for e in &self.events {
+            let detail = &e["detail"];
+            match e["event"].as_str() {
+                Some("dispatch") => call = Some(&detail["worker_units"]),
+                Some("quota_paused") => {
+                    let each = call.zip(detail["worker"].as_str());
+                    units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);
+                }
+                _ => {}
+            }
+        }
+        units
+    }
+
+    /// What counts on the budget of its job.
+    pub(crate) fn counted(&self) -> u64 {
+        self.units.saturating_sub(self.refused())
     }
 
     /// Whether nobody knows how its last call ended.
@@ -2058,7 +2100,7 @@ mod tests {
     fn unknown_sibling_deadlines_do_not_displace_earlier_resets_or_prior_pauses() -> Result<()> {
         let p = two_window_pool();
         let mut l = Ledger::default();
-        l.usage.observe(&p, "week", 10_000, 604_900, 100, 100)?;
+        l.usage.observe(&p, "week", 0, 604_900, 100, 100)?;
         l.pause_group(&p, "primary", None, 100); // missing
         assert_eq!(l.paused_until("account", 100), Some(400));
         l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
@@ -2087,6 +2129,46 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_of_one_model_leaves_the_others_of_its_account() -> Result<()> {
+        let p = pool();
+        let mut l = Ledger::default();
+        l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
+        l.pause_worker("primary", Some(700), 101);
+        let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        let refused = l.stage_at(&p, &["primary".into()], 102).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "primary rests until 00:11 UTC, its model has reached a limit of its own"
+        );
+        l.stage_at(&p, &["alias".into()], 103)?;
+        l.usage.observe(&p, "meter", 10_000, 900, 690, 690)?;
+        l.stage_at(&p, &["primary".into()], 700)?;
+        // Without a time, or with one that cannot be, it is asked again soon.
+        for named in [None, Some(90), Some(100 + 2 * LONGEST_LIMIT)] {
+            let mut l = Ledger::default();
+            l.pause_worker("primary", named, 100);
+            assert_eq!(l.rests["primary"].until, 400);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_without_a_time_waits_only_for_a_limit_that_is_used_up() -> Result<()> {
+        let p = two_window_pool();
+        // `alias` has only the week, which has five units and ends in seven days.
+        for (left, until) in [(10_000, 400), (7_000, 400), (100, 604_900), (0, 604_900)] {
+            let mut l = Ledger::default();
+            l.usage.observe(&p, "week", left, 604_900, 100, 100)?;
+            l.pause_group(&p, "alias", None, 100);
+            assert_eq!(l.paused_until("account", 100), Some(until), "{left}");
+            // A provider that names a time knows better.
+            l.pause_group(&p, "alias", Some(90_000), 100);
+            assert_eq!(l.paused_until("account", 100), Some(until.max(90_000)));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn earliest_future_deadline_can_be_a_group_expiry_or_a_rolling_release() -> Result<()> {
         let mut p = pool();
         p.windows.insert(
@@ -2100,7 +2182,7 @@ mod tests {
             "promo".into(),
             Window::Expires {
                 expires_at: 710,
-                limit: 2,
+                limit: 1,
             },
         );
         p.groups.get_mut("account").unwrap().windows = vec!["promo".into()];

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fail, json } from '../lib/cloud.mjs'
-import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed } from '../lib/account.mjs'
+import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
 import { guard, runtime } from '../lib/runtime.mjs'
 
 // The raw pricing config sits where site/lib/pricing.mjs looks for it.
@@ -89,9 +89,12 @@ function jobStarted(body) {
   } catch { return false }
 }
 
-async function onboardingState(store, userId, entitlement, factories, hosted) {
+async function onboardingState(store, userId, entitlement, factories, hosted, row, env) {
   const completed = ['sign_in']
-  if (entitlement.status !== 'active' && entitlement.status !== 'trialing' || !hosted) {
+  // A failed payment inside its grace period keeps the lease, so it keeps the setup steps too.
+  const eligible = entitlement.status === 'active' || entitlement.status === 'trialing'
+    || (entitlement.status === 'past_due' && withinGrace(row?.until_at, env))
+  if (!eligible || !hosted) {
     const waiting = entitlement.status === 'incomplete'
     return {
       completed,
@@ -124,14 +127,16 @@ export function handler(options = {}) {
     const current = await currentSession(request, ctx.store, ctx.now(), ctx.env.SESSION_SECRET)
     if (!current) return fail('Sign in required', 401)
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
-    const entitlement = await readEntitlement(ctx.store, current.user.user_id, pricing)
-    const entitlementRow = await ctx.store.entitlement(current.user.user_id)
-    const factories = await ctx.store.factories(current.user.user_id)
-    const quotas = {}
+    const userId = current.user.user_id
+    const [row, factories] = await Promise.all([ctx.store.entitlement(userId), ctx.store.factories(userId)])
+    // All that asks for this user's entitlement below gets the row read here.
+    const store = Object.create(ctx.store)
+    store.entitlement = async id => id === userId ? row : ctx.store.entitlement(id)
+    const entitlement = await readEntitlement(store, userId, pricing)
     const plan = pricing?.plans.find(item => item.id === entitlement.planId)
-    if (plan) {
-      for (const name of Object.keys(plan.quotas)) quotas[name] = await checkQuota(ctx.store, current.user.user_id, name, pricing)
-    }
+    const names = plan ? Object.keys(plan.quotas) : []
+    const checked = await Promise.all(names.map(name => checkQuota(store, userId, name, pricing)))
+    const quotas = Object.fromEntries(names.map((name, index) => [name, checked[index]]))
     // Injected test pricing is already normalized; otherwise read the raw config for the catalog fields.
     const config = options.pricing ?? rawConfig({ env: ctx.env, read: options.read })
     const byId = new Map((config?.plans ?? []).map(item => [item.id, item]))
@@ -167,8 +172,8 @@ export function handler(options = {}) {
       byo_compute_billed: billed,
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
-      billing_notices: billingNotices(entitlementRow, Math.floor(ctx.now() / 1000)),
-      onboarding: await onboardingState(ctx.store, current.user.user_id, entitlement, factories, hosted),
+      billing_notices: billingNotices(row, Math.floor(ctx.now() / 1000)),
+      onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted, row, ctx.env),
     })
   }
 }

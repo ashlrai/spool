@@ -68,7 +68,9 @@ export function handler(options = {}) {
       })
       if (!profile) return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
       const existing = await ctx.store.userByGithub(profile.github_id)
-      const user = await ctx.store.upsertUser({ user_id: existing?.user_id ?? ('usr_' + randomToken(16)), ...profile })
+      const user = existing && existing.login === profile.login && existing.name === profile.name
+        ? existing
+        : await ctx.store.upsertUser({ user_id: existing?.user_id ?? ('usr_' + randomToken(16)), ...profile })
       const token = randomToken(32)
       const sessionHash = sha256(token)
       const maxAge = 14 * 24 * 3600

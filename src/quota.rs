@@ -243,6 +243,9 @@ struct Observation {
     /// The first reading that does not go with this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     doubt: Option<Doubt>,
+    /// The plan has no such limit, so nothing is counted in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    absent: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -354,7 +357,7 @@ impl Usage {
         self.0.iter().filter_map(|(id, c)| {
             if let Some(credit) = &c.credit {
                 let level = Level::new(c.last_at, credit.unspent().into(), credit.ends_at?);
-                return Some((id.clone(), level));
+                return Some((id.clone(), level.of(credit.of)));
             }
             let (_, end) = c.window.period(c.last_at).ok()?;
             let limit = c.window.limit().max(1);
@@ -516,7 +519,8 @@ impl Usage {
                 });
             }
             let last = prior.and_then(|c| c.observation);
-            if estimate && last.is_none_or(|o| at >= o.reset_at) {
+            let absent = last.is_some_and(|o| o.absent);
+            if absent || estimate && last.is_none_or(|o| at >= o.reset_at) {
                 // Nobody knows this period yet, so nothing is counted in it.
                 return Ok(Balance {
                     used: 0,
@@ -599,6 +603,16 @@ impl Usage {
     pub(crate) fn windows<'a>(&self, pool: &'a Pool, key: &str) -> Result<BTreeSet<&'a String>> {
         let r = pool.resources.get(key).context("unknown worker")?;
         Ok(pool.limits(r).collect())
+    }
+
+    /// Whether a limit leaves no further call to this worker. A reading can be some
+    /// minutes old, and one call can take more than a hundredth.
+    pub(crate) fn used_up(&self, pool: &Pool, id: &str, key: &str, at: u64) -> bool {
+        self.remaining(pool, id, at).is_ok_and(|left| {
+            let limit = pool.windows[id].limit();
+            let little = matches!(pool.windows[id], Window::Observed { .. }) && left < limit / 100;
+            little || left < u64::from(pool.resources[key].units)
+        })
     }
 
     pub(crate) fn remaining(&self, pool: &Pool, id: &str, at: u64) -> Result<u64> {
@@ -803,6 +817,9 @@ impl Usage {
                 }
                 if observation.is_some_and(|o| o.doubt.is_some()) {
                     row["doubt"] = json!(true);
+                }
+                if observation.is_some_and(|o| o.absent) {
+                    row["absent"] = json!(true);
                 }
                 row["observed_remaining_bps"] = json!(observation.and_then(|o| o.remaining_bps));
                 row["valid_until"] = json!(observation.map(|o| {

@@ -184,7 +184,8 @@ fn printable(value: &Value) -> Value {
 pub fn table(report: &Value) -> String {
     let report = &printable(report);
     let now = report["as_of"].as_u64().unwrap();
-    let mut rows: Vec<_> = report["windows"].as_object().unwrap().iter().collect();
+    let rows = report["windows"].as_object().unwrap().iter();
+    let mut rows: Vec<_> = rows.filter(|(_, row)| row["absent"] != true).collect();
     let deadline = |row: &Value| {
         row["reset_at"]
             .as_u64()

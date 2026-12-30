@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { expect, test, visit } from './app'
-import { demo, snapshot } from './demo'
+import { calm, demo, snapshot } from './demo'
 
 const idle=(page:Parameters<typeof visit>[0])=>page.getByRole('region',{name:'Idle places'})
 const shot=(page:Parameters<typeof visit>[0],name:string)=>process.env.SPOOL_TEST_SHOTS?
@@ -24,6 +24,16 @@ test('Live marks an idle place with why, and a working place without one',async(
   }
 })
 
+test('Live says when no job was waiting but open issues with the loop label were there',async({page})=>{
+  await demo(page,{snapshot:{...calm.snapshot,idle_why:{grok:'open_issue'},
+    queue:{...calm.snapshot.queue,jobs:[],away:[],counts:{},consumer_active:false}}})
+  await visit(page,'Live')
+  const row=idle(page).getByRole('listitem').filter({hasText:'Grok 4.7'})
+  await expect(row).toHaveCount(1)
+  await expect(row).toContainText('Idle')
+  await expect(row).toContainText('No job was waiting, but open issues with the loop\'s label were there')
+})
+
 test('Live says that nobody runs the queue, and counts no place of an account that is busy',async({page})=>{
   const {local}=snapshot.workers
   const now={...snapshot,queue:{...snapshot.queue}}
@@ -41,6 +51,8 @@ test('Live says that nobody runs the queue, and counts no place of an account th
   await expect(row('GPT-6.3-Astra')).toContainText('Its allowance is used up')
   Object.assign(now.queue,{kept:{error:'It ended at once.'}})
   await says('Nobody runs the queue')
+  Object.assign(now.queue,{kept:{error:null,waits:'The standby finishes what it began. Then this computer goes on.'}})
+  await says('Another computer works on the queue')
   Object.assign(now.queue,{consumer_active:true,kept:{error:null},stopping:true})
   await says('The queue starts no more jobs for now')
   now.queue.stopping=false

@@ -1,15 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
-import {register} from 'node:module'
-import {accept} from './checkpoint.mjs'
+import {createHash} from 'node:crypto'
 import {apply, empty} from './lease.mjs'
-
-// The lease as it is deployed, on a stand-in for the one thing that only Cloudflare has.
-register('data:text/javascript,' + encodeURIComponent(`
-  const url = 'data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env } }'
-  export const resolve = (name, context, next) => name === 'cloudflare:workers' ? {url, shortCircuit: true} : next(name, context)
-`))
+import {standIn} from './stand-in.mjs'
 
 test('a quiet laptop lets the standby claim the next epoch', () => {
   let book = empty()
@@ -33,54 +26,87 @@ test('a stale epoch cannot dispatch, and a job starts once', () => {
   assert.equal(again.error, 'the same job is not started twice for one epoch')
 })
 
-test('a job of the checkpoint is left for the standby that runs it', async t => {
-  const {default: worker, Lease} = await import('./worker.mjs')
-  const kept = new Map()
-  const storage = {
-    get: async key => structuredClone(kept.get(key)),
-    put: async (key, value) => void kept.set(key, structuredClone(value)),
-    getAlarm: async () => kept.get('alarm') ?? null,
-    setAlarm: async at => void kept.set('alarm', at),
+/** One factory at the lease as it is deployed. */
+function factory() {
+  const {fetch, storages} = standIn('secret')
+  const ask = async (body, token = 'secret') => {
+    const answer = await fetch(new Request('https://lease.invalid/lease/one', {
+      method: 'POST', headers: {authorization: 'Bearer ' + token}, body: JSON.stringify(body),
+    }))
+    return answer.json()
   }
-  const lease = new Lease({storage}, {})
-  const env = {SPOOL_LEASE_TOKEN: 'secret', LEASE: {idFromName: name => name, get: () => lease}}
-  const ask = async body => (await worker.fetch(new Request('https://lease.invalid/lease/one', {
-    method: 'POST', headers: {authorization: 'Bearer secret'}, body: JSON.stringify(body),
-  }), env)).json()
+  return {ask, kept: () => storages.get('one').kept}
+}
+const hash = text => createHash('sha256').update(text).digest('hex')
+const records = texts => Object.fromEntries(Object.entries(texts).map(([name, text]) => [name, hash(text)]))
+const parts = texts => Object.fromEntries(Object.values(texts).map(text => [hash(text), text]))
 
+test('only a computer that asks for it takes over, and nothing counts as started before', async t => {
   t.mock.timers.enable({apis: ['Date'], now: 1_000_000})
-  await ask({op: 'save_checkpoint', checkpoint: {factory_id: 'one', queue: [{id: 'fix', status: 'queued'}]}})
+  const {ask} = factory()
+  assert.deepEqual(await ask({op: 'status'}, 'wrong'), {error: 'signed_out'})
   await ask({op: 'beat', host: 'laptop'})
-  for (let round = 0; round < 6; round++) {
-    t.mock.timers.tick(5000)
-    await lease.alarm()
-  }
-  const book = await ask({op: 'status'})
+  t.mock.timers.tick(3600_000)
+  let book = await ask({op: 'beat', host: 'standby'})
+  assert.deepEqual([book.holder, book.at - book.last_beat, book.other], ['laptop', 3600, book.at])
+  book = await ask({op: 'claim', host: 'standby'})
   assert.deepEqual([book.holder, book.epoch, book.started, book.checkpoint], ['standby', 2, [], false])
   const mine = await ask({op: 'dispatch', host: 'standby', epoch: 2, job: 'fix'})
   assert.deepEqual(mine.started, ['fix'])
 })
 
-test('a checkpoint keeps the queue and refuses the vault', () => {
-  const kept = accept({factory_id: 'one', queue: [{id: 'fix', status: 'queued'}]})
-  assert.equal(kept.ok, true)
-  const refused = accept({factory_id: 'one', vault: {key: 'no'}})
-  assert.equal(refused.ok, false)
-  assert.equal(refused.key, 'vault')
+test('a standby that is gone does not keep the laptop out, and one whose laptop was stopped does nothing', () => {
+  let book = apply(empty(), {op: 'beat', host: 'laptop'}, 100).book
+  const stopped = apply(book, {op: 'beat', host: 'laptop', works: false}, 100).book
+  assert.equal(apply(stopped, {op: 'claim', host: 'standby'}, 900).error, 'somebody stopped the work on the laptop')
+  book = apply(book, {op: 'claim', host: 'standby'}, 130).book
+  assert.equal(apply(book, {op: 'claim', host: 'laptop'}, 140).error, 'the holder is not offline')
+  assert.deepEqual([apply(book, {op: 'claim', host: 'laptop'}, 155).book].map(({holder, epoch}) => [holder, epoch]), [['laptop', 3]])
 })
 
-test('a checkpoint the Mac exports is kept', () => {
-  const src = readFileSync(new URL('../src/peer/checkpoint.rs', import.meta.url), 'utf8')
-  const block = src.match(/pub struct Checkpoint \{([\s\S]*?)\n\}/)
-  assert.ok(block)
-  const fields = [...block[1].matchAll(/^\s*pub (\w+):/gm)].map((match) => match[1])
-  assert.ok(fields.includes('made_at'))
-  assert.ok(fields.includes('common'))
-  const body = Object.fromEntries(
-    fields.map((field) => [field, field === 'version' || field === 'made_at' ? 1 : []]),
-  )
-  const kept = accept(body)
-  assert.equal(kept.ok, true, kept.key)
+test('a standby that goes on after its last word takes that back', () => {
+  let book = apply(empty(), {op: 'beat', host: 'laptop'}, 100).book
+  book = apply(book, {op: 'claim', host: 'standby'}, 130).book
+  book = apply(book, {op: 'checkpoint'}, 140).book
+  book = apply(book, {op: 'claim', host: 'standby'}, 145).book
+  assert.deepEqual([book.epoch, book.checkpoint], [2, false])
+  assert.equal(apply(book, {op: 'handback', host: 'laptop'}, 146).ok, false)
+})
+
+test('a checkpoint counts once all of its parts are there, and only what is new is sent', async () => {
+  const {ask, kept} = factory()
+  const mine = {host: 'laptop', epoch: 1}
+  await ask({op: 'beat', host: 'laptop'})
+  const first = {head: '{"version":1}', 'jobs/fix': '{"id":"fix","at":1}', 'jobs/long': 'ü'.repeat(1_200_000)}
+  const asked = await ask({op: 'save_checkpoint', ...mine, records: records(first)})
+  assert.deepEqual([asked.stored, asked.missing.length], [false, 3])
+  assert.deepEqual(await ask({op: 'load_checkpoint'}), {checkpoint: null})
+  assert.match((await ask({op: 'put_parts', ...mine, parts: {[hash('a')]: 'b'}})).error, /hash/)
+  await ask({op: 'put_parts', ...mine, parts: parts(first)})
+  assert.deepEqual(await ask({op: 'save_checkpoint', ...mine, records: records(first)}), {stored: true})
+
+  const second = {...first, 'jobs/fix': '{"id":"fix","at":2}'}
+  assert.deepEqual((await ask({op: 'save_checkpoint', ...mine, records: records(second)})).missing, [hash(second['jobs/fix'])])
+  assert.deepEqual((await ask({op: 'load_checkpoint'})).checkpoint, {...mine, records: records(first)})
+  await ask({op: 'put_parts', ...mine, parts: {[hash(second['jobs/fix'])]: second['jobs/fix']}})
+  await ask({op: 'save_checkpoint', ...mine, records: records(second)})
+  const {checkpoint} = await ask({op: 'load_checkpoint'})
+  const back = await ask({op: 'get_parts', hashes: Object.values(checkpoint.records)})
+  assert.deepEqual(back.parts, parts(second))
+  assert.equal([...kept().keys()].some(key => key.startsWith('part:' + hash(first['jobs/fix']))), false)
+})
+
+test('a checkpoint takes no vault, and only from the computer that has the lease', async () => {
+  const {ask} = factory()
+  await ask({op: 'beat', host: 'laptop'})
+  const some = {head: '{}', 'vault/key': 'no'}
+  const vault = await ask({op: 'save_checkpoint', host: 'laptop', epoch: 1, records: records(some)})
+  assert.deepEqual(vault, {error: 'refused', key: 'vault/key'})
+  for (const other of [{host: 'standby', epoch: 1}, {host: 'laptop', epoch: 2}, {}]) {
+    for (const op of ['save_checkpoint', 'put_parts']) {
+      assert.equal((await ask({op, ...other, records: records({head: '{}'}), parts: {}})).error, 'this host does not hold the lease')
+    }
+  }
 })
 
 test('handback waits for a confirmed checkpoint', () => {

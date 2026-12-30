@@ -403,6 +403,25 @@ fn a_job_whose_check_cannot_start_says_what_is_missing() {
 }
 
 #[test]
+fn a_job_whose_answer_breaks_its_check_is_not_tried_again_for_good() {
+    let p = Project::new();
+    let odd = [("sums.py", "NAMES =", "odd = 1\nNAMES =")];
+    // As a test runner ends when it cannot read a file of the answer.
+    let claim = "import sums, sys; sys.exit(2 if hasattr(sums, 'odd') else 1)";
+    p.job("odd", "app", &odd, claim);
+    p.0.json(&["work"]);
+    let job = p.0.json(&["status", "odd"]);
+    assert_eq!((&job["status"], &job["units"]), (&json!("held"), &json!(1)));
+    p.0.json(&["retry", "odd"]);
+    p.0.json(&["work"]);
+    let job = p.0.json(&["status", "odd"]);
+    assert_eq!(
+        (&job["status"], &job["units"]),
+        (&json!("failed"), &json!(1))
+    );
+}
+
+#[test]
 fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
     let q = Queue::new();
     q.add("done", &["a"], 0);
@@ -717,10 +736,15 @@ fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
     let tried = broke["tried"].as_str().unwrap();
     p.spool("app", &["check", "--commit", tried], 1);
     p.spool("app", &["check", "--commit", "spool/ready"], 0);
+    let mark = "--format=%(trailers:key=Spool-Change,valueonly,separator=%x20)";
+    let mark = p.git(&["log", "-1", mark, "spool/ready"]);
+    assert_eq!(mark.len(), 16);
     assert_eq!(
         p.git(&["log", "-1", "--format=%an%n%B", "spool/ready"]),
-        "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
-         Spool-Job: top\nWritten-By: a"
+        format!(
+            "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
+             Spool-Job: top\nSpool-Change: {mark}\nWritten-By: a"
+        )
     );
 
     let mode = p.git(&["ls-tree", "spool/ready", "sums.py"]);
@@ -1086,6 +1110,190 @@ fn the_checkout_you_are_in_counts_for_a_job_from_another_worktree() {
     p.git(&["worktree", "remove", "--force", "../side"]);
     p.land_from("app", &["top", "--branch", "late"], 0);
     assert_eq!(p.on("late"), ["top"]);
+}
+
+#[test]
+fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
+    let p = Project::new();
+    let one = |name: &str, pick: &str| {
+        format!(
+            "def {name}(rows):\n    if not rows:\n        raise ValueError()\n    \
+             best = rows[0]\n    for row in rows:\n        best = {pick}(best, row)\n    \
+             return best\n\n\n"
+        )
+    };
+    let (low, high) = (one("low", "max"), one("high", "max"));
+    p.write("rows.py", &format!("{low}{high}"));
+    p.commit("Two of a kind");
+    // Somebody is adding a third one, so nobody committed what the job starts from.
+    p.write("rows.py", &format!("{}{low}{high}", one("middle", "max")));
+    let fixed = one("low", "min");
+    let claim = "from rows import low, high; assert (low([1, 2]), high([1, 2])) == (1, 2)";
+    p.job("low", "app", &[("rows.py", &low, &fixed)], claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["low"]);
+    assert_eq!(done["landed"][0]["id"], "low", "{done}");
+    let rows = p.git(&["show", "spool/ready:rows.py"]);
+    assert_eq!(rows, format!("{fixed}{high}").trim_end());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_can_start_a_program_of_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let app = p.0.root().join("app");
+    let may = |name: &str, mode: u32| {
+        fs::set_permissions(app.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    p.write("go", "#!/bin/sh\nexit 1\n");
+    may("go", 0o755);
+    p.commit("Add a program");
+    let edits = [("go", "exit 1", "exit 0"), ("docs/notes.txt", "Sums", "Go")];
+    let claim = "import os, subprocess; assert not os.access('docs/notes.txt', os.X_OK); \
+                 assert subprocess.run(['./go']).returncode == 0";
+    p.job("go", "app", &edits, claim);
+    // The same job, whatever the file may do now.
+    may("go", 0o644);
+    let again = p.0.json(&["add", "go.json", "--id", "go"]);
+    assert_eq!(again["duplicate"], true, "{again}");
+    may("go", 0o755);
+    p.0.json(&["work"]);
+    p.0.status("go", "verified", 1);
+    assert_eq!(p.land(&["go"])["landed"][0]["id"], "go");
+    let mode = p.git(&["ls-tree", "spool/ready", "go"]);
+    assert!(mode.starts_with("100755 "), "{mode}");
+    // Whoever tries the change in its own folder can do the same there.
+    let done = p.0.root().join(".spool/runs/q-go/candidate");
+    let there = Command::new("./go").current_dir(done).status().unwrap();
+    assert!(there.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_of_an_older_version_whose_program_cannot_be_started_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    p.write("go", "exit 1\n");
+    let program = p.0.root().join("app/go");
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    let claim = "import subprocess; assert subprocess.run(['sh', 'go']).returncode == 0";
+    p.job("go", "app", &[("go", "exit 1", "exit 0")], claim);
+    // That one kept the text alone.
+    let kept = p.0.root().join(".spool/queue/jobs/go/source/go");
+    fs::set_permissions(kept, fs::Permissions::from_mode(0o644)).unwrap();
+    p.0.json(&["work"]);
+    p.0.status("go", "verified", 1);
+}
+
+#[test]
+fn what_leaves_no_room_for_a_landing_is_named() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    for (branch, other) in [("spool/ready", "spool"), ("spool", "spool/ready/mine")] {
+        p.git(&["branch", other]);
+        let said = p.land_from(".", &["empty", "--branch", branch], 2);
+        let why = format!("Git cannot have `{branch}` beside your branch `{other}`.");
+        assert!(said.contains(&why), "{said}");
+        p.git(&["branch", "-D", other]);
+    }
+    let done = p.land(&["empty"]);
+    assert_eq!(done["landed"][0]["id"], "empty", "{done}");
+}
+
+#[test]
+fn a_change_in_a_submodule_is_left_out_and_says_so() {
+    let p = Project::new();
+    let lib = p.0.root().join("lib");
+    p.git(&["clone", "-q", ".", lib.to_str().unwrap()]);
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    p.git(&[&add[..], &[lib.to_str().unwrap(), "lib"]].concat());
+    p.commit("Use another project");
+    let edits = [("lib/sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from lib.sums import top; assert top([]) is None";
+    p.job("top", "app", &edits, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["top"]);
+    let why = done["left_out"][0]["reason"].as_str().unwrap();
+    assert!(why.starts_with("lib/sums.py is in a submodule"), "{why}");
+    assert!(why.contains("`spool queue patch top`"), "{why}");
+    assert!(p.0.invoke(&["patch", "top"], 0).contains("default=None"));
+}
+
+#[test]
+fn a_change_lands_with_the_line_ends_of_the_repository() {
+    // Git gives them to a checkout for a rule of the project, or for a setting of the
+    // person that Spool's own Git does not read.
+    for rule in ["*.py text eol=crlf\n", ""] {
+        let p = Project::new();
+        p.write(".gitattributes", rule);
+        p.commit("Say how lines end");
+        for name in ["sums.py", "test_top.py"] {
+            let text = p.git(&["show", &format!("HEAD:{name}")]) + "\n";
+            p.write(name, &text.replace('\n', "\r\n"));
+        }
+        let claim = "from sums import top; assert top([]) is None";
+        let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+        p.job("top", "app", &top, claim);
+        // This one answers with other line ends than it was given, in both files.
+        let claim = "from sums import mean; assert mean([]) == 0";
+        let mean = [
+            ("sums.py", "/ len(rows)", "/ max(len(rows), 1)"),
+            ("test_top.py", "top", "top"),
+        ];
+        p.job("mean", "app", &mean, claim);
+        let reply = p.0.root().join("mean.reply");
+        let said = fs::read_to_string(&reply).unwrap().replace("\\r", "");
+        fs::write(&reply, said).unwrap();
+        p.0.json(&["work"]);
+        let plan = p.land(&["top", "--plan"]);
+        let matches = json!([{"id":"top","status":"matches_base"}]);
+        assert_eq!(plan["base_check"], matches, "{rule}");
+
+        let done = p.land(&["top", "mean"]);
+        assert_eq!(p.on("spool/ready"), ["top", "mean"], "{done}");
+        let sums = SUMS.replace("max(rows)", "max(rows, default=None)");
+        let sums = sums.replace("/ len(rows)", "/ max(len(rows), 1)");
+        assert_eq!(p.git(&["show", "spool/ready:sums.py"]) + "\n", sums);
+        let changed = p.git(&["diff", "--name-only", "main", "spool/ready"]);
+        assert_eq!(changed, "sums.py");
+    }
+}
+
+#[test]
+fn another_job_of_the_same_name_is_not_there_already() {
+    let p = Project::new();
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("fix", "app", &top, claim);
+    p.0.json(&["work"]);
+    p.land(&["fix"]);
+    p.git(&["merge", "-q", "spool/ready"]);
+
+    // A new home for the queue knows nothing of the names used before.
+    let old = p.0.root().join("old");
+    fs::rename(p.0.root().join(".spool"), &old).unwrap();
+    let mean = [("sums.py", "/ len(rows)", "/ max(len(rows), 1)")];
+    let claim = "from sums import mean; assert mean([]) == 0";
+    p.job("fix", "app", &mean, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["fix"]);
+    assert_eq!(done["landed"][0]["id"], "fix", "{done}");
+    let sums = p.git(&["show", "spool/ready:sums.py"]);
+    assert!(sums.contains("default=None") && sums.contains("max(len(rows), 1)"));
+    let again = p.land(&["fix"]);
+    assert_eq!(again["already_there"], json!(["fix"]));
+
+    // A commit of an older version names only the job. What it changed says the rest.
+    p.git(&["switch", "-q", "spool/ready"]);
+    let said = "Land fix\n\nSpool-Job: fix\nWritten-By: a";
+    p.git(&["commit", "-q", "--amend", "-m", said]);
+    p.git(&["switch", "-q", "main"]);
+    let head = p.git(&["rev-parse", "spool/ready"]);
+    let again = p.land(&["fix"]);
+    assert_eq!(again["already_there"], json!(["fix"]), "{again}");
+    assert_eq!(p.git(&["rev-parse", "spool/ready"]), head);
 }
 
 #[test]
@@ -1853,6 +2061,42 @@ fn known_quota_stops_can_handoff_or_pause_without_duplicate_spend() {
     assert_eq!(q.calls(), "quota s\nindependent a\n");
 }
 
+/// Nobody worked on it, and it cost nothing.
+#[test]
+fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"short":{"kind":"rolling","seconds":2,"limit":1}});
+    pool["groups"]["s"]["windows"] = json!(["short"]);
+    fs::write(path, pool.to_string()).unwrap();
+    let add = |id: &str, workers: &[&str]| {
+        q.define(id, workers);
+        let file = q.root().join(id).join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        mission["budget"] = json!(1);
+        fs::write(file, mission.to_string()).unwrap();
+        q.json(&["add", &format!("{id}/m.json"), "--id", id]);
+    };
+    // Somebody else gives the answer, or the same agent once its limit starts over.
+    add("quota-other", &["s", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("quota-other", "verified", 2);
+    add("quota-same", &["s"]);
+    q.shift(&["--all-in"], || q.wait("quota-same.finished"));
+    q.status("quota-same", "verified", 2);
+    assert_eq!(
+        q.calls(),
+        "quota-other s\nquota-other b\nquota-same s\nquota-same s\n"
+    );
+    // A call that broke off may have cost something.
+    fs::write(q.root().join("a.breaks"), "").unwrap();
+    add("breaks-off", &["a", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("breaks-off", "held", 1);
+    assert!(!q.calls().contains("breaks-off b"));
+}
+
 #[test]
 fn timed_consumer_retries_at_the_rolling_reset_without_a_new_submission() {
     let q = Queue::new();
@@ -2202,6 +2446,47 @@ fn a_worker_whose_calls_only_break_off_rests_until_one_probe_succeeds() {
     q.status("next", "verified", 1);
     q.status("later", "verified", 1);
     assert_eq!(fs::read_to_string(q.root().join("probes")).unwrap(), "b\n");
+    assert_eq!(ledger()["rests"], Value::Null);
+}
+
+#[test]
+fn a_worker_without_a_probe_is_tried_by_the_next_job_after_its_rest() {
+    let q = Queue::new();
+    let fleet = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&fleet).unwrap()).unwrap();
+    pool["resources"]["b"]["probe"] = json!(false);
+    fs::write(&fleet, pool.to_string()).unwrap();
+    let path = q.root().join(".spool/capacity.json");
+    let ledger = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    fs::write(q.root().join("b.breaks"), "").unwrap();
+    for n in 1..=3 {
+        for worker in ["b", "a"] {
+            q.add(&format!("{worker}{n}"), &[worker], 0);
+            q.json(&["work"]);
+        }
+    }
+    q.add("next", &["b"], 0);
+    q.json(&["work"]);
+    q.status("next", "blocked", 0);
+    let expire = || {
+        let mut over = ledger();
+        over["rests"]["b"]["until"] = json!(1);
+        fs::write(&path, over.to_string()).unwrap();
+    };
+    // One call shows that it still breaks off, so it rests twice as long.
+    let calls = || q.calls().matches(" b\n").count();
+    expire();
+    q.json(&["work"]);
+    assert_eq!(
+        (calls(), &ledger()["rests"]["b"]["seconds"]),
+        (4, &json!(1200))
+    );
+    fs::remove_file(q.root().join("b.breaks")).unwrap();
+    q.json(&["work"]);
+    assert_eq!(calls(), 4);
+    expire();
+    q.json(&["work"]);
+    q.status("next", "verified", 1);
     assert_eq!(ledger()["rests"], Value::Null);
 }
 
@@ -3175,13 +3460,16 @@ if "--probe" in sys.argv:
 req = json.load(sys.stdin)
 job = Path(".").resolve().name
 with (root / "calls").open("a") as log:
-    print(req.get("goal","")[:40], len(json.dumps(req)), file=log)
+    again = "sent back" if "Write ok, not wrong." in json.dumps(req) else ""
+    print(req.get("goal","")[:40], again, len(json.dumps(req)), file=log)
 if (root / "hold").exists():
     (root / "started").touch()
     while not (root / "release").exists():
         pass
 text = (root / "text").read_text() if (root / "text").exists() else "ok\n"
 edits = {} if (root / "idle").exists() else {name: text for name in req["writable"]}
+if (root / "only").exists():
+    edits = {name: text for name, text in edits.items() if name == (root / "only").read_text()}
 print(json.dumps(dict(brief="done", edits=edits)))
 "#;
 
@@ -3200,11 +3488,22 @@ fn oversized_queue(limit: usize) -> Queue {
 }
 
 fn add_split_job(q: &Queue, id: &str, left: usize, right: usize) {
-    let check = "from pathlib import Path; raise SystemExit(0 if Path('a').read_text()=='ok\\n' and Path('b').read_text()=='ok\\n' else 1)";
-    add_checked_job(q, id, [left, right], check);
+    add_checked_job(q, id, [left, right], BOTH_OK);
 }
 
-fn add_checked_job(q: &Queue, id: &str, [left, right]: [usize; 2], check: &str) {
+const BOTH_OK: &str = "from pathlib import Path; raise SystemExit(0 if Path('a').read_text()=='ok\\n' and Path('b').read_text()=='ok\\n' else 1)";
+
+fn add_checked_job(q: &Queue, id: &str, sizes: [usize; 2], check: &str) {
+    add_job_within(q, id, sizes, check, (2, 1));
+}
+
+fn add_job_within(
+    q: &Queue,
+    id: &str,
+    [left, right]: [usize; 2],
+    check: &str,
+    (budget, attempts): (u32, u32),
+) {
     let dir = q.root().join(id);
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("a"), format!("{}\n", "x".repeat(left))).unwrap();
@@ -3212,7 +3511,7 @@ fn add_checked_job(q: &Queue, id: &str, [left, right]: [usize; 2], check: &str) 
     let mission = json!({
         "version":1,"family":"repair","goal":"Make both files ok.",
         "root":".","files":["a","b"],"writable":["a","b"],
-        "budget":2,"timeout_ms":20000,"verify":["python3","-c",check]
+        "budget":budget,"attempts":attempts,"timeout_ms":20000,"verify":["python3","-c",check]
     });
     fs::write(dir.join("m.json"), mission.to_string()).unwrap();
     q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
@@ -3261,7 +3560,8 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
         .unwrap();
     let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(seen["coverage"]["unreadable"], 0, "{seen}");
-    assert_eq!(seen["coverage"]["records"], 4, "{seen}");
+    // The last job asked nobody, its checks passed.
+    assert_eq!(seen["coverage"]["records"], 3, "{seen}");
     let calls = q.calls();
     assert_eq!(calls.lines().count(), 2, "{calls}");
     let again = q.json(&["work"]);
@@ -3278,7 +3578,8 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
 #[test]
 fn an_already_blocked_oversized_job_splits_once_across_restarts() {
     let q = oversized_queue(393_216);
-    add_split_job(&q, "held", 220_000, 220_000);
+    // A call that is lost with its shift counts. There is a second one for each.
+    add_job_within(&q, "held", [220_000; 2], BOTH_OK, (4, 1));
     let receipt = q.root().join(".spool/queue/jobs/held/receipt.json");
     let mut row: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
     row["status"] = json!("blocked");
@@ -3367,7 +3668,7 @@ fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
     let q = oversized_queue(393_216);
     // Each part changes its file, as it was asked, and the whole stays wrong and too large.
     fs::write(q.root().join("text"), "z".repeat(220_000)).unwrap();
-    add_split_job(&q, "wide", 220_000, 220_000);
+    add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (3, 1));
     shift_ends(&q);
     let ids = ["wide", "wide-join", "wide-s1", "wide-s2"];
     let mut found = job_ids(&q);
@@ -3386,6 +3687,93 @@ fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
     q.edit_pool(|pool| pool["resources"]["a"]["context_bytes"] = json!(700_000));
     shift_ends(&q);
     q.status("wide", "verified", 3);
+}
+
+const NEVER: &str =
+    "from pathlib import Path; print(Path('a').read_text()[:9]); raise SystemExit(1)";
+
+#[test]
+fn a_split_job_spends_no_more_than_its_budget() {
+    // The two smaller jobs get their share, and the last one what is left of it.
+    for budget in [2, 3, 5] {
+        let q = oversized_queue(393_216);
+        add_job_within(&q, "wide", [220_000; 2], NEVER, (budget, 3));
+        shift_ends(&q);
+        let all = q.all();
+        let units = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["units"].as_u64());
+        assert_eq!(units.sum::<Option<u64>>(), Some(budget.into()), "{all}");
+        let whole = q.json(&["status", "wide"]);
+        assert_eq!(whole["status"], "failed", "{whole}");
+        assert_eq!(whole["reason"], "split_failed");
+        let asked = q.calls().matches("Make both files ok.").count();
+        assert_eq!(asked, budget as usize, "{}", q.calls());
+    }
+}
+
+#[test]
+fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
+    let q = oversized_queue(393_216);
+    add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (1, 1));
+    shift_ends(&q);
+    assert_eq!(job_ids(&q), ["wide"]);
+    let whole = q.json(&["status", "wide"]);
+    assert_eq!(whole["status"], "blocked", "{whole}");
+    let why = whole["why"].as_str().unwrap();
+    assert!(
+        why.contains("budget of 1 does not pay for 2 smaller jobs"),
+        "{why}"
+    );
+    assert_eq!(q.calls(), "");
+}
+
+#[test]
+fn a_split_job_that_is_tried_again_is_not_done_twice() {
+    for cancelled in [false, true] {
+        let q = oversized_queue(393_216);
+        let group = |limit: u64, room: u64| {
+            q.edit_pool(|pool| {
+                let group = pool["resources"]["a"]["group"].as_str().unwrap().to_owned();
+                pool["groups"][&group]["limit"] = json!(limit);
+                pool["resources"]["a"]["context_bytes"] = json!(room);
+            });
+        };
+        group(1, 393_216);
+        add_split_job(&q, "wide", 220_000, 220_000);
+        shift_ends(&q);
+        q.status("wide-s1", "verified", 1);
+        if cancelled {
+            q.json(&["cancel", "wide"]);
+        }
+        // Now there is room for all of it at once, too.
+        group(20, 900_000);
+        q.json(&["retry", "wide"]);
+        shift_ends(&q);
+        q.status("wide-s2", "verified", 1);
+        q.status("wide", "verified", 2);
+        assert_eq!(q.calls().lines().count(), 2, "{}", q.calls());
+    }
+}
+
+#[test]
+fn a_split_job_that_failed_is_split_again_for_a_second_try() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("text"), "wrong\n").unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    assert_eq!(q.json(&["status", "wide"])["status"], "failed");
+    fs::remove_file(q.root().join("text")).unwrap();
+    q.json(&["revise", "wide", "--id", "wide-r2", "Write ok, not wrong."]);
+    shift_ends(&q);
+    let again = q.json(&["status", "wide-r2"]);
+    assert_eq!(again["status"], "verified", "{again}");
+    assert_eq!(again["parts"]["wide-r2-s2"]["status"], "verified");
+    // Each smaller job hears what should be different.
+    let asked = q.calls();
+    assert_eq!(asked.matches("sent back").count(), 2, "{asked}");
 }
 
 #[test]
@@ -3491,13 +3879,135 @@ fn a_shift_ends_after_a_smaller_job_failed() {
     shift_ends(&q);
     let parent = q.json(&["status", "wide"]);
     assert_eq!(parent["status"], "failed", "{parent}");
-    assert_eq!(parent["why"], "a smaller job did not finish");
-    q.status("wide-s2", "cancelled", 0);
+    assert_eq!(parent["why"], "the smaller jobs changed nothing together");
+    // One that changes nothing may be right, so the other one was asked too, and nobody else.
+    q.status("wide-s2", "already_passing", 1);
+    assert_eq!(q.calls().lines().count(), 2, "{}", q.calls());
+}
+
+#[test]
+fn a_file_that_needs_no_change_does_not_fail_a_split_job() {
+    let only_a = "from pathlib import Path; raise SystemExit(Path('a').read_text() != 'ok\\n')";
+    for (only, status, calls) in [("a", "verified", 2), ("b", "failed", 2)] {
+        let q = oversized_queue(393_216);
+        fs::write(q.root().join("only"), only).unwrap();
+        add_checked_job(&q, "wide", [220_000, 220_000], only_a);
+        shift_ends(&q);
+        // The checks of the whole have the last word.
+        assert_eq!(q.json(&["status", "wide"])["status"], status, "{}", q.all());
+        let asked = q.calls().matches("Make both files ok.").count();
+        assert_eq!(asked, calls, "{} {}", q.calls(), q.all());
+        let same = if only == "a" { "wide-s2" } else { "wide-s1" };
+        let piece = q.json(&["status", same]);
+        assert_eq!(piece["status"], "already_passing", "{piece}");
+        assert!(
+            piece["why"]
+                .as_str()
+                .unwrap()
+                .contains("The checks of wide say"),
+            "{piece}"
+        );
+        // A person hears once about a job that failed.
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(q.root())
+            .args(["--pool", "fleet.json", "inbox"])
+            .output()
+            .unwrap();
+        let inbox: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let about = inbox["entries"].as_array().unwrap().iter();
+        let about: Vec<_> = about.map(|entry| entry["id"].as_str().unwrap()).collect();
+        let asked: &[&str] = if status == "failed" {
+            &["failed-wide"]
+        } else {
+            &[]
+        };
+        assert_eq!(about, asked);
+    }
+}
+
+/// Its own check only says that one of its files changed.
+#[test]
+fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("text"), "broken on purpose\n").unwrap();
+    add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (3, 1));
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(q.root().join("wide"))
+            .args(["-c", "user.name=x", "-c", "user.email=x@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "start"]);
+    shift_ends(&q);
+    q.status("wide-s1", "verified", 1);
+    q.status("wide-s2", "verified", 1);
+    let landed = q.json(&["land", "wide-s1,wide-s2"]);
+    assert_eq!(landed["landed"], json!([]), "{landed}");
+    let why = landed["left_out"][0]["reason"].as_str().unwrap();
+    assert!(why.ends_with("Land wide"), "{why}");
+    let map = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(q.root())
+            .args(["--pool", "fleet.json", "map"])
+            .output()
+            .unwrap();
+        let map: Value = serde_json::from_slice(&out.stdout).unwrap();
+        map["numbers"]["day"].clone()
+    };
+    // The last one asked again, with all files, and that did not help.
+    let day = map();
     assert_eq!(
-        q.calls().lines().count(),
-        1,
-        "the others would be for nothing"
+        (&day["calls"], &day["failed"]),
+        (&json!(3), &json!(1)),
+        "{day}"
     );
+    assert!(day["good"].is_null() || day["good"] == 0, "{day}");
+    // What is known of an agent comes from checks that say something.
+    let known = fs::read_to_string(q.root().join(".spool/queue/results.jsonl")).unwrap();
+    assert!(known.contains(r#""passed":false"#), "{known}");
+    assert!(!known.contains(r#""passed":true"#), "{known}");
+
+    // The same with a change that is right: it counts once, and the whole lands.
+    fs::remove_file(q.root().join("text")).unwrap();
+    q.invoke(&["add", "wide/m.json", "--id", "again"], 0);
+    shift_ends(&q);
+    q.status("again", "verified", 2);
+    let day = map();
+    assert_eq!(
+        (&day["calls"], &day["good"]),
+        (&json!(5), &json!(1)),
+        "{day}"
+    );
+    let mut land = q.command(&["land", "again"]);
+    let landed = land.env("HOME", q.root()).output().unwrap().stdout;
+    let landed: Value = serde_json::from_slice(&landed).unwrap();
+    assert_eq!(landed["landed"][0]["id"], "again", "{landed}");
+}
+
+#[test]
+fn a_job_of_yours_with_the_name_of_a_smaller_one_stays_yours() {
+    let q = oversized_queue(393_216);
+    q.json(&["pause"]);
+    add_split_job(&q, "wide-s1", 10, 10);
+    add_split_job(&q, "wide", 220_000, 220_000);
+    q.json(&["first", "wide"]);
+    fs::write(q.root().join("hold"), "").unwrap();
+    q.json(&["resume"]);
+    let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("started");
+    let told = q.json(&["cancel", "wide"]);
+    let pieces: Vec<_> = told["parts"].as_object().unwrap().keys().collect();
+    assert_eq!(pieces, ["wide-s1-2", "wide-s2"], "{told}");
+    fs::write(q.root().join("release"), "").unwrap();
+    assert!(shift.wait().unwrap().success());
+    q.status("wide-s1", "verified", 1);
+    assert_eq!(q.json(&["status", "wide"])["status"], "cancelled");
 }
 
 #[test]

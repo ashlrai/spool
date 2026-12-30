@@ -6,7 +6,7 @@
 mod worker;
 
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 /// Judges what a stranger hands in, and is asked for nothing else here.
 const WORKER: &str = r#"
@@ -428,6 +428,96 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
     assert_eq!(f.status(41), "Open for others.");
 }
 
+#[test]
+fn one_round_fills_several_free_offers() {
+    // Five parts of the project, each with an idea somebody else may do, and
+    // too little budget for a job of the loop itself.
+    let areas = json!([
+        area("mean", "code_.py", "check.py"),
+        area("top", "top.py", "check_top.py"),
+        area("low", "low.py", "check_low.py"),
+        area("mid", "mid.py", "check_mid.py"),
+        area("big", "big.py", "check_big.py")
+    ]);
+    let fixture = || {
+        let f = Outside::new(json!({"offer":4,"budget":1,"areas":areas.clone()}));
+        for (name, text) in [
+            (
+                "mid.py",
+                "def mid(rows):\n    return sorted(rows)[len(rows) // 2]\n",
+            ),
+            (
+                "check_mid.py",
+                "from mid import mid\nassert mid([1, 3, 5]) == 3\n",
+            ),
+            (
+                "big.py",
+                "def big(rows):\n    return max(rows) - min(rows)\n",
+            ),
+            (
+                "check_big.py",
+                "from big import big\nassert big([1, 3]) == 2\n",
+            ),
+        ] {
+            fs::write(f.root().join("app").join(name), text).unwrap();
+        }
+        f.git("app", &["add", "-A"]);
+        f.git("app", &["commit", "-qm", "More parts"]);
+        f.git("app", &["push", "-q", "origin", "main"]);
+        let track = |text: &str| {
+            json!({"source":"","next":0,"tried":0,"asked_at":0,
+                "ideas":[{"text":text,"judge":true,"urgent":false}]})
+        };
+        let name = ".spool/improve/main/progress.json";
+        fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+        f.write(
+            name,
+            &json!({"serial":0,"granted":0,"log":[],"areas":{
+                "mean":track("Say what an empty list gives."),
+                "top":track("Check for ties."),
+                "low":track("Check an empty list."),
+                "mid":track("Check an even count."),
+                "big":track("Check one row.")}}),
+        );
+        f
+    };
+    // One round opens at most three, each in a different part of the project.
+    let f = fixture();
+    f.pass();
+    let issues = f.read("issues");
+    let issues = issues.as_array().unwrap();
+    assert_eq!(issues.len(), 3, "{issues:?}");
+    let areas: BTreeSet<_> = issues
+        .iter()
+        .map(|issue| issue["title"].as_str().unwrap().split(':').next().unwrap())
+        .collect();
+    assert_eq!(areas.len(), 3, "{issues:?}");
+    // The next round fills the fourth place.
+    f.pass();
+    assert_eq!(f.read("issues").as_array().unwrap().len(), 4);
+
+    // A held loop opens none, and a failed opening keeps what came before it
+    // without trying a third in the same round.
+    let f = fixture();
+    f.json(&["improve", "pause"]);
+    f.pass();
+    assert_eq!(f.read("issues"), json!([]));
+    f.json(&["improve", "continue"]);
+    let gh = fs::read_to_string(f.root().join("bin/gh")).unwrap();
+    fs::write(
+        f.root().join("bin/gh"),
+        gh.replace(
+            "    issues.append(",
+            "    if len(issues) == 1:\n        sys.exit(1)\n    issues.append(",
+        ),
+    )
+    .unwrap();
+    f.pass();
+    assert_eq!(f.read("issues").as_array().unwrap().len(), 1);
+    assert_eq!(f.called("issue", "create"), 2);
+    assert_eq!(f.status(41), "Open for others.");
+}
+
 /// A change that came to nothing.
 fn failed(n: u64, area: &str, why: &str) -> Value {
     json!({"job":format!("improve-main-{area}-9{n}"),"area":area,"angle":"defect","at":n,
@@ -455,6 +545,8 @@ fn changes_that_come_to_nothing_twice_for_one_reason_become_one_issue() {
         f.pass();
         let mut issues = f.read("issues").as_array().unwrap().clone();
         issues.retain(|issue| issue["title"].as_str().unwrap().ends_with(FAILS));
+        // The other kind of job went away, so its area is free again.
+        f.write("issues", &json!(issues));
         issues
     };
     let own = "No attempt passed its own test.";
@@ -787,10 +879,10 @@ fn two_ready_in_one_look() -> Outside {
     };
     f.hand_in(50, closes(&[41, 42]), good);
     f.hand_in(51, closes(&[42]), |project| {
-        let top = "def top(rows):\n    return max(rows) if rows else 0\n";
-        fs::write(project.join("top.py"), top).unwrap();
-        let test = "from top import top\nassert top([1, 3]) == 3\nassert top([]) == 0\n";
-        fs::write(project.join("check_top.py"), test).unwrap();
+        let low = "def low(rows):\n    return min(rows, default=0)\n";
+        fs::write(project.join("low.py"), low).unwrap();
+        let test = "from low import low\nassert low([1, 3]) == 1\nassert low([]) == 0\n";
+        fs::write(project.join("check_low.py"), test).unwrap();
     });
     // The test of each is tried alone, and both are ready in the same look.
     fs::write(f.root().join("rule"), "").unwrap();
@@ -1006,10 +1098,10 @@ fn a_pull_request_that_github_took_away_holds_up_nobody_for_long() {
     f.hand_in(50, json!({}), good);
     let other = json!([{"number":42,"url":"https://github.com/acme/app/issues/42"}]);
     f.hand_in(51, json!({"closingIssuesReferences":other}), |project| {
-        let code = "def top(rows):\n    return max(rows, default=0)\n";
-        fs::write(project.join("top.py"), code).unwrap();
-        let test = "from top import top\nassert top([1, 3]) == 3\nassert top([]) == 0\n";
-        fs::write(project.join("check_top.py"), test).unwrap();
+        let code = "def low(rows):\n    return min(rows, default=0)\n";
+        fs::write(project.join("low.py"), code).unwrap();
+        let test = "from low import low\nassert low([1, 3]) == 1\nassert low([]) == 0\n";
+        fs::write(project.join("check_low.py"), test).unwrap();
     });
     f.pass();
     let mut pulls = f.read("pulls");
@@ -1118,7 +1210,7 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     f.pass();
     assert_eq!(f.state(50), "MERGED");
     let next = &f.started()[1];
-    assert_eq!(next["job"], "improve-main-top-3");
+    assert_eq!(next["job"], "improve-main-low-2");
 }
 
 #[test]

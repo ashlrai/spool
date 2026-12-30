@@ -3,7 +3,7 @@
 //! told to stop it. What it did is looked for on GitHub, as from anybody else.
 use super::{
     Round, issues, line,
-    offer::{LISTED, Offer, TAKING},
+    offer::{DAY, LISTED, Offer, TAKING},
     ship::Hub,
 };
 use crate::{
@@ -31,8 +31,12 @@ const LOOK: u64 = 300;
 const LOOKS: usize = 16;
 /// Then a session is stopped, and its place is free again in any case.
 const SHIFT: u64 = 6 * 3600;
-/// A worker that could start nothing is left alone for this long.
+/// A worker that could start nothing, or whose session failed, is left alone for this long.
 const REST: u64 = 3600;
+/// So often a session is told to stop, with `LOOK` between, before a person has to do it.
+const STOPS: u8 = 12;
+/// So often Spool tries to say on GitHub that a session has the job.
+const SAYS: u8 = 6;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Session {
@@ -57,6 +61,15 @@ pub struct Session {
     pub handed: Option<u64>,
     /// It asked the operator something.
     waits: bool,
+    /// Its maker said that it failed, and it had handed in nothing.
+    #[serde(default)]
+    pub failed: bool,
+    /// How often it was told to stop without an answer that it did.
+    #[serde(default)]
+    stops: u8,
+    /// How often Spool may still try to say on GitHub that it has the job.
+    #[serde(default)]
+    unsaid: u8,
     pub over: bool,
 }
 
@@ -120,6 +133,9 @@ struct Answer {
     pull_request: Option<String>,
     #[serde(default)]
     why: Option<String>,
+    /// The maker itself calls the session failed.
+    #[serde(default)]
+    failed: bool,
 }
 
 /// A hosted job. Only an acknowledged start supplies an outcome.
@@ -210,7 +226,9 @@ impl Session {
     }
 
     pub fn status(&self) -> &'static str {
-        if self.over {
+        if self.over && self.stops > 0 {
+            "Its session could not be stopped."
+        } else if self.over {
             "Spool waits no longer for its session."
         } else if !self.acknowledged() {
             "It was asked to start a session."
@@ -221,13 +239,27 @@ impl Session {
         }
     }
 
+    /// What only a person can end now. It is said for a day.
+    pub(super) fn stuck(&self) -> Option<String> {
+        let id = self.id.as_ref().filter(|_| self.over && self.stops > 0)?;
+        let page = self.url.as_deref().unwrap_or("its page");
+        (now() < self.looked + DAY).then(|| {
+            let worker = &self.worker;
+            let said = format!(
+                "{worker}: Session {id} could not be stopped and may still run. Stop it on {page}."
+            );
+            line(&said, 300)
+        })
+    }
+
     /// What there is to do about it.
     fn due(&self, done: bool, at: u64) -> Option<&'static str> {
         let last = done || at >= self.at + SHIFT;
+        let again = at >= self.looked + LOOK;
         match self.over {
             true => None,
-            false if last => Some("stop"),
-            false => (at >= self.looked + LOOK).then_some("look"),
+            false if last => (self.stops == 0 || again).then_some("stop"),
+            false => again.then_some("look"),
         }
     }
 }
@@ -243,12 +275,16 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
     let at = now();
     let mut stop = None;
     let mut looks = BinaryHeap::new();
+    let mut silent = vec![];
     for (&number, offer) in &p.progress.tracker.offers.jobs {
         let Some(session) = &offer.session else {
             continue;
         };
         if errands.contains(number) {
             continue;
+        }
+        if session.unsaid > 0 && !session.over && at >= session.looked + LOOK {
+            silent.push(number);
         }
         match session.due(offer.over.is_some(), at) {
             Some("stop") if control && stop.is_none() => stop = Some(number),
@@ -264,15 +300,38 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
     for (_, number) in looks.into_sorted_vec() {
         errands.looks.insert(number, send(p, hub, number, "look")?);
     }
+    let mut said = Ok(());
+    for number in silent {
+        said = said.and(say(p, number, hub));
+    }
     if !control {
-        return Ok(());
+        return said;
     }
     watch.offers.errands.control = match stop {
         Some(number) => Some(send(p, hub, number, "stop")?),
         None if !held => start(p, watch, hub)?,
         None => None,
     };
-    Ok(())
+    said
+}
+
+/// Say that a session has this job, so that nobody else begins with it.
+fn say(p: &mut Round, number: u64, hub: &Hub) -> Result<()> {
+    let offer = p.progress.tracker.offers.jobs.get_mut(&number);
+    let offer = offer.context("missing job")?;
+    let session = offer.session.as_mut().context("missing session")?;
+    // On an issue that is closed it helps nobody.
+    if offer.over.is_some() {
+        session.unsaid = 0;
+        return Ok(());
+    }
+    let argv = ["gh", "issue", "comment", &number.to_string(), "--body"];
+    let said = hub.text(&[&argv[..], &[TAKING]].concat(), &[]);
+    session.unsaid = match said {
+        Ok(_) => 0,
+        Err(_) => session.unsaid.saturating_sub(1),
+    };
+    said.map(drop)
 }
 
 /// Whoever is paid for each use begins only within a limit that a person has set.
@@ -545,11 +604,10 @@ fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Erran
             "title":offer.title, "task":offer.told(area, number, maker, hub.target(), &commit),
             "remote":remote, "commit":commit,
         });
-    } else if action == "look"
-        && worker
-            .as_ref()
-            .and_then(|w| w.target.as_ref())
-            .is_some_and(|t| needs_remote(&t.provider))
+    } else if worker
+        .as_ref()
+        .and_then(|w| w.target.as_ref())
+        .is_some_and(|t| needs_remote(&t.provider))
     {
         let remote = match session.remote.as_deref() {
             Some(remote) => public_remote(remote),
@@ -623,13 +681,28 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
     let (job, worker) = (offer.job.clone(), session.worker.clone());
     session.looked = now();
     session.waits = said.state == "waiting";
-    session.worked |=
-        action == "look" && matches!(said.state.as_str(), "working" | "waiting" | "ended");
     session.pull = said.pull_request.or(session.pull.take());
-    session.over = action == "stop" || said.state == "ended";
+    session.over = said.state == "ended";
+    // The next one would fail in the same way, and cost as much.
+    session.failed = action == "look" && session.over && said.failed && session.pull.is_none();
+    if session.failed {
+        let why = said.why.as_deref().unwrap_or("The session failed.");
+        let why = (now() + REST, line(why, 300));
+        offers.resting.insert(worker.clone(), why);
+    }
+    session.worked |= action == "look"
+        && matches!(said.state.as_str(), "working" | "waiting" | "ended")
+        && !session.failed;
+    if action == "stop" {
+        // One without a name cannot be told to stop, and some makers have no way at all.
+        let done = matches!(said.state.as_str(), "stopped" | "by_hand" | "ended")
+            || !session.acknowledged();
+        session.stops = if done { 0 } else { session.stops + 1 };
+        session.over = done || session.stops >= STOPS;
+    }
     let left = session.over;
     if action == "start" && said.state == "started" {
-        (session.id, session.url) = (said.id, said.url);
+        (session.id, session.url, session.unsaid) = (said.id, said.url, SAYS);
     } else if action == "start" {
         let why = said.why.as_deref();
         let why = why.unwrap_or("It did not say whether it started a session.");
@@ -664,8 +737,7 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
         })?;
     }
     if action == "start" && said.state == "started" {
-        let argv = ["gh", "issue", "comment", &number.to_string(), "--body"];
-        hub.text(&[&argv[..], &[TAKING]].concat(), &[])?;
+        say(p, number, hub)?;
     }
     Ok(())
 }

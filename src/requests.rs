@@ -154,7 +154,8 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
 
 /// From the environment, or from the vault when Spool starts by itself.
 fn key(name: &str, host: &str) -> Result<(String, String)> {
-    let value = env::var(name).ok().filter(|value| !value.is_empty());
+    let value = env::var(name).ok();
+    let value = value.filter(|value| vault::real(value.as_ref()));
     let value = value.or_else(|| vault::variable(name));
     let value = value.with_context(|| {
         format!("there is no key called {name}. Keep it with: spool vault set {name} --for {host}")

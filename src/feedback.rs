@@ -39,8 +39,8 @@ pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
 }
 
 /// An older edit that failed would only fail again. Name each one once,
-/// newest first, while they fit beside the last. One too long to repeat is
-/// named by what it changed in `files`.
+/// newest first, while they fit beside the last. Prefer the whole edit,
+/// then its diff, then the names of the files it changed.
 fn with_earlier(
     rec: &Record,
     prior: u8,
@@ -72,10 +72,19 @@ fn with_earlier(
             }
             fits
         };
-        if !add(json!(reply.edits))
-            && let Some(diff) = changed(files, &reply.edits)
+        if add(json!(reply.edits))
+            || changed(files, &reply.edits).is_some_and(|diff| add(json!(diff)))
         {
-            add(json!(diff));
+            continue;
+        }
+        let names: Vec<_> = reply
+            .edits
+            .iter()
+            .filter(|(path, text)| files.get(*path) != Some(*text))
+            .map(|(path, _)| path)
+            .collect();
+        if !names.is_empty() {
+            add(json!({"earlier_failed_files": names}));
         }
     }
     writer

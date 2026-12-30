@@ -498,6 +498,10 @@ fn a_leader_looks_up_what_it_does_not_know_before_it_answers() {
     let before = f.calls();
     assert_eq!(f.cli(RESUME, "", 0), result);
     assert_eq!(f.calls(), before);
+    // What it cost counts, and nobody has to move its record away.
+    let report = f.cli(&["analytics"], "", 0);
+    assert_eq!(report["coverage"]["unreadable"], 0, "{report}");
+    assert_eq!(report["lead"]["calls"], 2, "{report}");
 }
 
 #[test]
@@ -1248,11 +1252,20 @@ fn lost_reply_is_held_across_resume_and_never_replayed() {
 #[test]
 fn api_and_budget_limits_apply_before_calling_a_writer() {
     let f = Fixture::new();
-    f.write("primary", "stop");
+    // It looks something up, and there is nothing left for its answer.
+    f.write("primary", "ask 1");
     let result = f.cli(&[LEAD, &["--budget", "1"]].concat(), TURN, 1);
     assert_eq!(result["status"], "failed");
     assert_eq!(result["units"], 1);
     assert!(!f.dir.path().join("next.input").exists());
+    // A provider that only refuses takes nothing of it.
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    let result = f.cli(&[LEAD, &["--budget", "1"]].concat(), TURN, 0);
+    assert_eq!(
+        (&result["writer"], &result["units"]),
+        (&json!("next"), &json!(2))
+    );
     let args: &[&str] = &[
         "lead",
         "--resource",
@@ -1524,6 +1537,28 @@ fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
     assert_eq!(active["status"], "running");
     assert!(active["resume"].is_null());
     drop(lock);
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    let saved = f.cli(TEXT, "", 0);
+    assert_eq!(saved["turns"][0]["status"], "verified");
+    assert_eq!(saved["turns"][0]["answer"], result["answer"]);
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn history_lists_a_finished_turn_whose_completion_proof_is_empty() {
+    let f = Fixture::new();
+    let result = f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    // Crash after the proof file was created and before any byte was written.
+    let proof = f.dir.path().join(".spool/runs/turn/lead-completion.json");
+    fs::write(&proof, "").unwrap();
+    let held = f.cli(TEXT, "", 0);
+    assert_eq!(held["unreadable"], 0);
+    let row = &held["turns"][0];
+    assert_eq!(row["id"], "turn");
+    assert_eq!(row["status"], "interrupted");
+    assert_eq!(row["resume"], json!({"allIn":true,"live":true}));
+    assert!(row["answer"].is_null() && row["action"].is_null());
     assert_eq!(f.cli(RESUME, "", 0), result);
     let saved = f.cli(TEXT, "", 0);
     assert_eq!(saved["turns"][0]["status"], "verified");

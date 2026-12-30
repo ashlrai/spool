@@ -82,7 +82,9 @@ elif args[:2] == ["pr", "create"]:
                                        "--name-only", branch], text=True).split()
     with (root / "sent").open("a") as log:
         print(*changed, file=log)
-    print(f"{repo}/pull/{branch.rsplit('-', 1)[1]}")
+    if mode == "refused":
+        sys.exit("GraphQL: was submitted too quickly")
+    print(f"{repo}/pull/{branch.split('-', 1)[1]}")
 else:
     sys.exit(f"unexpected command {args}")
 "#;
@@ -118,11 +120,14 @@ from pathlib import Path
 args = sys.argv[1:]
 folder = str(Path.cwd())
 if Path(sys.argv[0]).name == "bwrap":
-    assert args[:22] == ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-                        "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
-                        "--chdir", folder, "--unshare-all", "--die-with-parent",
-                        "--new-session", "--", "env", "TMPDIR=/tmp"]
-    command = args[22:]
+    docker = Path.cwd().parent / ".docker/desktop"
+    hidden = ["--tmpfs", str(docker)] if docker.is_dir() else []
+    fence = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
+             "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
+             "--chdir", folder, "--unshare-all", "--die-with-parent",
+             "--new-session", "--cap-drop", "ALL", "--", "env", "TMPDIR=/tmp"]
+    assert args[:len(fence)] == fence
+    command = args[len(fence):]
 else:
     assert args[:3] == ["-D", f"DIR={folder}", "-p"]
     assert "(deny network*)" in args[3] and "(deny file-write*)" in args[3]
@@ -862,6 +867,8 @@ fn default_checks_have_fresh_writable_caches() {
     let mut lab = Lab::new();
     lab.pool.as_object_mut().unwrap().remove("check_inside");
     default_fence(&lab, DEFAULT_FENCE);
+    // Docker Desktop on Linux has its socket there, and the fence has to hide it.
+    fs::create_dir_all(lab.dir().join(".docker/desktop")).unwrap();
     let out = lab.run(json!({"issues":[1],"check_caches":true}), &["--yes"], "");
     assert_eq!(report(&out)["opened"][0]["issue"], 1);
     let caches = lab.records("check-caches");
@@ -1011,6 +1018,44 @@ fn a_job_that_failed_waits_until_its_text_changes() {
     assert_eq!(lab.records("workers").len(), 1);
     lab.run(scenario("Now it is clear."), &["--yes"], "");
     assert_eq!(lab.records("workers").len(), 2);
+}
+
+#[test]
+fn an_issue_whose_request_was_closed_gets_another_one_beside_its_old_branch() {
+    let lab = Lab::new();
+    let scenario = |body: &str| json!({"issues":[1],"body":body});
+    lab.run(scenario("As it was."), &["--yes"], "");
+    let old = lab.branches("fork.git");
+    // Somebody closed it and said more in the issue.
+    let out = lab.run(scenario("Now it is clear."), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
+    let heads = lab.published();
+    let heads = heads.iter().map(|call| {
+        let at = call.iter().position(|arg| arg == "--head").unwrap();
+        call[at + 1].as_str()
+    });
+    let heads: Vec<_> = heads.collect();
+    assert_eq!(
+        heads,
+        ["operator:spool/issue-1", "operator:spool/issue-1-2"]
+    );
+    assert!(lab.branches("fork.git").starts_with(&old));
+
+    // It is open now, whatever its branch is called.
+    let open = json!([{"headRefName":"spool/issue-1-2"}]);
+    let more = json!({"issues":[1],"body":"And one more word.","open":open});
+    let out = lab.run(more, &["--yes"], "");
+    assert_eq!(reasons(&report(&out)["skipped"]), ["taken"]);
+}
+
+#[test]
+fn what_goes_wrong_after_the_agent_answered_is_tried_once_more() {
+    let lab = Lab::new();
+    let refused = json!({"mode":"refused","issues":[1]});
+    for tries in [1, 2, 2] {
+        lab.run(refused.clone(), &["--yes"], "");
+        assert_eq!(lab.records("workers").len(), tries);
+    }
 }
 
 #[test]

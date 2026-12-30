@@ -26,11 +26,9 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 
 | You have | `--track` | `--connect` | It also needs |
 | --- | --- | --- | --- |
-| Claude plan with a weekly limit | `claude-cli` | `claude`, `opus` | Node.js 22 and the `npm` step |
-| The same with a limit for a few hours | `claude-cli-dual` | `claude`, `opus` | Node.js 22 and the `npm` step |
+| Claude plan | `claude-cli` | `claude`, `opus` | Node.js 22 and the `npm` step |
 | A Claude plan that counts Fable apart | add `fable` | add `fable` | |
-| ChatGPT plan with one Codex limit | `codex` | `codex` | |
-| ChatGPT plan with two Codex limits | `codex-dual` | `codex` | |
+| ChatGPT plan | `codex` | `codex` | |
 | Google plan with Antigravity | `agy` | `agy` | |
 | Grok plan | `grok-cli` | `grok` | |
 | Devin Max | `devin-max-cli` | `devin` | `--devin-workspace`, see [Devin](#devin) |
@@ -87,7 +85,8 @@ counted. With `--json` each has its `state`: `signed_in`, `signed_out`, `missing
 Where nobody is signed in, your [inbox](inbox.md) has one entry for the tool and the
 computer. **Sign in** opens a terminal with the tool's own command, also for another
 computer, through SSH. You sign in with the provider. Then Spool asks the tool, the entry
-goes, and the jobs that wait go on. The same without the inbox:
+goes, and the jobs that wait go on. If it cannot ask just then, it says `unknown`, and a
+shift asks later. The same without the inbox:
 
 ```sh
 spool access --sign-in codex
@@ -150,14 +149,14 @@ mission may use in `allow_resources` if that matters.
 
 ### Codex
 
-To find out how many limits your plan has, ask in the folder of the pool. The
-answer has `recommended_track`:
+Some plans have a limit for five hours and one for the week, others only the one for the
+week. Spool counts what your plan has. To see it yourself, ask in the folder of the pool:
 
 ```sh
 python3 -I usage.py codex --inventory --limit-id codex --fetch
 ```
 
-A plan that is used up still gets one, and you see which limit has nothing left and
+A plan that is used up still gets an answer, and you see which limit has nothing left and
 when it comes back. An account that is blocked for another reason gets none.
 
 ### Antigravity
@@ -623,8 +622,8 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
 - The fence needs `sandbox-exec`, which every Mac has, or
   [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the agent does
   not start, and [`--probe`](#check-one-worker) says `unavailable`.
-- On Linux, `/tmp` and `/run/user` are empty for it, because other programs keep their
-  sockets there.
+- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop` and `~/.docker/run` are empty for it,
+  because other programs keep their sockets there.
 - macOS starts no sandbox inside another. If the agent uses one, turn it off, such as with
   `cursor-agent --sandbox disabled`.
 - Spool gives it no connectors and says no when it asks to use one. What you set up in the

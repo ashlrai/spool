@@ -5,6 +5,12 @@ import { stripeForm } from '../../lib/stripe.mjs'
 
 const mostSeats = 1000
 
+function acceptsSeats(plan, seats) {
+  return plan.perSeat
+    ? Number.isInteger(seats) && seats >= plan.minSeats && seats <= mostSeats
+    : seats === 1
+}
+
 export function handler(options = {}) {
   return async function POST(request) {
     const ctx = runtime(options)
@@ -28,7 +34,7 @@ export function handler(options = {}) {
     const plan = pricing?.plans.find(item => item.id === planId)
     const { interval = 'month', seats = plan?.minSeats } = body.value
     if (plan?.checkout === false || !['month', 'year'].includes(interval)) return fail('Invalid request', 400)
-    if (plan && (!Number.isInteger(seats) || seats < plan.minSeats || seats > (plan.perSeat ? mostSeats : 1))) {
+    if (plan && !acceptsSeats(plan, seats)) {
       return fail(plan.perSeat ? `${plan.name} has at least ${plan.minSeats} seats.` : `${plan.name} is for one person.`, 400)
     }
     const price = plan?.prices[interval]
@@ -43,7 +49,9 @@ export function handler(options = {}) {
     const limit = plan.quotas?.factories
     if (Number.isInteger(limit) && linked > limit) {
       const fits = item => item.checkout !== false
+        && item.prices[interval]
         && (!Number.isInteger(item.quotas?.factories) || item.quotas.factories >= linked)
+        && (body.value.seats === undefined || acceptsSeats(item, seats))
       return json({ error: 'plan_factory_limit', limit, linked, suggestion: pricing.plans.find(fits)?.id ?? null }, 409)
     }
     try {

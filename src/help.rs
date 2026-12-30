@@ -544,6 +544,8 @@ spool offers
 spool offers --refresh
 spool cloud login
 spool cloud link
+spool cloud standby https://spool-cloud-lease.YOU.workers.dev
+spool cloud standby --off
 spool cloud status
 spool lease status
 spool lease beat --host laptop

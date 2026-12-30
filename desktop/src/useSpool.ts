@@ -246,11 +246,16 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     kept.current=seconds();keepLast(session,snapshot)
   },[session,snapshot])
 
+  // When the conversation was last read, and whether a turn in it had not ended then.
+  const heard=useRef({at:0,open:false})
   const pullHistory=useCallback(async()=>{
     if(!session?.access.trusted)return
     const generation=epoch.current
+    heard.current.at=seconds()
     const updated=await call<History>({op:'history'})
-    if(epoch.current===generation)setHistory(updated)
+    if(epoch.current!==generation)return
+    heard.current.open=updated.turns.some(t=>t.status==='running')
+    setHistory(was=>same(was,updated)?was:updated)
   },[call,session])
   // Nobody waits for a live check that the timer began. If it fails, the age of the last one says enough.
   const pull=useCallback(async(refresh=false,asked=true)=>{
@@ -321,6 +326,8 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
         firstRead.current=epoch.current
         jobs=await pull()??0
         if(!done && !document.hidden && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true,false)
+        // The leader also speaks at night, to a phone and in a terminal. If this fails, what was read before stays.
+        if(!done&&!document.hidden&&!asking.current&&(heard.current.open||seconds()-heard.current.at>=60))void pullHistory().catch(()=>undefined)
       }
       checking=false
       // The engine still looks at every job there is. This keeps it at a twentieth of one processor core.

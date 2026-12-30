@@ -251,15 +251,18 @@ impl Engine {
         let diagnostics = diagnostics.join().ok().and_then(Result::ok).flatten();
         let status = status?;
         let stdout = output?.context("Result too large to display. Use the CLI to inspect it.")?;
-        let has_receipt = status.code() == Some(1) && !stdout.is_empty();
+        let error = diagnostics
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .and_then(|v| v["error"].as_str().map(str::to_string));
+        // Work that is held ends with 1, and a report that says "error" with 2. So does
+        // an error, and what came before that one is only a part.
+        let has_receipt = !stdout.is_empty()
+            && (status.code() == Some(1) || status.code() == Some(2) && error.is_none());
         if !status.success() && !has_receipt {
-            let error = diagnostics
-                .as_deref()
-                .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-                .and_then(|v| v["error"].as_str().map(str::to_string))
-                .unwrap_or_else(|| {
-                    "The engine stopped without a receipt. Check the queue before retrying.".into()
-                });
+            let error = error.unwrap_or_else(|| {
+                "The engine stopped without a receipt. Check the queue before retrying.".into()
+            });
             bail!("{}", error.chars().take(700).collect::<String>());
         }
         Ok(stdout)
@@ -356,6 +359,28 @@ mod tests {
         assert!(early.is_err());
         drop(turn);
         assert_eq!(all.iter().collect::<Vec<_>>(), [true, true]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_that_failed_is_read_and_a_part_of_one_is_not() -> Result<()> {
+        let sh = |script: &str| Engine("/bin/sh".into()).bytes(None, &["-c", script], None);
+        let report = b"{\"status\":\"error\"}\n";
+        for code in [1, 2] {
+            let failed = format!("echo '{{\"status\":\"error\"}}'; exit {code}");
+            assert_eq!(sh(&failed)?, report);
+        }
+        let broken = r#"echo '{"event":1}'; echo '{"error":"The disk is full"}' >&2; exit 2"#;
+        assert_eq!(sh(broken).unwrap_err().to_string(), "The disk is full");
+        for lost in ["exit 2", "echo '{}'; exit 101"] {
+            assert!(
+                sh(lost)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("without a receipt")
+            );
+        }
+        Ok(())
     }
 
     #[test]

@@ -915,6 +915,7 @@ impl Snapshot {
             limits: Map::new(),
             revision: None,
             source: Default::default(),
+            programs: Default::default(),
         })
     }
 
@@ -1282,6 +1283,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1412,19 +1414,27 @@ fn job_files(root: &Path, mission: &Mission, question: &str, mut room: usize) ->
 ///
 /// The answer to a persistent agent leaves this computer. So its question has a turn of
 /// its own, where nothing of any job is known.
-pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value> {
+pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path, due: &[String]) -> Result<()> {
     let _guard = lock(&state.join("asks.lock"))?;
-    let open = inbox::open_asks(state)?;
-    ensure!(!open.is_empty(), "nothing asks");
-    let (away, here): (Vec<_>, Vec<_>) = open.into_iter().partition(|(_, q)| q.mate.is_some());
-    let turns = away.into_iter().map(|one| vec![one]).chain([here]);
-    let turns = turns.filter(|these| !these.is_empty());
-    // One without an answer keeps no other waiting.
-    let turns: Vec<_> = turns.map(|these| ask((pool, state, path), these)).collect();
-    turns.into_iter().next_back().context("nothing asks")?
+    let mut open = inbox::open_asks(state)?;
+    open.retain(|(id, _)| due.contains(id));
+    let (mut alone, mut here): (Vec<_>, Vec<_>) =
+        open.into_iter().partition(|(_, q)| q.mate.is_some());
+    // Each job says who may hear of it. If nobody may hear of all, each has its own turn.
+    let jobs = here.iter().filter_map(|(_, q)| q.job.as_ref());
+    let jobs: Vec<_> = jobs.filter_map(|id| Some(job(state, id).ok()?.1)).collect();
+    if permitted_all(pool, state, &jobs).is_err() {
+        alone.append(&mut here);
+    }
+    let turns = alone.into_iter().map(|one| vec![one]).chain([here]);
+    for these in turns.filter(|these| !these.is_empty()) {
+        // One without an answer keeps no other waiting. It stays open, and that is seen.
+        let _ = ask((pool, state, path), these);
+    }
+    Ok(())
 }
 
-fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> Result<Value> {
+fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> Result<()> {
     let (mut jobs, mut views) = (vec![], vec![]);
     let mut questions = vec![];
     for (id, question) in &open {
@@ -1519,6 +1529,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1533,17 +1544,11 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let id = format!("asks-{}", &hash(&stamp.to_string())?[..24]);
     let record = engine.execute(&id, Some(choice))?;
-    let mut result = json!({
-        "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
-    });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;
         record.check_candidate(&dir)?;
         let body = fs::read_to_string(dir.join("candidate/answer.json"))?;
         let value = answer(body.as_bytes()).context("invalid verified answer")?;
-        result["answer"] = json!(value.answer);
-        result["action"] = json!(value.action);
         let by = record.route().0;
         // What it read was written by others, so every step but an answer stays an offer.
         let may = acts::May {
@@ -1591,11 +1596,10 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             }
         }
         wrong.map_or(Ok(()), Err)?;
-        result["steps"] = json!(acts::of(&acts::rows(state), &id));
     } else {
         anyhow::bail!("the leader could not answer");
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Use a choice for this one turn. The file of the pool and its fingerprint stay as

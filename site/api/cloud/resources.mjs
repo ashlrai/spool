@@ -122,6 +122,12 @@ export function handler(options = {}) {
     if (request.method !== 'GET') return json({error: 'Method not allowed'}, 405)
     const {store, user} = await signedIn(request)
     if (!user) return json({error: 'signed_out'}, 401)
+    const params = new URL(request.url).searchParams
+    const ids = params.getAll('factory_id')
+    if (ids.length > 1 || (ids.length === 1 && !ids[0].trim())) {
+      return json({error: 'invalid_factory'}, 400)
+    }
+    const only = ids[0]?.trim()
     const pricing = fullPricing(options)
     const [grants, factories, entitlement] = await Promise.all([
       store.grants(user.user_id),
@@ -132,8 +138,13 @@ export function handler(options = {}) {
     const resources = grants.map(grant => row(grant, now))
       .sort((a, b) => before(a.kind, b.kind) || before(a.name, b.name) || before(String(a.id), String(b.id)))
     const plan = planById(pricing, entitlement.planId)
-    const linked = await Promise.all(factories.map(row => factory(store, user.user_id, row, plan, entitlement.status)))
-    const params = new URL(request.url).searchParams
+    let wanted = factories
+    if (only) {
+      const found = factories.find(row => row.factory_id === only)
+      if (!found) return json({error: 'unlinked'}, 404)
+      wanted = [found]
+    }
+    const linked = await Promise.all(wanted.map(row => factory(store, user.user_id, row, plan, entitlement.status)))
     if (params.get('readiness') === '1') {
       linked.sort((a, b) => (a.failover.ready - b.failover.ready) || before(a.factory_id, b.factory_id))
     }

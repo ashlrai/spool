@@ -716,6 +716,13 @@ impl Change {
         self.at = now();
     }
 
+    /// Whether this took the change of that job back.
+    fn takes_back(&self, job: &str) -> bool {
+        self.angle == look::UNDO
+            && self.state == State::Landed
+            && self.repairs.as_deref() == Some(job)
+    }
+
     /// Write down how long each part of its way took. `sent` is the request that
     /// brought it to the branch `to`, if it did not only land here.
     fn arrived(&self, state: &Path, to: &str, sent: Option<flow::Sent>) -> Result<()> {
@@ -1336,6 +1343,7 @@ impl Round<'_> {
             limits: Map::new(),
             revision: None,
             source: Source::default(),
+            programs: Default::default(),
         };
         (mission, tests)
     }
@@ -1588,6 +1596,7 @@ impl Round<'_> {
             revision: None,
             // Its files are the judge's own folder, but they come from the project.
             source: Source::of(&self.tree.dir),
+            programs: Default::default(),
         };
         self.progress.granted += 2;
         self.save()?;
@@ -1773,7 +1782,7 @@ impl Round<'_> {
                 }
                 let size = |files| crate::prove::size(files).0 as i64;
                 let lines = size(&after) - size(&before);
-                (patch::diff(&before, &after)?, lines)
+                (self.tree.change(&before, &after)?, lines)
             };
             said.push_str(&format!("\n\nSpool-Job: {}\n", change.job));
             if let Some(writer) = &change.by {

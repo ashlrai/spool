@@ -7,14 +7,49 @@ import bundled from '../../pricing.json' with { type: 'json' }
 
 const mostSeats = 1000
 
+const retryable = new Set([429, 502, 503, 504])
+
 async function stripeGet(fetcher, secret, path) {
-  const response = await fetcher('https://api.stripe.com' + path, {
-    method: 'GET',
-    headers: { Authorization: 'Bearer ' + secret },
+  // One deadline covers both tries, the wait between them and reading the answer.
+  const controller = new AbortController()
+  const ends = Date.now() + 5000
+  const expired = new Promise((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new Error('stripe')), { once: true })
   })
-  const data = await response.json().catch(() => null)
-  if (!response.ok || !data || typeof data !== 'object') throw new Error('stripe')
-  return data
+  const timer = setTimeout(() => controller.abort(), 5000)
+  const until = work => Promise.race([work, expired])
+  try {
+    let retried = false
+    for (;;) {
+      let response
+      try {
+        response = await until(fetcher('https://api.stripe.com' + path, {
+          method: 'GET',
+          headers: { Authorization: 'Bearer ' + secret },
+          signal: controller.signal,
+        }))
+      } catch (error) {
+        // The deadline ends the wait; a network fault earns one more try.
+        if (controller.signal.aborted) throw error
+        if (retried) throw new Error('stripe')
+        retried = true
+        await until(new Promise(resolve => setTimeout(resolve, 250)))
+        continue
+      }
+      const data = await until(response.json().catch(() => null))
+      if (response.ok && data && typeof data === 'object') return data
+      const after = response.headers.get('retry-after')
+      const seconds = after !== null && /^\d+$/.test(after) ? Number(after) : null
+      // A Retry-After in whole seconds that reaches the deadline leaves no room for another try.
+      const fits = seconds === null || seconds * 1000 < ends - Date.now()
+      if (retried || !retryable.has(response.status) || !fits) throw new Error('stripe')
+      retried = true
+      await until(new Promise(resolve => setTimeout(resolve, Math.max(250, (seconds ?? 0) * 1000))))
+    }
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
 }
 
 export function handler(options = {}) {
@@ -48,9 +83,9 @@ export function handler(options = {}) {
     } else if (flow === 'change_plan') {
       // The price comes only from the server pricing config, never from the request.
       const plan = pricing?.plans.find(item => item.id === body.value.plan)
-      const { interval, seats = plan?.minSeats } = body.value
+      const { interval, seats } = body.value
       if (plan?.checkout !== true || !['month', 'year'].includes(interval)) return fail('Invalid request', 400)
-      if (!Number.isInteger(seats) || seats < plan.minSeats || seats > (plan.perSeat ? mostSeats : 1)) {
+      if (seats !== undefined && (!Number.isInteger(seats) || seats < plan.minSeats || seats > (plan.perSeat ? mostSeats : 1))) {
         return fail(plan.perSeat ? `${plan.name} has at least ${plan.minSeats} seats.` : `${plan.name} is for one person.`, 400)
       }
       // The billing view of a plan may drop included: normalized plans keep it as quotas.factories.
@@ -71,7 +106,8 @@ export function handler(options = {}) {
           type: 'subscription_update_confirm',
           subscription_update_confirm: {
             subscription: stripeSubscriptionId,
-            items: [{ id: base[0].id, price, quantity: seats }],
+            // Nobody loses a seat of the team because they did not say how many they have.
+            items: [{ id: base[0].id, price, quantity: seats ?? (plan.perSeat ? Math.max(plan.minSeats, base[0].quantity || 0) : 1) }],
           },
           after_completion: { type: 'redirect', redirect: { return_url: returnUrl } },
         }

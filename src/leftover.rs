@@ -55,6 +55,9 @@ pub(crate) struct Level {
     /// When somebody looked again after that. An older Spool did not write it down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_at: Option<u64>,
+    /// Of a credit, how much all of it is. A person says that and can correct it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<u64>,
 }
 
 impl Level {
@@ -65,7 +68,13 @@ impl Level {
             ends_at,
             ended_at: None,
             next_at: None,
+            of: None,
         }
+    }
+
+    pub(crate) fn of(self, of: u64) -> Self {
+        let of = Some(of);
+        Self { of, ..self }
     }
 
     fn makes_sense(&self) -> bool {
@@ -154,6 +163,27 @@ fn begun(levels: &[Level]) -> bool {
     }
 }
 
+/// Somebody says that the same credit was larger or smaller from the start. What was left of
+/// it before is then another part of it, and nothing was used or given back.
+fn corrected(levels: &mut [Level], new: &Level) {
+    let Some((last, of)) = levels.last().zip(new.of) else {
+        return;
+    };
+    let Some(was) = last.of.filter(|was| *was != of && of > 0) else {
+        return;
+    };
+    let other = last.ends_at.abs_diff(new.ends_at) > 10 * MINUTE;
+    if new.at >= last.ends_at || other {
+        return;
+    }
+    let now = levels.iter_mut().rev().take_while(|l| l.ended_at.is_none());
+    for level in now.filter(|l| l.of == Some(was)) {
+        let left = u128::from(level.left_bps) * u128::from(was) / u128::from(of);
+        level.left_bps = left.min(FULL.into()) as u64;
+        level.of = Some(of);
+    }
+}
+
 fn note(levels: &mut Vec<Level>, new: Level) {
     if levels
         .last()
@@ -161,6 +191,7 @@ fn note(levels: &mut Vec<Level>, new: Level) {
     {
         return;
     }
+    corrected(levels, &new);
     // One reading can be wrong. What the next one takes back never happened.
     if let [.., before, doubtful] = &mut levels[..]
         && (before.ended_at.is_some() || doubtful.over(&new).is_some())
@@ -232,13 +263,14 @@ fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Le
 }
 
 /// What a limit had left when it started over, the last time and on average of four weeks.
-fn at_resets(limit: &str, past: &[(u64, Option<&Level>)], at: u64) -> Value {
+fn at_resets(limit: &str, read: bool, past: &[(u64, Option<&Level>)], at: u64) -> Value {
     // What was there at one that came early nobody had the time to use.
     let due = |l: &Level| l.ended_at == Some(l.ends_at);
     let past = past.iter().filter(|(_, l)| l.is_none_or(due));
     let past: Vec<_> = past.map(|(end, l)| (*end, l.map(|l| l.left_bps))).collect();
     let mut says = match past.first() {
-        None => format!("No reset of {limit} was read yet."),
+        None if !read => format!("{limit} was not read yet."),
+        None => format!("{limit} has not started over since Spool reads it."),
         Some((_, None)) => format!("Nobody read what {limit} had left at its last reset."),
         Some((_, Some(left))) => {
             let left = percent(*left as f64);
@@ -715,6 +747,8 @@ pub(crate) struct Standing {
     pub(crate) unused: BTreeMap<String, u64>,
     /// Those of `early` that have less than a tenth left.
     pub(crate) last: BTreeSet<String>,
+    /// Limits whose time begins with the first request, and there was none yet.
+    pub(crate) unbegun: BTreeSet<String>,
 }
 
 pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Standing {
@@ -737,6 +771,12 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
         early,
         given: view.given(),
         unused: view.unused(),
+        unbegun: pool
+            .windows
+            .keys()
+            .filter(|id| view.now.contains(id.as_str()) && view.unstarted(id))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -782,6 +822,9 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         let mut text = vec![];
         let row = &mut data["windows"][id];
         row["forecast"] = Value::Null;
+        if row["absent"] == true {
+            continue;
+        }
         if let Some(f) = found.get(id.as_str()) {
             let credit = holdings::is_credit(pool, id);
             let over = if credit { "ends" } else { "starts over" };
@@ -853,7 +896,8 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         let past: Vec<_> = past.map(|(_, period)| period).collect();
         // A credit ends and does not start over, and a rolling limit never does at once.
         let starts = !holdings::is_credit(pool, id) && !matches!(window, Window::Rolling { .. });
-        row["at_resets"] = json!((decides && starts).then(|| at_resets(&limit, &past, at)));
+        let resets = || at_resets(&limit, !levels.is_empty(), &past, at);
+        row["at_resets"] = json!((decides && starts).then(resets));
         let early = |l: &Level| l.ended_at < Some(l.ends_at);
         let left = |l: Option<&Level>| l.map_or("unknown".into(), |l| percent(l.left_bps as f64));
         // What an early reset found was given back and not lost, so no period ended with it.
@@ -904,7 +948,8 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         all => format!("At this pace {}.", all.join(", and ")),
     };
     if known && !silent.is_empty() {
-        let all = pool.windows.keys().filter(|id| view.paid(id)).count();
+        let there = |id: &&String| view.paid(id) && data["windows"][*id]["absent"] != true;
+        let all = pool.windows.keys().filter(there).count();
         summary += &format!(
             " There is no forecast for {} of {all} limits.",
             silent.len()

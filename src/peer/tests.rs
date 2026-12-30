@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use tempfile::{TempDir, tempdir};
 
 fn fixture() -> Result<(TempDir, Pool, Options)> {
@@ -134,4 +135,93 @@ fn any_agent_behind_the_standard_adapter_is_a_route() {
     assert!(route("acp --project /code -- opencode acp"));
     assert!(route("command --project /code -- cursor-agent -p"));
     assert!(!route("unheard-of --project /code -- opencode acp"));
+}
+
+/// What a queue has to send, after each kind of change to it.
+#[test]
+fn the_parts_of_a_checkpoint_follow_every_change() -> Result<()> {
+    let temp = tempdir()?;
+    let state = temp.path();
+    let write = |name: &str, text: &str| -> Result<()> {
+        let path = state.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        // As Spool writes: beside it, and then into its place.
+        let new = tempfile::NamedTempFile::new_in(state)?;
+        fs::write(new.path(), text)?;
+        new.persist(path)?;
+        Ok(())
+    };
+    let old = |name: &str| {
+        let hour = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let mut folder = fs::File::options();
+        folder.read(true);
+        // Windows opens a folder only with FILE_FLAG_BACKUP_SEMANTICS, and then needs write
+        // access to set its time.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(folder.write(true), 0x0200_0000);
+        folder
+            .open(state.join(name))
+            .and_then(|folder| folder.set_modified(hour))
+    };
+    for id in ["one", "two"] {
+        write(&format!("queue/jobs/{id}/mission.json"), "{}")?;
+        write(
+            &format!("queue/jobs/{id}/receipt.json"),
+            r#"{"status":"queued"}"#,
+        )?;
+        old(&format!("queue/jobs/{id}"))?;
+    }
+    let mut parts = checkpoint::Parts::default();
+    // Each time as if all before was sent.
+    let mut read = || -> Result<(BTreeSet<String>, bool)> {
+        parts.texts.clear();
+        parts.read(state)?;
+        let named =
+            |(name, hash): (&String, &String)| parts.texts.contains_key(hash).then(|| name.clone());
+        let new = parts.hashes.iter().filter_map(named).collect();
+        // Read by somebody who remembers nothing, it is the same.
+        let mut fresh = checkpoint::Parts::default();
+        fresh.read(state)?;
+        let texts = fresh.hashes.iter();
+        let texts = texts.map(|(name, hash)| (name.clone(), fresh.texts[hash].clone()));
+        let mut joined: Value = serde_json::from_slice(&checkpoint::joined(&texts.collect())?)?;
+        let mut whole = checkpoint::export(state)?;
+        (joined["made_at"], whole["made_at"]) = (Value::Null, Value::Null);
+        assert_eq!(joined, whole);
+        fresh.hashes.remove(checkpoint::HEAD);
+        let mut hashes = parts.hashes.clone();
+        hashes.remove(checkpoint::HEAD);
+        assert_eq!(hashes, fresh.hashes);
+        Ok((new, parts.head == fresh.head))
+    };
+    let set = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(read()?, (set(&["head", "jobs/one", "jobs/two"]), true));
+    assert_eq!(read()?, (set(&["head"]), true), "nothing is read twice");
+
+    write(
+        "queue/jobs/one/receipt.json",
+        r#"{"status":"running","run":"q-one"}"#,
+    )?;
+    write("runs/q-one/record.json", r#"{"at":1}"#)?;
+    assert_eq!(read()?, (set(&["head", "jobs/one", "runs/q-one"]), true));
+    old("queue/jobs/one")?;
+    old("runs/q-one")?;
+    read()?;
+    assert_eq!(read()?, (set(&["head"]), true));
+    write("runs/q-one/record.json", r#"{"at":2}"#)?;
+    assert_eq!(read()?, (set(&["head", "jobs/one", "runs/q-one"]), true));
+
+    fs::remove_dir_all(state.join("queue/jobs/two"))?;
+    write("queue/plans/plan.json", r#"{"step":1}"#)?;
+    let (new, _) = read()?;
+    assert!(
+        new.contains("plans/plan") && !new.contains("jobs/two"),
+        "{new:?}"
+    );
+    Ok(())
 }

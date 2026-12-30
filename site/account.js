@@ -35,31 +35,35 @@ function fill(body) {
   for (const factory of body.factories) factories.append(Object.assign(document.createElement('li'), { textContent: factory.name }))
   const upgrades = $('account-upgrade')
   upgrades.replaceChildren()
-  // Whoever has a plan changes it where they pay for it. A second one would bill for both.
-  for (const plan of body.plans.filter(plan => plan.paid && !body.plan.subscribed)) {
+  function addButton(label, onClick) {
     const button = document.createElement('button')
     button.className = 'button'
     button.type = 'button'
-    button.textContent = 'Upgrade to ' + plan.name
-    button.addEventListener('click', () => checkout(body.csrf, plan.id))
+    button.textContent = label
+    button.addEventListener('click', onClick)
     upgrades.append(button)
   }
+  // Whoever has a plan changes it where they pay for it. A second one would bill for both.
   if (body.plan.subscribed) {
-    const manage = document.createElement('button')
-    manage.className = 'button'
-    manage.type = 'button'
-    manage.textContent = 'Manage billing'
-    manage.addEventListener('click', () => portal(body.csrf))
-    upgrades.append(manage)
+    addButton('Manage billing', () => portal(body.csrf))
+  } else {
+    for (const plan of body.plans) {
+      if (!plan.paid) continue
+      const label = 'Upgrade to ' + plan.name
+      addButton(label, () => checkout(body.csrf, plan.id))
+      if (plan.checkout_available?.year === true) {
+        addButton(`${label} yearly (${plan.annual})`, () => checkout(body.csrf, plan.id, 'year'))
+      }
+    }
   }
   $('account-signout').onclick = () => signOut(body.csrf)
 }
 
-async function checkout(csrf, plan) {
+async function checkout(csrf, plan, interval) {
   status('Opening checkout…')
   const { response, body } = await api('/api/billing/checkout', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ plan, csrf }),
+    body: JSON.stringify({ plan, csrf, interval }),
   })
   if (response.ok && body.url) location.assign(body.url)
   else status(body.error || 'Checkout is unavailable.')

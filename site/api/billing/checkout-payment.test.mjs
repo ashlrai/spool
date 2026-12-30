@@ -38,7 +38,7 @@ test('an unpaid checkout activates Pro only when the payment succeeds', async ()
   const succeeded = () => send('evt_paid', 'async_payment_succeeded', paid)
   assert.deepEqual(await succeeded(), { received: true })
   assert.deepEqual(await entitlement(), {
-    user_id: 'usr_test', plan: 'pro', status: 'active', interval: 'month', until_at: 0,
+    user_id: 'usr_test', plan: 'pro', status: 'active', interval: 'month', until_at: 0, seats: 0,
     stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1',
   })
   assert.deepEqual(await succeeded(), { received: true, duplicate: true })
