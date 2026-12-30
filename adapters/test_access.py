@@ -614,6 +614,14 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.executable("codex"), exe)
             self.assertIsNone(access.executable("claude"))
 
+    def test_unlisted_programs_need_no_candidate_paths(self):
+        entries = access.path_listings()
+        with patch.object(access.PATH_LISTINGS, "current", entries, create=True), \
+                patch.object(Path, "__truediv__") as join:
+            for tool in access.COMMANDS:
+                self.assertIsNone(access.executable(tool))
+        join.assert_not_called()
+
     def test_a_case_only_path_listing_difference_reaches_the_file_check(self):
         program = "codex.exe" if access.WINDOWS else "codex"
         (self.root / ("Codex.exe" if access.WINDOWS else "Codex")).touch()

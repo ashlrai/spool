@@ -99,14 +99,14 @@ def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
+    program = name + (".exe" if WINDOWS else "")
     for parent in SEARCH:
-        program = name + (".exe" if WINDOWS else "")
-        candidate = parent / program
         listed = entries(parent) if entries else None
-        present = listed is None or program.casefold() in listed
-        # Path.is_file can raise on an unreadable PATH entry and end the search.
-        if present and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+        if listed is None or program in listed:
+            candidate = parent / program
+            # Path.is_file can raise on an unreadable PATH entry and end the search.
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
         if WINDOWS and any((listed is None or os.path.normcase(name + suffix) in listed)
                            and os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
             raise Unavailable()
