@@ -176,7 +176,7 @@ PRIVATE = re.compile(
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|"
-    r"serial|uuid|udid|(?:asset|service).?tag|"
+    r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
     r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
