@@ -1062,3 +1062,26 @@ test("losing site access during a read stops retries and names the cause", async
   assert.deepEqual(w.sent[1].payload.rows, rows);
   assert.match(w.titles.at(-1), /claude: accepted/);
 });
+
+test("a worker killed during a read leaves a mark that names its tab, which closing resumes", async () => {
+  let started;
+  const busy = new Promise(resolve => { started = resolve; });
+  const dead = worker({ local: { enabled: true }, read: () => new Promise(() => started()) });
+  dead.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+  await busy;
+  // The worker dies here. Its tab stays open, and nothing more of it runs.
+  dead.chrome.tabs.get = () => new Promise(() => {});
+  assert.equal(dead.session["paused.claude"], 1);
+  const wake = worker({ local: dead.local, session: dead.session });
+  await wake.chrome.tabs.create({ url: start, active: false });
+  await wake.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+  assert.equal(wake.opened.length, 1);
+  assert.match(wake.titles.at(-1), /claude: paused/);
+  // Closing the leftover tab is enough. Nobody has to toggle the extension.
+  await wake.chrome.tabs.remove(1);
+  await wake.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+  assert.deepEqual(wake.opened.at(-1), { url: start, active: false });
+  assert.deepEqual(wake.sent.at(-1).payload.rows, rows);
+  assert.deepEqual(wake.session, {});
+  assert.match(wake.titles.at(-1), /claude: accepted/);
+});
