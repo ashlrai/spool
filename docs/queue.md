@@ -498,4 +498,5 @@ With `--resume` it goes on after an interruption. The report is in
 - [A plan](advance.md) of several changes that build on each other.
 - [Spool's own search](improve.md) for what to improve next.
 - [A change in a tool](news.md) that you use.
+- [What people ask for](requests.md) on GitHub, or in Linear, Jira or Slack.
 - [A teammate's request](team.md#turn-a-request-into-a-change) that you approve.

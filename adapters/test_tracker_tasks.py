@@ -130,8 +130,12 @@ class Tasks(unittest.TestCase):
         for key in ("ENG-2", "ENG-3", "ENG-4", "PROJ-2", "PROJ-3"):
             self.assertIsNone(by_id[key]["draft"], key)
         self.assertEqual(out["written"], 2)
-        self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+        self.assertEqual(sorted(p.name for p in self.out.glob("*.json")),
                          ["jira-proj-1.json", "linear-eng-1.json"])
+        # Whoever decides about a draft sees what it is about, without the mission.
+        source = json.loads((self.out / "from/jira-proj-1.json").read_text(encoding="utf-8"))
+        self.assertEqual(source, {"version": 1, "kind": "tracker_request", "place": "Jira PROJ-1",
+                                  "link": by_id["PROJ-1"]["link"], "request": "chosen two"})
 
         draft = self.read("linear-eng-1.json")
         template = json.loads(self.template.read_text(encoding="utf-8"))
@@ -196,7 +200,7 @@ class Tasks(unittest.TestCase):
         stdin = pages(linear_page([linear_node("ENG-1", "t", "d", ("To Do", "unstarted"), [LABEL])]))
         out = self.cli(self.args("--token-env", "PLANTED"), stdin, env={"PLANTED": TOKEN})
         self.assertNotIn(TOKEN, json.dumps(out))
-        for file in self.out.iterdir():
+        for file in self.out.rglob("*.json"):
             self.assertNotIn(TOKEN.encode(), file.read_bytes())
 
         # With --fetch the token reaches the tracker only in an auth header.
@@ -326,6 +330,7 @@ class Tasks(unittest.TestCase):
         made = [p for p in self.root.rglob("*") if p.is_file()]
         self.assertEqual(sorted(p.relative_to(self.root) for p in made),
                          sorted([self.out.relative_to(self.root) / "linear-eng-1.json",
+                                 self.out.relative_to(self.root) / "from/linear-eng-1.json",
                                  self.template.relative_to(self.root),
                                  (self.project / "note.py").relative_to(self.root)]))
 
@@ -344,7 +349,7 @@ class Tasks(unittest.TestCase):
         self.cli(self.args(), stdin)
         spool = str(Path(ENGINE).resolve())
         env = dict(os.environ, HOME=str(self.root))
-        for file in sorted(self.out.iterdir()):
+        for file in sorted(self.out.glob("*.json")):
             with self.subTest(file=file.name):
                 ret = subprocess.run([spool, "--pool", str(pool), "queue", "inspect", str(file)],
                                      capture_output=True, timeout=15, env=env)

@@ -1946,7 +1946,9 @@ pub fn text(data: &Value) -> String {
         let facts = [
             entry["from"].as_str().map(|id| format!("from {id}")),
             entry["job"].as_str().map(|id| format!("job {id}")),
-            at("since").map(|(at, now)| format!("for {}", time(at, now))),
+            at("since")
+                .filter(|(at, now)| now > at)
+                .map(|(at, now)| format!("for {}", time(at, now))),
             at("due").map(|(at, now)| format!("due in {}", time(now, at))),
             match entry["waiting"].as_u64() {
                 None | Some(0) => None,
@@ -2265,7 +2267,8 @@ mod tests {
                     {"id":"retry","label":"Try again","run":["queue","retry","one"],"away":true},
                     {"id":"open","label":"Look","open":"job","run":["trace","q-one"],"away":false}]},
             {"id":"question-1","kind":"question","from":"builder","ask":"Which?\nI like one.",
-                "why":"It goes on.","waiting":0,"answers":[],"text":{"label":"Answer"}},
+                "why":"It goes on.","waiting":0,"since":1000,"answers":[],
+                "text":{"label":"Answer"}},
             {"id":"signin-a","kind":"signin","ask":"Sign in to A.","why":"It ends.","waiting":0,
                 "due":4600,"failed":"it still does not work","answers":[{"id":"done",
                     "label":"I did","run":["access"],"away":true}]},
