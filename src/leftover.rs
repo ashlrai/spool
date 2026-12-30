@@ -244,14 +244,20 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
 }
 
 /// When each period ended, the latest first, and its last reading. There is none for one
-/// that went by while nobody looked, which only the `length` of a limit tells.
+/// that went by while nobody looked, which only the `length` of a limit tells. Nor is there
+/// one if much was left long before the end, because somebody may have used it after that.
 fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Level>)> {
     let mut all = vec![];
     for (n, level) in levels.iter().enumerate() {
         let Some(end) = level.ended_at else {
             continue;
         };
-        all.push((end, Some(level)));
+        let known = |length: u64| {
+            level.left_bps < GOAL
+                || end < level.ends_at
+                || end.saturating_sub(level.at) <= length / 20
+        };
+        all.push((end, length.is_none_or(known).then_some(level)));
         let last = n + 1 == levels.len();
         if let (Some(length), Some(next)) = (length, level.next_at.or(last.then_some(at))) {
             let missed = next.saturating_sub(end) / length;

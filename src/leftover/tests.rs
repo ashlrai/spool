@@ -855,6 +855,23 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
         (&gone["says"], &gone["last_bps"]),
         (&json!(says), &Value::Null)
     );
+    // Much that was left days before the end somebody may have used after that.
+    let old = |bps: u64| {
+        let mut levels = vec![Level::new(end - 14 * DAY - HOUR, 600, end - 14 * DAY)];
+        note(&mut levels, Level::new(end - 12 * DAY, bps, end - 7 * DAY));
+        note(&mut levels, Level::new(NOW, 9000, end));
+        told(&pool, history(vec![("claude-week", levels)]))
+    };
+    let data = old(6200);
+    assert_eq!(resets(&data), gone);
+    let ends = "Its last periods ended with unknown, 6% left, the latest first.";
+    assert!(summary(&data, "claude-week").ends_with(ends), "{data:#}");
+    let row = &data["windows"]["claude-week"]["past"][0];
+    assert_eq!(
+        (&row["left_bps"], &row["read_at"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(resets(&old(400))["last_bps"], 400);
     // One that came early ended nothing that somebody could have used in time.
     let mut levels = vec![];
     note(&mut levels, Level::new(NOW - 7 * DAY, 200, NOW - 6 * DAY));
