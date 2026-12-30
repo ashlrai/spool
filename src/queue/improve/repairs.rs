@@ -96,15 +96,20 @@ impl Ecosystem {
             _ => (),
         }
         // Where its range allows the fixed version, only the lock changes.
-        let alone = match self {
-            Self::Npm => "package-lock.json",
-            Self::Cargo => "Cargo.lock",
-            Self::Rubygems => "Gemfile.lock",
-            Self::Go => "go.mod",
-            Self::Pypi => "uv.lock",
-        };
+        let alone = self.locks()[0];
         let python = matches!(self, Self::Pypi) && (files == UV_FILES || files == [PIP_FILE]);
         files == self.files() || files == [alone] || python
+    }
+
+    /// The files that can hold the version of each package.
+    fn locks(self) -> &'static [&'static str] {
+        match self {
+            Self::Npm => &["package-lock.json"],
+            Self::Cargo => &["Cargo.lock"],
+            Self::Rubygems => &["Gemfile.lock"],
+            Self::Go => &["go.mod"],
+            Self::Pypi => &["uv.lock", "Pipfile.lock", PIP_FILE],
+        }
     }
 
     fn test(self) -> &'static str {
@@ -121,16 +126,28 @@ impl Ecosystem {
 /// Where packages are kept that belong to somebody else or are old on purpose.
 const NOT_OURS: &[&str] = &["node_modules", "vendor", "fixtures", "testdata"];
 
-/// An area with the manifests and lockfiles of every project that the repository holds.
-fn every_project(repo: &Path) -> Result<Area> {
-    let args = ["ls-tree", "-r", "-z", "--name-only", "HEAD"];
-    let tree = transport::project_git(repo, &args, &[], None)?;
-    ensure!(tree.success, "cannot list the files of the project");
+/// An area with the manifests and lockfiles of every project that the repository holds in
+/// this commit.
+fn every_project(repo: &Path, commit: &str) -> Result<Area> {
     let known = ECOSYSTEMS
         .iter()
         .flat_map(|eco| eco.files())
         .chain(UV_FILES);
     let known: Vec<&str> = known.copied().chain([PIP_FILE]).collect();
+    let git = |args: &[&str]| transport::project_git(repo, args, &[], None);
+    // Against nothing at all, a diff names every file, and it takes patterns. The names of all
+    // files of a large repository are too many.
+    let nothing = git(&["hash-object", "-t", "tree", "--stdin"])?;
+    let nothing = String::from_utf8(nothing.stdout)?;
+    let mut args = vec!["diff-tree", "-r", "-z", "--name-only", "--no-renames"];
+    args.extend([nothing.trim(), commit, "--"]);
+    let patterns: Vec<_> = known
+        .iter()
+        .map(|name| format!(":(glob)**/{name}"))
+        .collect();
+    args.extend(patterns.iter().map(String::as_str));
+    let tree = git(&args)?;
+    ensure!(tree.success, "cannot list the files of the project");
     let ours = |file: &&str| {
         let (folder, name) = file.rsplit_once('/').unwrap_or(("", file));
         known.contains(&name) && !folder.split('/').any(|part| NOT_OURS.contains(&part))
@@ -232,7 +249,11 @@ pub(super) fn pass(
     let mut reports = Vec::new();
     let mut projects = Vec::new();
     let every = program.repair_prs.as_deref();
-    let every = every.map(|into| anyhow::Ok((every_project(repo)?, into)));
+    let every = every.map(|into| {
+        // The repairs are for that branch, whatever this checkout stands on.
+        let commit = checkout.map_or(Ok("HEAD".into()), |tree| tip_of(tree, repo, into))?;
+        anyhow::Ok((every_project(repo, &commit)?, into))
+    });
     let every = every.transpose()?;
     for ecosystem in ECOSYSTEMS {
         let (area, into, named) = match (ecosystem.settings(program), &every) {
@@ -324,11 +345,16 @@ fn scan_target(
     target: &str,
     scan: impl FnOnce(&Path) -> Result<Value>,
 ) -> Result<Value> {
+    let tip = tip_of(tree, repo, target)?;
+    Tree::detached(repo, &tip, |scan_tree| scan(&scan_tree.dir))
+}
+
+/// The commit that this branch has on origin now.
+fn tip_of(tree: &Tree, repo: &Path, target: &str) -> Result<String> {
     let ship = ship::Ship::repair_prs(target);
     let hub = ship::Hub::new(&ship, tree, repo);
     hub.fetch_target()?;
-    let tip = tree.text(&["rev-parse", "--verify", &hub.there()])?;
-    Tree::detached(repo, &tip, |scan_tree| scan(&scan_tree.dir))
+    tree.text(&["rev-parse", "--verify", &hub.there()])
 }
 
 fn scan_report(result: Result<Value>) -> Value {
@@ -415,7 +441,7 @@ fn propose(
         .filter(|row| row["status"] == "tested")
         .peekable();
     let name = ecosystem.name();
-    let pushed = format!("refs/spool/{name}-repair-pushes/");
+    let pushed = format!("refs/spool/{name}-repair-about/");
     let pushed = transport::project_git(repo, &["for-each-ref", "--count=1", &pushed], &[], None)?;
     let looked = report.get("status").is_none() && into.is_some() && !pushed.stdout.is_empty();
     if tested.peek().is_none() && !looked {
@@ -453,20 +479,54 @@ fn propose(
                 }),
             );
         }
-        if let Some((hub, (forge, _))) = hub.as_ref().zip(forge.as_ref()).filter(|_| looked)
+        if let Some((hub, (forge, tip))) = hub.as_ref().zip(forge.as_ref()).filter(|_| looked)
             && !stopped()?
         {
-            let wanted: Vec<_> = repairs
-                .iter()
-                .filter_map(|row| Some((row["package"].as_str()?, row["version"].as_str()?)))
-                .map(|(package, version)| {
-                    hash(&(hub.target(), &named_here(package, folder), version))
-                })
-                .collect::<Result<_>>()?;
-            let place = named_here("", folder);
-            proposals.extend(hub.close_repairs(forge, name, &place, &wanted)?);
+            let locks = ecosystem.locks().iter();
+            let locks: Vec<_> = locks.map(|lock| Path::new(folder).join(lock)).collect();
+            // What was read here says nothing of a branch that has other versions by now.
+            let mut args = vec!["diff", "--quiet", base, tip, "--"];
+            args.extend(locks.iter().filter_map(|lock| lock.to_str()));
+            if tree.git(&args, &[])?.success {
+                let locks = locks.iter().map(|lock| fs::read(tree.dir.join(lock)));
+                let locks: Vec<_> = locks.filter_map(Result::ok).collect();
+                let locks = locks.iter().map(|lock| String::from_utf8_lossy(lock));
+                let locks: Vec<_> = locks.collect();
+                let gone = |of: &ship::Repair| {
+                    let found =
+                        |row: &Value| row["package"] == of.package && row["version"] == of.version;
+                    // A package from another registry is not looked at, but it is there.
+                    of.folder == folder
+                        && !repairs.iter().any(found)
+                        && !locks
+                            .iter()
+                            .any(|lock| holds(lock, &of.package, &of.version))
+                };
+                proposals.extend(hub.close_repairs(forge, name, gone)?);
+            }
         }
         Ok(proposals)
+    })
+}
+
+/// Whether a lockfile still has this version of a package. In all of them it stands right after
+/// the name, and a range such as `^1.0.0` is no version.
+fn holds(lock: &str, package: &str, version: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || "_-".contains(c);
+    let digit = |c: char| c.is_ascii_digit() || c == '.';
+    lock.match_indices(package).any(|(at, _)| {
+        let rest = &lock[at + package.len()..];
+        if lock[..at].ends_with(part) || rest.starts_with(part) {
+            return false;
+        }
+        let near: String = rest.chars().take(200).collect();
+        near.match_indices(version).any(|(at, _)| {
+            let (before, after) = (&near[..at], &near[at + version.len()..]);
+            let sign = before.trim_end();
+            (sign.ends_with("==") || !sign.ends_with(['<', '>', '=', '~', '^', '!']))
+                && !before.ends_with(digit)
+                && !after.starts_with(|c: char| part(c) || c == '.' || c == '+')
+        })
     })
 }
 
@@ -615,6 +675,13 @@ fn proposal(
             return Ok(row);
         }
         row["delivery"] = hub.offer_repair(repo, name, &head, &on, &title, &body)?;
+        let of = ship::Repair {
+            folder: folder.into(),
+            package: package.into(),
+            version: version.into(),
+            closed: false,
+        };
+        hub.keep_repair(repo, name, &head, &of)?;
         row["delivery"]["branch"] = json!(head);
         // The request has it now, so nobody needs what was made on an earlier commit.
         let made = format!("refs/heads/spool/{name}-repairs/");
@@ -672,6 +739,27 @@ pub(super) fn rest(interval: Duration, took: Duration) -> Duration {
 mod tests {
     use super::NPM_FILES as FILES;
     use super::*;
+
+    #[test]
+    fn a_lockfile_holds_a_version_only_where_it_is_the_one_of_the_package() {
+        let npm =
+            r#""node_modules/b": {"version": "1.0.0"}, "c": {"dependencies": {"d": "^1.0.0"}}"#;
+        for (lock, package, version, there) in [
+            (npm, "b", "1.0.0", true),
+            (npm, "b", "1.0", false),
+            (npm, "d", "1.0.0", false),
+            ("name = \"b\"\nversion = \"1.0.0\"\n", "b", "1.0.0", true),
+            ("name = \"b-c\"\nversion = \"1.0.0\"\n", "b", "1.0.0", false),
+            ("example.test/b v1.0.0\n", "example.test/b", "1.0.0", true),
+            ("    b (1.0.0)\n", "b", "1.0.0", true),
+            ("    b (~> 1.0.0)\n", "b", "1.0.0", false),
+            ("b == 1.0.0 ; extra\n", "b", "1.0.0", true),
+            ("b==11.0.0\n", "b", "1.0.0", false),
+            ("b==1.0.0.post1\n", "b", "1.0.0", false),
+        ] {
+            assert_eq!(holds(lock, package, version), there, "{lock}");
+        }
+    }
 
     #[test]
     fn repairs_leave_the_loop_most_of_its_time() {
@@ -754,6 +842,7 @@ case "$1 $2" in
     fi;;
   'pr edit') test "$3 $4 $6 $7 $8 $9" = '7 --title --body-file - --repo github.example/fixture/project'; cat > edited;;
   'pr close') echo "$3 $5" >> closed;;
+  'pr reopen') echo "$3" >> reopened;;
   *) exit 1;;
 esac
 "#,
@@ -1047,22 +1136,57 @@ esac
             again["proposals"][0]["delivery"]["status"],
             "already_opened"
         );
-        // What another change took along needs no repair any more.
+        // What another change took along needs no repair any more. While the lockfile has it, it
+        // is only out of sight, such as one from another registry.
+        let gone = |base: &str| {
+            let base = base.to_owned();
+            move |_: &Path| Ok(json!({"base":base,"repairs":[]}))
+        };
+        let set = |lock: &str| -> Result<String> {
+            fs::write(root.join("package-lock.json"), lock)?;
+            git(&["commit", "-qam", "Another change"])?;
+            git(&["push", "-q", "origin", "HEAD:renew"])?;
+            Ok(git(&["rev-parse", "HEAD"])?.trim().to_owned())
+        };
+        assert_eq!(prepare(&program, gone(&base))?["proposals"], json!([]));
+        let both = set("a 1.0.1\nb 1.0.1\n")?;
+        // Nobody looked at what the branch has now.
+        assert_eq!(prepare(&program, gone(&base))?["proposals"], json!([]));
         assert!(!root.join("closed").exists());
-        let gone = |_: &Path| Ok(json!({"base":base,"repairs":[]}));
-        let done = prepare(&program, gone)?;
+        // The title is no name. Anybody can change it.
+        let row = fs::read_to_string(listed(&waits))?;
+        fs::write(
+            listed(&waits),
+            row.replace("Repair npm b", "Make b in web safe"),
+        )?;
+        let done = prepare(&program, gone(&both))?;
         assert_eq!(done["proposals"][0]["status"], "closed", "{done}");
         assert_eq!(
             done["proposals"][0]["title"],
-            "Repair npm b from 1.0.0 to 1.0.1"
+            "Make b in web safe from 1.0.0 to 1.0.1"
         );
         let said = fs::read_to_string(root.join("closed"))?;
         assert!(
             said.starts_with("1 Spool looked at `renew` again"),
             "{said}"
         );
-        fs::remove_file(listed(&waits))?;
-        assert_eq!(prepare(&program, gone)?["proposals"], json!([]));
+        let away = root.join("away");
+        fs::rename(listed(&waits), &away)?;
+        assert_eq!(prepare(&program, gone(&both))?["proposals"], json!([]));
+        // Somebody brings the vulnerable version back, and the repair with it.
+        fs::write(root.join("state"), "CLOSED")?;
+        let back = set("a 1.0.1\nb 1.0.0\n")?;
+        let again = prepare(&program, |repo| {
+            let mut report = left(repo)?;
+            report["base"] = json!(back);
+            Ok(report)
+        })?;
+        assert_eq!(
+            again["proposals"][0]["delivery"]["status"],
+            "already_opened"
+        );
+        assert_eq!(fs::read_to_string(root.join("reopened"))?, "7\n");
+        fs::remove_file(root.join("state"))?;
         git(&["reset", "-q", "--hard", newer.as_str()])?;
 
         // What stands in the way of a pull request is said before the long test.
