@@ -1081,8 +1081,8 @@ class Readiness(unittest.TestCase):
             exec(compile(source, access.__file__, "exec"),
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
-        self.assertIn("could not write its report: standard output is closed",
-                      stderr.getvalue())
+        self.assertIn("could not write its report: standard output is closed. "
+                      "Retry without the pipe or redirect output to a file.", stderr.getvalue())
 
     def test_a_closed_help_pipe_says_usage_could_not_be_written(self):
         class Closed(io.StringIO):
@@ -1101,8 +1101,8 @@ class Readiness(unittest.TestCase):
             exec(compile(source, access.__file__, "exec"),
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
-        self.assertIn("could not write its usage: standard output is closed",
-                      stderr.getvalue())
+        self.assertIn("could not write its usage: standard output is closed. "
+                      "Retry without the pipe or redirect output to a file.", stderr.getvalue())
 
     def test_a_closed_pipe_on_both_streams_still_exits_with_status_one(self):
         class Closed(io.StringIO):
