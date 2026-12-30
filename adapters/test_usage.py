@@ -1749,6 +1749,24 @@ print(json.dumps(%r))
             },
         )
 
+    def test_agy_models_scans_all_rows_with_one_pattern_call(self):
+        names = [f"gemini-model-{i}" for i in range(60)]
+        payload = (
+            b"Fetching available models...\n"
+            b"other gemini-embedded\tLabel\n"
+            b"gemini-empty\t\n"
+            b"gemini-space\t\xc2\xa0Label\n"
+            + "".join(f"  {name}\tLabel\n" for name in names).encode()
+        )
+        child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
+        pattern = Mock(wraps=usage._AGY_MODEL)
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock(), _AGY_MODEL=pattern
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(list(models), names)
+        self.assertEqual(len(pattern.method_calls), 1)
+
     def test_agy_models_reuses_compiled_model_pattern(self):
         payload = b"gemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-high\tGemini Helium (High)\n"
         child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
