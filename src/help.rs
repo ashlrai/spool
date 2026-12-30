@@ -397,6 +397,7 @@ spool access --refresh --fleet
 spool doctor --all-in
 spool doctor --all-in --live
 spool queue add mission.json --id first
+spool queue add mission.json --id first --workspace ../try
 spool queue work --all-in --live
 spool queue status
 spool queue status first

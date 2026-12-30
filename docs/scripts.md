@@ -110,7 +110,7 @@ request the program stops and says so.
 
 | You want to | Command |
 | --- | --- |
-| Get a working copy with the project's own setup | `python3 $A/project_workspace.py ../my-project main --name try --dir ../try` |
+| Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
 | See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
 | Know whether one change over several repositories can land, and in which order | `python3 $A/repo_groups.py change.json results.json` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
@@ -123,7 +123,14 @@ spool init factory --pack ../pack
 spool init other --pack ../pack --expect HASH
 ```
 
-The first reads `.spool-workspace.json` from that commit, for example
+The working copy is made only with `--expect-workspace` and that hash:
+
+```sh
+spool queue add ../my-project/mission.json --id try --workspace ../try
+spool queue add ../my-project/mission.json --id copy --workspace ../copy --expect-workspace HASH
+```
+
+It reads `.spool-workspace.json` from that commit, for example
 `{"setup": ["npm", "ci"], "copy": ["fixtures"]}`.
 
 ## Answers for a plan
