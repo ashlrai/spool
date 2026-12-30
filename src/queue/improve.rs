@@ -882,6 +882,8 @@ struct Round<'a> {
     flight: Option<Flight>,
     /// Nothing takes off before.
     grounded: Option<Instant>,
+    /// The repair of the whole request is not tried again before.
+    mends: Option<Instant>,
     others: others::Others,
 }
 
@@ -2801,6 +2803,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         fitted: String::new(),
         flight: None,
         grounded: None,
+        mends: None,
         others: Default::default(),
     };
     p.fit()?;

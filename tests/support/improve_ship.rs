@@ -510,6 +510,47 @@ fn a_repair_cannot_make_a_check_pass_by_taking_it_apart() {
 
 #[cfg(unix)]
 #[test]
+fn a_repair_waits_for_github_and_goes_out_once_that_answers() {
+    let f = pending_delivery_repair();
+    repairs_with(&f, "outside.py", READY);
+    let (gh, away) = (f.root().join("bin/gh"), f.root().join("away-gh"));
+    let hub = |name: &str| f.root().join(name);
+    let waits = || {
+        f.pass();
+        let mut repair = Value::Null;
+        f.remember(|old| repair = old["delivery"]["red"]["repair"].clone());
+        let why = repair["why"].to_string();
+        assert!(why.contains("Spool tries every five minutes"), "{repair}");
+        assert_eq!(repair["done"], false);
+        why
+    };
+    // First `git` reaches nothing, then `gh`.
+    fs::rename(hub("hub.git"), hub("away.git")).unwrap();
+    assert!(waits().contains("`git ls-remote` failed"));
+    fs::rename(hub("away.git"), hub("hub.git")).unwrap();
+    fs::rename(&gh, &away).unwrap();
+    fs::copy("/bin/false", &gh).unwrap();
+    assert!(waits().contains("`gh pr` failed"));
+    let day_ago = |f: &Factory| {
+        f.remember(|old| old["delivery"]["red"]["repair"]["waits_since"] = json!(1));
+    };
+    let record = f.root().join(".spool/improve/main/progress.json");
+    let before = fs::read(&record).unwrap();
+    // Nothing else goes out meanwhile, so it does not wait for good.
+    day_ago(&f);
+    let why = f.pass()["delivery"]["why"].to_string();
+    assert!(why.contains("Delivery repair did not land"), "{why}");
+    fs::write(&record, before).unwrap();
+
+    fs::rename(&away, &gh).unwrap();
+    f.until("merged", json!(1));
+    let there = f.git(&["--git-dir=../hub.git", "show", "main:outside.py"]);
+    assert_eq!(there, "READY = True");
+    assert_eq!(f.requests("delivery-repair").len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_repair_publication_releases_only_its_unpublished_grant() {
     let f = pending_delivery_repair();
     let before = f.pass()["granted_units"].as_u64().unwrap();

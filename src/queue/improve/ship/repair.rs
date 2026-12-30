@@ -1,4 +1,4 @@
-use super::{Delivery, Hub, Stage, Tree, check_lines, mentions, shorten};
+use super::{Delivery, Hub, RETRY, Stage, Tree, check_lines, mentions, shorten};
 use crate::{
     checks,
     queue::{
@@ -11,8 +11,24 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, time::Instant};
 
+/// This ends a repair for good. Any other error is one of `gh`, `git` or this computer, and
+/// passes, so the same patch is tried again.
+#[derive(Debug)]
+struct Over(String);
+impl std::fmt::Display for Over {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        to.write_str(&self.0)
+    }
+}
+impl std::error::Error for Over {}
+fn over(why: impl Into<String>) -> Over {
+    Over(why.into())
+}
+
+/// Nothing new goes out while a repair waits, so it does not wait longer than this.
+const WAITS_FOR: u64 = 86_400;
 const PATCH: &str = "repair.diff";
 const TITLE: &str = "Repair delivery checks";
 const PRIORITY: u8 = 10;
@@ -43,6 +59,9 @@ pub(super) struct Request {
     pub(super) done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) why: Option<String>,
+    /// Since when its patch waits for an answer of `gh` or `git`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waits_since: Option<u64>,
 }
 
 impl Request {
@@ -67,6 +86,7 @@ impl Request {
             submission: None,
             done: false,
             why: None,
+            waits_since: None,
         })
     }
 
@@ -330,7 +350,7 @@ fn patched(
     let made = work.stack(head, &[(patch.as_bytes().to_vec(), TITLE.into())], false)?;
     let fixed = made[0]
         .as_deref()
-        .context("the repair patch no longer fits")?;
+        .ok_or_else(|| over("the repair patch no longer fits"))?;
     let diff = work.git(
         &[
             "diff-tree",
@@ -343,11 +363,12 @@ fn patched(
         ],
         &[],
     )?;
+    ensure!(diff.success, "git diff-tree could not say what it changes");
     ensure!(
-        diff.success && !diff.stdout.is_empty(),
-        "the repair patch changes nothing"
+        !diff.stdout.is_empty(),
+        over("the repair patch changes nothing")
     );
-    let raw = std::str::from_utf8(&diff.stdout)?;
+    let raw = String::from_utf8_lossy(&diff.stdout);
     let mut rows = raw.split_terminator('\0');
     while let Some(row) = rows.next() {
         let modes = row.trim_start_matches(':').split_whitespace().take(2);
@@ -356,7 +377,7 @@ fn patched(
                 .into_iter()
                 .all(|mode| matches!(mode, "000000" | "100644" | "100755"))
                 && rows.next().is_some_and(source_path),
-            "the repair patch must change only regular project files"
+            over("the repair patch must change only regular project files")
         );
     }
     let args = ["diff-tree", "-r", "--no-renames", "--numstat", "-z"];
@@ -369,17 +390,19 @@ fn patched(
     let run = checks::commands(&plan.stdout);
     let test = |file: &str| tests.iter().any(|t| *t == file) || mentions(&run, file);
     if let Some(what) = disarms(&counts.stdout, test) {
-        bail!("the repair patch {what}");
+        bail!(over(format!("the repair patch {what}")));
     }
     let failed = work.delivery_checks(fixed, ids)?;
     ensure!(
         failed.is_empty(),
-        "the repair still fails these checks: {}",
-        failed
-            .iter()
-            .map(|(id, _)| id.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
+        over(format!(
+            "the repair still fails these checks: {}",
+            failed
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
     );
     Ok(fixed.into())
 }
@@ -442,29 +465,37 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
             }
             return Ok(false);
         };
+        if p.mends.is_some_and(|at| Instant::now() < at) {
+            return Ok(false);
+        }
         request.published();
         let expected = request.sent.clone();
         let ids = red.ids.clone();
-        request.done = true;
         let areas = p.listed.iter().chain(&p.program.areas);
         let tests: Vec<_> = areas.flat_map(|area| &area.tests).collect();
         let repaired = match result {
-            Ok(entry) => p.q.verified(&entry).and_then(|(_, after, _)| {
-                let patch = after.get(PATCH).context("missing repair patch")?;
-                let commit = adopt(&hub, &d, &expected, patch, &ids, &tests)?;
-                Ok((commit, entry.writer))
-            }),
-            Err(held) => Err(anyhow::anyhow!(
-                "{}",
-                p.ended(&job, held)
-                    .1
-                    .unwrap_or_else(|| "No patch was verified".into())
-            )),
+            Ok(entry) => {
+                let patch = p.q.verified(&entry).and_then(|(_, after, _)| {
+                    let patch = after.get(PATCH).cloned();
+                    patch.context("missing repair patch")
+                });
+                let patch = patch.map_err(|error| over(format!("{error:#}")).into());
+                let commit =
+                    patch.and_then(|patch| adopt(&hub, &d, &expected, &patch, &ids, &tests));
+                commit.map(|commit| (commit, entry.writer))
+            }
+            Err(held) => {
+                let (_, why) = p.ended(&job, held);
+                Err(over(why.unwrap_or_else(|| "No patch was verified".into())).into())
+            }
         };
+        let red = d.red.as_mut().expect("recorded failed checks");
+        let request = red.repair.as_mut().expect("a repair");
         match repaired {
             // It landed like any other change, so it goes out with the next step, a judge
             // reads it, and what follows a merge waits for that.
             Ok((commit, by)) => {
+                request.done = true;
                 d.why = None;
                 p.progress.log.push(Change {
                     job,
@@ -479,16 +510,21 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
                 });
             }
             Err(error) => {
-                let why = super::line(&format!("Delivery repair did not land: {error:#}"), 400);
-                if let Some(repair) = d.red.as_mut().and_then(|red| red.repair.as_mut()) {
-                    repair.why = Some(why.clone());
-                }
-                d.why = Some(why);
+                let since = *request.waits_since.get_or_insert_with(store::now);
+                request.done = error.is::<Over>() || store::now() >= since + WAITS_FOR;
+                let what = match request.done {
+                    true => "Delivery repair did not land",
+                    false => "A repair is ready, and Spool tries every five minutes to send it",
+                };
+                request.why = Some(super::line(&format!("{what}: {error:#}"), 400));
+                d.why = request.why.clone();
+                p.mends = Some(Instant::now() + RETRY);
             }
         }
+        let moved = red.repair.as_ref().is_some_and(|repair| repair.done);
         p.progress.delivery = d;
         p.save()?;
-        return Ok(true);
+        return Ok(moved);
     }
     let budget = u32::from(p.program.attempts);
     if held || !p.affords(u64::from(budget)) {
@@ -595,13 +631,13 @@ fn adopt(
 ) -> Result<String> {
     ensure!(
         d.stage == Stage::Failing && d.commit == expected,
-        "the request changed"
+        over("the request changed")
     );
     hub.fetch_target()?;
     let (seen, _) = hub.prepare(d)?;
     ensure!(
         seen.as_deref() == Some(expected),
-        "the request changed on GitHub"
+        over("the request changed on GitHub")
     );
     let head = hub.rest(d)?;
     let fixed = patched(hub.tree, &head, patch, ids, tests)?;
@@ -628,7 +664,7 @@ fn adopt(
         now["state"] == "OPEN"
             && seen_now.head == expected
             && bad.into_iter().eq(names.names.iter().map(String::as_str)),
-        "the failed checks on the request changed"
+        over("the failed checks on the request changed")
     );
     hub.tree.advance(&hub.tree.head()?, &fixed)?;
     Ok(fixed)
