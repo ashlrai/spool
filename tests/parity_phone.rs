@@ -30,6 +30,7 @@ print(json.dumps(dict(brief="done", edits={"code": "fixed\n"})))
 const FACTS: &[(&str, &str)] = &[
     ("/as_of", "data.as_of"),
     ("/name", "data?.name"),
+    ("/factory", "data.factory"),
     ("/elsewhere", "data.elsewhere"),
     ("/still", "data.still"),
     ("/can", "data.can"),
