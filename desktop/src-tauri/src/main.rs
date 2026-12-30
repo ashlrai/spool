@@ -29,6 +29,7 @@ enum Monitor {
     Maintenance,
     Readings,
     SignIns,
+    Phone,
     #[cfg(target_os = "macos")]
     Waiting,
 }
@@ -42,6 +43,7 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
         Monitor::Maintenance => ("spool-upkeep", 60),
         Monitor::Readings => ("spool-readings", 60),
         Monitor::SignIns => ("spool-sign-ins", 60),
+        Monitor::Phone => ("spool-phone", 60),
         #[cfg(target_os = "macos")]
         Monitor::Waiting => ("spool-waiting", 5),
     };
@@ -65,6 +67,10 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                         }
                         Monitor::SignIns if ws.access.auto_refresh => {
                             let _ = app.check_sign_ins(&ws.token);
+                            None
+                        }
+                        Monitor::Phone => {
+                            app.phone_again();
                             None
                         }
                         Monitor::Compute if ws.access.monitor_compute => Some(Request::Compute {
@@ -194,6 +200,7 @@ fn main() {
             observe(&bridge, Monitor::Maintenance)?;
             observe(&bridge, Monitor::Readings)?;
             observe(&bridge, Monitor::SignIns)?;
+            observe(&bridge, Monitor::Phone)?;
             observe(&bridge, Monitor::Offers)?;
             #[cfg(target_os = "macos")]
             observe(&bridge, Monitor::BrowserUsage)?;

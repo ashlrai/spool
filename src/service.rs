@@ -8,9 +8,11 @@
 //! so none outlives the supervisor for long, whatever happened to that.
 mod entry;
 pub(crate) mod handover;
+mod turns;
 
 use crate::{
     Cli, Command as Typed,
+    cloud::Lease,
     queue::{self, Queue},
     remote,
     report::countdown,
@@ -33,6 +35,7 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
+use turns::Turns;
 
 const RECORD: &str = "service.json";
 /// The supervisor has this lock for as long as it lives.
@@ -69,6 +72,9 @@ pub enum Action {
         copied: bool,
     },
 }
+
+/// What adds missions at set times: `spool queue schedule`.
+const SCHEDULE: &str = "schedule";
 
 /// A command as somebody wants it. What is missing in this record, or new in
 /// it, comes from another version of Spool.
@@ -174,7 +180,18 @@ impl Order {
             stops: stops.transpose()?,
             turn: 0,
         };
-        Ok((words[0].to_owned(), order))
+        // This is no shift, and most of those who want it also want one.
+        let name = match words[..] {
+            ["queue", SCHEDULE] => SCHEDULE,
+            _ => words[0],
+        };
+        Ok((name.to_owned(), order))
+    }
+
+    /// Whether it does the jobs of this folder, and not only shows them. Two computers with one
+    /// queue take turns with that.
+    fn works(&self) -> bool {
+        self.stops.is_some()
     }
 }
 
@@ -226,8 +243,9 @@ impl Kept {
     }
 
     fn is_queue(&self) -> bool {
-        let first = self.order.args.iter().find(|arg| !arg.starts_with('-'));
-        first.is_some_and(|word| word == "queue")
+        let args = self.order.args.iter().map(String::as_str);
+        let mut words = args.filter(|arg| !arg.starts_with('-'));
+        words.next() == Some("queue") && words.next() != Some(SCHEDULE)
     }
 
     fn status(&self, alive: bool) -> &'static str {
@@ -536,7 +554,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let alive = held(&life);
     // One that cannot be understood has nothing left to keep.
     let (mut book, _) = load_or_empty(state)?;
-    let program = absolute(env::current_exe()?)?;
+    let program = crate::upkeep::lasting(absolute(env::current_exe()?)?);
     let moved = book.program != program;
     book.program = program;
     let old = book.commands.remove(name);
@@ -644,10 +662,19 @@ fn status(entry: &Entry, state: &Path) -> Value {
         .into()
     };
     let gap = if lines.is_empty() { "" } else { "\n" };
-    json!({
-        "version":1, "running":alive, "starts_at_sign_in":known, "commands":commands,
-        "error":error, "summary":format!("{lines}{gap}{more}"),
-    })
+    let mut row = json!({
+        "version":1, "running":alive, "starts_at_sign_in":known, "commands":commands, "error":error,
+    });
+    if alive && Lease::load(state).is_ok_and(|lease| lease.is_some()) {
+        let mut turn = turns::Kept::load(state);
+        if turn.says.is_empty() {
+            turn.says = "It asks the cloud lease whose turn it is.".into();
+        }
+        row["turn"] = json!({"works":turn.works, "says":turn.says});
+        lines += &format!("{gap}{}\n", turn.says);
+    }
+    row["summary"] = json!(format!("{lines}{gap}{more}"));
+    row
 }
 
 fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
@@ -955,7 +982,8 @@ struct Keeper<'a> {
     /// The program that new runs start with.
     program: Stamp,
     handing: bool,
-    cloud_beat: Option<Instant>,
+    turns: Option<Turns>,
+    looked: Option<Instant>,
 }
 
 impl<'a> Keeper<'a> {
@@ -972,27 +1000,33 @@ impl<'a> Keeper<'a> {
             own: None,
             program: None,
             handing: false,
-            cloud_beat: None,
+            turns: None,
+            looked: None,
         }
     }
-    /// While the Mac is up, tell the cloud lease. A failed beat does not stop the factory.
-    fn beat_cloud(&mut self) {
-        let due = self
-            .cloud_beat
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(5));
-        if !due {
+    /// Begins to share the queue with another computer, or ends that, once somebody said so.
+    fn share(&mut self, wanted: bool) {
+        if self
+            .looked
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        {
             return;
         }
-        self.cloud_beat = Some(Instant::now());
-        let _ = crate::cloud::post_lease(json!({"op": "beat", "host": "laptop"}));
-        if let Ok(mut checkpoint) = crate::peer::checkpoint_export(self.state)
-            && let Some(map) = checkpoint.as_object_mut()
-        {
-            map.remove("vault");
-            let _ = crate::cloud::post_lease(
-                json!({"op": "save_checkpoint", "checkpoint": checkpoint}),
-            );
+        self.looked = Some(Instant::now());
+        let lease = match Lease::load(self.state) {
+            Ok(lease) => lease,
+            Err(err) => {
+                return self.log(json!({"event":"turn", "error":format!("{err:#}")}));
+            }
+        };
+        let same = |turns: &Turns| lease.as_ref().is_some_and(|lease| turns.with(lease));
+        if self.turns.as_ref().is_some_and(same) {
+            return;
         }
+        if let Some(turns) = self.turns.take() {
+            turns.end();
+        }
+        self.turns = lease.map(|lease| Turns::begin(self.state, lease, wanted));
     }
     fn log(&self, row: Value) {
         log(self.state, row);
@@ -1093,6 +1127,12 @@ impl<'a> Keeper<'a> {
         loop {
             if !self.round()? {
                 return Ok(Value::Null);
+            }
+            if let Some(turns) = &self.turns
+                && self.book.wanted().next().is_none()
+            {
+                turns.leave();
+                (self.turns, self.looked) = (None, None);
             }
             {
                 // A `start` that comes now waits, and then begins anew.
@@ -1239,6 +1279,23 @@ impl<'a> Keeper<'a> {
             {
                 return Ok(false);
             }
+            let wanted = self.book.wanted().any(|(_, kept)| kept.order.works());
+            self.share(wanted);
+            let busy = || {
+                let mut all = runs.values().chain(finishing.values());
+                all.any(|run| run.order.works()) || queue.consumer_active().unwrap_or(true)
+            };
+            let mine = self
+                .turns
+                .as_ref()
+                .is_none_or(|turns| turns.mine(wanted, busy));
+            if !mine {
+                for run in runs.values_mut().filter(|run| run.order.works()) {
+                    run.child.stdin = None;
+                }
+                // Programs are renewed between two rounds, so also this one has an end.
+                began.get_or_insert_with(Instant::now);
+            }
             let longest = self
                 .book
                 .wanted()
@@ -1264,6 +1321,7 @@ impl<'a> Keeper<'a> {
                 self.book
                     .wanted()
                     .filter(|(name, kept)| !runs.contains_key(*name) && kept.due())
+                    .filter(|(_, kept)| mine || !kept.order.works())
                     .map(|(name, kept)| (name.clone(), kept.order.clone()))
                     .collect()
             } else {
@@ -1311,7 +1369,6 @@ impl<'a> Keeper<'a> {
                 handover::clear(self.state);
                 return Ok(true);
             }
-            self.beat_cloud();
             thread::sleep(Duration::from_millis(500));
         }
     }

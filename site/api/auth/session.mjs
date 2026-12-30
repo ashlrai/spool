@@ -1,5 +1,6 @@
 import { fail, json } from '../../lib/cloud.mjs'
 import { currentSession } from '../../lib/account.mjs'
+import { planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 
 function entitlementOf(row) {
@@ -18,16 +19,27 @@ export function handler(options = {}) {
     if (blocked) return blocked
     const current = await currentSession(request, ctx.store, ctx.now(), ctx.env.SESSION_SECRET)
     if (!current) return fail('signed_out', 401)
-    const row = await ctx.store.entitlement(current.user.user_id)
-    return json({
+    const [plan, repeated] = new URL(request.url).searchParams.getAll('plan')
+    if (repeated !== undefined) return fail('Invalid plan', 400)
+    if (plan !== undefined) {
+      if (!ctx.pricing) return fail('Pricing is unavailable', 503)
+      if (!planById(ctx.pricing, plan)) return fail('Invalid plan', 400)
+    }
+    const entitlement = entitlementOf(await ctx.store.entitlement(current.user.user_id))
+    const body = {
       user: {
         id: current.user.user_id,
         github_id: Number(current.user.github_id),
         login: current.user.login,
         name: current.user.name,
       },
-      entitlement: entitlementOf(row),
-    })
+      entitlement,
+    }
+    if (plan !== undefined) {
+      const confirmed = entitlement.plan === plan && entitlement.status === 'active'
+      body.checkout = { plan, status: confirmed ? 'confirmed' : 'waiting', check_again: !confirmed }
+    }
+    return json(body)
   }
 }
 export const GET = handler()
