@@ -400,7 +400,11 @@ def linux_counters(raw, names, unit, size):
             continue
         parts = line.split()
         if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
-            values[parts[0]] = int(parts[1])
+            # A 64-bit counter needs at most 20 decimal digits.
+            value = within(int(parts[1]), 2**64 - 1) if len(parts[1]) <= 20 else None
+            if value is None:
+                continue
+            values[parts[0]] = value
             if len(values) == len(names):
                 break
     return [pages(values.get(name), size) for name in names]

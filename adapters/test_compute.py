@@ -1553,6 +1553,18 @@ class ComputeTests(unittest.TestCase):
                 "Check that system counters are readable (such as /proc on Linux) and try again.\n",
             )
 
+    def test_linux_uses_the_ram_fallback_when_memtotal_is_too_large(self):
+        for total in ("9" * 400, str(2**64), "9" * 5000):
+            host = Fixture()
+            host.memory = m.Linux.__new__(m.Linux).memory
+            files = {"meminfo": f"MemTotal: {total} kB\nMemAvailable: 0 kB\n", "pressure/memory": ""}
+            with patch.object(m, "proc", side_effect=lambda name: files[name]), \
+                    patch.object(m.os, "sysconf", side_effect=[2 * 1024 * 1024, 4096], create=True):
+                row = sample(host)
+            self.assertEqual(row["ram_total_bytes"], 8 * m.GIB)
+            self.assertEqual(row["ram_available_bytes"], 0)
+            self.assertEqual(row["memory_pressure"], "critical")
+
     def test_linux_ram_fallback_keeps_the_stronger_pressure_signal(self):
         linux = m.Linux.__new__(m.Linux)
         for available, expected in ((0, "critical"), (4 * 1024**2, "elevated")):
