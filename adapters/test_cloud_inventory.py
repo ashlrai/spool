@@ -253,6 +253,8 @@ class InventoryTests(unittest.TestCase):
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
                               ("grok 2.0.0", top + "          cloud send is available elsewhere"),
                               ("grok 2.0.0", top + "Unsupported Commands:\n  cloud  Not available"),
+                              ("grok 2.0.0", "Commands:\n  sessions  List sessions\n  Unsupported Commands:\n"
+                                             "    cloud  Not available\nOptions:\n  -p, --single"),
                               ("grok 2.0.0", top + "Removed Subcommands:\n  cloud  No longer supported"),
                               ("grok 2.0.0", "Commands:\n  cloud-beta  Other\nOptions:\n  -p, --single")]:
             row = self.inspect("grok", text, version=version)

@@ -289,6 +289,8 @@ def help_fields(text, usage):
                              r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
                 commands.update(name.strip().lower() for name in match[1].split(","))
+            elif line.rstrip().endswith(":"):
+                section = False
     return flags, commands
 
 
