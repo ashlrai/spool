@@ -316,6 +316,12 @@ impl Entry {
         self.priority == 0 && self.first.is_none()
     }
 
+    /// Whether it leaves the last tenth of a plan to others: nobody waits for it, and it
+    /// had no try yet.
+    pub(crate) fn leaves_last(&self) -> bool {
+        self.ordinary() && self.units == 0 && self.identity.revises.is_none()
+    }
+
     /// Whether something can still become of it.
     pub(crate) fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
@@ -687,7 +693,7 @@ impl Queue<'_> {
             |e: &Entry| matches!(e.status, Status::Queued | Status::Running | Status::Paused);
         Ok(self.consumer_active()? && self.entries_at(None)?.0.iter().any(open))
     }
-    fn get(&self, id: &str) -> Result<Entry> {
+    pub(crate) fn get(&self, id: &str) -> Result<Entry> {
         self.get_at(id, None)
     }
 
