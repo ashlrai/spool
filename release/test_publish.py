@@ -149,6 +149,7 @@ class PublishTests(unittest.TestCase):
             if argv[1:4] == ("log", "-1", "--format=%s"):
                 return f"Spool v{self.now}" if argv[4] in (NEW, NEXT) else "Merge pull request #7"
             if argv[1] == "log":
+                self.log_args = argv[1:]
                 return self.unread
             if argv[1] == "diff":
                 return "" if self.tags.get(argv[3]) == self.head else self.since
@@ -271,6 +272,29 @@ class PublishTests(unittest.TestCase):
         self.did, self.rows, self.tags = [], [], {}
         # Whoever starts it by hand decides that alone.
         self.assertEqual(self.run_all()[3], f"v{self.now}")
+
+    def test_git_returns_only_the_newest_unread_loop_commit(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+
+        def commit(message):
+            git(repo, "commit", "--quiet", "--allow-empty", "-m", message)
+
+        commit("Read")
+        seen = git(repo, "rev-parse", "HEAD").strip()
+        for number in range(20):
+            commit(f"Change {number}\n\nSpool-Job: {number}")
+        commit("By hand")
+        self.head = git(repo, "rev-parse", "HEAD").strip()
+        self.unread = git(repo, "rev-parse", "--short", "HEAD^").strip()
+        with patch.dict(publish.os.environ, SPOOL_COMMIT=seen):
+            self.assertIsNone(self.run_all())
+        # Run the recorded query once run_all has restored subprocess.run.
+        rows = git(repo, *self.log_args).splitlines()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0], self.unread)
+        self.assertEqual(self.runs, [])
 
     def test_a_malformed_loop_commit_cannot_reach_git_as_an_option(self):
         with patch.dict(publish.os.environ, SPOOL_COMMIT="--output=/tmp/outside"):

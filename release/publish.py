@@ -604,7 +604,7 @@ def publish(given, every=0, at_once=False):
         nonlocal sent
         if seen:
             require(re.fullmatch(r"[a-f0-9]{7,40}", seen), "SPOOL_COMMIT is not a commit hash.")
-            if run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{at_head}"):
+            if run("git", "log", "--format=%h", "--max-count=1", "--grep=^Spool-Job: ", f"{seen}..{at_head}"):
                 return f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits."
         return None if at_once else held(tag, sent := outside(before, at_head))
 
