@@ -1101,6 +1101,37 @@ fn a_failed_command_says_how_to_try_again_now() {
 }
 
 #[test]
+fn status_says_when_a_command_last_failed_how_often_in_a_row_and_when_it_tries_again() {
+    let place = Place::new();
+    let fails = ["service", "start", "improve", "run", "missing.json"];
+    assert_eq!(place.run(&fails).status.code(), Some(1));
+    place.start("queue work --live");
+    for (times, words) in [
+        (1, "ago, starts again in"),
+        (2, "ago, 2 times in a row, starts"),
+    ] {
+        let row = place.until_status("improve", "failed");
+        assert_eq!(row["failed_in_a_row"], times, "{row}");
+        assert_eq!(row["failed_at"], row["ended_at"], "{row}");
+        assert!(row["next_at"].as_u64() > row["failed_at"].as_u64(), "{row}");
+        let status = place.status();
+        assert!(says(&status, "summary", words), "{status}");
+        // This one never failed.
+        let queue = &status["commands"]["queue"];
+        assert_eq!(queue["failed_in_a_row"], 0, "{queue}");
+        assert!(
+            queue["failed_at"].is_null() && queue["starts"] == 1,
+            "{queue}"
+        );
+        place.hurry();
+        place.until("another try", || {
+            place.status()["commands"]["improve"]["starts"] == times + 1
+        });
+    }
+    place.end();
+}
+
+#[test]
 fn upkeep_does_not_take_flags_from_positional_arguments() {
     let place = Place::new();
     let out = place.run(&[
@@ -1991,8 +2022,61 @@ fn an_update_hands_kept_commands_over_while_a_job_goes_on() {
     assert!(place.at("hold").exists());
     assert!(kill(place.pid("queue"), 0));
 
+    // The next version can come while the first shift still finishes its job.
+    let second = place.pid("queue");
+    place.update();
+    place.until("queue on the version after it", || {
+        place.pid("queue") != second && place.status()["commands"]["queue"]["status"] == "running"
+    });
+    assert_eq!(place.job(), "running");
+
     fs::remove_file(place.at("hold")).unwrap();
     place.until("end of the job", || place.job() == "verified");
+    place.end();
+}
+
+#[test]
+fn each_update_starts_a_kept_command_again_once() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    place.until_status("usage", "running");
+    for update in 1..=2 {
+        let old = place.pid("usage");
+        place.update();
+        place.until("usage on the new program", || place.pid("usage") != old);
+        // The round goes on for hours, and what runs the new program has nothing to do again.
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(place.events("started").len(), 1 + update);
+        assert!(kill(place.pid("usage"), 0));
+    }
+    place.end();
+}
+
+#[test]
+fn an_update_ends_no_shift_that_somebody_else_started() {
+    let place = Place::new();
+    place.hold();
+    let shift = ["queue", "work", "--live", "--for-seconds", "600"];
+    // From another file, so the update of the kept program does not concern it.
+    let mut shift = place.command(Path::new(env!("CARGO_BIN_EXE_spool")), &shift);
+    let mut shift = shift.stdout(Stdio::null()).spawn().unwrap();
+    place.until("worker", || place.at("started").exists());
+    place.start("usage --watch 60");
+    place.until_status("usage", "running");
+    let old = place.pid("usage");
+    place.update();
+    place.until("usage on the new program", || place.pid("usage") != old);
+
+    let queue = place.json(&["queue", "status"]);
+    assert_eq!(
+        (&queue["consumer_active"], &queue["stopping"]),
+        (&json!(true), &json!(false))
+    );
+    assert!(shift.try_wait().unwrap().is_none());
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the job", || place.job() == "verified");
+    place.json(&["queue", "stop"]);
+    shift.wait().unwrap();
     place.end();
 }
 

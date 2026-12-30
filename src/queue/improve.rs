@@ -566,6 +566,12 @@ struct Track {
     /// A file it names that the project does not have, or not yet.
     #[serde(default)]
     missing: Option<String>,
+    /// The test command fails without a change, so no writer is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failing: Option<String>,
+    /// Source whose tests were last run without a change.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    checked: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -662,6 +668,9 @@ struct Change {
     /// What a judge found wrong with it after it had landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fault: Option<String>,
+    /// When. An older Spool did not write it down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fault_at: Option<u64>,
     /// The job of the change whose fault this one repairs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repairs: Option<String>,
@@ -681,6 +690,9 @@ struct Change {
     /// The half it is in, until it counts for the trial of a part of its request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lot: Option<Lot>,
+    /// Jobs this change takes back or whose lines it undoes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    undoes: Vec<String>,
 }
 
 impl Change {
@@ -695,9 +707,11 @@ impl Change {
     /// Write down how long each part of its way took. `sent` is the request that
     /// brought it to the branch `to`, if it did not only land here.
     fn arrived(&self, state: &Path, to: &str, sent: Option<flow::Sent>) -> Result<()> {
-        let Some(asked) = self.asked_at else {
-            // From before this was measured.
-            return Ok(());
+        let asked = match self.asked_at {
+            Some(asked) => asked,
+            // A take-back has no request of its own. From before this was measured.
+            None if self.angle == look::UNDO => self.at,
+            None => return Ok(()),
         };
         let way = flow::Way {
             job: &self.job,
@@ -708,6 +722,7 @@ impl Change {
             approved: self.approved_at,
             landed: self.at,
             sent,
+            undoes: &self.undoes,
         };
         flow::arrived(state, &way)
     }
@@ -863,6 +878,23 @@ impl Round<'_> {
             files.insert(name.clone(), text);
         }
         hash(&files).map(Ok)
+    }
+
+    /// Run the area's tests on the base before a writer is asked. Kept until the source changes.
+    fn base_ok(&mut self, id: &str, command: &[String], source: &str) -> Result<bool> {
+        let track = self.progress.areas.entry(id.to_owned()).or_default();
+        if track.checked == source {
+            return Ok(track.failing.is_none());
+        }
+        let ok = crate::prove::on_base(command, &self.tree.dir, self.program.timeout_ms)?;
+        let track = self.progress.areas.entry(id.to_owned()).or_default();
+        let failing = (!ok).then(|| "The test command fails without a change.".to_owned());
+        if failing.is_some() && track.failing != failing {
+            eprintln!("area {id} waits: its tests fail without a change");
+        }
+        track.failing = failing;
+        track.checked = source.to_owned();
+        Ok(ok)
     }
 
     /// Whether the budget has this much left after judging what nobody was asked
@@ -1029,7 +1061,8 @@ impl Round<'_> {
         let others = away.is_some();
         let busy = self.busy(away.unwrap_or_default());
         let mut best: Option<(u8, u64, usize)> = None;
-        for (index, area) in self.program.areas.iter().enumerate() {
+        for index in 0..self.program.areas.len() {
+            let area = self.program.areas[index].clone();
             if area
                 .files
                 .iter()
@@ -1038,7 +1071,7 @@ impl Round<'_> {
             {
                 continue;
             }
-            let source = self.source(area)?;
+            let source = self.source(&area)?;
             let track = self.progress.areas.entry(area.id.clone()).or_default();
             let missing = source.as_ref().err().cloned();
             if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
@@ -1049,23 +1082,28 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
+            let (id, command) = (area.id.clone(), area.test.clone());
+            if !self.base_ok(&id, &command, &source)? {
+                continue;
+            }
+            let track = self.progress.areas.entry(area.id.clone()).or_default();
             if track.source != source {
                 track.source = source;
                 track.tried = 0;
             }
             if track.ideas.is_empty()
-                && (track.tried >= ANGLES.len() || sure && !lands(&self.progress.log, area))
+                && (track.tried >= ANGLES.len() || sure && !lands(&self.progress.log, &area))
             {
                 continue;
             }
-            if others && !self.progress.tracker.offers.fits(area, track) {
+            if others && !self.progress.tracker.offers.fits(&area, track) {
                 continue;
             }
             let first = track.ideas.first();
             let after = match first {
                 Some(idea) if idea.urgent => 0,
                 // What the loop only thought of itself can wait for others.
-                _ if first.is_none_or(|idea| idea.judge) && self.others.have(area) => 3,
+                _ if first.is_none_or(|idea| idea.judge) && self.others.have(&area) => 3,
                 Some(_) => 1,
                 None => 2,
             };
@@ -1402,9 +1440,15 @@ impl Round<'_> {
         let (before, after, brief) = self.q.verified(entry)?;
         let writer = entry.writer.clone().context("missing writer")?;
         let held = look::held(&self.tree, &before, &after, &brief);
+        let mut undoes = look::undone_jobs(&self.tree, &before, &after);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
         change.by = Some(writer);
+        // A repair rewrites the fault. That is not undoing the change.
+        if let Some(repairs) = &change.repairs {
+            undoes.retain(|job| job != repairs);
+        }
+        change.undoes = undoes;
         if let Some(why) = held {
             change.why = Some(why);
             change.turn(State::Refused);
@@ -2133,7 +2177,7 @@ fn view(
         let why = c.why.as_deref();
         c.state == State::Landed && (why == Some(NOBODY) || why == Some(UNFINISHED))
     };
-    let faulty = log.iter().filter(|c| look::faulty(log, c)).count();
+    let faulty = look::open(log);
     // Only its history is read, whatever its branch is called.
     let tree = Tree {
         dir: dir.join("tree"),
@@ -2177,7 +2221,8 @@ fn view(
         "lines":lines.sum::<i64>(),
         "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min(),
             "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
-        "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty},
+        "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty.len()},
+        "open_faults":faulty,
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "nothing_because":reasons.iter().map(|(why, changes)| json!({"changes":changes, "why":why})).collect::<Vec<_>>(),
         "recent":recent.into_iter().map(row).collect::<Vec<_>>(),
@@ -2186,7 +2231,9 @@ fn view(
         "issues":progress.tracker.view(), "trouble":progress.trouble,
         "trial":progress.trials.told(),
     });
-    let resting = |t: &Track| t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len();
+    let resting = |t: &Track| {
+        t.missing.is_some() || t.failing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len()
+    };
     if all {
         for (key, state) in [("landings", State::Landed), ("refusals", State::Refused)] {
             let changes = log.iter().filter(|c| c.state == state);
@@ -2198,11 +2245,30 @@ fn view(
             "closed":log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
             "missing":t.missing, "resting":resting(t),
         })).collect();
+        if let Some(rows) = report["areas"].as_array_mut() {
+            for (row, (_, t)) in rows.iter_mut().zip(&progress.areas) {
+                if let Some(failing) = &t.failing {
+                    row["failing"] = json!(failing);
+                }
+            }
+        }
     } else {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        let missing = progress.areas.iter().filter(|(_, t)| t.missing.is_some());
-        report["areas"] = missing
-            .map(|(id, t)| json!({"id":id, "missing":t.missing}))
+        let waiting = progress
+            .areas
+            .iter()
+            .filter(|(_, t)| t.missing.is_some() || t.failing.is_some());
+        report["areas"] = waiting
+            .map(|(id, t)| {
+                let mut row = json!({"id":id});
+                if let Some(missing) = &t.missing {
+                    row["missing"] = json!(missing);
+                }
+                if let Some(failing) = &t.failing {
+                    row["failing"] = json!(failing);
+                }
+                row
+            })
             .collect();
         report["resting"] = json!(progress.areas.values().filter(|t| resting(t)).count());
         report["older"] = json!(older);

@@ -9,6 +9,7 @@ mod batch;
 mod browser;
 mod characters;
 mod checks;
+mod cloud;
 mod community;
 mod compute;
 mod contribute;
@@ -34,6 +35,7 @@ mod io_counts;
 mod kit;
 mod lab;
 mod lead;
+mod lease;
 mod leftover;
 mod live;
 mod map;
@@ -45,6 +47,7 @@ mod numbers;
 #[cfg(test)]
 mod odd;
 mod offers;
+mod outcome;
 mod outcomes;
 mod outside;
 mod overview;
@@ -162,6 +165,8 @@ impl From<FixedPermissions> for Permissions {
 enum Command {
     /// See how busy each computer is.
     Compute(compute::Options),
+    /// Sign in to Spool Cloud, link this factory, and show the link.
+    Cloud(cloud::Options),
     /// See what fills the disk of each computer, and free space.
     Storage(storage::Options),
     /// Read how to do something. Works offline and fits this version.
@@ -192,6 +197,8 @@ enum Command {
     Models,
     /// See what makers offer you, and watch for a free Claude reset.
     Offers(offers::Options),
+    /// Hold the writer lease between the laptop and the standby.
+    Lease(lease::Options),
     /// Keep Spool and your agents up to date.
     Upkeep {
         #[command(subcommand)]
@@ -438,6 +445,9 @@ enum Command {
     /// Runs checks for the Spool on another computer, which starts it over SSH.
     #[command(hide = true)]
     Away,
+    /// Count verified outcomes from the queue ledger. Does not charge.
+    #[command(hide = true)]
+    Outcome,
     /// Read the log of one run, or see where recent time was spent.
     Trace(trace::Options),
     /// Give up an unclear run after its workers have stopped.
@@ -513,6 +523,7 @@ fn app(cli: Cli) -> Result<Value> {
         }
         Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
         Command::Away => return checks::serve(),
+        Command::Outcome => return outcome::run(),
         Command::Vault { action } => return vault::run(action, &cli.pool),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
@@ -842,6 +853,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Providers(options) => return providers::run(&pool, state, options),
         Command::Models => return models::run(&pool, state),
         Command::Offers(options) => return offers::run(&pool, state, options),
+        Command::Cloud(options) => return cloud::run(&pool, options),
+        Command::Lease(options) => return lease::run(state, options),
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
         Command::Map(options) => return map::run(&pool, state, &options),
@@ -1274,7 +1287,9 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Access(o)) if person && o.sign_in.is_none() => Some(sign_ins::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
-        Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
+        Some(Command::Teammates(o)) if person && (o.hand.is_some() || o.talk.is_some()) => {
+            Some(teammates::text)
+        }
         Some(Command::Numbers(_)) if person => Some(numbers::text),
         Some(Command::Offers(_)) if person => Some(offers::text),
         Some(Command::Remote { .. }) if person => Some(remote::text),

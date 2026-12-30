@@ -37,6 +37,9 @@ if action == "status":
     print(json.dumps({"version": 1, "status": json.loads(record.read_text())["status"]}))
     sys.exit(0)
 mission = Path(first)
+if "budget" not in json.loads(mission.read_text()):
+    print(json.dumps({"docs": "x", "error": f"parse {mission}: missing field `budget`"}), file=sys.stderr)
+    sys.exit(2)
 with (root / "calls").open("a") as log:
     print(action, mission.name, file=log)
 reply = dict(version=1, input_sha256=digest(mission), pool_sha256=digest(pool),
@@ -73,7 +76,7 @@ class RecurringTests(unittest.TestCase):
         self.pool = self.root / "pool.json"
         self.pool.write_text('{"version":1}')
         self.mission = self.root / "mission.json"
-        self.mission.write_text('{"version":1,"goal":"PRIVATE"}')
+        self.mission.write_text('{"version":1,"goal":"PRIVATE","budget":1}')
         self.check = self.root / "check.py"
         self.check.write_text(
             "import sys\n"
@@ -211,9 +214,18 @@ class RecurringTests(unittest.TestCase):
         self.assertEqual(self.tick(epoch(hour=9, minute=30)), [])
         self.assertEqual(self.adds(), 1)
 
+    def test_a_mission_that_the_queue_refuses_says_why_on_standard_error(self):
+        self.mission.write_text('{"version":1,"goal":"PRIVATE"}')
+        self.write_schedules()
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            (event,) = self.tick(epoch(hour=9, minute=20))
+        self.assertEqual((event["event"], event["reason"], event["code"]), ("skipped", "submission_failed", 2))
+        self.assertNotIn("PRIVATE", json.dumps(event))
+        self.assertEqual(error.getvalue(), f"parse {self.mission}: missing field `budget`\n")
+
     def test_changed_mission_adds_nothing(self):
         self.write_schedules()
-        self.mission.write_text('{"version":1,"goal":"PRIVATE edit"}')
+        self.mission.write_text('{"version":1,"goal":"PRIVATE edit","budget":1}')
         (event,) = self.tick(epoch(hour=9, minute=20))
         self.assertEqual((event["event"], event["reason"]), ("skipped", "mission_changed"))
         self.assertEqual(self.adds(), 0)

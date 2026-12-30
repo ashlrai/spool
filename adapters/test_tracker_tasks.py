@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import urllib.parse
 from unittest import mock
 
@@ -249,26 +250,51 @@ class Tasks(unittest.TestCase):
             with self.assertRaisesRegex(adapter.Refused, "advance"):
                 adapter.run(args, b"", {"T": TOKEN})
 
+    def jira(self, answer, *extra):
+        args = adapter.parse(["--fetch", "jira", "--site", "jira.example.net", "--project", "PROJ",
+                              "--email", "a@b.c", "--token-env", "JIRA_TOKEN", *extra])
+        with mock.patch.object(adapter, "request_json", answer):
+            return adapter.run(args, b"", {"JIRA_TOKEN": TOKEN})
+
     def test_jira_fetch_pages(self):
+        """As Jira's cloud does today: a token leads to the next page, and no page has a total."""
         seen = []
 
         def fake(url, headers, payload):
-            seen.append(url)
-            start = int(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["startAt"][0])
-            return {"startAt": start, "maxResults": 50, "total": 5,
-                    "issues": [jira_issue(f"PROJ-{i}", f"i{i}", labels=[LABEL])
-                               for i in range(start, min(start + 3, 5))]}
+            address = urllib.parse.urlsplit(url)
+            query = urllib.parse.parse_qs(address.query)
+            seen.append((address.path, query.get("nextPageToken"), "startAt" in query))
+            first = "nextPageToken" not in query
+            ids = range(3) if first else range(3, 5)
+            return {"issues": [jira_issue(f"PROJ-{i}", f"i{i}", labels=[LABEL]) for i in ids],
+                    "isLast": not first, **({"nextPageToken": "more"} if first else {})}
 
-        with mock.patch.object(adapter, "request_json", fake):
-            args = adapter.parse(["--fetch", "jira", "--site", "jira.example.net",
-                                  "--project", "PROJ", "--email", "a@b.c",
-                                  "--token-env", "JIRA_TOKEN", *self.args()])
-            out = adapter.run(args, b"", {"JIRA_TOKEN": TOKEN})
-        self.assertEqual(len(seen), 2)
+        out = self.jira(fake, *self.args())
+        path = "/rest/api/3/search/jql"
+        self.assertEqual(seen, [(path, None, False), (path, ["more"], False)])
         self.assertEqual([t["id"] for t in out["tasks"]],
                          [f"PROJ-{i}" for i in range(5)])
         self.assertEqual(out["written"], 5)
         self.assertNotIn(TOKEN, json.dumps(out))
+
+    def test_jira_pages_that_lead_nowhere(self):
+        with self.assertRaisesRegex(adapter.Refused, "advance"):
+            self.jira(lambda *_: {"issues": [], "isLast": False, "nextPageToken": "same"})
+        count = iter(range(10 ** 6))
+        with self.assertRaisesRegex(adapter.Refused, "did not end"):
+            self.jira(lambda *_: {"issues": [], "nextPageToken": str(next(count))})
+        # The last page may still carry a token.
+        out = self.jira(lambda *_: {"issues": [jira_issue("PROJ-1", "t")], "isLast": True, "nextPageToken": "x"})
+        self.assertEqual([t["id"] for t in out["tasks"]], ["PROJ-1"])
+
+    def test_a_refused_fetch_says_its_number_and_nothing_else(self):
+        """A wrong token and an address that is gone need different answers."""
+        gone = urllib.error.HTTPError("https://jira.example.net", 410, f"echo {TOKEN}", None, None)
+        for raised, says in ((gone, "fetch failed with HTTP 410"), (OSError(TOKEN), "fetch failed")):
+            with mock.patch.object(adapter.urllib.request, "urlopen", side_effect=raised):
+                with self.assertRaises(adapter.Refused) as refused:
+                    adapter.request_json("https://jira.example.net", {}, None)
+            self.assertEqual(str(refused.exception), says)
 
     def test_jira_fetch_basic_auth_and_bounds(self):
         seen = []

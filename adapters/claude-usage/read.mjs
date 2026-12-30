@@ -14,14 +14,15 @@ const late = (why) => Object.assign(told(why), { exitCode: 75 });
 const UNKNOWN =
   "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
   "and the install line on https://spoolsf.com again.";
+const AGAIN = "Start over in a new folder";
 // Signed out, too old, or signed in with something that shows no limits. Its
 // answer is the same.
 const NO_PLAN =
   "Claude Code names no limits of a plan. Sign in to your plan with claude auth login. Spool " +
   "passes it no token or key from your terminal. If you are signed in, run claude update. If that " +
-  "does not help, set a limit of your own: " +
+  `does not help, choose a limit of your own. ${AGAIN} with --limit claude=CALLS/TIME in place of ` +
+  "its --track, or change pool.json: " +
   "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
-const AGAIN = "Start over in a new folder";
 const RETRY =
   "Run spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.";
 

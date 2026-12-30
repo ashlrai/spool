@@ -525,3 +525,31 @@ fn a_sign_in_that_ends_soon_is_an_entry_once() {
     place.cli(&["inbox", "answer", &id, "go"]);
     assert_eq!(entries(), Vec::<Value>::new());
 }
+
+#[test]
+fn the_doctor_says_why_a_worker_in_the_cloud_can_start_no_session() {
+    let mut place = Place::new();
+    let route = |group: &str, env: Value| {
+        json!({"group":group,"command":["python3", "-I", "-S", "worker.py", "grok"],"units":1,"probe":true,
+            "context_bytes":8192,"env":env,"target":{"kind":"hosted_session","provider":"claude"}})
+    };
+    let plan = json!({"slots":1,"billing":"subscription","limit":100});
+    place.pool["groups"]["cloud"] = plan;
+    place.pool["groups"]["paid"] = json!({"slots":1,"billing":"credit"});
+    place.pool["resources"]["ready"] = route("cloud", json!(["HOME"]));
+    place.pool["resources"]["keyless"] = route("cloud", json!(["HOME", "MADE_UP_TOKEN"]));
+    place.pool["resources"]["dear"] = route("paid", json!(["HOME"]));
+    let said = place.cli(&["doctor", "--json"]);
+    let sessions = &said["sessions"];
+    let token = "`MADE_UP_TOKEN` is not set here, and not in Spool's vault either.";
+    let limit = "It is paid for each use, so its group needs a `limit` in the pool.";
+    let row = |why: Value| json!({"provider":"claude","can_start":why.is_null(),"why":why});
+    assert_eq!(
+        *sessions,
+        json!({"ready":row(json!(null)),"keyless":row(json!(token)),"dear":row(json!(limit))})
+    );
+    assert_eq!(place.calls(), 0, "nobody was asked");
+    // A value that is there is never said.
+    let home = place.root().display().to_string();
+    assert!(!sessions.to_string().contains(&home), "{sessions}");
+}
