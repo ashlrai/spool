@@ -4,6 +4,20 @@ use crate::{
     spec::{Map, Pool, Request},
 };
 use anyhow::Result;
+use std::io;
+
+struct ByteCount(usize);
+
+impl io::Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Exact wire byte length of a serialized writer request, including #791
 /// writable deduplication, JSON escaping, and baseline feedback.
@@ -24,7 +38,9 @@ pub(in crate::queue::improve) fn request_bytes(
         feedback: feedback_text,
         timeout_ms,
     };
-    Ok(serde_json::to_vec(&req)?.len())
+    let mut count = ByteCount(0);
+    serde_json::to_writer(&mut count, &req)?;
+    Ok(count.0)
 }
 
 pub(in crate::queue::improve) fn baseline_feedback(hint: &str) -> String {
@@ -130,6 +146,7 @@ pub(in crate::queue::improve) fn fit_texts(
 // to the allocating implementation trips the regression test.
 #[cfg(test)]
 mod serde_json {
+    pub(super) use ::serde_json::to_writer;
     use std::cell::Cell;
 
     thread_local! {
