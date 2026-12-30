@@ -45,7 +45,7 @@ def local_path(path):
 
 # Exclude relative, empty and double-slash entries even on Windows, where
 # which() can otherwise resolve a file from the current checkout before PATH.
-SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+SEARCH = tuple(p for p in map(Path, dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep)))
                if local_path(p) and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 

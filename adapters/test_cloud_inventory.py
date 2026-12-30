@@ -1162,6 +1162,13 @@ class InventoryTests(unittest.TestCase):
         row = self.inspect("codex", top, {("exec", "--help"): RuntimeError("PRIVATE_threads")})
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_search_path_keeps_each_repeated_entry_once(self):
+        entries = (self.root / "bin", self.root)
+        with patch.dict(os.environ, PATH=os.pathsep.join(map(str, entries * 16))):
+            loaded = runpy.run_path(cloud.__file__)
+        self.assertEqual(len(loaded["SEARCH"]), 2)
+        self.assertEqual(loaded["SEARCH"], entries)
+
     def test_search_path_ignores_double_slash_entries(self):
         with patch.dict(os.environ, PATH=os.pathsep.join(["//evil/share", str(self.root)])):
             loaded = runpy.run_path(cloud.__file__)
