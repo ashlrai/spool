@@ -437,8 +437,10 @@ request that does not carry `SPOOL_LEASE_TOKEN`. The hosted brain in
 each job only while the standby holds that lease. A laptop that is still
 beating keeps the lease. `spool lease beat --host laptop` posts that beat
 to `SPOOL_LEASE_URL` when `SPOOL_LEASE_TOKEN` is set, using the factory id
-from `spool cloud login`. A running `spool service` posts the same beat
-every 5 seconds. If the laptop stays quiet for 25 seconds, the
+from `spool cloud login`. The other `spool lease` commands ask there too, and
+only that lease decides then, by its own clock. While it does not answer,
+nothing starts. A running `spool service` posts the same beat every 5
+seconds. If the laptop stays quiet for 25 seconds, the
 Durable Object alarm claims the lease for the standby and keeps beating.
 While the standby holds the lease, that alarm also runs each queued job
 from the stored checkpoint once. A cron trigger every minute keeps the
