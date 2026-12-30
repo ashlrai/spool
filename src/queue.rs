@@ -2047,10 +2047,15 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     } else {
                         workspace::prepare(&s)?
                     };
-                    let mut job = queue.add(s, &pool)?;
-                    if let Some(workspace) = workspace {
-                        job["workspace"] = workspace;
+                    // A look adds nothing. The hash that it shows is for the same command again.
+                    if let Some(shown) = workspace.as_ref().filter(|_| s.expect_workspace.is_none())
+                    {
+                        let summary = workspace::told(id, shown);
+                        return Ok(
+                            json!({"version":1, "id":id, "accepted":false, "workspace":shown, "summary":summary}),
+                        );
                     }
+                    let mut job = queue.add(s, &pool)?;
                     if job["duplicate"] != true {
                         let next = if queue.paused()? {
                             "The queue is paused. `spool queue resume` allows new jobs again."
@@ -2060,7 +2065,18 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                             "`spool queue work --all-in --live` starts a shift."
                         };
                         let id = job["id"].as_str().context("missing ID")?;
-                        job["summary"] = json!(format!("{id} is in the queue. {next}"));
+                        let mut said = format!("{id} is in the queue. {next}");
+                        if let Some(made) = &workspace {
+                            let [dir, branch] = ["dir", "branch"].map(|key| made[key].as_str());
+                            let (dir, branch) =
+                                (dir.unwrap_or_default(), branch.unwrap_or_default());
+                            said +=
+                                &format!("\nThe working copy is in {dir}, on the branch {branch}.");
+                        }
+                        job["summary"] = json!(said);
+                    }
+                    if let Some(workspace) = workspace {
+                        job["workspace"] = workspace;
                     }
                     Ok(job)
                 }

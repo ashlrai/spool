@@ -104,7 +104,18 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
         .unwrap()
         .to_owned();
     assert!(!preview_dir.exists());
-    assert_eq!(shown["id"], "try");
+    // To look adds nothing, so the same command goes on with the hash.
+    assert!(!root.join(".spool/jobs/try").exists());
+    let words = shown["summary"].as_str().unwrap();
+    for says in [
+        "try is not in the queue",
+        "\n  branch  spool/try\n",
+        "\n  runs    python3 -c \"from pathlib import Path;",
+        "\n  copies  fixtures, 15 bytes\n",
+        &format!("\n  --expect-workspace {hash}"),
+    ] {
+        assert!(words.contains(says), "{says}\n{words}");
+    }
 
     let work = root.join("work");
     let refused = invoke(
@@ -145,9 +156,40 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
     );
     assert_eq!(made["workspace"]["status"], "ready");
     assert_eq!(made["id"], "copy");
+    let words = made["summary"].as_str().unwrap();
+    assert!(words.starts_with("copy is in the queue."), "{words}");
+    assert!(words.contains("branch spool/copy"), "{words}");
     assert_eq!(fs::read_to_string(work.join("setup.done")).unwrap(), "ok");
     assert_eq!(
         fs::read_to_string(work.join("fixtures/seed.json")).unwrap(),
         "{\"made\": true}\n"
     );
+
+    // A setup that fails says why, and where the working copy is.
+    fs::write(
+        repo.join(".spool-workspace.json"),
+        json!({"setup":["sh","-c","echo first; echo no such package; exit 3"]}).to_string(),
+    )
+    .unwrap();
+    git(&repo, &["commit", "-qam", "Second"]);
+    let broken = root.join("broken");
+    let mut args = vec![
+        "add",
+        "project/mission.json",
+        "--id",
+        "broken",
+        "--workspace",
+    ];
+    args.push(broken.to_str().unwrap());
+    let shown = invoke(root, &args, 0);
+    let hash = shown["workspace"]["preview_sha256"].as_str().unwrap();
+    args.extend(["--expect-workspace", hash]);
+    let refused = invoke(root, &args, 2);
+    let text = refused["error"].as_str().unwrap();
+    assert!(text.contains("ended with 3: no such package"), "{text}");
+    assert!(
+        text.contains("broken, on the branch spool/broken"),
+        "{text}"
+    );
+    assert!(!root.join(".spool/jobs/broken").exists());
 }
