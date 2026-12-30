@@ -385,6 +385,13 @@ class Import(unittest.TestCase):
             with self.subTest(quote=quote):
                 self.assertEqual(converter.section(lines, "Summary"), chosen)
 
+    def test_horizontal_rule_after_an_empty_list_item_keeps_the_selected_section(self):
+        for marker in ("-", "+", "*", "1.", "1)"):
+            chosen = ["## Summary", "", marker + " " + ANS, marker, "---", "More"]
+            lines = chosen + ["## Other", "PRIVATE_BODY"]
+            with self.subTest(marker=marker):
+                self.assertEqual(converter.section(lines, "Summary"), chosen)
+
     def test_underlined_heading_does_not_cross_a_horizontal_rule(self):
         for rule in ("***", "___", "** *", "_ _ _", "-- -"):
             chosen = ["## Summary", ANS, rule]
