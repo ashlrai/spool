@@ -6,13 +6,15 @@ templates. Messages arrive as JSON on standard input, or this adapter reads
 the channel itself with --fetch through Slack's read-only history and replies
 methods. A message that starts with a mention of Spool's member, then the
 name of a template, then a short request becomes one draft in the drafts
-folder: the template whose goal gained the quoted request, next to the
-channel, thread and message time it came from.
+folder: the template whose goal gained the quoted request. The channel, thread
+and message time it came from are in a file of the same name in the folder
+"from" beside it.
 
 Messages from bots, edits, other people and other channels give nothing, an
 unknown template is reported, and reading a message again gives the same
 draft, never a second one. This adapter sends no Slack message and adds
-nothing to the queue: the owner reviews every draft and submits it.
+nothing to the queue: the owner reviews every draft and submits it, with
+`spool queue add DRAFT --id ID`.
 """
 import argparse
 import http.client
@@ -262,18 +264,22 @@ def draft_name(channel, ts):
     return channel + "-" + ts.replace(".", "-") + ".json"
 
 
-def draft(name, template, channel, row, request):
+def draft(template, request):
     """The template's mission with the quoted request added to its goal alone."""
-    thread = row.get("thread_ts")
     mission = dict(template)
     mission["goal"] = mission["goal"].rstrip() + '\n\n"' + request + '"'
     check(len(mission["goal"]) <= 65536, "request_too_long")
+    return mission
+
+
+def origin(name, channel, row, request):
+    """Where a draft came from. The queue refuses a mission that holds this itself."""
     return {"version": 1, "kind": "slack_request", "template": name,
-            "channel": channel, "thread": thread or row["ts"], "ts": row["ts"],
-            "sender": row["user"], "request": request, "mission": mission}
+            "channel": channel, "thread": row.get("thread_ts") or row["ts"], "ts": row["ts"],
+            "sender": row["user"], "request": request}
 
 
-def write_draft(path, item):
+def write_new(path, item):
     raw = json.dumps(item, ensure_ascii=False, sort_keys=True, indent=2).encode() + b"\n"
     try:
         write_once(path, raw)
@@ -282,6 +288,15 @@ def write_draft(path, item):
         return False
     sync_directory(path.parent)
     return True
+
+
+def write_draft(folder, file, mission, source):
+    sources = folder / "from"
+    check(not sources.is_symlink(), "invalid_drafts")
+    sources.mkdir(exist_ok=True)
+    # The draft comes last, so none is ever there without its origin.
+    write_new(sources / file, source)
+    return write_new(folder / file, mission)
 
 
 def process(rows, cfg, state, folder):
@@ -325,7 +340,7 @@ def process(rows, cfg, state, folder):
             report["unknown_templates"].append({"template": name, "ts": ts, "sender": user})
             continue
         file = draft_name(channel, ts)
-        if write_draft(folder / file, draft(name, cfg.templates[name], channel, row, request)):
+        if write_draft(folder, file, draft(cfg.templates[name], request), origin(name, channel, row, request)):
             report["drafts"].append(file)
         else:
             report["known"] += 1
@@ -335,7 +350,19 @@ def process(rows, cfg, state, folder):
     return report
 
 
-def load_templates(folder):
+def root_from(template, here, drafts):
+    """The template's project as its drafts name it, because a root begins at its own file."""
+    root = template.get("root", ".")
+    if not isinstance(root, str) or Path(root).is_absolute():
+        return root
+    project = (here / root).resolve()
+    try:
+        return Path(os.path.relpath(project, drafts)).as_posix()
+    except ValueError:  # Another drive on Windows.
+        return project.as_posix()
+
+
+def load_templates(folder, drafts):
     check(folder.is_dir() and not folder.is_symlink(), "invalid_templates")
     found = {}
     for path in sorted(folder.glob("*.json")):
@@ -344,7 +371,7 @@ def load_templates(folder):
         item = decode(path.read_bytes())
         check(item.get("version") == 1 and isinstance(item.get("goal"), str) and item["goal"].strip(),
               "invalid_template")
-        found[path.stem] = item
+        found[path.stem] = dict(item, root=root_from(item, folder, drafts))
     check(found, "invalid_templates")
     return found
 
@@ -403,7 +430,7 @@ def configure(args):
     state = args.state if args.state is not None else drafts / ".slack-requests.json"
     return argparse.Namespace(channel=args.channel, people=people, bot=args.bot,
                               workspace=args.workspace, drafts=drafts, state=state.resolve(),
-                              templates=load_templates(args.templates.resolve()))
+                              templates=load_templates(args.templates.resolve(), drafts))
 
 
 def main(argv=None):
