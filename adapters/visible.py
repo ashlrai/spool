@@ -228,14 +228,15 @@ _METERS = r"""
     const dialog = dialogs[0];
     if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
     const shared = new Set();
-    for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
+    const meterSelector = 'meter,[role="meter"]';
+    for (const meter of Array.from(dialog.querySelectorAll(meterSelector))) {
         if (meter.closest('form,[role="dialog"]') !== dialog || !visible(meter)) continue;
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
             if (!p || p === dialog || shared.has(p)) break;
-            if (p.querySelectorAll('meter,[role="meter"]').length !== 1) {
+            if (p.querySelectorAll(meterSelector).length !== 1) {
                 shared.add(p);
                 break;
             }

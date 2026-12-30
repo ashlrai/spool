@@ -133,7 +133,8 @@ class InventoryTests(unittest.TestCase):
 
     def test_missing_count_protocol_or_profile_never_falls_back_to_history(self):
         top = "Commands:\n  agents [options]"
-        for flags in ("  --all", "  --json", "  --json-schema <spec>\n  --setting-sources <sources>"):
+        for flags in ("  --all", "  --json", "  --json-schema <spec>\n  --setting-sources <sources>",
+                      "  --json\n  -s,\n          --setting-sources is unavailable"):
             row=self.inspect("claude", top, {("agents","--help"):f"Usage: claude agents\n{flags}"})
             self.assertIsNone(row["active_local"])
             self.assertNotIn(ACTIVE,self.calls)

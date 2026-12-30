@@ -273,7 +273,7 @@ def help_fields(text, usage):
     require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
     flags = set()
     if "--" in plain:
-        flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
+        flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
         if not line or line.isspace():
