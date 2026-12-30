@@ -167,7 +167,7 @@ fn project(
     let last = r.events.last().context("missing leader event")?;
     let at = last["at"].as_u64().context("missing leader time")?;
     ensure!(
-        units <= u64::from(s.budget)
+        units.saturating_sub(r.refused()) <= u64::from(s.budget)
             && writer.is_none_or(|w| s.resources.iter().any(|id| id == w))
             && ((state == "verified") == r.candidate_sha256.is_some()),
         "invalid leader result"

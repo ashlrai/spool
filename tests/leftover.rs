@@ -386,6 +386,26 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
     assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
 }
 
+#[test]
+fn a_week_that_has_not_begun_does_not_go_first_because_somebody_looked_twice() {
+    let plan = two_plans(LASTS, Some(UNTOUCHED));
+    let path = plan.0.path().join(".spool/usage.jsonl");
+    let kept = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<_> = kept.lines().filter(|l| !l.contains("grok-week")).collect();
+    // A refresh, and then the shift that reads again.
+    let looks = [3, 0].map(|ago| {
+        let at = now() - ago;
+        json!({"window":"grok-week","at":at,"left_bps":10_000,"ends_at":at + 300}).to_string()
+    });
+    lines.extend(looks.iter().map(String::as_str));
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let choice = plan.cli(&["plan", "mission.json", "--all-in"]);
+    assert_eq!(choice["action"], "opus", "{}", choice["why"]);
+    let usage = plan.cli(&["usage"]);
+    assert_eq!(usage["windows"]["grok-week"]["forecast"], Value::Null);
+    assert!(!usage["leftover"].to_string().contains("grok-week"));
+}
+
 /// Two hours from now the clocks go forward, or back, in a place that is made up.
 #[cfg(unix)]
 #[test]
@@ -643,7 +663,9 @@ fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
     assert!(account["places"].as_u64() >= Some(3), "{account}");
     let why = account["places_why"].as_str().unwrap();
     assert!(
-        why.contains(" at once instead of 1, because some of its plan would expire "),
+        why.contains(
+            " at once instead of 1, because a shift saw that some of its plan would expire "
+        ),
         "{why}"
     );
 }

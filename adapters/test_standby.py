@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
 SPOOL = os.environ.get("SPOOL_BIN")
@@ -47,14 +48,17 @@ class Computer:
                 "group": "local", "units": 1, "context_bytes": 393_216,
                 "command": [sys.executable, "-I", "-S", str(self.root / "worker.py"), str(self.root)]}},
             "actions": {"one": {"writer": "cpu"}}}))
-        # What `spool service start queue work` writes. That also needs a system that starts it.
-        order = {"args": ["queue", "work"], "seconds": 14400, "folder": str(self.root),
-                 "pool": str(self.pool), "path": os.environ["PATH"], "stops": 0, "turn": 1}
-        (self.root / ".spool").mkdir()
-        (self.root / ".spool/service.json").write_text(
-            json.dumps({"version": 1, "program": SPOOL, "commands": {"queue": order}}))
+        self.keep()
         self.supervisor, self.more = None, {}
         test.addCleanup(self.off)
+
+    def keep(self):
+        """What `spool service start queue work` writes. That also needs a system that starts it."""
+        order = {"args": ["queue", "work"], "seconds": 14400, "folder": str(self.root),
+                 "pool": str(self.pool), "path": os.environ["PATH"], "stops": 0, "turn": 1}
+        (self.root / ".spool").mkdir(exist_ok=True)
+        (self.root / ".spool/service.json").write_text(
+            json.dumps({"version": 1, "program": SPOOL, "commands": {"queue": order}}))
 
     def environment(self, **more):
         kept = {name: value for name, value in os.environ.items() if not name.startswith("SPOOL_")}
@@ -132,6 +136,7 @@ class StandbyTests(unittest.TestCase):
         self.assertIn(f"spool cloud standby {self.url} --for {first['name']}", first["summary"])
         second = self.standby.spool("cloud", "standby", self.url, "--for", first["name"], SPOOL_LEASE_TOKEN=TOKEN)
         self.assertEqual(second["host"], "standby")
+        self.name = first["name"]
 
     def gone(self):
         self.lease.kill()
@@ -227,6 +232,69 @@ class StandbyTests(unittest.TestCase):
         # Once the laptop shares its queue no more, both are on their own.
         self.assertFalse(laptop.spool("cloud", "standby", "--off")["shared"])
         self.assertEqual(list((laptop.root / "config/spool").glob("lease-*")), [])
+
+    def asleep(self):
+        """The laptop sleeps in the middle of its second job, and the standby has begun with it."""
+        laptop, standby = self.laptop, self.standby
+        laptop.add("first")
+        laptop.on()
+        self.until("the first job", lambda: laptop.jobs()["first"] == "verified")
+        standby.on()
+        self.until("both to be there", lambda: "goes on once it is quiet" in standby.says())
+        (laptop.root / "hold").touch()
+        (standby.root / "hold").touch()
+        laptop.add("second")
+        self.until("the second job", lambda: "second" in laptop.calls())
+        # Until the lease has that job.
+        time.sleep(3 * 5 / PACE)
+        laptop.tell(signal.SIGSTOP)
+        self.until("the standby", lambda: standby.calls() == ["second"])
+
+    def test_what_a_stopped_standby_did_last_is_not_done_again(self):
+        self.asleep()
+        laptop, standby = self.laptop, self.standby
+
+        def spoke():
+            ask = Request(f"{self.url}/lease/{self.name}", b'{"op": "status"}', {"Authorization": "Bearer " + TOKEN})
+            with urlopen(ask, timeout=5) as answer:
+                return json.load(answer)["last_beat"]
+
+        standby.spool("service", "stop")
+        # The job ends right after its computer spoke to the lease, and the shift before it does again.
+        last = spoke()
+        self.until("the next beat", lambda: spoke() != last)
+        time.sleep(.1)
+        (standby.root / "hold").unlink()
+        self.until("the end of the standby", lambda: standby.supervisor.poll() is not None)
+        self.assertEqual(standby.jobs()["second"], "verified")
+        # The laptop starts again, as after a night without power.
+        laptop.off()
+        (laptop.root / "hold").unlink()
+        laptop.on()
+        self.until("the result of the standby", lambda: laptop.jobs()["second"] == "verified")
+        self.assertEqual(laptop.calls(), ["first", "second"])
+
+    def test_a_standby_ends_its_work_when_a_person_stops_the_laptop(self):
+        self.asleep()
+        laptop, standby = self.laptop, self.standby
+        standby.add("third")
+        laptop.tell(signal.SIGCONT)
+        laptop.spool("service", "stop")
+        (laptop.root / "hold").unlink()
+        self.until("the end of the laptop", lambda: laptop.supervisor.poll() is not None)
+        self.until("the word of it", lambda: "ended the work on the laptop" in standby.says())
+        time.sleep(2)
+        (standby.root / "hold").unlink()
+        self.until("the end of its turn", lambda: "leaves it alone, too" in standby.says())
+        time.sleep(40 / PACE)
+        self.assertEqual(standby.jobs(), {"first": "verified", "second": "verified", "third": "queued"})
+
+        # Whoever starts the laptop again gets all of it.
+        laptop.keep()
+        laptop.on()
+        self.until("both jobs", lambda: laptop.jobs().get("third") == "verified")
+        self.assertEqual(laptop.jobs()["second"], "verified")
+        self.assertEqual(standby.calls(), ["second"])
 
     def test_who_only_signed_in_waits_for_nobody(self):
         alone = Computer(self)
