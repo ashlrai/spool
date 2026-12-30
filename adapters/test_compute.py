@@ -462,7 +462,12 @@ class ComputeTests(unittest.TestCase):
             for name, said, battery in (
                 ("AC", dict(type="Mains", online="0"), False),
                 ("mouse", dict(type="Battery", status="Discharging", scope="Device"), False),
+                ("BAT0", dict(type="Battery"), None),
+                ("BAT0", dict(type="Battery", status="Unknown"), None),
+                ("BAT0", dict(type="Battery", status="Full"), False),
+                ("BAT0", dict(type="Battery", status="Not charging"), False),
                 ("BAT0", dict(type="Battery", status="Charging"), False),
+                ("BAT1", dict(type="Battery"), None),
                 ("BAT0", dict(type="Battery", status="Discharging"), True),
             ):
                 (Path(root) / name).mkdir(exist_ok=True)
