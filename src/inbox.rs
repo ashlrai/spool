@@ -861,19 +861,23 @@ pub(crate) fn answer(
     }
     let all = wanted.len();
     match (failed.len(), failed.pop()) {
-        (_, None) => Ok(json!({"version":1,"answered":done,"sent":sent})),
+        (_, None) => {
+            let (sent, says) = sent.unzip();
+            let says = says.flatten().filter(|_| all == 1);
+            Ok(json!({"version":1,"answered":done,"sent":sent,"says":says}))
+        }
         (1, Some(why)) if all == 1 => Err(why),
         (some, Some(why)) => bail!("{some} of {all} did not work: {why}"),
     }
 }
 
-/// Give one entry its answer, and say which one that was.
+/// Give one entry its answer, and say which one that was and what comes of it.
 fn give(
     (pool, state, path): (&Pool, &Path, &Path),
     entry: &Entry,
     said: &Said,
     away: bool,
-) -> Result<String> {
+) -> Result<(String, Option<String>)> {
     let picked = match said {
         Said::Answer(name) if away => entry.answer(name).map(Answer::afar),
         Said::Answer(name) => entry.answer(name).cloned(),
@@ -916,11 +920,10 @@ fn give(
         ensure!(helped, "it still does not work");
         Ok(())
     });
+    let says = entry.after(picked, None);
     Book::edit(state, |book| {
         let said = match &result {
-            Ok(()) => entry
-                .after(picked, None)
-                .map(|done| (State::Done, done, now())),
+            Ok(()) => says.clone().map(|done| (State::Done, done, now())),
             Err(why) => Some((State::Failed, why.to_string(), now())),
         };
         book.runs.remove(id);
@@ -945,7 +948,7 @@ fn give(
     })?;
     let (Said::Answer(own) | Said::Words(own)) = said;
     let sent = picked.map_or(own.trim(), |answer| &answer.label);
-    result.map(|()| sent.to_owned())
+    result.map(|()| (sent.to_owned(), says))
 }
 
 /// How this command can be taken back, if it can.
@@ -2010,6 +2013,9 @@ pub fn text(data: &Value) -> String {
             Some(sent) if done.len() == 1 => writeln!(out, "Your answer: “{sent}”"),
             _ => writeln!(out, "Answered: {}.", done.len()),
         };
+        if let Some(says) = data["says"].as_str() {
+            let _ = writeln!(out, "{says}");
+        }
     }
     if let Some(about) = data["about"].as_str() {
         let about = match about {
@@ -2486,6 +2492,8 @@ You are asked about this, until you say:
         let none = json!({"entries":[],"always":[]});
         assert_eq!(text(&none), "Nothing needs you.\n\n");
         assert_eq!(text(&json!({"answered":["a","b"]})), "Answered: 2.\n");
+        let one = json!({"answered":["a"],"sent":"No","says":"You left it."});
+        assert_eq!(text(&one), "Your answer: “No”\nYou left it.\n");
     }
 
     #[test]

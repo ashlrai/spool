@@ -13,7 +13,7 @@ import { Empty, MetricBar, Spin, useMore, WorkerLabel } from './ui'
 import './improve.css'
 
 type Change={job:string;area:string;angle:string;at:number;state:string;queue_status?:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string;fault?:string;repairs?:string}
-type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null}
+type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null;failing?:string|null}
 type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number;released?:boolean}}
 type Issues={why?:string|null;open:Issue[]}
@@ -114,6 +114,7 @@ function Sessions({app}:{app:App}){
 function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
   const {stage,why}=row.delivery, stuck=stage==='failing'||stage==='closed'||(why&&stage!=='checking')
   const blocked=row.blocked_context?.[0]
+  const able=row.areas.filter(area=>!area.missing&&!area.failing), red=row.areas.filter(area=>area.failing).length
   const generic=row.open.filter(item=>item.queue_status==='blocked'&&!row.blocked_context?.some(context=>context.job===item.job))
   return <div className="imHolds" role="status">
     {generic.length>0&&<p className="hint warn"><strong>{count(generic.length,'request')} waiting for an eligible route.</strong> No worker has begun {generic.length===1?'it':'them'}. See the queue for the latest reason.</p>}
@@ -123,18 +124,22 @@ function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
       :stage==='closed'?'The next change that lands opens a new pull request with all of them.':'Spool tries again every five minutes.'}</p>}
     {row.paused&&row.running&&<p className="hint">Work already out still finishes, and what was accepted still lands. Nothing new is asked for until you continue.</p>}
     {!row.running&&<p className="hint">{row.waiting>0&&(row.waiting===1?'1 idea waits. ':row.waiting+' ideas wait. ')}The loop is not running, so nothing moves on. {row.paused?'Continue first, then run':'Run'} this beside improve.json: <code>{RUN}</code> <button type="button" className="link" onClick={()=>void app.copy(RUN)}>Copy</button></p>}
-    {row.running&&!row.open.length&&!row.paused&&row.areas.length>0&&row.areas.every(area=>area.resting)&&<p className="hint">Every area rests, because no question found anything new. An area wakes up when its files change or you send an idea.</p>}
+    {red>0&&<p className="hint warn"><strong>The tests of {count(red,'area')} fail without a change.</strong> Until they pass, no agent is asked for anything there, and an idea waits too.</p>}
+    {row.running&&!row.open.length&&!row.paused&&row.areas.length>0&&row.areas.every(area=>area.resting)&&(able.length
+      ?<p className="hint">Every {able.length<row.areas.length&&'other '}area rests, because no question found anything new. An area wakes up when its files change or you send an idea.</p>
+      :!red&&<p className="hint warn">Every area waits for a file that the project does not have.</p>)}
   </div>
 }
 
-function Rates({label,says,rows,workers=false}:{label:string;says:string;rows:(Worker&{missing?:string|null})[];workers?:boolean}){
+function Rates({label,says,rows,workers=false}:{label:string;says:string;rows:(Worker&{missing?:string|null;failing?:string|null})[];workers?:boolean}){
   const [shown,more]=useMore(12,60)
   return <section aria-label={label}><div className="sectionHead"><h2>{label}</h2><span className="secondary">Landed of tried</span></div>
     <p className="caption">{rows.length?says:'No agent has finished a change yet.'}</p>
-    <ul className="imRates">{rows.slice(0,shown).map(({id,landed,closed,missing})=><li key={id}>
+    <ul className="imRates">{rows.slice(0,shown).map(({id,landed,closed,missing,failing})=><li key={id}>
       {workers?<WorkerLabel id={id}/>:<span title={id}>{id}</span>}
       {closed?<><MetricBar value={landed*100/closed}/><b>{landed} of {closed}</b></>:<b className="secondary">None yet</b>}
       {missing&&<small>Waits for {missing}, which the project does not have</small>}
+      {failing&&<small>Waits until its tests pass without a change</small>}
     </li>)}</ul>{more(rows.length)}
   </section>
 }
@@ -208,7 +213,7 @@ export function Improve({app}:{app:App}){
   function send(event:FormEvent){
     event.preventDefault()
     if(!ready||acting)return
-    void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText('');if(row.noted)setNote('It goes first for '+row.noted+'.')})
+    void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText(now=>now===text?'':now);if(row.noted)setNote('It goes first for '+row.noted+'.')})
   }
   const url=shown?.delivery.url, link=url&&<Phrase app={app} text={'['+(shown.delivery.number?'pull request '+shown.delivery.number:url)+']('+url+')'}/>
   const going=!!shown&&started(shown), [today,lead,says]=shown?lately(shown,app.now):[0,'',''], bars=shown?.landings.length?barsOf(shown.landings):[]
@@ -256,7 +261,7 @@ export function Improve({app}:{app:App}){
     </form>}
     {going&&<>
       <Rates label="Workers" says="Whose changes landed." rows={shown.workers} workers/>
-      <Rates label="Areas" says="Where the changes landed. An area rests when no question finds anything new in it." rows={[...shown.areas].sort((a,b)=>Number(!!b.missing)-Number(!!a.missing)||b.landed-a.landed||b.closed-a.closed)}/>
+      <Rates label="Areas" says="Where the changes landed. An area rests when no question finds anything new in it." rows={[...shown.areas].sort((a,b)=>Number(!!(b.missing||b.failing))-Number(!!(a.missing||a.failing))||b.landed-a.landed||b.closed-a.closed)}/>
     </>}
   </div>
 }
