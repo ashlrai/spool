@@ -123,7 +123,7 @@ lists them and those that you turned off, and `--off` turns one off.
 | Kind | What Spool does |
 | --- | --- |
 | `held` | It tries a job that broke off again |
-| `question` | With all-in, the leader answers what jobs and agents ask. After three tries at one question, Spool tells its agent to decide that itself. Without all-in, it tells them that at once |
+| `question` | With all-in, the leader answers. After three tries that fail, it tells agents to decide their questions themselves. Without all-in, it tells them that at once |
 | `still` | With all-in, the leader [acts when something stands still](lead.md#it-speaks-first) |
 | `failed` | It lets failed jobs go |
 | `review` | It lets a change go that came back as you asked |
@@ -179,7 +179,7 @@ a button in the notification itself. An iPhone shows no such button.
 
 - Something new waits a minute for more to come, and then nothing follows for ten minutes.
 - You hear of each thing once. On a Mac the notification goes once nothing of it waits any
-  more, on a phone when you open the page.
+  more or you open another factory, on a phone when you open the page.
 - **Only what a job waits for** leaves out the rest.
 - In **Quiet hours** you hear nothing. What still waits afterwards is told then.
 

@@ -116,7 +116,7 @@ pub(crate) fn vault_key<'a>(pool: &'a Pool, host: &str, tool: &str) -> Option<&'
             worker.env.iter().any(|name| name == key).then_some(key)
         });
     let key = workers.next()??;
-    (std::env::var_os(key).is_none() && workers.all(|name| name == Some(key))).then_some(key)
+    (!crate::providers::present(key) && workers.all(|name| name == Some(key))).then_some(key)
 }
 
 pub(crate) fn key_replaced(pool: &Pool, state: &Path, key: &str) {
