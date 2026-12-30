@@ -168,10 +168,11 @@ This does not skip or replace the landing checks.
 
 ## Propose tested npm repairs
 
-For a standalone npm project, name the area allowed to change both its
+For an npm project, name the area allowed to change both its
 `package.json` and its `package-lock.json`. The project may be in a folder, such as
 `desktop/package.json` and `desktop/package-lock.json`. With more than one in the
-area, each gets its own repairs:
+area, each gets its own repairs. If the project has workspaces, add the
+`package.json` of each one that a repair may change:
 
 ```json
 "npm_repairs": "dependencies"
@@ -224,8 +225,9 @@ For a standalone Go module, use `"go_repairs":
 command and delivery rules apply; Go PRs record the project's passing
 `go test` result and its static import evidence.
 
-For a standalone Cargo package, use `"cargo_repairs":
-"dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`.
+For a Cargo package or workspace, use `"cargo_repairs":
+"dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`, and
+the `Cargo.toml` of each member that a repair may change.
 Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
