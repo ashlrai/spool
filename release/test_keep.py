@@ -828,6 +828,23 @@ class KeepTests(unittest.TestCase):
         self.assertEqual((row["state"], row["reason"], row["to"]), ("manual", "homebrew", "1.1.0"))
         self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
 
+    def test_what_homebrew_brought_renews_other_computers_if_it_is_the_release(self):
+        tool = self.tool(folder="prefix/Cellar/spool/1.0.0/bin")
+        untouched = tool.read_bytes()
+
+        def look():
+            with patch.object(updater, "published", wraps=updater.published) as asked:
+                row = self.row(self.keep("now", tool, peers=True), tool)
+            return row["state"], row["exact"], "v1.0.0" in [call.args[-1] for call in asked.call_args_list]
+
+        self.assertEqual(look(), ("current", True, True))
+        self.assertEqual(look(), ("current", True, False), "compared once")
+        tool.write_bytes(untouched[:40] + b"mine" + untouched[44:])
+        self.assertEqual(look(), ("current", False, True))
+        self.assertEqual(look(), ("current", False, False))
+        tool.write_bytes(untouched)
+        self.assertEqual(look(), ("current", True, True))
+
     def test_whoever_turns_it_off_during_a_pass_stops_the_exchange(self):
         tool = self.tool()
         self.github.publish("v1.1.0")

@@ -169,6 +169,15 @@ update("something_new", more=1)
         self.assertEqual("USER" in self.seen["env"], MAC)  # The keychain there needs it.
         self.assertTrue((self.kept / "saved").exists())
 
+    def test_a_cache_that_was_emptied_is_made_again_and_settings_are_not(self):
+        code, reply = self.work(FIX, words=("--keep", "~/.cache/agent/more"))
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        self.assertTrue((self.home / ".cache/agent/more").is_dir())
+        done = self.worker("--keep", "~/.config/agent", do=FIX)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("~/.config/agent is not there", done.stdout + done.stderr)
+        self.assertFalse((self.home / ".config").exists())
+
     def test_a_reader_reports_and_the_last_words_count(self):
         code, reply = self.work(FIX + """
 def talk(text):

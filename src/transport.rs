@@ -765,6 +765,27 @@ pub(crate) fn run(
     supervise(command, input, timeout_ms, limit, None)
 }
 
+/// An adapter that comes through its own input, before what belongs there. Windows takes 32 KB
+/// for a whole command line and Linux 128 KB for one argument, and an adapter can be longer.
+pub(crate) struct Script {
+    pub child: Command,
+    text: String,
+}
+
+impl Script {
+    pub fn new(script: &str) -> Result<Self> {
+        let text = with_runtime(script);
+        let load = format!("import sys;exec(sys.stdin.buffer.read({}))", text.len());
+        let child = isolated_python(&load).context("Python 3.9 or later is required")?;
+        Ok(Self { child, text })
+    }
+
+    pub fn run(self, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+        let input = [self.text.as_bytes(), input].concat();
+        run(self.child, &input, timeout_ms, limit)
+    }
+}
+
 /// For the operator's own checks, whose output is theirs to read.
 pub(crate) fn run_logged(
     mut command: Command,
@@ -926,6 +947,17 @@ mod tests {
             limit,
             &[],
         )
+    }
+
+    #[test]
+    fn a_script_longer_than_an_argument_starts_and_still_gets_its_input() {
+        let long = "# Windows takes 32 KB, and Linux 128 KB.\n".repeat(5_000);
+        let text = format!("{long}import json, sys\nprint(sys.argv[1], json.load(sys.stdin))\n");
+        let mut script = Script::new(&text).unwrap();
+        script.child.arg("--all");
+        let out = script.run("[\"ä\"]".as_bytes(), PATIENT, 1024).unwrap();
+        assert!(out.success);
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "--all ['ä']\n");
     }
 
     /// Whoever starts a program has to take note of its end. In a container nobody may do so

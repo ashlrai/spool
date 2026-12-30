@@ -1,9 +1,64 @@
 //! Review an untrusted replacement map against the operator's original mission.
 //! Only verify() runs its commands. A preview is never an execution receipt.
 use super::*;
-use crate::{Permissions, engine::Engine, patch, queue::Snapshot, show, spec};
+use crate::{
+    Permissions,
+    engine::{Engine, Verdict},
+    patch,
+    queue::Snapshot,
+    show, spec,
+};
 
 const MAX_PATCH: usize = 768 * 1024;
+/// So many characters of what a check printed. What failed stands at its end.
+const MAX_OUTPUT: usize = 2000;
+
+/// Why a check did not prove a change. One reason asks for another check and the others for
+/// another change, so a person has to know which it was.
+#[derive(Debug)]
+pub(super) struct Fault {
+    reason: &'static str,
+    why: &'static str,
+    /// The end of what the check printed. Only whoever ran it gets this, and it is not kept.
+    output: String,
+}
+
+impl Fault {
+    fn new(reason: &'static str, why: &'static str) -> Self {
+        Self {
+            reason,
+            why,
+            output: String::new(),
+        }
+    }
+
+    /// Of a verdict about the new files.
+    fn of(verdict: &Verdict) -> Self {
+        let Some(said) = &verdict.said else {
+            return Self::new(
+                "guard_failed",
+                "The check passes on the new files, but another check that has to keep passing \
+                 does not.",
+            );
+        };
+        let said = show::plain(&String::from_utf8_lossy(said));
+        let said = said.trim_end();
+        let cut = said.chars().count().saturating_sub(MAX_OUTPUT);
+        let end: String = said.chars().skip(cut).collect();
+        Self {
+            output: if cut > 0 { format!("…{end}") } else { end },
+            ..Self::new("check_failed", "The check does not pass on the new files.")
+        }
+    }
+
+    pub(super) fn tell(&self, row: &mut Value) {
+        row["reason"] = json!(self.reason);
+        row["why"] = json!(self.why);
+        if !self.output.is_empty() {
+            row["output"] = json!(self.output);
+        }
+    }
+}
 
 pub(super) struct Review {
     pool: Pool,
@@ -163,7 +218,7 @@ impl Review {
         mission: &Mission,
         files: &Map<String>,
         active: &dyn Fn() -> Result<()>,
-    ) -> Result<bool> {
+    ) -> Result<Verdict> {
         let engine = Engine {
             pool: &self.pool,
             state: &self.state,
@@ -178,22 +233,29 @@ impl Review {
             active()
         });
         self.recheck()?;
-        Ok(result?.passed)
+        result
     }
 
     #[cfg(test)]
     fn verify(&self) -> Result<bool> {
-        self.verify_while(|| Ok(()))
+        Ok(self.verify_while(|| Ok(()))?.is_none())
     }
 
-    pub(super) fn verify_while(&self, active: impl Fn() -> Result<()>) -> Result<bool> {
+    /// Nothing, if the check proves the change.
+    pub(super) fn verify_while(&self, active: impl Fn() -> Result<()>) -> Result<Option<Fault>> {
         // A failing regression guard alone is not evidence of the target bug.
         let mut primary = self.mission.clone();
         primary.guards.clear();
-        if self.check(&primary, &self.source, &active)? {
-            return Ok(false);
+        if self.check(&primary, &self.source, &active)?.passed {
+            return Ok(Some(Fault::new(
+                "passed_before",
+                "The check passes on the old files too, so it proves nothing about this change. \
+                 It has to fail without the change. Correct the check, and offer it again under \
+                 a new ID.",
+            )));
         }
-        self.check(&self.mission, &self.candidate, &active)
+        let verdict = self.check(&self.mission, &self.candidate, &active)?;
+        Ok((!verdict.passed).then(|| Fault::of(&verdict)))
     }
 
     pub(super) fn patch(&self) -> Result<String> {

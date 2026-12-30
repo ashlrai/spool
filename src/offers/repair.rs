@@ -35,11 +35,9 @@ struct Page {
 }
 
 fn read(url: &str) -> Result<Page> {
-    let script = transport::with_runtime(table::NEWS);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child.args(["--offer-page", url]);
-    let out = transport::run(child, b"", 40_000, 256 * 1024)?;
+    let mut script = transport::Script::new(table::NEWS)?;
+    script.child.args(["--offer-page", url]);
+    let out = script.run(b"", 40_000, 256 * 1024)?;
     ensure!(out.success, "the page of an offer could not be read");
     transport::object(&out.stdout).context("invalid reply about an offer")
 }

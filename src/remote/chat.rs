@@ -782,9 +782,20 @@ fn status_text(state: &Value) -> String {
     )
 }
 
-fn news_text(rows: &[Value]) -> String {
+fn news_text(rows: &[Value], (read, unread): (bool, usize)) -> String {
     if rows.is_empty() {
-        return "Nothing upstream needs you.".into();
+        return match unread {
+            _ if !read => {
+                "Nothing is known about your tools yet, because no page was read. \
+                 `spool news check` on your computer does that."
+            }
+            0 => "Nothing upstream needs you.",
+            _ => {
+                "There are new entries about your tools, and no agent read them yet. \
+                 `spool news status` on your computer lists them."
+            }
+        }
+        .into();
     }
     rows.iter()
         .take(5)
@@ -1078,7 +1089,10 @@ impl Server {
                     format!("{left}\n\nLast 24 hours\n{cost}")
                 }
             }
-            Order::News => news_text(&crate::news::brief(&self.state)?),
+            Order::News => news_text(
+                &crate::news::brief(&self.state)?,
+                crate::news::known_here(&self.state)?,
+            ),
             Order::Jobs => jobs_text(&self.state_now()?),
             Order::Inbox => self.asks(device, &tell::all(&self.inbox()?)),
             Order::Answer(ids, answer) => {
@@ -1088,11 +1102,11 @@ impl Server {
             }
             Order::Run(hours) => {
                 self.start(hours, device)?;
-                if hours == 0 {
-                    "Working until the queue is empty".into()
-                } else {
-                    format!("Working for {}", plural(hours.into(), "hour"))
-                }
+                let what = match hours {
+                    0 => "Working until the queue is empty".into(),
+                    _ => format!("Working for {}", plural(hours.into(), "hour")),
+                };
+                what + &self.left_out(&[])
             }
             Order::Control(action) => {
                 self.control(action, None, device)?;
@@ -1148,7 +1162,9 @@ impl Server {
                 self.help()
             ));
         }
-        let id = self.ask(text, device)?;
+        let left_out = self.left_out(&self.options.leader);
+        let asked = self.ask(text, device);
+        let id = asked.map_err(|err| anyhow::anyhow!("{}{left_out}", short(&err)))?;
         let turns = self.turns()?;
         let turn = turns
             .as_array()
@@ -1163,7 +1179,7 @@ impl Server {
         self.number(device, vec![]);
         if turn["status"] == "map" {
             return Ok(format!(
-                "Spool, from the map (no model called):\n\n{answer}"
+                "Spool, from the map (no model called):\n\n{answer}{left_out}"
             ));
         }
         // The leader only suggests. The person's own word starts anything.

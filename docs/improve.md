@@ -93,6 +93,12 @@ last changes landed. Nothing is made up to fill a place. The places of a plan th
 nothing more starts while a check waits for a free core on this computer. For a fixed
 number, set for example `"backlog": 6`.
 
+A change that no agent can take now, for example because its files are too large for all
+of them, keeps its files and gives its place to another one. So does one whose agent asked
+you something. Until somebody can take it, the loop asks for no other change that needs as
+much, unless it is for an idea of yours. `spool improve status` says why it waits, and
+`too_large` in a plan says so before.
+
 To keep a large pool busy, set `"at_once": 8`, or `"at_once": "auto"` to follow free
 slots. Each of those jobs gets a worktree of its own, and areas that share a file
 never run together. Accepted changes then land one after another: each is put on
@@ -102,7 +108,8 @@ for another try. Without `at_once` the loop keeps the pace above.
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
 with `git log main..spool/improve`, or see what was refused and why with
-`spool improve status`. It shows what is open and the last 20 changes that ended.
+`spool improve status`. It shows what is open and the last 20 changes that ended. A change
+that is `ended` waits for the loop, because its job is over and the loop has not looked yet.
 `--all` shows every one, and how far each area is. `nothing_because` counts the changes that
 came to nothing by their reason, the most frequent first: which of their own tests failed, or
 that no agent answered, the calls broke off or somebody cancelled the job. Every such change
@@ -123,6 +130,12 @@ Have an idea of your own? It goes first:
 ```sh
 spool improve idea mean "Skip rows that are empty instead of failing."
 ```
+
+It goes out again if its change no longer fits what landed meanwhile, if the shift began
+again with other options, or if an error stopped the job, unless that is the third error in
+a row. To give an idea up, cancel its job. If its area gets another name or is split, the
+idea goes to the one that has most of its files. While none has any, it waits, and `waits`
+in `spool improve status` says so.
 
 Pause new requests. Work already out still finishes, and what was accepted still
 lands and ships:
@@ -162,9 +175,10 @@ allowed to change both `package.json` and `package-lock.json`:
 Run `spool improve repairs improve.json` to use
 [`spool news repair --all`](news.md#test-npm-repairs). The command does nothing
 without `npm_repairs`. Run it only if you trust the project's `npm test` script.
-It creates one local `spool/npm-repairs/…` branch per tested vulnerable pin.
+It creates one local `spool/npm-repairs/…` branch per tested vulnerable version.
+Most of them change only `package-lock.json`.
 Every branch starts from the same tested commit and contains only its own
-repair. A repeat does not overwrite an existing proposal. Pins without a
+repair. A repeat does not overwrite an existing proposal. Versions without a
 tested repair still appear in the report, including mitigation when available.
 
 When any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
@@ -233,9 +247,13 @@ the code now breaks a promise. Each fault becomes the next request for that part
 before any other idea, with the judge's words as information. If two tries bring no
 repair that passes, Spool takes the change back with a commit of its own. If that no
 longer fits either, the change stays, and its row in `spool improve status` says what
-is wrong with it. An area can get another name meanwhile. Then the request goes to the
-one that has the files, and waits while none has. A job that you cancel before an agent had it is no try. It counts as
-overtaken, and the repair or the issue goes out again.
+is wrong with it. An area can get another name meanwhile, or be split. Then the request goes
+to the one that has the files, and waits while none has.
+
+A job that you cancel before an agent had it is no try. It counts as overtaken, and the
+repair or the issue goes out again. One that no longer fits is no try either, and neither is
+one that ended because the shift began again with other options or because of an error,
+unless that is the third error in a row.
 
 A judge that says nothing about a change is followed by one more, and then by nobody. It
 does not count if its calls ended within five seconds, its limit was used up or nobody is
@@ -244,8 +262,10 @@ signed in to it. Then another account is asked.
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
 count. `given_up` counts those that nobody will judge any more. `faults` says how many
-were found, repaired or taken back, and are still open. `open_faults` lists these with their
-area and when a judge found them, the oldest first.
+were found, how many of them a later change repaired, and how many are still open.
+`open_faults` lists these with their area and when a judge found them, the oldest first.
+`taken_back` counts the changes that were taken back. The commit that does it is no part of
+`landed`.
 
 Where one fault would cost more than a slower start, have each change judged before it
 may land:

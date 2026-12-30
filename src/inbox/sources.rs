@@ -426,16 +426,27 @@ impl<'a> See<'a> {
         let entry = |row: lead::acts::Row| {
             let (turn, _) = row.id.rsplit_once('.')?;
             let run = ["lead", "--id", turn, "--do", &row.n.to_string()];
+            // With a note, an idea or an answer, its words are what a person says yes to. They
+            // have at most 2,000 bytes, so all of them fit below a question that is short.
+            let text = show::line(&row.step.text);
+            let title = excerpt(&text, 100);
+            let ask = match &*title {
+                "" => format!("{}?", row.says),
+                title => format!("{}: “{title}”?", row.says),
+            };
+            let mut why = vec![show::line(&row.step.why)];
+            why.extend(row.asks.clone());
+            if title != text {
+                why.push(format!("All of it: “{text}”"));
+            }
+            let job = row.map_target().filter(|(kind, _)| *kind == "job");
             Some(Entry {
                 from: Some(lead::LEADER.into()),
+                // A phone leaves out the names of its files.
+                job: job.map(|(_, id)| id.into()),
                 since: Some(row.at),
                 answers: vec![Answer::new("yes", "Do it", &run), Answer::go("No")],
-                ..Entry::new(
-                    STEP,
-                    &digest(row.id.as_bytes())[..12],
-                    format!("{}?", row.says),
-                    format!("{} {}", row.step.why, row.asks.unwrap_or_default()),
-                )
+                ..Entry::new(STEP, &digest(row.id.as_bytes())[..12], ask, why.join(" "))
             })
         };
         let rows = lead::acts::waiting(self.state).into_iter();
@@ -1462,7 +1473,8 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for app in upkeep::stalled(self.state, self.pool) {
+        let seen = upkeep::seen(self.state, self.pool);
+        for app in upkeep::stalled(&seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             out.push(Entry {
                 answers: vec![
@@ -1480,7 +1492,29 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for app in upkeep::stuck(self.state, self.pool) {
+        for tool in upkeep::broken(self.state, &seen) {
+            let (name, to) = (crate::topology::title(&tool.tool), &tool.to);
+            let (id, at) = match tool.host.as_str() {
+                "local" => (format!("{}-{to}", tool.tool), String::new()),
+                host => (format!("{}-{to}-{host}", tool.tool), format!(" on {host}")),
+            };
+            out.push(Entry {
+                answers: vec![
+                    Answer::open("Look at it", "updates", &["upkeep", "status"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "updater",
+                    &id,
+                    format!("Update {name}{at} by hand, because an update by Spool broke off."),
+                    format!(
+                        "It is still {}, and {to} is out. Spool tries no version twice, and goes on with the next one.",
+                        tool.from
+                    ),
+                )
+            });
+        }
+        for app in upkeep::stuck(self.state, &seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             let run = [
                 "upkeep",

@@ -295,9 +295,11 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
                 Err(_) => unreadable += 1,
                 Ok(None) => {}
                 Ok(Some((at, modified, mut row))) => {
-                    let steps = acts::of(&steps, &id);
-                    if include_text && !steps.is_empty() {
-                        row["steps"] = json!(steps);
+                    if include_text {
+                        let steps = acts::shown(state, &steps, &id);
+                        if !steps.is_empty() {
+                            row["steps"] = json!(steps);
+                        }
                     }
                     turns.insert((at, modified, id), row);
                     if turns.len() > limit {
