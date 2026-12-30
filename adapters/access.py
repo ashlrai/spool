@@ -70,7 +70,11 @@ def path_listings(names=None):
 
     def scan(parent):
         listed = set()
-        with os.scandir(parent) as files:
+        try:
+            directory = os.scandir(parent)
+        except (FileNotFoundError, NotADirectoryError):
+            return listed
+        with directory as files:
             for entry in files:
                 name = entry.name.casefold()
                 if wanted is None or name in wanted:

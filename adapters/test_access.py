@@ -666,6 +666,18 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.observe([str(outside)])["providers"], {str(outside): UNKNOWN})
             is_file.assert_not_called()
 
+    def test_path_search_skips_missing_folders_and_plain_files(self):
+        search = [self.root / f"entry{i}" for i in range(10)] + [self.root]
+        errors = [FileNotFoundError, NotADirectoryError] * 5 + [PermissionError]
+        for windows in (False, True):
+            with patch.object(access, "WINDOWS", windows), patch.object(access, "SEARCH", search), \
+                    patch.object(access.PATH_LISTINGS, "current", access.path_listings(["codex"]), create=True), \
+                    patch.object(os, "scandir", side_effect=errors), \
+                    patch.object(os.path, "isfile", wraps=os.path.isfile) as is_file:
+                exe = self.stub("codex")
+                self.assertEqual(access.executable("codex"), exe)
+            is_file.assert_called_once_with(exe)
+
     def test_unreadable_path_entry_does_not_hide_later_executables(self):
         blocked = self.root / "blocked"
         exe = self.stub("codex")
