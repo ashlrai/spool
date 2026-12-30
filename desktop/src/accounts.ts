@@ -29,10 +29,13 @@ export function hasConsole(app:App,a:Account){
   })
 }
 
+/** The credit that a person reads for Spool on a billing page. A limit that the pool file sets is none, and an account that pays by use has none. */
+export const creditOf=(a:Account)=>a.limits.find(l=>/-(credit|grant)$/.test(l.id))
+
 /** What helps an account, in a word or two for its row and in full, and doing it. */
 const fixes:Record<NonNullable<Account['fix']>,[string,string,(app:App,a:Account)=>void]>={
   key:['Connect','Connect it',(app,account)=>app.requireTrust()&&app.open({type:'connect',account})],
-  credit:['Connect','Enter what is left',(app,account)=>app.requireTrust()&&app.open({type:hasConsole(app,account)&&!account.limits[0]?.dollars?'connect':'credit',account})],
+  credit:['Connect','Enter what is left',(app,account)=>app.requireTrust()&&app.open({type:hasConsole(app,account)&&!creditOf(account)?.dollars?'connect':'credit',account})],
   sign_in:['Sign in','Sign in',(app,a)=>hasConsole(app,a)?app.requireTrust()&&app.open({type:'connect',account:a}):app.open({type:'agent',id:a.workers[0]})],
   turn_on:['Turn on','See how to turn it on',app=>app.navigate('agents')],
   refresh:['Read now','Read it now',app=>void app.pull(true)],

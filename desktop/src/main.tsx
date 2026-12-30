@@ -25,7 +25,7 @@ import { useLasting, stood } from './lasting'
 import { Tips } from './Tip'
 import { Count, useLeaving } from './motion'
 import { Pool } from './Pool'
-import { shortcut, Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
+import { commanded, shortcut, Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
 import { RenewalLine, UpdateFor } from './Renewal'
 import './style.css'
 // These views change the base, so they come after it.
@@ -209,14 +209,14 @@ function Desktop(){
   // Before the screen is drawn, so no key pressed on what is shown gets lost.
   useLayoutEffect(()=>{
     function leaderKey(e:KeyboardEvent){
-      if(e.key.toLowerCase()!=='l'||!(e.ctrlKey||e.metaKey)||e.altKey||!app.session)return
+      if(e.key.toLowerCase()!=='l'||!commanded(e)||e.altKey||!app.session)return
       // Capture, so a dialog that stops other keys still lets the leader open.
       e.preventDefault();showLeader()
     }
     function keyboard(e:KeyboardEvent){
       const key=e.key.toLowerCase()
       if(e.key==='Escape'&&!e.defaultPrevented&&!app.sheet&&(orb||window.innerWidth<1140)&&app.panel)hideLeader()
-      if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session||key==='l')return
+      if(!commanded(e)||e.altKey||app.sheet||!app.session||key==='l')return
       if(/^[-+=]$/.test(key)){
         e.preventDefault()
         const next=textSizes[textSizes.findIndex(([size])=>size===app.textSize)+(key==='-'?-1:1)]
