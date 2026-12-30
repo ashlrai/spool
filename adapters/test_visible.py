@@ -898,7 +898,8 @@ if (project(more(31)) !== "" || checks !== 5) process.exit(4);
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         body = body.replace("ACCOUNT_CHECK", "")
         harness = r"""
-function project() {
+let list;
+function project(ambiguous = false) {
     let checks = 0;
     const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
     const makeTable = headers => ({
@@ -910,10 +911,13 @@ function project() {
     });
     const visible = () => { checks++; return true; };
     const text = item => item.value;
-    const rows = [], accounts = [], list = [];
+    const rows = [], accounts = [];
+    list = [];
     for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
     for (let i = 0; i < 40; i++) list.push(makeTable(["Received", "State", "Balance", "Notes"]));
-    list.push(makeTable(["Received", "State", "Balance", "Expires"]));
+    const grant = () => makeTable(["Received", "State", "Balance", "Expires"]);
+    if (ambiguous) list.unshift(grant(), grant());
+    else list.push(grant());
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
     if (list.some(table => table.reads !== 1)) process.exit(3);
@@ -923,6 +927,9 @@ const {checks, count} = project();
 if (count !== 1) process.exit(1);
 // 4 header cells, 1 table, 1 body row, and 4 body cells for the matching table only.
 if (checks !== 10) process.exit(2);
+// Two visible matches rule out a unique table regardless of the remaining headers.
+if (project(true) !== "") process.exit(4);
+if (list.reduce((n, table) => n + table.reads, 0) !== 2) process.exit(5);
 """
         self.node(harness, body)
 

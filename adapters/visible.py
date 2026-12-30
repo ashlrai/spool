@@ -163,7 +163,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
-    const tables = Array.from(document.querySelectorAll('table')).filter(table => {
+    const matches = table => {
         const head = table.tHead, headerRows = head && head.rows;
         if (!headerRows || headerRows.length !== 1) return false;
         const headers = Array.from(headerRows[0].cells);
@@ -171,9 +171,14 @@ _TABLE = r"""
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
             headers.every(plain) && visible(table);
-    });
-    if (tables.length !== 1) return '';
-    const table = tables[0];
+    };
+    let table;
+    for (const candidate of document.querySelectorAll('table')) {
+        if (!matches(candidate)) continue;
+        if (table) return '';
+        table = candidate;
+    }
+    if (!table) return '';
     const columns = table.getAttribute('aria-colcount');
     if (columns !== null && columns !== String(expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
