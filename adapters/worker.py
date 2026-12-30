@@ -2351,7 +2351,7 @@ def hands_request(args, request, tmp):
     scratch.mkdir()
     # What the operator's pool passed on, except SSH details and keys. A key
     # could turn a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.upper().startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":

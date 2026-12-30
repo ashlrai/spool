@@ -173,7 +173,8 @@ exec {shutil.which("git")} "$@"
         (self.home / ".local").mkdir()
         (self.home / ".local/bin").symlink_to(self.bin)
         ssh = {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22", "SSH_CLIENT": "192.0.2.1 1234 22",
-               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock"}
+               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock",
+               "ssh_connection": "192.0.2.3 5678 192.0.2.2 22", "Ssh_Agent_Pid": "1234"}
         self.assertEqual(self.work("pathlib.Path('new.py').write_text('x')", env=ssh)[0], 0)
         self.assertFalse(ssh.keys() & self.seen["env"].keys())
         self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
