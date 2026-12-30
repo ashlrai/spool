@@ -90,6 +90,11 @@ fn guidance(
         )
     } else if count(q, "running") > 0 {
         ("working", "Follow active jobs with spool queue status.")
+    } else if q["kept"]["waits"].is_string() && q["consumer_active"] == false {
+        (
+            "other_computer",
+            "Another computer works on this queue now. See why with spool service status.",
+        )
     } else if q["kept"].is_object() && q["consumer_active"] == false {
         (
             "between_shifts",
