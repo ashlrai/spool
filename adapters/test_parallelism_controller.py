@@ -27,8 +27,8 @@ def command(raw):
 
 
 class ParallelismControllerTests(unittest.TestCase):
-    def assert_decision(self, count, reason, **changes):
-        result = command(snapshot(**changes))
+    def assert_decision(self, raw, count, reason):
+        result = command(raw)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         decision = json.loads(result.stdout)
@@ -36,33 +36,45 @@ class ParallelismControllerTests(unittest.TestCase):
         self.assertIs(type(decision["next_concurrency"]), int)
 
     def test_waiting_work_doubles_concurrency_without_a_fixed_ceiling(self):
-        self.assert_decision(8, "waiting_jobs")
-        self.assert_decision(8192, "waiting_jobs", current_concurrency=4096,
-                             running_jobs=4096, waiting_jobs=5000)
+        self.assert_decision(snapshot(), 8, "waiting_jobs")
+        busy = snapshot(current_concurrency=4096, running_jobs=4096, waiting_jobs=5000)
+        self.assert_decision(busy, 8192, "waiting_jobs")
 
     def test_start_at_one_and_bound_growth_by_running_plus_waiting(self):
-        self.assert_decision(1, "waiting_jobs", current_concurrency=0, running_jobs=0)
-        self.assert_decision(5, "job_limit", waiting_jobs=1)
+        self.assert_decision(snapshot(current_concurrency=0, running_jobs=0), 1, "waiting_jobs")
+        self.assert_decision(snapshot(waiting_jobs=1), 5, "job_limit")
 
     def test_provider_refusal_halves_and_rounds_down_to_at_least_one(self):
-        self.assert_decision(3, "provider_refusal", current_concurrency=7, provider_refusal=True)
-        self.assert_decision(1, "provider_refusal", current_concurrency=1, running_jobs=1,
-                             provider_refusal=True)
+        odd = snapshot(current_concurrency=7, provider_refusal=True)
+        last = snapshot(current_concurrency=1, running_jobs=1, provider_refusal=True)
+        self.assert_decision(odd, 3, "provider_refusal")
+        self.assert_decision(last, 1, "provider_refusal")
 
     def test_spend_cap_stops_even_when_other_limits_apply(self):
-        self.assert_decision(0, "spend_cap", spend_cap_reached=True)
-        self.assert_decision(0, "spend_cap", spend_cap_reached=True, provider_refusal=True,
-                             free_memory_percent=0, free_disk=0)
+        self.assert_decision(snapshot(spend_cap_reached=True), 0, "spend_cap")
+        capped = snapshot(spend_cap_reached=True, provider_refusal=True,
+                          free_memory_percent=0, free_disk=0)
+        self.assert_decision(capped, 0, "spend_cap")
+
+    def test_simultaneous_limits_halve_only_once_and_give_one_reason(self):
+        refused = snapshot(provider_refusal=True, free_memory_percent=0, free_disk=0,
+                           remaining_included_usage=0)
+        self.assert_decision(refused, 2, "provider_refusal")
+        self.assert_decision(snapshot(free_memory_percent=0, free_disk=0), 2, "low_memory")
 
     def test_only_readings_below_the_supplied_minima_halve_concurrency(self):
-        self.assert_decision(8, "waiting_jobs", free_memory_percent=10, free_disk=5)
-        self.assert_decision(2, "low_memory", min_free_memory_percent=40.5)
-        self.assert_decision(2, "low_disk", free_disk=4.5, waiting_jobs=0)
+        self.assert_decision(snapshot(free_memory_percent=10, free_disk=5), 8, "waiting_jobs")
+        self.assert_decision(snapshot(min_free_memory_percent=40.5), 2, "low_memory")
+        self.assert_decision(snapshot(free_disk=4.5, waiting_jobs=0), 2, "low_disk")
+
+    def test_a_reading_just_below_the_minimum_cannot_round_up(self):
+        raw = snapshot(free_disk="reading").replace(b'"reading"', b"4.999999999999999999")
+        self.assert_decision(raw, 2, "low_disk")
 
     def test_no_waiting_work_or_no_included_usage_holds_concurrency(self):
-        self.assert_decision(4, "no_waiting_jobs", running_jobs=0, waiting_jobs=0)
-        self.assert_decision(4, "no_included_usage", remaining_included_usage=0)
-        self.assert_decision(8, "waiting_jobs", remaining_included_usage=0.5)
+        self.assert_decision(snapshot(running_jobs=0, waiting_jobs=0), 4, "no_waiting_jobs")
+        self.assert_decision(snapshot(remaining_included_usage=0), 4, "no_included_usage")
+        self.assert_decision(snapshot(remaining_included_usage=0.5), 8, "waiting_jobs")
 
     def test_malformed_input_reports_an_error_without_a_decision(self):
         for raw in (b"{", b"\xff", b"[]", b"{}", b'{"spend_cap_reached":true,' + snapshot()[1:],
