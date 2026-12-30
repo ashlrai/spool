@@ -106,14 +106,14 @@ class DisjointJobBatches(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
 
     def test_bad_paths_in_busy_files_and_waiting_jobs(self):
-        for path in ("/src/a", r"C:\src\a", r"\\host\share\a", "../a", "src/../a",
+        for path in ("/src/a", r"C:\src\a", "./C:/src/a", r"\\host\share\a", "../a", "src/../a",
                      r"src\..\a", "", "a\0b", None):
             with self.subTest(path=path):
                 request = {"capacity": 1, "busy_files": [path], "completed": [], "jobs": []}
-                self.assert_invalid(json.dumps(request), "busy_files")
+                self.assert_invalid(json.dumps(request), "busy_files[0]")
                 request["busy_files"] = []
                 request["jobs"] = [job("wait", "ok", path, depends_on=["missing"])]
-                self.assert_invalid(json.dumps(request), "files")
+                self.assert_invalid(json.dumps(request), "jobs[0]: files[1]")
 
     def test_invalid_jobs_after_capacity_still_reject_the_whole_request(self):
         for invalid, message in [
@@ -124,12 +124,12 @@ class DisjointJobBatches(unittest.TestCase):
             ({"id": "b", "files": ["other"]}, "depends_on"),
             ({"id": "b", "files": "other", "depends_on": []}, "files"),
             (job("b", "other", depends_on=[None]), "depends_on"),
-            (None, "object"),
+            (None, "expected an object"),
         ]:
             with self.subTest(invalid=invalid):
                 request = {"capacity": 1, "busy_files": [], "completed": [],
                            "jobs": [job("a", "one"), invalid]}
-                self.assert_invalid(json.dumps(request), message)
+                self.assert_invalid(json.dumps(request), f"jobs[1]: {message}")
 
     def test_bad_request_fields(self):
         valid = {"capacity": 1, "busy_files": [], "completed": [], "jobs": []}

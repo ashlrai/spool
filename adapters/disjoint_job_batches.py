@@ -19,7 +19,7 @@ Write the selected IDs and the reason for each skip in input order
 
 from collections import defaultdict
 import json
-from pathlib import PureWindowsPath
+from pathlib import PurePosixPath, PureWindowsPath
 import sys
 
 
@@ -33,18 +33,41 @@ def items(record, field):
 def job_id(value, field):
     if type(value) is int or (isinstance(value, str) and value.strip()):
         return value
-    raise ValueError(f"{field} needs a nonblank string or integer job id")
+    raise ValueError(f"{field} must be a nonblank string or integer")
+
+
+def job_ids(record, field):
+    return {job_id(value, f"{field}[{i}]") for i, value in enumerate(items(record, field))}
 
 
 def paths(record, field):
-    for name in items(record, field):
+    for i, name in enumerate(items(record, field)):
         if not isinstance(name, str) or not name.strip() or "\0" in name:
-            raise ValueError(f"{field} needs nonempty paths")
-        # Split both slash styles on every host, preserving case in the parts.
-        path = PureWindowsPath(name)
-        if path.anchor or ".." in path.parts:
-            raise ValueError(f"{field} needs relative paths without '..' components")
+            raise ValueError(f"{field}[{i}] must be a nonempty path")
+        # Remove dot components before checking for a drive, as in "./C:/src".
+        path = PurePosixPath(name.replace("\\", "/"))
+        if path.is_absolute() or PureWindowsPath(str(path)).drive or ".." in path.parts:
+            raise ValueError(f"{field}[{i}] must be a relative path without '..' components")
         yield path.parts
+
+
+def jobs(request):
+    seen = set()
+    for i, job in enumerate(items(request, "jobs")):
+        try:
+            if not isinstance(job, dict):
+                raise ValueError("expected an object")
+            identifier = job_id(job.get("id"), "id")
+            if identifier in seen:
+                raise ValueError("duplicate job id")
+            seen.add(identifier)
+            files = list(paths(job, "files"))
+            if not files:
+                raise ValueError("at least one file is required")
+            needs = job_ids(job, "depends_on")
+        except ValueError as error:
+            raise ValueError(f"jobs[{i}]: {error}") from error
+        yield identifier, files, needs
 
 
 class FileTree:
@@ -77,26 +100,14 @@ def batch(request):
     capacity = request.get("capacity")
     if type(capacity) is not int or capacity < 1:
         raise ValueError("capacity must be a positive integer")
-    completed = {job_id(value, "completed") for value in items(request, "completed")}
+    completed = job_ids(request, "completed")
     busy = FileTree()
     for path in paths(request, "busy_files"):
         busy.add(path)
 
     reserved = FileTree()
-    seen = set()
     selected, skipped = [], []
-    for job in items(request, "jobs"):
-        if not isinstance(job, dict):
-            raise ValueError("each job must be an object")
-        identifier = job_id(job.get("id"), "id")
-        if identifier in seen:
-            raise ValueError("duplicate job id")
-        seen.add(identifier)
-        files = list(paths(job, "files"))
-        if not files:
-            raise ValueError("each job needs at least one file")
-        needs = {job_id(value, "depends_on") for value in items(job, "depends_on")}
-
+    for identifier, files, needs in jobs(request):
         if len(selected) == capacity:
             reason = "capacity reached"
         elif not needs <= completed:
