@@ -86,8 +86,9 @@ function quotePlan(params, pricing, row, entitlement, now) {
   } })
 }
 
-function comparePlans(pricing, totals, repositories, current) {
+function comparePlans(pricing, totals, repositories, current, interval) {
   const estimates = [], skipped = []
+  const annual = interval === 'year'
   for (const plan of pricing.plans) {
     if (plan.checkout !== true) continue
     const limit = plan.included?.linked_repos
@@ -96,10 +97,16 @@ function comparePlans(pricing, totals, repositories, current) {
       continue
     }
 
+    const price = annual ? plan.annual_usd : plan.monthly_usd
+    if (annual && price == null) {
+      skipped.push({ plan: plan.id, reason: 'annual_unavailable' })
+      continue
+    }
     const { seats, known } = seatsOf(plan, current)
     const fixed = plan.billing?.plan ?? (plan.monthly_usd > 0)
-    if (!Number.isSafeInteger(seats) || seats < 1 || (fixed && !amount(plan.monthly_usd))) return null
-    const fee = fixed ? cents(plan.monthly_usd * seats) : 0
+    if (!Number.isSafeInteger(seats) || seats < 1 || ((fixed || annual) && !amount(price))) return null
+    const subscription = fixed ? price * seats : 0
+    const fee = annual ? Math.round(subscription * 100 / 12) : cents(subscription)
     const rates = fixed ? pricing.overage_usd : pricing.payg_usd
     let usage = 0
     for (const meter of meters) {
@@ -126,12 +133,13 @@ function comparePlans(pricing, totals, repositories, current) {
     if (!Number.isSafeInteger(fee + extra + outcome)) return null
     estimates.push({
       plan: plan.id, seats, seats_estimated: !known,
+      ...(annual ? { annual_usd: cents(subscription) / 100 } : {}),
       plan_usd: fee / 100, usage_usd: extra / 100, outcome_usd: outcome / 100,
       total_usd: (fee + extra + outcome) / 100,
     })
   }
   estimates.sort((a, b) => a.total_usd - b.total_usd || byPlan(a, b))
-  return { estimates, skipped: skipped.sort(byPlan), estimate: true }
+  return { estimates, skipped: skipped.sort(byPlan), estimate: true, interval }
 }
 
 export function handler(options = {}) {
@@ -170,11 +178,16 @@ export function handler(options = {}) {
     }
     const entitlement = await readEntitlement(ctx.store, userId, ctx.pricing)
     if (!compare) return json(entitlement)
+    const [interval, repeatedInterval] = params.getAll('interval')
+    if (repeatedInterval !== undefined || ![undefined, 'month', 'year'].includes(interval)) {
+      return fail('Invalid request', 400)
+    }
     if (!ctx.pricing) return unavailable()
     const pricing = options.pricing ?? (source ? JSON.parse(source) : defaultPricing)
     const period = new Date(now).toISOString().slice(0, 7)
     const [totals, factories] = await Promise.all([ctx.store.meterTotals(userId, period), ctx.store.factories(userId)])
-    const comparison = comparePlans(pricing, totals, factories.length, { plan: entitlement.planId, seats: entitlement.seats })
+    const currentPlan = { plan: entitlement.planId, seats: entitlement.seats }
+    const comparison = comparePlans(pricing, totals, factories.length, currentPlan, interval)
     return comparison ? json({ ...entitlement, comparison }) : unavailable()
   }
 }
