@@ -458,12 +458,10 @@ class SourceBuild:
                     cls.check(hashlib.file_digest(stream, "sha256").hexdigest() == checksum,
                               "digest_mismatch")
                 os.replace(staged, destination)
-            except OSError as error:
+            except BaseException as error:
                 with suppress(OSError):
                     staged.unlink(missing_ok=True)
-                raise SourceError("source_build_failed") from error
-            except BaseException:
-                with suppress(OSError):
-                    staged.unlink(missing_ok=True)
+                if isinstance(error, OSError):
+                    raise SourceError("source_build_failed") from error
                 raise
             return checksum
