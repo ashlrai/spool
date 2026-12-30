@@ -379,6 +379,7 @@ assert '-oStrictHostKeyChecking=yes' in sys.argv
 assert '-oForwardAgent=no' in sys.argv
 assert '-oServerAliveInterval=15' in sys.argv
 assert '-oServerAliveCountMax=4' in sys.argv
+assert '-oControlMaster=no' in sys.argv
 assert json.load(sys.stdin)['files']=={'code':'old'}
 print(json.dumps(dict(brief='fix',edits=dict(code='new'))))
 "#,
@@ -1123,6 +1124,40 @@ print(json.dumps({"brief":"fixed","edits":{"code":text}}))
     );
     let patch = p.out(&["patch", "m.json", "--id", "test"], 0).stdout;
     assert!(String::from_utf8(patch).unwrap().contains("+new\n"));
+}
+
+#[test]
+fn an_answer_that_was_cut_or_refused_is_a_used_attempt_and_the_next_one_hears_why() {
+    for (stage, why) in [
+        (
+            "reply_size",
+            "The answer was cut off, because it was longer than --max-tokens allows.",
+        ),
+        ("refused", "The model refused to answer."),
+    ] {
+        let mut p = Project::new();
+        let receipt = json!({"version":1,"status":"proposal_rejected","stage":stage});
+        let command = r#"cat >> asked; echo >> asked; printf %s "$1"; exit 66"#;
+        let asked = p.root().join("asked");
+        let command = command.replace("asked", asked.to_str().unwrap());
+        p.pool["resources"]["a"]["command"] =
+            json!(["sh", "-c", command, "sh", receipt.to_string()]);
+        p.mission["attempts"] = json!(2);
+        p.mission["budget"] = json!(5);
+        let out = p.run(1);
+        assert_eq!(
+            (&out["status"], &out["units"]),
+            (&json!("failed"), &json!(2))
+        );
+        let asked = fs::read_to_string(asked).unwrap();
+        let heard = asked
+            .lines()
+            .map(|line| parse(line.as_bytes())["feedback"].clone());
+        let heard: Vec<_> = heard.collect();
+        assert_eq!(heard, ["", &*format!("Previous proposal rejected. {why}")]);
+        let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+        assert!(trace.contains(&format!(r#""why":"{why}""#)), "{trace}");
+    }
 }
 
 #[test]

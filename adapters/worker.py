@@ -130,7 +130,7 @@ class EditRejected(Ended, Refusal):
 
 
 class ProposalRejected(Ended):
-    """A complete answer is no proposal for this request."""
+    """A complete answer is no proposal for this request. It can say why there is none."""
 
     code, status = 66, "proposal_rejected"
 
@@ -588,6 +588,12 @@ class Steps:
             thread.join()
 
 
+def whole(text):
+    """Text that can be written down. Two halves of a letter become one again, and one
+    without its other half becomes a sign for that."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def model_feedback(request):
     """Show rejected edits separately from source. Retain legacy plain text."""
     raw = request["feedback"]
@@ -679,7 +685,7 @@ def expand_replacements(request, operations):
 
 
 def proposal(request, content, tokens, *, replace=False):
-    require(isinstance(content, str) and len(content.encode()) <= LIMIT, "invalid model reply")
+    require(isinstance(content, str) and len(content.encode(errors="replace")) <= LIMIT, "invalid model reply")
     require(tokens is None or type(tokens) is int and 0 <= tokens < 2**64, "invalid token usage")
     try:
         result = decode(content)
@@ -688,7 +694,7 @@ def proposal(request, content, tokens, *, replace=False):
     field = "replacements" if replace and request["role"] == "writer" else "edits"
     require(isinstance(result, dict) and result.keys() == {"brief", field})
     require(isinstance(result["brief"], str) and result["brief"].strip())
-    brief = result["brief"]
+    brief = whole(result["brief"])
     said, question = asked(brief)
     if question:
         # It comes last, so what is before it gets shorter.
@@ -1016,11 +1022,21 @@ def validate_usage(usage):
             require(type(usage[key]) is int and 0 <= usage[key] < 2**64, "invalid token usage")
 
 
+def ended_early(end, refused=None):
+    """Whether its provider says that the answer was cut at its limit or refused. That is no
+    broken connection: it was paid, and the same question would end the same way."""
+    if end in ("length", "max_tokens"):
+        raise ProposalRejected("reply_size")
+    if refused or end in ("refusal", "content_filter"):
+        raise ProposalRejected("refused")
+
+
 def api_result(provider, data, *, strict=False):
     require("error" not in data)
     if strict:
         validate_usage(data if provider == "ollama" else data.get("usage", {}))
     if provider == "anthropic":
+        ended_early(data["stop_reason"])
         require(data["stop_reason"] == "end_turn")
         if strict:
             require(all(b["type"] in ("text", "thinking", "redacted_thinking") for b in data["content"]))
@@ -1036,15 +1052,18 @@ def api_result(provider, data, *, strict=False):
             require(tokens < 2**64, "invalid token usage")
         return content, tokens
     if provider == "ollama":
-        require(data["done"] is True and data.get("done_reason", "stop") == "stop")
+        require(data["done"] is True)
+        ended_early(data.get("done_reason"))
+        require(data.get("done_reason", "stop") == "stop")
         message = data["message"]
         tokens = usage_total(data, "prompt_eval_count", "eval_count")
     else:
         (choice,) = data["choices"]
-        require(choice["finish_reason"] == "stop")
         if strict:
             require("error" not in choice)
         message = choice["message"]
+        ended_early(choice["finish_reason"], message.get("refusal"))
+        require(choice["finish_reason"] == "stop")
         tokens = (data.get("usage") or {}).get("total_tokens")
     require(not message.get("tool_calls") and not message.get("refusal"))
     if strict:
@@ -1288,7 +1307,9 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         raise QuotaPaused(limit or until, model and limit is None)
 
     require(code == 0 and result["is_error"] is False)
-    require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
+    require(result["num_turns"] == 1)
+    ended_early(result["stop_reason"])
+    require(result["stop_reason"] == "end_turn")
     require((result.get("terminal_reason") or "completed") == "completed")
     require(assistants and not result.get("local_command"))
     # A concrete channel pin must match both the answer and its usage.
@@ -1823,8 +1844,8 @@ def stream_reply(provider, output, reading=None):
         error, until, model = claude_error(decode(line.decode()) for line in output if looks_like_json(line))
         if error == "rate_limit":
             raise QuotaPaused(until, model)
-    require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
-    return said, total(steps.used())
+    require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")
+    return said or "", total(steps.used())
 
 
 def effort_word(value):
@@ -2093,7 +2114,7 @@ def project_copy(args, request, room, agent_env):
         done = subprocess.run(
             ["git", "-C", str(where), *flags, *words],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
-        return done.stdout.decode()
+        return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
     commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
     source = ["."]
@@ -2141,7 +2162,7 @@ def project_copy(args, request, room, agent_env):
             env["GIT_INDEX_FILE"] = kept.name
             found = git(args.project, "--work-tree", str(room), "ls-files", "-z", "--modified", "--others",
                         "--directory", "--no-empty-directory", "--exclude-standard")
-        return sorted(name for name in found.split("\0") if name)
+        return sorted(os.fsencode(name).decode(errors="replace") for name in found.split("\0") if name)
 
     return changed
 
@@ -2177,7 +2198,10 @@ def hands_prompt(request, args, apps):
     if request["briefs"]:
         parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
     if request["feedback"]:
-        parts.append(f"The last attempt was not accepted. What the checks said:\n{model_feedback(request)}")
+        said = model_feedback(request)
+        first = isinstance(said, dict) and said["stage"] == "baseline" and "proposal_rejections" not in said
+        what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
+        parts.append(f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()
 
 
@@ -2279,7 +2303,7 @@ def hands_request(args, request, tmp):
         prompt.write_bytes(hands_prompt(request, args, apps))
         argv, given = hands_command(args, room, env, prompt)
         text, _, tokens = run_cli(args, argv, given, room, env, tmp)
-    require(text.strip(), "the agent said nothing")
+    text = whole(text).strip()
     edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
     for name in writable:
         path = room / name
@@ -2290,11 +2314,14 @@ def hands_request(args, request, tmp):
         after = path.read_bytes().decode()
         if after != request["files"][name]:
             edits[name] = after
-    brief, question = asked(text.strip())
+    # The check judges its work. Only without any its words are all there is.
+    require(text or edits, "the agent said nothing")
+    brief, question = asked(text or "The agent said nothing about its changes.")
     if request["role"] == "writer" and not edits and not question:
         raise EditRejected("nothing changed")
     # A reviewer should know when a change leans on a file that is not kept.
-    if edits and (others := [name for name in changed() if name not in edits]):
+    others = [name for name in changed() if name not in edits]
+    if others and edits:
         # An answer is cut at its end, so a long one makes room for these names and its question.
         end = ("\n\nAlso changed, but not kept: " + ", ".join(others[:20])).encode()[:1024]
         left = BRIEF - len(end) - (min(len(question.encode()) + 2, BRIEF // 2) if question else 0)
@@ -3137,7 +3164,7 @@ if __name__ == "__main__":
     except Ended as end:
         alarm(0)
         receipt = {"version": 1, "status": end.status}
-        if isinstance(end, WorkerStopped) and end.args[0]:
+        if isinstance(end, (WorkerStopped, ProposalRejected)) and any(end.args):
             receipt["stage"] = end.args[0]
         if isinstance(end, QuotaPaused) and end.until:
             receipt["resets_at"] = end.until

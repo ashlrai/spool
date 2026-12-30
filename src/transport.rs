@@ -65,6 +65,20 @@ pub(crate) fn interrupted() -> bool {
     }
 }
 
+/// Run something that has to take back what it began, such as a comment that others see.
+/// The first signal ends its agent and its check, and it sees that with `interrupted`.
+/// Spool ends once it is done, after a minute, or with a second signal.
+pub(crate) fn takes_back<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        unix::takes_back(run)
+    }
+    #[cfg(windows)]
+    {
+        run()
+    }
+}
+
 /// Leave if a signal asked for it.
 pub(crate) fn leave_if_interrupted() {
     #[cfg(unix)]
@@ -232,6 +246,9 @@ pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
+/// How Spool calls another computer. A line that died is noticed within about a minute, and
+/// not only when the time of the call is over. A call can use a connection that a person
+/// shares, but never becomes one that others use. They would end with it.
 pub(crate) fn ssh(alias: &str) -> Vec<String> {
     vec![
         "ssh".into(),
@@ -242,6 +259,7 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
         "-oForwardAgent=no".into(),
         "-oServerAliveInterval=15".into(),
         "-oServerAliveCountMax=4".into(),
+        "-oControlMaster=no".into(),
         "--".into(),
         alias.into(),
     ]
@@ -308,8 +326,10 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
+    let here = r.computer() == Some(crate::fleet::LOCAL);
     let Some(mut ear) = ear else {
-        return watch(command, input, timeout_ms, limit, None, None, None);
+        let end = End { wish: None, here };
+        return watch(command, input, timeout_ms, limit, None, Some(end), None);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -318,13 +338,15 @@ pub fn worker(
     command
         .envs(ear.asks().map(|name| (name, "1")))
         .stderr(tells);
-    let here = r.computer() == Some(crate::fleet::LOCAL);
     // Here the group is the agent. Elsewhere it is only this `ssh`.
     let note = Some(ear.path.with_extension(if here { "group" } else { "link" }));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
-    let end = ear.wish.take().map(|wish| End { wish, here });
+    let end = End {
+        wish: ear.wish.take(),
+        here,
+    };
     // A disconnected worker elsewhere may still be working.
     let silence = ear
         .silence_ms
@@ -340,7 +362,7 @@ pub fn worker(
         timeout_ms,
         limit,
         note.as_deref(),
-        end,
+        Some(end),
         silence,
     );
     // Its last steps may still be in the pipe. A program it left behind can
@@ -791,7 +813,7 @@ impl Silence {
 /// Somebody can want a call to end before its time.
 struct End {
     /// The file that says so. It can come at any moment.
-    wish: PathBuf,
+    wish: Option<PathBuf>,
     /// Whether the worker itself runs on this computer. Windows ends it either way.
     #[cfg_attr(not(unix), allow(dead_code))]
     here: bool,
@@ -805,7 +827,11 @@ impl End {
     const PATIENCE: Duration = Duration::from_secs(20);
 
     fn wanted(&self) -> bool {
-        self.wish.exists()
+        #[cfg(unix)]
+        if unix::lingers() {
+            return true;
+        }
+        self.wish.as_ref().is_some_and(|wish| wish.exists())
     }
 }
 

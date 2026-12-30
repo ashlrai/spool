@@ -1198,31 +1198,13 @@ impl<'a> Hub<'a> {
     /// The first change with which a check fails on this computer. None if it fails
     /// without all of them, or if what it fails with is not ours to take back.
     fn culprit(&self, base: &str, head: &str, id: &str) -> Result<Option<String>> {
-        let Some(steps) = self.tree.steps(base, head, &[])? else {
+        let only = [id.to_owned()];
+        let fails = |commit: &str| Ok(!self.tree.failing(commit, &only)?.is_empty());
+        let Some(change) = self.tree.first(base, head, &fails)? else {
             return Ok(None);
         };
-        let only = [id.to_owned()];
-        let fails =
-            |n: usize| Ok::<_, anyhow::Error>(!self.tree.failing(&steps[n], &only)?.is_empty());
-        let (mut low, mut high) = (0, steps.len() - 1);
-        if !fails(high)? || fails(low)? {
-            return Ok(None);
-        }
-        // It passes with the first `low` of them, and fails with the first `high`.
-        while high - low > 1 {
-            let at = (low + high) / 2;
-            if fails(at)? {
-                high = at;
-            } else {
-                low = at;
-            }
-        }
-        let made = self.tree.every(&format!("{base}..{head}"))?;
-        Ok(made
-            .into_iter()
-            .nth(high - 1)
-            .filter(|(_, text)| text.contains("\nSpool-Job: "))
-            .map(|(change, _)| change))
+        let text = self.tree.text(&["show", "-s", "--format=%B", &change])?;
+        Ok(text.contains("\nSpool-Job: ").then_some(change))
     }
 
     fn send_head(&self, d: &mut Delivery, head: &str, seen: Option<&str>) -> Result<()> {
@@ -1549,10 +1531,11 @@ impl<'a> Hub<'a> {
         }
         let said = self.said(bad[0]);
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
+        let ids: Vec<_> = made.iter().map(|(change, _)| change.as_str()).collect();
         let mut last = vec![];
-        for (change, _) in &made {
-            if self.tree.files(change)?.iter().any(|f| mentions(&said, f)) {
-                last.push(change.clone());
+        for (change, files) in self.tree.files_of(&ids)? {
+            if files.iter().any(|file| mentions(&said, file)) {
+                last.push(change);
             }
         }
         let patches = self.tree.step_patches(&made)?;

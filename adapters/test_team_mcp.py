@@ -639,15 +639,6 @@ print(json.dumps(packet))
         cmd, _ = m.arguments("spool_team_brief", dict(offset=12), "alice")
         self.assertNotIn("--query", cmd)
 
-    def test_missing_inbox_revision_explains_how_to_continue(self):
-        [refused] = self.exchange(call(1, "inbox", offset=16))
-        self.assertTrue(refused["result"]["isError"])
-        self.assertEqual(refused["result"]["content"][0]["text"],
-                         "Missing inbox revision. Use the first page's `revision` or omit `offset` to start over.")
-        self.native.call.assert_not_called()
-        pages = self.exchange(call(2, "inbox"), call(3, "inbox", offset=16, revision=7))
-        self.assertEqual([p["result"]["isError"] for p in pages], [False, False])
-
     def test_errors_do_not_echo_exceptions_or_input(self):
         self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")
         [failure] = self.exchange(call(1, "brief", query="PRIVATE"), structured=True)

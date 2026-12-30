@@ -35,22 +35,22 @@ use std::{
 /// What a worker says when it has no answer, and where it got stuck.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt {
+pub(crate) struct Receipt {
     version: u8,
     status: String,
     #[serde(default)]
-    stage: Option<String>,
+    pub(crate) stage: Option<String>,
     /// When the limit that stopped it starts over.
     #[serde(default)]
-    resets_at: Option<u64>,
+    pub(crate) resets_at: Option<u64>,
     /// Whether only its model is at that limit, and not its account.
     #[serde(default)]
-    of: Option<Of>,
+    pub(crate) of: Option<Of>,
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Of {
+pub(crate) enum Of {
     Model,
 }
 
@@ -220,6 +220,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 }
 
 const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
+const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
+const REFUSED: &str = "The model refused to answer.";
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -272,7 +274,7 @@ impl Outcome {
     }
 }
 
-fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> Option<Receipt> {
+pub(crate) fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> Option<Receipt> {
     receipt(raw, "quota_paused").filter(|_| code == Some(75))
 }
 
@@ -290,7 +292,7 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
             .all(|flag| worker.command.iter().any(|arg| arg == flag))
 }
 
-fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
+pub(crate) fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
     let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
     let known = said.stage.as_deref().is_none_or(valid_stage);
     let paused = status == "quota_paused";
@@ -1523,8 +1525,13 @@ impl Engine<'_> {
         if let Some(kind) = rejection
             && let Some(said) = receipt(&out.stdout, kind)
         {
-            let stage = said.stage.map(|stage| ("stage", stage));
-            return Ok(Outcome::Rejected(kind, stage));
+            let how = said.stage.map(|stage| match (kind, stage.as_str()) {
+                // The next attempt hears it too, see `proposal_rejections`.
+                ("proposal_rejected", "reply_size") => ("why", CUT.to_owned()),
+                ("proposal_rejected", "refused") => ("why", REFUSED.to_owned()),
+                _ => ("stage", stage),
+            });
+            return Ok(Outcome::Rejected(kind, how));
         }
         if out.code == Some(70) {
             let stage = receipt(&out.stdout, "uncertain").and_then(|said| said.stage);
@@ -2797,6 +2804,7 @@ mod tests {
             "proposal_json",
             "proposal_shape",
             "reply_size",
+            "refused",
         ] {
             let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))
                 .unwrap();

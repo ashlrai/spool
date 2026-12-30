@@ -62,9 +62,9 @@ spool pool --use claude=pool
 | `pool` | For an account: the same as the pool again |
 
 It counts from the next call on, also for a queue that runs. `--until 18:00` or
-`--until 6h` takes it back by itself. `spool usage --table` names every account that does
-not give everything, and in the app it is in the mode at the bottom left and on the page
-**Usage**.
+`--until 6h` takes it back by itself, and then what you chose without an end holds again.
+`spool usage --table` names every account that does not give everything, and in the app it
+is in the mode at the bottom left and on the page **Usage**.
 
 A call is not cut off in the middle, so a long one can take a little of your part. If
 nobody can read what is left of an account, Spool cannot keep a part of it, and with

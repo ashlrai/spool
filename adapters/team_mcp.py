@@ -199,8 +199,7 @@ def arguments(name, fields, actor, proposal=None):
         require(len(fields) < 2)
         return [op, *("--find=" + value if key == "find" else value for key, value in fields.items())], b""
     # Without its revision, a later inbox page could silently skip a handoff.
-    if op == "inbox" and fields.get("offset") and "revision" not in fields:
-        raise Told("Missing inbox revision. Use the first page's `revision` or omit `offset` to start over.")
+    require(op != "inbox" or not fields.get("offset") or "revision" in fields)
     # A forged relay ID would make the recipient reject its whole inbox page.
     if op == "send" and re.match("reply-|inbound-|" + RELAY, fields["id"]):
         raise Told("That ID is reserved. Choose another one.")
