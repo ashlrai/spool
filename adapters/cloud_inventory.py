@@ -237,7 +237,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         return body.decode("utf8")
     except Exception:
         if child.returncode is None:
-            try:
+            with suppress(OSError, subprocess.TimeoutExpired):
                 if WINDOWS:
                     # kill() alone ends a shim's cmd.exe but not its node child.
                     taskkill = (system_root() or Path(r"C:\Windows")) / "System32/taskkill.exe"
@@ -251,20 +251,14 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                         child.kill()
                 else:
                     os.killpg(child.pid, signal.SIGKILL)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            try:
+            with suppress(OSError, subprocess.TimeoutExpired):
                 child.wait(timeout=0.3)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
         raise
     finally:
         if not WINDOWS:
             # A CLI that already exited can leave a helper in its group.
-            try:
+            with suppress(OSError):
                 os.killpg(child.pid, signal.SIGKILL)
-            except OSError:
-                pass
 
 
 def help_fields(text, usage):
@@ -403,10 +397,9 @@ def probe(tool, deadline):
         try:
             return inspect(tool, exe, Path(tmp.name).resolve(), deadline)
         finally:
-            try:
+            # A CLI's leftover child must not lose the result.
+            with suppress(OSError):
                 tmp.cleanup()
-            except OSError:
-                pass  # A CLI's leftover child must not lose the result.
     except (Invalid, UnicodeError):
         return empty("unrecognized")
     except PROBE_ERRORS:
