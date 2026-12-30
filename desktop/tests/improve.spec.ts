@@ -2,7 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
+import type { Job } from '../src/types'
 import { soon, visit } from './app'
+import { calm, demo } from './demo'
 import { createFleet, test } from './native'
 
 const python=process.platform==='win32'?'python':'python3'
@@ -302,6 +304,10 @@ test('a session in the cloud is one more agent at work, and says where to look',
   await agent.getByRole('button',{name:'View work'}).click()
   await expect(page.getByRole('row',{name:/^Improve mean/})).toHaveCount(3)
   await visit(page,'Improve')
+  // Only those that go on. The one for 44 is over.
+  await expect(list(page,'Cloud sessions')).toHaveCount(2)
+  await expect(list(page,'Cloud sessions',/#41 mean: Find one real defect/)).toHaveText(/^Claude#41.*No pull request yetStarted 1\dm ago$/)
+  await expect(list(page,'Cloud sessions',/#42 mean: Say what it needs/)).toHaveText(/^Claude#42.*Pull request 51Handed in \dm ago$/)
   await expect(list(page,'Issues',/#41/)).toContainText('A session works on it.Claude Cloud')
   await list(page,'Issues',/#42/).click()
   await expect(list(page,'Issues',/#42/).getByRole('button',{name:'session'})).toHaveAttribute('title','Copy '+session.url)
@@ -315,6 +321,41 @@ test('a session in the cloud is one more agent at work, and says where to look',
     await expect(list(page,'Issues',job).locator('img')).toHaveAttribute('data-brand','chatgpt-dot')
   }
   await expect(list(page,'Issues')).toHaveCount(5)
+})
+
+test('each cloud session says whose it is, its issue, since when, and its pull request',async({page})=>{
+  const {snapshot}=calm, now=snapshot.as_of, hosted=snapshot.workers['claude-cloud'], pull='https://github.com/acme/app/pull/'
+  const session=(id:number,writer:string,title:string,ago:number,url?:string,more={}):Job=>({...snapshot.queue.jobs[0],id:'improve-main-mean-'+id,run:'improve-main-mean-'+id,status:'running',writer,updated_at:now-ago,
+    calling:url?undefined:{workers:[writer],role:'writer',step:1,at:now-ago},away:{id,title,status:'A session works on it.',by:writer,pull:url},...more})
+  const long='search: Compare the code with its own comments, its help text and every page of its documentation'
+  await demo(page,{snapshot:{...snapshot,
+    // Its name says nothing of its maker.
+    workers:{...snapshot.workers,'night-shift':{...hosted,target:{kind:'hosted_session',provider:'codex'}},later:{...hosted,target:{kind:'hosted_session',provider:'antigravity'}}},
+    queue:{...snapshot.queue,away:[session(41,'claude-cloud',long,1100),session(42,'night-shift','Say which row has no price',480,pull+53),session(43,'claude-cloud','Round each total once',7500,pull+54),
+      session(44,'later','Close the file',60,undefined,{status:'uncertain',calling:undefined}),session(45,'claude-cloud','Keep the order',900,pull+55,{status:'verified'})]}}})
+  await visit(page,'Improve')
+  const rows=list(page,'Cloud sessions')
+  await expect(rows).toHaveText(['Claude#41 '+long+'No pull request yetStarted 18m ago','Codex#42 Say which row has no pricePull request 53Handed in 8m ago',
+    'Claude#43 Round each total oncePull request 54Handed in 2h 5m ago','Antigravity#44 Close the fileNo pull request yetAsked 1m ago'])
+  await expect(rows.locator('img')).toHaveCount(4)
+  await expect(rows.nth(1).locator('img')).toHaveAttribute('data-brand','codex')
+  await expect(rows.nth(1).locator('b')).toHaveAttribute('title','night-shift')
+  await expect(rows.nth(1).getByRole('button',{name:'Pull request 53'})).toHaveAttribute('title','Copy '+pull+53)
+  await expect(rows.nth(0).getByRole('button')).toHaveCount(0)
+  for(const width of [1440,900,585]){
+    await page.setViewportSize({width,height:900})
+    const high=await rows.evaluateAll(all=>all.map(row=>row.getBoundingClientRect().height))
+    expect(Math.max(...high)-Math.min(...high)).toBeLessThan(1)
+    expect(await page.locator('main').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(3)
+    await shot(page,'improve-sessions-'+width)
+  }
+})
+
+test('without a cloud session at work the page has no list of them',async({page})=>{
+  await demo(page,{snapshot:{...calm.snapshot,queue:{...calm.snapshot.queue,away:[]}}})
+  await visit(page,'Improve')
+  await expect(page.getByRole('region',{name:'Delivery'})).toBeVisible()
+  await expect(page.getByRole('region',{name:'Cloud sessions'})).toHaveCount(0)
 })
 
 test('a review after the landing says what is wrong, and what became of it',async({page,native})=>{

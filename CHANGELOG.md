@@ -3,6 +3,39 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.57 (2026-12-30)
+
+What changed since v0.1.56, in the words of those who did it.
+
+### Changed
+
+- `Show on the Improve page which cloud sessions work on which issue`
+- `Check that the phone page shows the same facts as spool status`
+- `Check that the app shows the same facts as spool status`
+- `Publish how long changes wait for a release`
+- `Put a job that stays too large for a day into the inbox once`
+- `Find checks that failed and then passed again without a change`
+- `Keep the thumb test steady on a busy computer (#1095, #1100)`
+- `Write down a crash as a short record`
+- `Report Homebrew formula release parity`
+- `Hand kept services over when a new Spool is installed`
+- `List persistent agents that left nothing for a day as quiet`
+- `Show in spool plan which jobs could go to a cloud session`
+- `Tell the inbox when main has been red for half an hour`
+- `Count how often the shift or the loop had to be started again`
+- `Name the factory facts every view must show alike`
+- `Keep the companion from taking the keyboard`
+- `Measure how long main stays red`
+- `Say in improve status when main is red`
+- `List every cloud session route and whether it is set up`
+- `Make the interface and installer checks faster (Part of #106)`
+- `Keep a reason for every change that came to nothing`
+- `Fit improve areas to the files the project still has`
+- `Allow a contribution to add a new file on a writable path`
+- `Publish how long main was red`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.56...v0.1.57)
+
 ## v0.1.56 (2026-12-30)
 
 What changed since v0.1.55, in the words of those who did it.
