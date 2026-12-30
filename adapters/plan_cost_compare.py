@@ -3,14 +3,23 @@
 
 Read one JSON object from standard input, for example
 
-    {"pricing": <all of site/pricing.json>, "seats": 1, "linked_repos": 2, "verified_outcomes": 0,
+    {"seats": 1, "linked_repos": 2, "verified_outcomes": 0,
      "usage": {"hosted_factory_hour": {"spool": 730, "own": 0},
                "agent_run": {"spool": 120, "own": 80},
-               "compute_minute": {"spool": 0, "own": 9000}}}
+               "compute_minute": {"spool": 0, "own": 9000}},
+     "pricing": {
+       "overage_usd": {"hosted_factory_hour": 0.08, "agent_run": 0.12, "compute_minute": 0.01},
+       "payg_usd": {"hosted_factory_hour": 0.1, "agent_run": 0.15, "compute_minute": 0.012},
+       "outcome": {"price_usd": 2, "monthly_cap": 50},
+       "plans": [{"id": "pro", "monthly_usd": 29, "per_seat": false, "min_seats": 1, "checkout": true,
+                  "included": {"hosted_factory_hours": 730, "agent_runs": 200, "compute_minutes": 4000,
+                               "linked_repos": 5, "seats": 1},
+                  "billing": {"plan": true, "usage": true, "outcome": false}}]}}
 
-"usage" is one month for all seats together. "spool" is what ran on computers of
-Spool and "own" on those of the customer. Both kinds of hours and runs count.
-Spool charges no minutes of the customer's own computers.
+"pricing" is all of site/pricing.json. Its other fields are ignored. "usage" is
+one month for all seats together. "spool" is what ran on computers of Spool and
+"own" on those of the customer. Both kinds of hours and runs count. Spool charges
+no minutes of the customer's own computers.
 
 Only plans that people can buy by themselves ("checkout") are compared. A plan
 for each seat costs and includes its amounts once a seat, for at least its
