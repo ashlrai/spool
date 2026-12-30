@@ -29,7 +29,8 @@ final class Node {
     }
 }
 func role(_ n: Node) -> String { n.kind }
-func subrole(_ n: Node) -> String { n.semantic }
+var subroleReads = 0
+func subrole(_ n: Node) -> String { subroleReads += 1; return n.semantic }
 func frame(_ n: Node) -> CGRect { n.rect }
 func children(_ n: Node) throws -> [Node] {
     precondition(n.semantic != "AXLandmarkMain" && n.kind != "AXTextArea")
@@ -64,6 +65,9 @@ func read() -> Roster? {
     var reader = Reader()
     return try? reader.read([window])
 }
+var walker = Reader()
+subroleReads = 0
+precondition((try! walker.sidebars(window)).count == 1 && subroleReads == 5)
 let good = read()!
 precondition(good.state == "ok" && good.ids.count == 4)
 precondition(good.ids == good.ids.sorted() && good.ids.allSatisfy { $0.hasPrefix("gb-") && $0.count == 35 })
