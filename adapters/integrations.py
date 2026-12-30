@@ -518,6 +518,7 @@ def scan(cli, binary, keys, deadline, path=None):
         env = {"HOME": home, "PATH": path or search_path()}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
+            require(Path(env["SYSTEMROOT"]).is_absolute())
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
             # Scratch files must not land in the shared system temp directory.
             cwd = os.path.abspath(cwd)
