@@ -8,7 +8,6 @@ function system({userAgent, maxTouchPoints}) {
   return name === 'iPhone' || name === 'Mac' && maxTouchPoints > 1 ? undefined : name
 }
 
-/* A file only when both system and processor are known. */
 async function get(part) {
   const name = system(navigator)
   if (!name) return
@@ -51,7 +50,6 @@ for (const box of all('.copy')) {
     button.textContent = 'Copied'
     setTimeout(() => { button.textContent = 'Copy' }, 1600)
   })
-  // Phones can share the prompt.
   if ('send' in box.dataset && navigator.share && navigator.maxTouchPoints) add('Send', () => navigator.share({text: text()}).catch(() => {}))
   box.append(status)
 }
