@@ -3,7 +3,8 @@ import { ChevronRight, Copy } from 'lucide-react'
 import { NeedAccess } from './Benefit'
 import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
-import { count, elapsed, formatNum } from './model'
+import { Brand } from './brands'
+import { count, elapsed, formatNum, ownName, pretty, workerName } from './model'
 import { Phrase } from './Reading'
 import type { Issue, Operation } from './types'
 import { useReport, type Report } from './useReport'
@@ -14,7 +15,7 @@ import './improve.css'
 type Change={job:string;area:string;angle:string;at:number;state:string;queue_status?:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string;fault?:string;repairs?:string}
 type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null}
 type Worker={id:string;landed:number;closed:number}
-type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number}}
+type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number;released?:boolean}}
 type Issues={why?:string|null;open:Issue[]}
 type ContextBlock={job:string;area:string;why:string;guidance:string;observed_at:number}
 type Loop=Report&{
@@ -41,6 +42,8 @@ function started(row:Loop){
   return row.paused||row.waiting>0||row.open.length>0||row.areas.length>0||tries(row)>0||row.granted_units>0
 }
 function when(at:number){return new Date(at*1000).toISOString()}
+/** A pull request as a link, for `Phrase`. */
+const pullLink=(url:string)=>'[Pull request '+url.split('/').pop()+']('+url+')'
 
 /** What landed today and yesterday where the reader is. The record keeps only the newest changes. */
 function lately({landings,landed}:Loop,now:number):[number,string,string]{
@@ -90,6 +93,22 @@ function Flow({row,today}:{row:Loop;today:number}){
       {first>0&&<small>{formatNum(first)} of them before landing</small>}
       {!!wrong&&<small>{count(wrong,'fault')} to repair</small>}</li>
   </ol>
+}
+/** Who works on which issue on a maker's own computers. One that handed in still looks after its pull request. */
+function Sessions({app}:{app:App}){
+  const rows=(app.snapshot?.queue.away??[]).flatMap(job=>job.away&&['running','uncertain'].includes(job.status)?[{...job,issue:job.away}]:[])
+  if(!rows.length)return null
+  return <section aria-label="Cloud sessions"><div className="sectionHead"><h2>Cloud sessions</h2><span className="secondary">{rows.length}</span></div>
+    <p className="caption">Each works on one issue, on a computer of its maker.</p>
+    <ul className="imList imSessions">{rows.map(({id,status,writer,calling,updated_at,issue})=>{
+      // A worker can have any name. Its target says whose session it is.
+      const at=calling?.at??updated_at, provider=writer&&app.snapshot!.workers[writer]?.target?.provider
+      return <li key={id}><b title={writer?workerName(writer):undefined}>{provider?<span className="inlineName"><Brand id={provider} size={20}/><span>{pretty(ownName(provider))}</span></span>:<WorkerLabel id={writer}/>}</b>
+        <span title={issue.title}>{'#'+issue.id+' '+issue.title}</span>
+        <span className="secondary">{issue.pull?<Phrase app={app} text={pullLink(issue.pull)}/>:'No pull request yet'}</span>
+        <time dateTime={when(at)}>{(calling?'Started ':status==='uncertain'?'Asked ':'Handed in ')+elapsed(at,app.now).toLowerCase()}</time></li>
+    })}</ul>
+  </section>
 }
 /** Why it does not go on by itself, and what to do about that. */
 function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
@@ -154,8 +173,9 @@ function Delivery({delivery:d,link,now}:{delivery:Delivery;link:ReactNode;now:nu
         <div className={link?'done':''}><dt>Pull request</dt><dd>{link||'None yet'}</dd></div>
         <div className={d.stage==='failing'?'bad':d.stage==='checking'?'now':d.merged?'done':''}><dt>Checks</dt><dd>{checks}</dd></div>
         <div className={d.merged?'done':''}><dt>Merged</dt><dd>{d.merged?<>{count(d.merged,'pull request')} {d.commit&&<Commit value={d.commit}/>}</>:'Not merged'}</dd></div>
-        <div className={d.then||d.due?'now':d.released?'done':''}><dt>Released</dt><dd>{d.released?<Commit value={d.released}/>:!d.then&&!d.due&&'Not released'} {d.then?'Running the release':d.due&&'The next one waits for a review'}</dd></div>
-      </dl></>:<p className="caption">What landed waits on a branch of its own until you merge it. Add <code>ship</code> to improve.json, and Spool opens a pull request, merges it when its checks pass and runs your release.</p>}
+        <div className={d.then||d.due?'now':d.released?'done':''}><dt>Released</dt><dd>{d.released?<Commit value={d.released}/>:!d.then&&!d.due&&'Not released'} {d.then?'Running the release':d.due&&'The next one waits for a review'}
+          {d.released&&last?.released&&waits&&<small>{elapsed(last.at,now)}, {waits.length?count(waits.length,'change'):'nothing'} landed after it</small>}</dd></div>
+      </dl></>:<p className="caption">No release yet. What landed waits on a branch of its own until you merge it. Add <code>ship</code> to improve.json, and Spool opens a pull request, merges it when its checks pass and runs your release.</p>}
   </section>
 }
 
@@ -204,6 +224,7 @@ export function Improve({app}:{app:App}){
       <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={16}/>Copy link to an example</button></Empty>:<>
       <Holds row={shown} link={link} app={app}/>
       <Flow row={shown} today={today}/>
+      <Sessions app={app}/>
       <Delivery delivery={shown.delivery} link={link} now={app.now}/>
       <Changes label="Landed" says={shown.landings.length?'Open one to read what its review said.':'What passes every check lands here.'} rows={shown.landings} now={app.now}/>
       {tries(shown)>0&&<section aria-label="How it goes"><div className="sectionHead"><h2>How it goes</h2></div>
@@ -216,7 +237,7 @@ export function Improve({app}:{app:App}){
           <summary><ChevronRight size={16}/><b title={item.title}>{item.title}</b><span title={item.status}>{item.status}</span>
             <span>{item.by&&<WorkerLabel id={item.by}/>}</span><span>#{item.id}</span></summary>
           <p>{item.status}</p>
-          <small><Phrase app={app} text={[item.session&&'[Session]('+item.session+')',item.pull&&'[Pull request '+item.pull.split('/').pop()+']('+item.pull+')'].filter(Boolean).join(' ')}/></small>
+          <small><Phrase app={app} text={[item.session&&'[Session]('+item.session+')',item.pull&&pullLink(item.pull)].filter(Boolean).join(' ')}/></small>
         </details></li>)}</ul>}
       </section>}
     </>}
