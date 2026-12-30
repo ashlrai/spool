@@ -394,15 +394,13 @@ def server(child, found):
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
-            if "error" in frame:
-                if "result" in frame or not isinstance(frame["error"], dict):
-                    raise MethodFailed()
-                if frame["error"].get("code") == -32601:
-                    raise Unsupported()
-                raise MethodFailed()
-            if not isinstance(frame.get("result"), dict):
-                raise MethodFailed()
-            return frame["result"]
+            result = frame.get("result")
+            if isinstance(result, dict) and "error" not in frame:
+                return result
+            error = frame.get("error")
+            if isinstance(error, dict) and "result" not in frame and error.get("code") == -32601:
+                raise Unsupported()
+            raise MethodFailed()
         raise ValueError()
 
     client = dict(name="spool", title="Spool", version="1")
