@@ -76,9 +76,11 @@ impl Ecosystem {
 
     /// With the names of the files as they are in the folder of the project.
     fn accepts(self, mut files: Vec<String>) -> bool {
-        // The workspaces of a project of npm share its lock, and each has a package.json.
-        if matches!(self, Self::Npm) {
-            files.retain(|file| !file.ends_with("/package.json"));
+        // A workspace has one lock, and each of its packages has a manifest of its own.
+        match self {
+            Self::Npm => files.retain(|file| !file.ends_with("/package.json")),
+            Self::Cargo => files.retain(|file| !file.ends_with("/Cargo.toml")),
+            _ => (),
         }
         // Where its range allows the fixed version, only the lock of npm or Cargo changes.
         let alone = match self {
@@ -513,7 +515,7 @@ fn proposal(
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
                 .join(", "),
-            ecosystem.test()
+            repair["test_command"].as_str().unwrap_or(ecosystem.test())
         );
         let cause = hash(&(hub.target(), &package_here, version))?;
         let head = format!("spool/{name}-repair-prs/{cause}");
@@ -1075,6 +1077,7 @@ esac
                  "reachability_location":{"file":"src/lib.rs","line":1},"reachability_method":"Static scan of committed Rust use declarations"},
                 {"status":"tested","package":"beta","version":"1.0.0","fixed":"1.0.1","patch":second_cargo,
                  "advisories":["RUSTSEC-2026-0002"],"test_exit":0,"reached":"not imported",
+                 "test_command":"cargo test --locked --color never --workspace",
                  "reachability_method":"Static scan of committed Rust use declarations"},
                 {"status":"tests_failed","package":"gamma"}
             ]}))
@@ -1137,7 +1140,11 @@ esac
             for evidence in [
                 advisory,
                 "Fixed version: `1.0.1`",
-                "cargo test --locked --color never` passed",
+                if name == "alpha" {
+                    "cargo test --locked --color never` passed"
+                } else {
+                    "cargo test --locked --color never --workspace` passed"
+                },
                 if name == "alpha" {
                     "Reached: imported (`src/lib.rs:1`)"
                 } else {

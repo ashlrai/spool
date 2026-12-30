@@ -186,7 +186,7 @@ spool news repair path/to/crate --ecosystem cargo example-crate RUSTSEC-2026-000
 spool news repair path/to/crate --ecosystem cargo --all
 ```
 
-Use Git and Cargo on Linux or macOS. Start with a standalone package with
+Use Git and Cargo on Linux or macOS. Start with a package or a workspace with
 committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool checks every
 crate in the lockfile that comes from crates.io, also those that only another
 crate brings. It skips crates from a path or from Git and does not repair
@@ -195,6 +195,8 @@ vendored projects or projects with Cargo source configuration.
 Where the requirements in place allow the fixed version, only `Cargo.lock`
 changes. Where your own requirement leaves it out, that one moves and keeps its
 form: `"~1.0.0"` becomes `"~2.0.0"`, and every other byte of `Cargo.toml` stays.
+In a workspace that can be a member, or `[workspace.dependencies]` at the root,
+and the tests run with `--workspace`.
 If only another crate asks for the vulnerable version, the report names it in
 `brought_by`. If the requirement of that crate leaves the fix out, there is no
 repair, and the reason says who asks for which version.

@@ -1849,7 +1849,7 @@ def cargo_manifest_move(manifest, key, asked, fixed, form=None):
     key = re.escape(key.encode())
     key = rb"(?:" + b"|".join((key, b'"' + key + b'"', b"'" + key + b"'")) + rb")"
     text = rb"""(?P<quote>["'])(?P<text>[^"'\r\n]*)(?P=quote)"""
-    group = rb"^[ \t]*\[(?:target\.[^\r\n]+\.)?(?:dev-|build-)?dependencies"
+    group = rb"^[ \t]*\[(?:workspace\.|target\.[^\r\n]+\.)?(?:dev-|build-)?dependencies"
     entry = re.compile(rb"(?m)^[ \t]*" + key + rb"[ \t]*=[ \t]*(?:\{[^{}]*?\bversion[ \t]*=[ \t]*)?" + text)
     field = re.compile(rb"(?m)^[ \t]*version[ \t]*=[ \t]*" + text)
 
@@ -1870,51 +1870,57 @@ def cargo_manifest_move(manifest, key, asked, fixed, form=None):
     return b"".join(sections)
 
 
-def cargo_package(clone, relative):
-    """What Cargo reads in Cargo.toml."""
+def cargo_packages(clone, relative):
+    """What Cargo reads in each Cargo.toml of the project. A workspace has several."""
     root = clone / relative
     before = cargo_repair_files(clone, relative)
     args = ["metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"]
     meta = json.loads(cargo_repair_command(root, clone.parent, args, capture=True).stdout)
-    if (Path(meta["workspace_root"]) != root or len(meta["packages"]) != 1
-            or Path(meta["packages"][0]["manifest_path"]) != root / "Cargo.toml"):
-        raise ValueError("Cargo repair needs a standalone package")
+    paths = [Path(package["manifest_path"]) for package in meta["packages"]]
+    if (Path(meta["workspace_root"]) != root or not paths
+            or any(path.resolve() != path or root not in path.parents for path in paths)):
+        raise ValueError("Cargo repair needs the folder of a package or a workspace")
     if cargo_repair_files(clone, relative) != before:
         raise ValueError("Cargo repair needs a baseline that does not change on metadata inspection")
-    return meta["packages"][0]
+    return sorted(meta["packages"], key=lambda package: package["manifest_path"])
 
 
 def cargo_project(clone, relative):
-    """The package itself, what its lock holds, and the names that it gives to other packages."""
-    package = cargo_package(clone, relative)
+    """The packages of the project, what its lock holds, and the names that it gives to other packages."""
+    packages = cargo_packages(clone, relative)
     graph = cargo_graph(cargo_lock_sections(cargo_repair_files(clone, relative)[1])[1])
-    renames = {dep["name"]: dep["rename"] for dep in package["dependencies"] if dep.get("rename")}
-    return package, graph, renames
+    renames = {dep["name"]: dep["rename"] for package in packages for dep in package["dependencies"] if dep.get("rename")}
+    return packages, graph, renames
 
 
-def cargo_askers(package, graph, name, version):
+def cargo_own(packages):
+    return {(package.get("name"), package.get("version"), None) for package in packages}
+
+
+def cargo_askers(packages, graph, name, version):
     """Which packages of the lock ask for this one, unless the project itself does."""
-    askers = [asker for asker, row in graph.items()
-              if any(need[:2] == (name, version) and cargo_public(need) for need in row["needs"])]
-    own = package.get("name"), package.get("version"), None
-    return [] if own in askers else sorted(f"{asker[0]}@{asker[1]}" for asker in askers)
+    askers = {asker for asker, row in graph.items()
+              if any(need[:2] == (name, version) and cargo_public(need) for need in row["needs"])}
+    return [] if askers & cargo_own(packages) else sorted(f"{asker[0]}@{asker[1]}" for asker in askers)
 
 
-def cargo_brought_by(package, graph, name, version):
-    askers = cargo_askers(package, graph, name, version)
+def cargo_brought_by(packages, graph, name, version):
+    askers = cargo_askers(packages, graph, name, version)
     return {"brought_by": askers} if askers else {}
 
 
 def cargo_lock_fix(clone, relative, name, version, fixed):
-    """Locks the fixed version. Cargo.toml changes only where its own requirement leaves the fix out."""
+    """Locks the fixed version. A Cargo.toml changes only where its own requirement leaves the fix out."""
     root = clone / relative
-    package, graph, _ = cargo_project(clone, relative)
+    packages, graph, _ = cargo_project(clone, relative)
     locked = [row for row in graph if row[0] == name]
     update = ["update", "--package", name if len(locked) == 1 else f"{name}@{version}", "--precise", fixed]
-    named = [dep for dep in package["dependencies"]
-             if dep["name"] == name and not dep.get("path") and cargo_public((name, version, dep.get("source")))]
-    if cargo_askers(package, graph, name, version):
-        named = []
+    named = [] if cargo_askers(packages, graph, name, version) else [
+        (package, dep) for package in packages for dep in package["dependencies"]
+        if dep["name"] == name and not dep.get("path") and cargo_public((name, version, dep.get("source")))]
+    # A member of a workspace can leave the version to the Cargo.toml at the root.
+    own = {path: path.read_bytes() for path in
+           {root / "Cargo.toml", *(Path(package["manifest_path"]) for package in packages)}}
 
     def refused():
         result = cargo_repair_command(root, clone.parent, update, capture=True, errors=True, check=False)
@@ -1927,32 +1933,35 @@ def cargo_lock_fix(clone, relative, name, version, fixed):
             raise ValueError(f"cargo update exited {result.returncode}")
         return asker[1], asker[2], asked[1]
 
-    exact = named and all(dep["req"].startswith("=") for dep in named)
-    asker = not exact and refused()
-    if named and (exact or asker and asker[:2] == (package.get("name"), package.get("version"))):
-        path = root / "Cargo.toml"
-        own = path.read_bytes()
-
-        def write(form=None):
-            manifest = own
-            for key, asked in {(dep.get("rename") or name, dep["req"]) for dep in named}:
-                manifest = cargo_manifest_move(manifest, key, asked, fixed, form)
+    def write(form=None):
+        manifests = dict(own)
+        for package, dep in moved:
+            for path in {root / "Cargo.toml", Path(package["manifest_path"])}:
+                manifests[path] = cargo_manifest_move(manifests[path], dep.get("rename") or name, dep["req"], fixed, form)
+        for path, manifest in manifests.items():
             path.write_bytes(manifest)
 
+    moved = [(package, dep) for package, dep in named if dep["req"].startswith("=")]
+    while True:
         # Cargo would lock the newest version that a new range allows, and not the one that was tried.
         write("=")
         asker = refused()
-        write()
-
-        def without(package):
-            return {**package, "dependencies": [
-                {key: value for key, value in dep.items() if key != "req" or dep["name"] != name}
-                for dep in package["dependencies"]]}
-
-        if without(cargo_package(clone, relative)) != without(package):
-            raise ValueError("Cargo.toml asks for this crate in a way that the repair cannot change")
+        more = [(package, dep) for package, dep in named if asker and (package, dep) not in moved
+                and asker[:2] == (package.get("name"), package.get("version"))]
+        if not more:
+            break
+        moved += more
+    write()
     if asker:
         raise ValueError("the fixed version is outside of a range: {}@{} asks for {}".format(*asker))
+
+    def without(packages):
+        return [{**package, "dependencies": [
+            {key: value for key, value in dep.items() if key != "req" or dep["name"] != name}
+            for dep in package["dependencies"]]} for package in packages]
+
+    if moved and without(cargo_packages(clone, relative)) != without(packages):
+        raise ValueError("Cargo.toml asks for this crate in a way that the repair cannot change")
 
 
 def cargo_check_fix(before, after, name, version, fixed):
@@ -1987,19 +1996,21 @@ def cargo_check_fix(before, after, name, version, fixed):
 def cargo_test_fix(clone, relative, name, version, fixed):
     root = clone / relative
     _, lock = cargo_repair_files(clone, relative)
+    manifests = {Path(package["manifest_path"]) for package in cargo_packages(clone, relative)}
     cargo_lock_fix(clone, relative, name, version, fixed)
     upgraded = cargo_check_fix(lock, cargo_repair_files(clone, relative)[1], name, version, fixed)
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    both = {os.fsencode((relative / file).as_posix()) for file in ("Cargo.toml", "Cargo.lock")}
+    allowed = {os.fsencode(path.relative_to(clone).as_posix()) for path in {root / "Cargo.toml", *manifests}}
+    lock = os.fsencode((relative / "Cargo.lock").as_posix())
     changed = set(changed.split(b"\0")) - {b""}
-    if not os.fsencode((relative / "Cargo.lock").as_posix()) in changed <= both:
+    if not lock in changed <= {lock, *allowed}:
         raise ValueError("Cargo changed files outside Cargo.toml and Cargo.lock")
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
-    result = cargo_repair_command(root, clone.parent, ["test", "--locked", "--color", "never"],
-                                  capture=True, check=False)
+    test = ["test", "--locked", "--color", "never", *(["--workspace"] if len(manifests) > 1 else [])]
+    result = cargo_repair_command(root, clone.parent, test, capture=True, check=False)
     if result.returncode:
         return {"status": "tests_failed", "test_exit": result.returncode}
     if not re.search(rb"(?m)^test result: ok\. [1-9][0-9]* passed;", result.stdout):
@@ -2007,6 +2018,8 @@ def cargo_test_fix(clone, relative, name, version, fixed):
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
     repair = {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    if len(manifests) > 1:
+        repair["test_command"] = " ".join(["cargo", *test])
     if upgraded:
         repair["lockfile_version_upgrade"] = {"from": 3, "to": 4}
     return repair
@@ -2017,13 +2030,13 @@ def cargo_repair(project, name, advisory, fixed):
             or not SEMVER_VERSION.fullmatch(fixed)):
         raise ValueError("expected a Cargo crate, advisory ID and exact fixed version")
     with repair_checkout(project) as (clone, relative):
-        package, graph, renames = cargo_project(clone, relative)
+        packages, graph, renames = cargo_project(clone, relative)
         version = affected_version([row[:2] for row in graph if row[0] == name and cargo_public(row)],
                                    advisory, "crates.io")
         fixes = osv_fixes(advisory, {name}, "crates.io").get(name)
         evidence = pinned_import_evidence(clone / relative, [name], "crates.io", cargo_renames=renames)[name]
         report = {"version": 1, "package": name, "advisory": advisory, "from": version,
-                  **cargo_brought_by(package, graph, name, version), **evidence}
+                  **cargo_brought_by(packages, graph, name, version), **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
@@ -2038,13 +2051,12 @@ def cargo_repair(project, name, advisory, fixed):
 def cargo_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
-        package, graph, renames = cargo_project(clone, relative)
+        packages, graph, renames = cargo_project(clone, relative)
         versions = sorted({row[:2] for row in graph if cargo_public(row)})
-        own = package.get("name"), package.get("version"), None
         findings = advisory_findings(versions, "crates.io")
         add_import_evidence(clone / relative, findings, "crates.io", cargo_renames=renames)
         for finding in findings:
-            finding.update(cargo_brought_by(package, graph, finding["package"], finding["version"]))
+            finding.update(cargo_brought_by(packages, graph, finding["package"], finding["version"]))
         add_fix_evidence(findings, "crates.io")
 
         def repair(finding):
@@ -2055,7 +2067,7 @@ def cargo_repair_all(project):
 
         repairs = repairs_in_time(findings, repair)
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": sum(not cargo_public(row) for row in graph if row != own),
+                "skipped": sum(not cargo_public(row) for row in set(graph) - cargo_own(packages)),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 

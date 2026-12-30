@@ -814,21 +814,32 @@ class CargoRangeRepairTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def project(self, dependencies, *locked):
-        manifest = '[package]\nname = "fixture"\nversion = "0.1.0"\n\n' + dependencies
-        (self.root / "Cargo.toml").write_text(manifest, encoding="utf-8")
+    def project(self, dependencies, *locked, members={}):
+        for name, text in {"fixture": dependencies, **members}.items():
+            folder = self.root / ("" if name == "fixture" else name)
+            folder.mkdir(exist_ok=True)
+            manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n' + text
+            (folder / "Cargo.toml").write_text(manifest, encoding="utf-8")
         self.save(self.root, locked)
         for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                                                     "commit", "-qm", "Fixture"]):
             subprocess.run(["git", *args], cwd=self.root, check=True)
 
     def asked(self, root):
-        """The group, name and requirement of each dependency in Cargo.toml."""
-        text, asked = (root / "Cargo.toml").read_text(encoding="utf-8"), []
-        for group, name, table in re.findall(r"(?ms)^\[((?:dev-)?dependencies)(?:\.(\w+))?\]\n(.*?)(?=^\[|\Z)", text):
-            rows = [(name, table)] if name else re.findall(r"(?ms)^(\w+) = (.*?)(?=^\w|\Z)", table)
-            asked += [(group, name, re.search(r'(?:^|version = )"([^"]+)"', row)[1]) for name, row in rows]
-        return asked
+        """The package, group, name and requirement of each dependency in each Cargo.toml."""
+        asked, shared = [], {}
+        for path in [root / "Cargo.toml", *sorted(root.glob("*/Cargo.toml"))]:
+            text = path.read_text(encoding="utf-8")
+            package = re.search('name = "(.+)"', text)[1]
+            for group, name, table in re.findall(
+                    r"(?ms)^\[((?:dev-|workspace\.)?dependencies)(?:\.(\w+))?\]\n(.*?)(?=^\[|\Z)", text):
+                rows = [(name, table)] if name else re.findall(r"(?ms)^(\w+) = (.*?)(?=^\w|\Z)", table)
+                for name, row in rows:
+                    if group == "workspace.dependencies":
+                        shared[name] = row
+                    row = shared[name] if "workspace = true" in row else row
+                    asked.append((package, group, name, re.search(r'(?:^|version = )"([^"]+)"', row)[1]))
+        return [row for row in asked if row[1] != "workspace.dependencies"]
 
     @staticmethod
     def fits(version, spec):
@@ -840,7 +851,9 @@ class CargoRangeRepairTests(unittest.TestCase):
         chosen = {(name, version[0]): version for name, version in locked}
         name, _, old = spec.partition("@")
         old = old or next((version for (other, _), version in chosen.items() if other == name), None)
-        needs, todo = {}, [(("fixture", "0.1.0"), needed, asked) for _, needed, asked in self.asked(root)]
+        asked = self.asked(root)
+        own = {("fixture", "0.1.0"), *((package, "0.1.0") for package, *_ in asked)}
+        needs, todo = {}, [((package, "0.1.0"), needed, spec) for package, _, needed, spec in asked]
         while todo:
             asker, needed, asked = todo.pop()
             line = needed, asked.lstrip("=~")[0]
@@ -855,12 +868,12 @@ class CargoRangeRepairTests(unittest.TestCase):
                 chosen[line] = fitting[-1]
             needs.setdefault(asker, set()).add((needed, chosen[line]))
             todo += [((needed, chosen[line]), *row) for row in self.CRATES[needed][chosen[line]].items()]
-        packages = sorted({("fixture", "0.1.0"), *(row for rows in needs.values() for row in rows)})
+        packages = sorted({*own, *(row for rows in needs.values() for row in rows)})
         several = {name for name, _ in packages if sum(name == other for other, _ in packages) > 1}
         text = "version = 4\n"
         for package in packages:
             text += '\n[[package]]\nname = "{}"\nversion = "{}"\n'.format(*package)
-            if package[0] != "fixture":
+            if package not in own:
                 text += f'source = "{self.REGISTRY}"\nchecksum = "{"-".join(package)}"\n'
             if package in needs:
                 rows = [f' "{" ".join(row) if row[0] in several else row[0]}",\n' for row in sorted(needs[package])]
@@ -872,12 +885,16 @@ class CargoRangeRepairTests(unittest.TestCase):
         if args[0] != "cargo":
             return self.command(root, args, **options)
         if args[1] == "metadata":
-            rows = [{"name": name, "req": asked if asked[0] in "=~" else f"^{asked}", "source": self.REGISTRY,
-                     "kind": group} for group, name, asked in self.asked(root)]
-            return subprocess.CompletedProcess(args, 0, json.dumps({"workspace_root": str(root), "packages": [{
-                "name": "fixture", "version": "0.1.0", "manifest_path": str(root / "Cargo.toml"),
-                "dependencies": rows}]}).encode())
+            packages = [{"name": path.parent.name if path.parent != root else "fixture", "version": "0.1.0",
+                         "manifest_path": str(path), "dependencies": []} for path in root.glob("**/Cargo.toml")]
+            for package, group, name, asked in self.asked(root):
+                row = {"name": name, "req": asked if asked[0] in "=~" else f"^{asked}", "source": self.REGISTRY,
+                       "kind": group}
+                next(own for own in packages if own["name"] == package)["dependencies"].append(row)
+            return subprocess.CompletedProcess(args, 0, json.dumps({"workspace_root": str(root),
+                                                                    "packages": packages}).encode())
         if args[1] == "test":
+            self.assertEqual("--workspace" in args, len(list(root.glob("**/Cargo.toml"))) > 1)
             return subprocess.CompletedProcess(args, 0, b"test result: ok. 1 passed; 0 failed;\n")
         self.assertEqual((args[1:3], args[4]), (["update", "--package"], "--precise"))
         locked = re.findall(r'name = "(\w+)"\nversion = "([^"]+)"\nsource', (root / "Cargo.lock").read_text())
@@ -908,6 +925,20 @@ class CargoRangeRepairTests(unittest.TestCase):
         self.assertIn('+name = "helper"', repair["patch"])
         subprocess.run(["git", "apply"], cwd=self.root, input=repair["patch"].encode(), check=True)
         self.assertTrue((self.root / "Cargo.toml").read_text(encoding="utf-8").endswith(text % ("~2.0.0", "2.0.0")))
+
+    def test_in_a_workspace_only_the_requirements_that_leave_the_fix_out_change(self):
+        self.fixes["direct"] = ["1.4.0"]
+        self.project('[workspace.dependencies]\ndirect = { version = "~1.0.0" } # shared\n', ("direct", "1.0.0"), members={
+            "wide": '[dependencies]\ndirect = "1.0.0"\n',
+            "shares": '[dependencies]\ndirect = { workspace = true, features = ["one"] }\n',
+            "narrow": '[dev-dependencies]\ndirect = "~1.0"\n'})
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"]),
+                         ("tested", "cargo test --locked --color never --workspace"))
+        changed = re.findall(r"(?m)^\+\+\+ b/(.+)$", repair["patch"])
+        self.assertEqual(changed, ["Cargo.lock", "Cargo.toml", "narrow/Cargo.toml"])
+        self.assertIn('+direct = { version = "~1.4.0" } # shared\n', repair["patch"])
+        self.assertIn('+direct = "~1.4.0"\n', repair["patch"])
 
     def test_what_another_crate_brings_is_locked_anew_without_a_word_in_the_manifest(self):
         self.project('[dependencies]\nmiddle = "1.0.0"\n', ("middle", "1.0.0"), ("deep", "1.0.0"))

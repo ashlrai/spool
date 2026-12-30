@@ -222,8 +222,9 @@ For a standalone Go module, use `"go_repairs":
 command and delivery rules apply; Go PRs record the project's passing
 `go test` result and its static import evidence.
 
-For a standalone Cargo package, use `"cargo_repairs":
-"dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`.
+For a Cargo package or workspace, use `"cargo_repairs":
+"dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`, and
+the `Cargo.toml` of each member that a repair may change.
 Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
