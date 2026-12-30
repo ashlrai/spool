@@ -676,7 +676,7 @@ app's settings works as well. The [guide to apps for many agents](apps-many-agen
 
 | Agent | Why |
 | --- | --- |
-| Google Jules | Asynchronous cloud agent. Its CLI starts remote sessions and pulls results later; it does not take a task and do it in the current folder |
+| [Google Jules](https://jules.google/docs/changelog/2026-10-29) | Google made Jules read-only after November 11, 2026 and announced service retirement on December 31, 2026. It cannot start new sessions. Google is consolidating its coding tools around Antigravity. |
 | Devin Desktop (formerly Windsurf) | Desktop IDE. Its agents run inside the app; the command line agent it ships is Devin CLI, which is built in |
 | Gemini Code Assist | IDE extension for VS Code and JetBrains, with no separate headless agent; Gemini CLI covers the terminal |
 | Zed Agent | Agent panel inside the Zed editor; Zed is an ACP client, not an ACP agent that another tool can start |
