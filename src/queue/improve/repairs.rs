@@ -61,9 +61,10 @@ impl Ecosystem {
     }
 
     fn accepts(self, files: &[String]) -> bool {
-        // Where its range allows the fixed version, only the lock of npm changes.
+        // Where its range allows the fixed version, only the lock of npm or Cargo changes.
         let alone = match self {
             Self::Npm => "package-lock.json",
+            Self::Cargo => "Cargo.lock",
             Self::Go => "go.mod",
             _ => return files == self.files(),
         };
@@ -889,7 +890,9 @@ esac
             git(&["diff", "--binary", "HEAD", "--", "Cargo.lock", "Cargo.toml"])
         };
         let first_cargo = cargo_patch("alpha")?;
-        let second_cargo = cargo_patch("beta")?;
+        // The requirement of this one allows its fixed version, so it is just locked.
+        cargo_patch("beta")?;
+        let second_cargo = git(&["diff", "--binary", "HEAD", "--", "Cargo.lock"])?;
         let cargo_scan = |_: &Path, ecosystem| {
             assert!(matches!(ecosystem, Ecosystem::Cargo));
             Ok(json!({"base":cargo_base,"repairs":[
@@ -937,17 +940,20 @@ esac
         let delivered = super::prepare(&program, cargo_scan)?;
         assert_eq!(delivered["opened"], 2);
         assert_eq!(cargo_remotes()?.lines().count(), 2);
-        for (row, (name, other, advisory)) in
+        for (row, (name, other, moved, advisory)) in
             delivered["proposals"].as_array().unwrap().iter().zip([
-                ("alpha", "beta", "RUSTSEC-2026-0001"),
-                ("beta", "alpha", "RUSTSEC-2026-0002"),
+                ("alpha", "beta", "alpha = \"=1.0.1\"", "RUSTSEC-2026-0001"),
+                ("beta", "alpha", "alpha = \"=1.0.0\"", "RUSTSEC-2026-0002"),
             ])
         {
             let head = row["delivery"]["branch"].as_str().unwrap();
             let remote = |file| git(&["--git-dir=remote.git", "show", &format!("{head}:{file}")]);
             let manifest = remote("Cargo.toml")?;
-            assert!(manifest.contains(&format!("{name} = \"=1.0.1\"")));
-            assert!(manifest.contains(&format!("{other} = \"=1.0.0\"")));
+            assert_eq!(
+                manifest,
+                cargo_toml.replace("alpha = \"=1.0.0\"", moved),
+                "{name}"
+            );
             let lock = remote("Cargo.lock")?;
             assert!(lock.contains(&format!("name = \"{name}\"\nversion = \"1.0.1\"")));
             assert!(lock.contains(&format!("name = \"{other}\"\nversion = \"1.0.0\"")));
