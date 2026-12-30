@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Render the read-only live view one share link of a cloud factory allows.
 
-Reads one JSON object from stdin and writes one JSON object to stdout.
+Reads one JSON object from standard input and writes one JSON object to
+standard output:
 
-Input:
-  now: Unix seconds,
-  share_id: the share link the caller asked for,
-  op: the requested operation; only "read" is allowed,
-  shares: share records, each {"id", "user_id", "factory_id",
-        "expires_at", "revoked"},
-  factory: a snapshot {"user_id", "factory_id", "name", "tasks",
-        "verified_per_hour", "throughput"}.
+    {"now": 1000, "share_id": "shr_1", "op": "read",
+     "shares": [{"id": "shr_1", "user_id": "u1", "factory_id": "f1",
+                 "expires_at": 2000, "revoked": false}],
+     "factory": {"user_id": "u1", "factory_id": "f1",
+                 "name": "Ridge factory",
+                 "tasks": [{"title": "Fix the queue", "state": "running"}],
+                 "verified_per_hour": 2.5, "throughput": 9}}
+
+`now` is a time in seconds, `share_id` the share link the caller asked
+for, `op` the requested operation (only "read" is allowed), `shares` the
+share records and `factory` a snapshot of the factory.
 
 An unknown, expired or revoked share, a share whose user_id or factory_id
 does not match the snapshot, and a share record that cannot be read all
