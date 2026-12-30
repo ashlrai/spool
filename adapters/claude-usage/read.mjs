@@ -35,13 +35,12 @@ const none = (v) => Array.isArray(v) && !v.length;
 
 function remainingBps(percent) {
   check(Number.isFinite(percent) && percent >= 0 && percent <= 100);
-  // The SDK supplies a Number. Use its shortest round-trip decimal and
-  // floor only after exact subtraction, even for a tiny exponent like 1e-15.
-  const [coefficient, exponent = "0"] = String(percent).split("e");
-  const [whole, fraction = ""] = coefficient.split(".");
-  const scale = 10n ** BigInt(fraction.length - Number(exponent));
-  const used = BigInt(whole + fraction);
-  return Number(((100n * scale - used) * 100n) / scale);
+  // Dividing whole basis points by 100 gives the same Number as the
+  // corresponding decimal percent. Compare there to round use up, since
+  // multiplying by 100 can hide a tiny excess.
+  let used = Math.round(percent * 100);
+  if (percent > used / 100) used++;
+  return 10000 - used;
 }
 
 function reading(row, now) {
