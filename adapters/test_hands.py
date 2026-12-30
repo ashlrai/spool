@@ -731,7 +731,10 @@ pathlib.Path('new.py').write_text('x')
                 self.refused(why, "--setup", setup)
         hang = 'echo $$ > "$HOME/shell"; sleep 60 & echo $! > "$HOME/helper"; wait'
         # The whole call has a limit too.
-        for limit in ("--setup-timeout", "--timeout"):
+        for limit, why in (
+            ("--setup-timeout", "--setup timed out after {}s. Shorten the command or increase --setup-timeout"),
+            ("--timeout", "the worker reached its {}s limit during setup. Check --timeout and the job's time limit"),
+        ):
             with self.subTest(limit):
                 (self.home / "helper").unlink(missing_ok=True)
                 # On a busy computer the time can be up before setup has begun.
@@ -739,7 +742,7 @@ pathlib.Path('new.py').write_text('x')
                     done = self.start("pass", options=("--setup", hang, limit, str(seconds)), env={"LC_SPOOL_TRACE": "1"})
                     if (self.home / "helper").exists():
                         break
-                step = self.stopped(done, "setup took too long")
+                step = self.stopped(done, why.format(seconds))
                 self.assertLess(step["end"] - step["at"], seconds * 1000 + 4000)
                 self.assertTrue(self.gone("shell") and self.gone("helper"))
 

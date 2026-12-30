@@ -2112,8 +2112,10 @@ def prepare(args, request, room, env):
                 path = room / name
                 same = path.resolve() == places[name] and path.is_file() and path.read_bytes() == text.encode()
                 require(same, "setup changed a file of the request")
-    except (TimeoutError, subprocess.TimeoutExpired):
-        reason = "setup took too long"
+    except subprocess.TimeoutExpired:
+        reason = f"--setup timed out after {args.setup_timeout}s. Shorten the command or increase --setup-timeout"
+    except TimeoutError:
+        reason = f"the worker reached its {args.timeout}s limit during setup. Check --timeout and the job's time limit"
     except Refusal as error:
         reason = str(error)
     except Exception:
