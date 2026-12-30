@@ -51,10 +51,12 @@ async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:numbe
   return {rack,thread,errors}
 }
 
-test('the rack draws what is left and groups windows that share a provider',async({page})=>{
+test('the rack draws what is left without inferring account ownership',async({page})=>{
   const {rack,thread,errors}=await usage(page)
-  const claude=rack.locator('.shelf[data-thread=claude]')
+  const claude=rack.locator('.shelf[data-thread=claude]').filter({hasText:'13% left'})
   await expect(claude).toContainText('13% left')
+  await expect(claude.getByRole('heading')).not.toContainText('account unconfirmed')
+  await expect(claude.locator('.rackOwnerNote')).toHaveText('account unconfirmed')
   await expect(claude).toContainText('Weekly')
   await expect(rack.locator('.shelf[data-thread=gemini]>ul>li')).toHaveCount(2)
   const width=async(text:string)=>Number(await thread(text).getAttribute('width'))
@@ -64,6 +66,38 @@ test('the rack draws what is left and groups windows that share a provider',asyn
   await expect(rack.locator('.warn',{hasText:'1.8% left'})).toBeVisible()
   // Only pages that could give one of these limits have a place here.
   await expect(page.getByRole('group',{name:'Usage views'}).getByRole('button')).toHaveText(['Allowances','Offers','Grok'])
+  expect(errors).toEqual([])
+})
+
+test('the rack groups uniquely bound windows by account rather than by mark, and never duplicates ambiguous readings',async({page})=>{
+  const {rack,errors}=await usage(page,'light',row=>{
+    const windows={'google-a-week':row(8200,20),'google-a-short':row(6800,3),'google-b-week':row(4700,30),
+      'google-shared':row(1700,15),'google-unbound':row(500,12)}
+    const limit=(id:keyof typeof windows,name:string):Limit=>({id,name,state:'current',percent_left:windows[id].observed_remaining_bps!/100})
+    const account=(id:string,name:string,limits:Limit[]):Account=>({id,name,kind:'Subscription',mark:'antigravity',state:'ready',groups:[],workers:[],limits})
+    return {windows,accounts:[
+      account('personal','Google AI Ultra personal',[limit('google-a-week','Weekly'),limit('google-a-short','5 hours'),limit('google-shared','Shared')]),
+      account('team','Google AI Ultra team',[limit('google-b-week','Weekly'),limit('google-shared','Shared')]),
+    ]}
+  })
+  const personal=rack.locator('.shelf').filter({has:page.getByRole('heading',{name:'Google AI Ultra personal',exact:true})})
+  const team=rack.locator('.shelf').filter({has:page.getByRole('heading',{name:'Google AI Ultra team',exact:true})})
+  await expect(personal).toHaveAttribute('data-thread','antigravity')
+  await expect(team).toHaveAttribute('data-thread','antigravity')
+  await expect(personal.locator('ul>li')).toHaveCount(2)
+  await expect(personal).toContainText('82% left')
+  await expect(personal).toContainText('68% left')
+  await expect(team.locator('ul>li')).toHaveCount(1)
+  await expect(team).toContainText('47% left')
+  await expect(rack.locator('.shelf').filter({hasText:'account unconfirmed'})).toHaveCount(2)
+  await expect(rack.locator('.rackOwnerNote')).toHaveText(['account unconfirmed','account unconfirmed'])
+  await expect(personal.locator('.rackOwnerNote')).toHaveCount(0)
+  await expect(team.locator('.rackOwnerNote')).toHaveCount(0)
+  await expect(rack.locator('.shelf>ul>li')).toHaveCount(5)
+  await expect(rack.locator('.shelf>ul>li').filter({hasText:'17% left'})).toHaveCount(1)
+  await expect(rack.locator('.shelf>ul>li').filter({hasText:'5% left'})).toHaveCount(1)
+  await expect(personal).not.toContainText('17% left')
+  await expect(team).not.toContainText('17% left')
   expect(errors).toEqual([])
 })
 
@@ -111,7 +145,12 @@ test('each allowance says when it starts over and whether it lasts until then',a
   await expect(said('30% left')).toContainText(/WeeklyResets in 4d 4h.*Window runs out in about 1d 5h$/)
   await expect(said('25% left')).toContainText(/Resets in 1d 12h.*Window runs out in about (19h 59m|20h 0m)$/)
   // Used up, only just begun, or over for good: nothing to foresee.
-  await expect(said('0% left').first()).toHaveText(/Claude FableResets in 2d 12h$/)
+  // The unbound Fable window has its own explicitly unconfirmed shelf;
+  // its name is shown in the heading, not repeated inside the gauge.
+  const fable=rack.locator('.shelf').filter({has:page.getByRole('heading',{name:'Claude Fable',exact:true})})
+  await expect(fable.getByRole('heading')).toHaveText('Claude Fable')
+  await expect(fable.locator('.rackOwnerNote')).toHaveText('account unconfirmed')
+  await expect(fable.locator('ul>li')).toHaveText(['0% leftResets in 2d 12h'])
   await expect(said('10% left')).toHaveText(/5 hoursResets in 4h 55m$/)
   await expect(said('83% left')).toHaveText(/CreditsEnds in 12d 0h$/)
 })
