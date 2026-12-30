@@ -186,6 +186,10 @@ class StandbyTests(unittest.TestCase):
         self.assertEqual(laptop.calls(), ["first", "second", "fourth"])
         self.assertEqual(len(standby.calls()), 2)
         self.assertIn("This computer works", laptop.says())
+        laptop.spool("queue", "pause")
+        self.until("the word of the pause", lambda: "The queue is paused" in laptop.says())
+        laptop.spool("queue", "resume")
+        self.until("the end of that", lambda: "paused" not in laptop.says())
 
         # Without the lease nobody can know who works, so nobody begins.
         self.gone()

@@ -244,7 +244,7 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
 /// computer had open are over in so many seconds, and not only when their time is.
 pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Value> {
     let checkpoint = parse(bytes)?;
-    let marks = Common::of(&checkpoint)?;
+    let mut marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
         .capacity
         .clone()
@@ -300,6 +300,7 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
         );
     }
     let choice = common::choose(&ours, &checkpoint, &known)?;
+    marks.follow(&known);
     let taken = |job: &&Job| choice.taken.contains(&format!("jobs/{}", job.id));
     let mine = |id: &str| ours.jobs.iter().any(|job| job.id == id);
 
@@ -357,9 +358,10 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
             }
         }
         store::change(&root, |here| {
+            here.off = choice.off.clone();
             if alone {
                 // What a person chose on this computer stays.
-                spent.off.extend(here.off.iter().cloned());
+                spent.off = choice.off.clone();
                 spent.uses.append(&mut here.uses.clone());
                 ensure!(
                     here.spent.is_empty() && here.pending.is_empty()
@@ -387,11 +389,19 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
             Ok(())
         })?;
     }
+    let paused = dir.join("paused");
+    if choice.paused {
+        place(&paused, "")?;
+    } else {
+        gone(fs::remove_file(paused))?;
+    }
     // From here on the same checkpoint counts nothing twice. What was in common before still
     // tells which jobs to take, until all of them are here.
+    let mut before = before.unwrap_or_default().marks;
+    before.extend(marks.switches());
     let halfway = Common {
         made_at: marks.made_at,
-        marks: before.unwrap_or_default().marks,
+        marks: before,
         spent: marks.spent.clone(),
         usage: marks.usage.clone(),
     };
@@ -420,9 +430,6 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
     }
     // A plan that has not begun relies on this folder, and has nothing in it yet.
     fs::create_dir_all(dir.join("plans"))?;
-    if checkpoint.paused {
-        place(&dir.join("paused"), "")?;
-    }
     if alone {
         gone(fs::remove_dir(&jobs))?;
         store::sync_directory(&staged)?;
@@ -444,7 +451,7 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
         "jobs": checkpoint.jobs.iter().filter(taken).count(),
         "runs": runs.len(),
         "changed_on_both": choice.both,
-        "paused": checkpoint.paused,
+        "paused": choice.paused,
     }))
 }
 

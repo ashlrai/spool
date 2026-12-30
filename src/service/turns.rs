@@ -339,7 +339,12 @@ impl Side {
             (true, true) => "This computer works. The standby goes on once it is quiet.",
             (false, _) => "The laptop is away, so this computer works.",
         };
-        self.say(wanted, says.into());
+        let paused = self.state.join("queue/paused").exists();
+        let more = match wanted && paused {
+            true => " The queue is paused, so nothing new begins until you say spool queue resume.",
+            false => "",
+        };
+        self.say(wanted, format!("{says}{more}"));
         Ok(())
     }
 

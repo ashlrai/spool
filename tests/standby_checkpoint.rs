@@ -996,6 +996,63 @@ fn what_happened_on_both_sides_stays_with_the_better_end() {
     assert_eq!(kept(laptop), before);
 }
 
+/// Whether the queue is paused, and which agents are off.
+fn switches(root: &Path) -> (bool, Value) {
+    let checkpoint = export(root);
+    let paused = checkpoint["paused"].as_bool().unwrap();
+    (paused, checkpoint["capacity"]["off"].clone())
+}
+
+#[test]
+fn what_a_person_switched_on_one_side_counts_on_the_other() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let agent = |root: &Path, how: &str| {
+        let out = invoke(root, &["--pool", "pool.json", "pool", how, "cpu"]);
+        assert!(out.status.success());
+    };
+    assert!(control(laptop, &["pause"]));
+    agent(laptop, "--off");
+    hand_over(laptop, standby);
+    assert_eq!(switches(standby), (true, json!(["cpu"])));
+
+    // Here it goes on, and what comes back is what the other one had from here.
+    assert!(control(laptop, &["resume"]));
+    agent(laptop, "--on");
+    hand_over(standby, laptop);
+    assert_eq!(switches(laptop), (false, Value::Null));
+    hand_over(laptop, standby);
+    assert_eq!(switches(standby), (false, Value::Null));
+
+    // The other way round it is the same.
+    assert!(control(standby, &["pause"]));
+    agent(standby, "--off");
+    hand_over(laptop, standby);
+    assert_eq!(switches(standby), (true, json!(["cpu"])));
+    hand_over(standby, laptop);
+    assert_eq!(switches(laptop), (true, json!(["cpu"])));
+    assert!(control(standby, &["resume"]));
+    agent(standby, "--on");
+    hand_over(standby, laptop);
+    assert_eq!(switches(laptop), (false, Value::Null));
+}
+
+#[test]
+fn a_switch_that_an_older_program_said_nothing_about_stays_as_it_was_before() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let own = json!({"spent":{},"pending":{},"off":["cpu"]});
+    write(&state(standby).join("capacity.json"), &own.to_string());
+    let file = state(standby).join("queue/common.json");
+    let mut common: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let marks = common["marks"].as_object_mut().unwrap();
+    marks.retain(|key, _| key.starts_with("jobs/"));
+    fs::write(&file, common.to_string()).unwrap();
+    assert!(control(laptop, &["pause"]));
+    hand_over(laptop, standby);
+    assert_eq!(switches(standby), (true, json!(["cpu"])));
+}
+
 #[test]
 fn two_jobs_with_one_name_are_never_mixed_up() {
     let (laptop, standby) = both();
