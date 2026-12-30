@@ -1254,9 +1254,11 @@ describe('site pages', { concurrency: 6 }, () => {
       user: { login: 'someone' }, csrf: 'c', plan, factories: [],
       plans: [{ id: 'local', name: 'Local', paid: false }, { id: 'pro', name: 'Pro', paid: true }, { id: 'team', name: 'Team', paid: true }],
     } }))
+    await page.route('**/api/cloud/resources', route => route.fulfill({ json: { resources: [{ id: 'one', name: 'Work computer' }] } }))
     await page.goto('/account')
     const buttons = page.locator('#account-upgrade').getByRole('button')
     await expect(buttons).toHaveText(['Manage billing'])
+    await expect(page.locator('#account-connections').getByRole('button')).toHaveText(['Take back'])
     Object.assign(plan, { id: 'local', name: 'Local', status: 'canceled', subscribed: false })
     await page.reload()
     await expect(buttons).toHaveText(['Upgrade to Pro', 'Upgrade to Team'])

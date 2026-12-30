@@ -35,6 +35,8 @@ fn receipt(status: &str, installed: Option<&str>, backup: Option<&str>) -> Recei
         status: status.into(),
         installed_sha256: installed.map(String::from),
         backup_sha256: backup.map(String::from),
+        why: None,
+        at: None,
     }
 }
 

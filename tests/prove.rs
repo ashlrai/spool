@@ -44,6 +44,93 @@ fn a_nonzero_test_gets_one_more_try_in_the_same_folder() {
     }
 }
 
+#[test]
+fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
+    for (test, runs, result) in [
+        ("grep -q new code || test $(cat ../log) = xx", "xx", false),
+        ("grep -q new code", "xx", true),
+        ("exit 0", "x", false),
+    ] {
+        // From its files alone, inside a project, and there with both runs side by side.
+        for way in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            git_repo(&root.join("app"));
+            for (side, code) in [("original", "old\n"), ("changed", "new\n")] {
+                fs::create_dir(root.join(side)).unwrap();
+                fs::write(root.join(side).join("code"), code).unwrap();
+            }
+            let log = root.join("log").to_str().unwrap().to_owned();
+            let test = test.replace("../log", &log);
+            let test = format!("grep -q new code || printf x >> {log}; {test}");
+            fs::write(root.join("changed/check"), test).unwrap();
+            let mut args = vec!["--original", "../original", "--test-file", "check"];
+            if way > 0 {
+                args.extend([
+                    "--project",
+                    "../app",
+                    "--at",
+                    "main",
+                    "--memory",
+                    "../memory",
+                ]);
+            }
+            if way > 1 {
+                args.extend(["--parallel", "--seconds", "60"]);
+            }
+            args.extend(["--", "sh", "check"]);
+            let out = spool()
+                .current_dir(root.join("changed"))
+                .env("XDG_CACHE_HOME", root.join("cache"))
+                .env("SPOOL_CORES", "2")
+                .arg("prove")
+                .args(&args)
+                .output()
+                .unwrap();
+            let expected = if result {
+                json!({"version":1,"status":"proven"})
+            } else {
+                json!({"version":1,"failed":["test-proves-nothing"]})
+            };
+            assert_eq!(said(&out), expected, "{args:?}: {out:?}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), runs, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn what_looks_like_a_comment_elsewhere_is_code_in_c() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let one = "int one(void) { return 1; }\n";
+    let few = "void f(int *p) {\n  p[0] = 1;\n  g(p);\n  h(p);\n}\n";
+    for (before, after, shorter) in [
+        // What nobody uses any more is gone.
+        (format!("#include <a.h>\n#define OLD 1\n{one}"), one, true),
+        (format!("// It is one.\n{one}"), one, false),
+        (
+            few.to_owned(),
+            "void f(int *p) {\n  *p = 0;\n  *p += 1;\n  *p += 1;\n  *p -= 1;\n  g(p); h(p);\n}\n",
+            false,
+        ),
+    ] {
+        for (folder, text) in [(&original, &before[..]), (&changed, after)] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("a.c"), text).unwrap();
+        }
+        let original = original.to_str().unwrap();
+        let out = prove(
+            &changed,
+            &["--original", original, "--shorter", "--", "true"],
+        );
+        let result = said(&out);
+        assert_eq!(out.status.success(), shorter, "{before}{after}{result}");
+        if !shorter {
+            assert_eq!(result["failed"], json!(["not-shorter"]), "{result}");
+        }
+    }
+}
+
 fn spool() -> Command {
     Command::new(env!("CARGO_BIN_EXE_spool"))
 }
@@ -371,4 +458,32 @@ fn held_receipt(job: &Value, stage: Option<&str>) {
         None => assert_eq!(why, "verifier infrastructure failure: Some(2)", "{job}"),
     }
     assert!(!why.contains('/'), "{why}");
+}
+
+#[test]
+fn a_program_in_the_files_can_run_without_the_change_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    for (folder, says) in [(&original, "old"), (&changed, "new")] {
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        let tool = folder.join("bin/tool");
+        fs::write(&tool, format!("#!/bin/sh\necho {says}\n")).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(folder.join("check"), "bin/tool > said || exit 1\n").unwrap();
+    }
+    let old = "bin/tool > said || exit 1\n";
+    for (new, result) in [
+        // It says nothing about the change, and the older part runs the program.
+        (
+            "true\n",
+            json!({"version":1,"failed":["test-proves-nothing"]}),
+        ),
+        ("grep -q new said\n", json!({"version":1,"status":"proven"})),
+    ] {
+        fs::write(changed.join("check"), format!("{old}{new}")).unwrap();
+        let args = ["--original", original.to_str().unwrap()];
+        let args = [&args[..], &["--test-file", "check", "--", "sh", "check"]].concat();
+        assert_eq!(said(&prove(&changed, &args)), result, "{new}");
+    }
 }

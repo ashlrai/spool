@@ -172,8 +172,11 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
     let jobs = |f: &Factory| f.json(&["queue", "status"])["jobs"].clone();
     assert_eq!(jobs(&f), json!([]));
 
-    f.json(&["inbox", "answer", "request-mention-7-4", "yes"]);
-    f.json(&["inbox", "answer", "request-mention-7-2", "go"]);
+    // What comes of an answer stands under it, also in a terminal.
+    let said = f.json(&["inbox", "answer", "request-mention-7-4", "yes"]);
+    assert_eq!(said["says"], "An agent does it once one has room.");
+    let said = f.json(&["inbox", "answer", "request-mention-7-2", "go"]);
+    assert_eq!(said["says"], "You left it.");
     assert_eq!(f.asked(), Vec::<Value>::new());
     let all = jobs(&f);
     assert_eq!(all.as_array().unwrap().len(), 1, "{all}");

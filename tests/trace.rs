@@ -568,6 +568,28 @@ fn a_read_after_an_edit_without_a_name_is_not_a_reread() {
 }
 
 #[test]
+fn a_program_that_read_several_things_did_not_read_a_file_again() {
+    let f = Factory::new();
+    let read = |n: u32, at: u64, said: Value| step(n, "reading", at, at + 100, said);
+    f.steps(&[
+        read(1, 0, json!({"target":"cat","digest":"0a"})),
+        read(2, 100, json!({"target":"cat","digest":"0b"})),
+        read(3, 200, json!({"target":"cat","digest":"0c"})),
+        // An older worker sent one for a file too.
+        read(4, 300, json!({"target":"src/a.rs","digest":"0d"})),
+        read(5, 400, json!({"target":"src/a.rs"})),
+        read(6, 500, json!({"target":"src/a.rs"})),
+    ]);
+    f.work("app", "one");
+    let waste = f.summary()["waste"].clone();
+    assert_eq!(waste.as_array().unwrap().len(), 1, "{waste}");
+    assert_eq!(
+        (&waste[0]["kind"], &waste[0]["target"], &waste[0]["count"]),
+        (&json!("reread"), &json!("src/a.rs"), &json!(2))
+    );
+}
+
+#[test]
 fn a_trace_without_a_run_sums_up_recent_ones() {
     let f = Factory::new();
     f.steps(&[json!("stop")]);

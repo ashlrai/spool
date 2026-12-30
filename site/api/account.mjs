@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fail, json } from '../lib/cloud.mjs'
-import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed } from '../lib/account.mjs'
+import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
 import { guard, runtime } from '../lib/runtime.mjs'
 
 // The raw pricing config sits where site/lib/pricing.mjs looks for it.
@@ -89,9 +89,12 @@ function jobStarted(body) {
   } catch { return false }
 }
 
-async function onboardingState(store, userId, entitlement, factories, hosted) {
+async function onboardingState(store, userId, entitlement, factories, hosted, row, env) {
   const completed = ['sign_in']
-  if (entitlement.status !== 'active' && entitlement.status !== 'trialing' || !hosted) {
+  // A failed payment inside its grace period keeps the lease, so it keeps the setup steps too.
+  const eligible = entitlement.status === 'active' || entitlement.status === 'trialing'
+    || (entitlement.status === 'past_due' && withinGrace(row?.until_at, env))
+  if (!eligible || !hosted) {
     const waiting = entitlement.status === 'incomplete'
     return {
       completed,
@@ -170,7 +173,7 @@ export function handler(options = {}) {
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
       billing_notices: billingNotices(row, Math.floor(ctx.now() / 1000)),
-      onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted),
+      onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted, row, ctx.env),
     })
   }
 }

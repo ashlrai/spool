@@ -2,11 +2,11 @@
 //! starts it. What it keeps out is up to that command.
 use crate::{
     spec::{MAX, Pool},
-    transport::{Output, invoke, runs},
+    transport::{Output, ends_with_spool, invoke, runs},
 };
 use anyhow::{Context, Result, bail};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -87,21 +87,34 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
         .chain(fence[1..].iter().chain(WITH_CACHES).copied())
         .map(str::to_owned)
         .collect();
-    // Docker does outside what it is asked. Docker Desktop has its sockets in the
-    // home folder, and the rules of macOS close all sockets already.
-    if cfg!(target_os = "linux")
-        && let Some(home) = std::env::home_dir()
-    {
+    // The rules of macOS close all sockets already.
+    if cfg!(target_os = "linux") {
         let at = words.iter().position(|word| word == "--tmpfs")?;
-        for folder in [".docker/desktop", ".docker/run"] {
-            if let Ok(folder) = home.join(folder).canonicalize()
-                && folder.is_dir()
-            {
-                words.splice(at..at, ["--tmpfs".into(), folder.to_str()?.to_owned()]);
-            }
+        for folder in hosts(Path::new("/"), std::env::home_dir().as_deref()) {
+            words.splice(at..at, ["--tmpfs".into(), folder.to_str()?.to_owned()]);
         }
     }
     Some(words)
+}
+
+/// Where a program listens that starts containers or virtual computers. It does outside
+/// what it is asked, so whoever may ask it can write anywhere. All of /run is empty in the
+/// fence, and Docker Desktop has its sockets in the home folder.
+fn hosts(root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let own = [".docker/desktop", ".docker/run"];
+    let own = home
+        .into_iter()
+        .flat_map(|home| own.map(|at| home.join(at)));
+    let all = [
+        "var/lib/lxd",
+        "var/snap/lxd/common",
+        "var/lib/incus",
+        "var/lib/incus-user",
+    ];
+    own.chain(all.map(|at| root.join(at)))
+        .filter_map(|folder| folder.canonicalize().ok())
+        .filter(|folder| folder.is_dir())
+        .collect()
 }
 
 /// Each ends with code 7, which no check may end with, if it can see the file
@@ -124,7 +137,7 @@ const HARMLESS: &[&[&str]] = &[
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
 pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
     let Some(inside) = &pool.check_inside else {
-        return invoke(check, dir, &[], timeout_ms, MAX, &[]);
+        return ends_with_spool(|| invoke(check, dir, &[], timeout_ms, MAX, &[]));
     };
     // The sandbox would take it for an option of its own, and could open up. The
     // env at the end of one would take it for a variable, and could run nothing.
@@ -148,7 +161,7 @@ pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) ->
         .map(|arg| arg.replace("{seconds}", &seconds).replace("{dir}", folder))
         .chain(check.iter().cloned())
         .collect();
-    invoke(&command, dir, &[], timeout_ms, MAX, &[])
+    ends_with_spool(|| invoke(&command, dir, &[], timeout_ms, MAX, &[]))
 }
 
 /// Try the sandbox before anything depends on it. Some end with code 1 when they
@@ -199,4 +212,31 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         Proof::Failed(message.clone(), Instant::now()),
     ));
     bail!("{message}")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_starts_containers_is_out_of_reach_wherever_it_listens() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("home/me");
+        assert_eq!(hosts(&root, Some(&home)), Vec::<PathBuf>::new());
+        let there = [
+            "home/me/.docker/run",
+            "var/lib/lxd",
+            "var/snap/lxd/common",
+            "data/incus",
+        ];
+        for folder in there {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        // The fence needs the folder itself, not a link to it.
+        std::os::unix::fs::symlink(root.join("data/incus"), root.join("var/lib/incus")).unwrap();
+        let found = hosts(&root, Some(&home));
+        assert_eq!(found, there.map(|folder| root.join(folder)));
+        assert_eq!(hosts(&root, None).len(), 3);
+    }
 }

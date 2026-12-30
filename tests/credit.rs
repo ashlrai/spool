@@ -17,6 +17,9 @@ role = json.load(sys.stdin)["role"]
 if "gone" in sys.argv:
     print(json.dumps(dict(version=1, status="uncertain", stage="transport")))
     sys.exit(70)
+if (root / "refuses").exists():
+    print(json.dumps(dict(version=1, status="quota_paused")))
+    sys.exit(75)
 with (root / "calls").open("a") as log:
     print("call", file=log)
 print((root / "used").read_text(), file=sys.stderr)
@@ -237,6 +240,37 @@ fn what_a_call_did_not_need_comes_back_also_when_another_one_is_lost() {
 }
 
 #[test]
+fn a_refusal_without_a_time_does_not_put_a_credit_aside_until_it_ends() {
+    // The person can fill up one that is nearly used up.
+    for left in ["180", "1.50"] {
+        let f = Fixture::new();
+        f.enter(left, now() + 20 * DAY, &[]);
+        fs::write(f.0.path().join("refuses"), "").unwrap();
+        assert!(!f.run("refused").0);
+        let (_, usage) = f.cli(&["usage"]);
+        let until = usage["groups"]["anthropic"]["paused_until"].as_u64();
+        let until = until.unwrap_or_else(|| panic!("{usage}"));
+        assert!((now()..=now() + 300).contains(&until), "{left}: {until}");
+    }
+}
+
+#[test]
+fn the_pace_counts_the_calls_that_a_credit_covers() {
+    let f = Fixture::new();
+    let most = (8192 + 16_384) * 4 + 4096 * 20;
+    for (left, calls) in [("0.50", 500_000 / most), ("0.10", 0)] {
+        // An hour and a half, so that most of it is for the next one.
+        f.enter(left, now() + 5400, &[]);
+        let (_, usage) = f.cli(&["usage", "--pace"]);
+        let worker = &usage["pace"]["workers"]["api"];
+        assert_eq!(worker["funded"], calls, "{worker}");
+        let next = usage["pace"]["mix"]["calls"]["api"].as_u64().unwrap_or(0);
+        assert!(next <= calls, "{next}");
+        assert_eq!(next > 0, calls > 0);
+    }
+}
+
+#[test]
 fn nothing_goes_beyond_a_credit() {
     let f = Fixture::new();
     let later = now() + 20 * DAY;
@@ -366,6 +400,37 @@ fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
             .0
     );
     assert_eq!(f.calls(), 4);
+}
+
+#[test]
+fn a_credit_that_gave_its_share_and_then_ended_has_no_share_for_today() {
+    let f = Fixture::new();
+    f.enter("0.5", now() + 2 * DAY, &[]);
+    // Most of what was there went yesterday.
+    let seen = |ends: u64| {
+        let line = |hours: u64, left: u64| {
+            let at = now() - hours * 3600;
+            json!({"window":"anthropic-grant","at":at,"left_bps":left,"ends_at":ends}).to_string()
+        };
+        let lines = [line(23, 100), line(20, 25)].join("\n") + "\n";
+        fs::write(f.0.path().join(".spool/usage.jsonl"), lines).unwrap();
+    };
+    seen(now() + 2 * DAY);
+    let (fine, why) = f.run("first");
+    let why = why.to_string();
+    assert!(!fine && why.contains("its share for today"), "{why}");
+    seen(now() - 60);
+    f.end();
+    let (fine, why) = f.run("second");
+    let why = why.to_string();
+    assert!(!fine && why.contains("expired window"), "{why}");
+    assert!(!why.contains("today"), "{why}");
+    let (_, usage) = f.cli(&["usage"]);
+    let window = &usage["windows"]["anthropic-grant"];
+    assert_eq!(window["gave_share"], false, "{window}");
+    // Nobody can use what was left.
+    let limit = &usage["accounts"][0]["limits"][0];
+    assert_eq!(limit["dollars_left"], 0.0, "{limit}");
 }
 
 #[test]

@@ -80,7 +80,7 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 11] = [
+const KINDS: [Kind; 12] = [
     Kind {
         name: NEWEST,
         says: "Spool went back to its former version",
@@ -112,6 +112,18 @@ const KINDS: [Kind; 11] = [
         helps: &[
             Help::Run(&["queue", "again"]),
             Help::Say("If it ends at once each time, repair what it says"),
+        ],
+    },
+    Kind {
+        name: KEYS,
+        says: "goes on without",
+        after: 0,
+        // Nobody but a person has the key.
+        fails: u64::MAX,
+        source: None,
+        helps: &[
+            Help::Run(&["vault", "set", KEY]),
+            Help::Say("Or stop it, and start it again where the key is set"),
         ],
     },
     Kind {
@@ -209,6 +221,7 @@ const KINDS: [Kind; 11] = [
     },
 ];
 pub(crate) const ENDED: &str = "ended";
+pub(crate) const KEYS: &str = "keys";
 pub(crate) const CLOSED: &str = "closed";
 pub(crate) const NEWEST: &str = "newest";
 pub(crate) const CRASH: &str = "crash";
@@ -333,7 +346,7 @@ impl Event {
 
     /// Whether it holds up nobody else.
     fn alone(&self) -> bool {
-        [WORKER, CRASH, NEWEST].contains(&self.kind.as_str())
+        [WORKER, CRASH, NEWEST, KEYS].contains(&self.kind.as_str())
     }
 
     /// For whoever leads, only in Spool's own words. That others said something about it
@@ -355,6 +368,14 @@ impl Event {
         match (self.kind.as_str(), self.key.as_str()) {
             (ENDED, again::SHIFT) => format!("The shift {says} {time} ago"),
             (ENDED, _) => format!("The improvement loop {says} {time} ago"),
+            (KEYS, key) => {
+                let shift = self
+                    .evidence
+                    .get("which")
+                    .is_some_and(|which| which == "shift");
+                let which = if shift { "shift" } else { "improvement loop" };
+                format!("The {which} {says} the key {key} for {time}")
+            }
             (NEWEST, _) => format!("{says} {time} ago"),
             (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
             (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
@@ -393,6 +414,10 @@ fn span(seconds: u64) -> String {
 #[derive(Default, Serialize, Deserialize)]
 struct Look {
     as_of: u64,
+    /// The same moment on a clock that stands still while this computer sleeps. An older
+    /// Spool did not write it down, and not every system has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    awake: Option<u64>,
     /// Since when somebody looks without a gap.
     began: u64,
     /// What stands still, the most expensive first.
@@ -511,6 +536,7 @@ impl Looker {
         }
         self.last = Look {
             as_of: at,
+            awake: awake(),
             began,
             events,
             young,
@@ -524,7 +550,37 @@ impl Looker {
     }
 }
 
+/// Seconds on a clock that stands still while this computer sleeps. It begins anew when the
+/// computer starts.
+#[cfg(unix)]
+fn awake() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_os = "macos"))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    // SAFETY: the system fills a struct that lives here.
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    let known = unsafe { libc::clock_gettime(CLOCK, &mut time) } == 0;
+    known.then_some(time.tv_sec as u64)
+}
+
+/// What Windows tells without another library counts the sleep too.
+#[cfg(not(unix))]
+fn awake() -> Option<u64> {
+    None
+}
+
 impl Look {
+    /// How many seconds this computer slept since this look. Whoever wrote it has to run
+    /// still, or the computer can have started again since, with a new clock.
+    fn slept(&self, at: u64, awake: Option<u64>) -> u64 {
+        let worked = awake.zip(self.awake);
+        let worked = worked.and_then(|(now, then)| now.checked_sub(then));
+        worked.map_or(0, |worked| {
+            at.saturating_sub(self.as_of).saturating_sub(worked)
+        })
+    }
+
     /// What goes on although Spool did something about it is a defect of Spool.
     fn hand_over(&mut self, state: &Path, at: u64) -> Result<()> {
         for event in self.events.iter().filter(|event| event.turn) {
@@ -615,6 +671,7 @@ pub(crate) fn ended(state: &Path, since: u64) -> Vec<Value> {
         let lasted = || all.iter().map(|one| one.ended.saturating_sub(one.since));
         let what = match kind.as_str() {
             ENDED => "A shift or a loop ended",
+            KEYS => "A shift or a loop went on without a key",
             WORKER => "An agent gave no answer",
             CRASH => "A process crashed",
             kind => KINDS
@@ -753,7 +810,7 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
         return all;
     };
     last.events
-        .retain(|event| ![ENDED, CLOSED, NEWEST].contains(&event.kind.as_str()));
+        .retain(|event| ![ENDED, KEYS, CLOSED, NEWEST].contains(&event.kind.as_str()));
     let shift = Queue::new(state).consumer_active().unwrap_or(false);
     let late = last.as_of + LATE <= now();
     // Nobody works, so nobody waits. A loop alone can rest longer between two looks.
@@ -766,10 +823,18 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
     let began = file.and_then(|file| file.modified()).ok();
     let began = began.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
     let began = began.map_or(0, |at| at.as_secs());
+    let mut since = last.as_of.max(began);
     if late && last.as_of < began {
         last.events.clear();
+    } else if late {
+        // Nothing stood still while the computer slept. What this shift found before that
+        // counts from its next look on.
+        let slept = last.slept(now(), awake());
+        if slept >= LATE {
+            last.events.clear();
+        }
+        since += slept;
     }
-    let since = last.as_of.max(began);
     let mut hangs = Event {
         kind: QUEUE.into(),
         since,
@@ -801,6 +866,25 @@ pub(crate) fn told(state: &Path) -> Option<Value> {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    #[test]
+    fn only_what_both_clocks_tell_is_sleep() {
+        let look = |awake| Look {
+            as_of: 100_000,
+            awake,
+            ..Look::default()
+        };
+        let night = 100_000 + 9 * HOUR;
+        assert_eq!(look(Some(5000)).slept(night, Some(5010)), 9 * HOUR - 10);
+        assert_eq!(look(Some(5000)).slept(night, Some(5000 + 9 * HOUR)), 0);
+        // It has started again since, an older Spool wrote it, or this system has no such
+        // clock. Then all of the time counts, as nobody can tell.
+        assert_eq!(look(Some(5000)).slept(night, Some(60)), 0);
+        assert_eq!(look(None).slept(night, Some(5010)), 0);
+        assert_eq!(look(Some(5000)).slept(night, None), 0);
+        // The clock on the wall was set back.
+        assert_eq!(look(Some(5000)).slept(90_000, Some(5010)), 0);
+    }
 
     #[test]
     fn a_crash_in_another_place_is_another_one() {

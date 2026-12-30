@@ -20,20 +20,21 @@ spool usage --refresh
 ```text
 At this pace 20% of Codex's week would expire on Sunday at 10 AM.
 
-Window             Used      Left  Units left   Reset/end  Reading
-claude-week      42.00%    58.00%        5800      3d 13h  1s ago
-codex-primary    31.00%    69.00%        6900      4d 13h  1s ago
+Window            Used      Left  Units left   Reset/end  Reading
+claude-week     42.00%    58.00%        5800      3d 13h  1s ago
+codex-week      31.00%    69.00%        6900      4d 13h  1s ago
 Percentages come from providers. Units include local reservations.
 
-claude-week    At this pace Claude's week is used up on Friday at about 1 PM, 21 hours
-               before it starts over. Its last periods ended with 0%, 12% left, the
-               latest first.
-codex-primary  At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
-               period ended with 31% left.
-claude-week    Claude's week had 0% left at its last reset. Over four weeks it was 4% on
-               average, which is under 5%.
-codex-primary  Codex's week had 31% left at its last reset. Over four weeks it was 31% on
-               average, which is not under 5%.
+claude-week   At this pace Claude's week is used up on Friday at about 1 PM, 21 hours
+              before it starts over. Its last periods ended with 0%, 12% left, the
+              latest first.
+codex-week    At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
+              period ended with 31% left.
+
+claude-week   Claude's week had 0% left at its last reset. Over four weeks it was 4% on
+              average, which is under 5%.
+codex-week    Codex's week had 31% left at its last reset. Over four weeks it was 31% on
+              average, which is not under 5%.
 ```
 
 This starts no model. Without `--refresh` you see the last readings. `--watch 120`
@@ -80,12 +81,16 @@ about all plans together, and each limit has its own sentence below the table.
 
 - A forecast goes on as fast as the last day went, or as much time as is still ahead if
   that is less. If the last hours lead somewhere else, it says so.
+- Hours before a reset that nobody read belong to that day too, and say nothing. So after a
+  pause of some days it does not go on as last week did.
 - It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
   then it says that it is too early.
 - The first reading tells how fast it went since the limit started over. The forecast is
   not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
+- If one of these is used up for days, such as a limit of your own, nobody can use the
+  other one meanwhile. The forecast begins when it starts over.
 - A reset that comes early ends a period too. You see when it came and what was left, and
   later it is not among the periods that ended with something left. If it brought a new
   end, Spool gives work there [after a second reading](#when-a-limit-comes-back-early).
@@ -93,7 +98,9 @@ about all plans together, and each limit has its own sentence below the table.
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
 `past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
-a period that nobody read has `null` for what was left, which is not nothing.
+a period that nobody read has `null` for what was left, which is not nothing. A reading
+counts if it came in the last twentieth, which is eight hours of a week, or if less than 5
+percent was left.
 `at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
 weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
 ones and those that came early.
@@ -135,13 +142,15 @@ spool usage --refresh --pace
 This shows for each worker how many calls it can still make, by when it should use them
 and how many of them in the next hour. For example, A has 40 calls left before its five
 hours are over, but only one for the week. B has 80 that end in an hour. B goes first,
-because A's one call stays good until the week is over.
+because A's one call stays good until the week is over. An API credit has as many calls
+as its money covers if each of them costs the most that it can.
 
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
 
 `spool usage --resets` lists each account by what starts over or ends next on it, the
-soonest first, with how much is left of that. An account without a known reset comes last.
+soonest first, with how much is left of that. An account without a known reset comes last,
+and a credit that has ended says since when it has nothing left.
 
 ## What a job takes
 
@@ -194,7 +203,8 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
 - Name them in `windows` of a group, or of one worker if they hold for that model only.
   A call needs room in all of them. One name in two groups is one shared limit.
 - The times of a window stay fixed for its name, and so does the limit of an `observed`
-  one. To change them, use a new name.
+  one. To change them, use a new name. You can change the limit of the others at any time,
+  and what was used of it stays used.
 
 Nobody can read the limits of some accounts, such as Claude Code signed in with a token.
 Such an account gets no work until you choose a limit for it. In a new factory, `--limit`
@@ -232,9 +242,11 @@ An API key has [workers of its own](providers.md#api-credits).
 
 `"estimate": true` in an `observed` window lets work go on while nobody can read it. Until
 the known reset, Spool counts on from the last reading. After that it takes the limit for
-full, until the provider says that it is used up. Spool allows this only for a group with
+full, until the provider says that it is used up. An account of which you
+[keep a part](all-in.md#how-much-it-may-use) gets no work then. Spool allows this only for a group with
 `"billing": "subscription"`, and it cannot see whether such a plan charges for extra usage.
-So turn that off at the provider first.
+So turn that off at the provider first. While there is no reading, `goes_on` in the JSON is
+the number of units that jobs can take.
 
 ## When a limit comes back early
 
@@ -398,7 +410,9 @@ last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go
 same form to `spool observe`.
 
 With `every_seconds`, Spool asks a slow source only once in that time and repeats its last
-answer until then. `max_age_seconds` of its windows has to be longer.
+answer until then. If that was a failure and you repaired what it says, as by signing in,
+`spool usage --refresh --collector NAME` asks it again at once. `max_age_seconds` of its
+windows has to be longer.
 
 A source that has no reading ends with an error and can say why. `spool usage --refresh`
 shows that sentence, and nothing else that a source writes:
@@ -421,4 +435,10 @@ the first one 0. Spool keeps the last list of each tool, and [the leader](lead.m
 offers what is in it.
 
 Some plans start a limit with its first use and name no reset before that. Then give a
-time five minutes ahead.
+time five minutes ahead. A plan that does not have one of the limits at all names it under
+`absent_windows`. It then holds nothing back and is in no table until a reading comes:
+
+```json
+{"version": 1, "observed_at": 1893456000, "absent_windows": ["short"],
+ "windows": {"plan": {"remaining_bps": 6250, "reset_at": 1893474000}}}
+```

@@ -1462,7 +1462,8 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for app in upkeep::stalled(self.state, self.pool) {
+        let seen = upkeep::seen(self.state, self.pool);
+        for app in upkeep::stalled(&seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             out.push(Entry {
                 answers: vec![
@@ -1480,7 +1481,29 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for app in upkeep::stuck(self.state, self.pool) {
+        for tool in upkeep::broken(self.state, &seen) {
+            let (name, to) = (crate::topology::title(&tool.tool), &tool.to);
+            let (id, at) = match tool.host.as_str() {
+                "local" => (format!("{}-{to}", tool.tool), String::new()),
+                host => (format!("{}-{to}-{host}", tool.tool), format!(" on {host}")),
+            };
+            out.push(Entry {
+                answers: vec![
+                    Answer::open("Look at it", "updates", &["upkeep", "status"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "updater",
+                    &id,
+                    format!("Update {name}{at} by hand, because an update by Spool broke off."),
+                    format!(
+                        "It is still {}, and {to} is out. Spool tries no version twice, and goes on with the next one.",
+                        tool.from
+                    ),
+                )
+            });
+        }
+        for app in upkeep::stuck(self.state, &seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             let run = [
                 "upkeep",

@@ -29,6 +29,7 @@ skipped required checks never count as a pass.
 With --submit the draft goes to `spool queue revise` under a stable ID made
 from the pull request and its head commit, and the state file remembers it.
 If the head commit changed since the checks were read, nothing is handed in.
+The second repair goes on from the first one if that passed its checks.
 At most two repair jobs are made for one pull request; after that it reports
 that the pull request still fails. Without --submit it only prints the draft.
 """
@@ -275,12 +276,32 @@ def fresh_head(app, number):
     return saved_checks(app.checks)[1]
 
 
-def revise(app, rid, text):
+def newest(app, repairs):
+    """The job to go on from: the latest repair with a verified change, or the first job."""
+    for repair in reversed(repairs):
+        if not IDENT.fullmatch(repair["id"]):
+            continue
+        try:
+            out = subprocess.run(
+                [app.spool, "queue", "status", repair["id"], "--pool", str(app.pool)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+            if out.returncode == 0 and json.loads(out.stdout)["status"] == "verified":
+                return repair["id"]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            continue
+    return app.job
+
+
+def revise(app, draft):
     """Hand the draft to `spool queue revise`; the text stays off argv."""
     try:
         out = subprocess.run(
-            [app.spool, "queue", "revise", app.job, "--id", rid, "--pool", str(app.pool)],
-            input=json.dumps({"text": text}).encode(),
+            [app.spool, "queue", "revise", draft["job"], "--id", draft["id"], "--pool", str(app.pool)],
+            input=json.dumps({"text": draft["text"]}).encode(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=30,
@@ -333,7 +354,7 @@ def hand_in(app, number, head, failing, draft):
         return "head_changed"
     if len(repairs) >= MAX_REPAIRS:
         return "still_failing"
-    if not revise(app, draft["id"], draft["text"]):
+    if not revise(app, draft):
         return "failed"
     repairs.append({"id": draft["id"], "head": head, "checks": failing})
     write_state(app.state, state)
@@ -430,9 +451,11 @@ def main(argv):
     }
     if failing:
         result["failing"] = failing
+        rid = repair_id(number, head)
+        repairs = read_state(app.state).get(str(number), []) if app.state else []
         draft = {
-            "job": app.job,
-            "id": repair_id(number, head),
+            "job": newest(app, [r for r in repairs if r["id"] != rid]),
+            "id": rid,
             "text": draft_text(number, head, failing, hints),
         }
         result["draft"] = draft
@@ -441,10 +464,7 @@ def main(argv):
             if result["submission"] == "failed":
                 print(json.dumps(result, separators=(",", ":")))
                 return 1
-        elif app.state is not None and any(
-            r["id"] == draft["id"]
-            for r in read_state(app.state).get(str(number), [])
-        ):
+        elif any(r["id"] == rid for r in repairs):
             result["recorded"] = True
     print(json.dumps(result, separators=(",", ":")))
     return 0

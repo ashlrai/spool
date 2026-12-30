@@ -425,8 +425,8 @@ test('the page Updates begins with the answer, one list of software, and the sel
   await expect(page.getByRole('table').getByRole('row').filter({hasText:'Worker 0.1.0'})).toContainText('An agent works there')
   await expect(button(itself,'Restart now')).toBeVisible()
   await shot(page,'desk-updates-ready')
-  // A version that did not start is not tried again without a click.
-  const failed='0.2.0 did not start as the app. 0.1.0 stays until the next version. The new one could not take its place'
+  // A version that failed is not tried again without a click.
+  const failed='0.2.0 could not be installed as the app. 0.1.0 stays until the next version. The new one could not take its place'
   fixture.spool={...fixture.spool,ready:null,failed,answer:failed+'.'}
   await tell(page,fixture.spool)
   await button(itself,'Try again').click()
@@ -1194,6 +1194,11 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
   await expect(page.locator('.intro p')).toHaveText(['The queue failed','Spool keeps trying until you stop it: No space left.'])
   await expect(page.locator('.systemState')).toHaveText('Failing')
   await shot(page,'queue-fails')
+  // Two computers can share a queue, and only one of them works.
+  queue.kept={error:null,waits:'The laptop works. This computer goes on once it is quiet.'}
+  await button(page,'Refresh usage and probes').click()
+  await expect(page.locator('.intro p')).toHaveText(['Another computer has the queue','The laptop works. This computer goes on once it is quiet.'])
+  await expect(page.locator('.systemState')).toHaveText('Elsewhere')
   queue.consumer_active=true
   await button(page,'Refresh usage and probes').click()
   await expect(page.locator('.systemState')).toHaveText('Listening')

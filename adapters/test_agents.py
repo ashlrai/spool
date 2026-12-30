@@ -110,6 +110,68 @@ class WorkbenchTests(Desk):
         self.assertEqual([(place / "sum.py").read_text() for place in (first, there)], ["old\n", "theirs\n"])
 
 
+class LinesTests(Desk):
+    """A program or a part of it can print a plain line beside the events of the agent."""
+
+    NOTICE = "npm notice New version of npm available"
+
+    def told(self, *lines, do=FIX):
+        text = "".join((line if isinstance(line, str) else json.dumps(line)) + "\n" for line in lines)
+        self.program("takes", f"#!PYTHON\nimport pathlib, sys\n{do}\nsys.stdout.write({text!r})\n")
+        return self.work("", provider="command", program=("takes", "{prompt}"))
+
+    def events(self, reason, said="Fixed the sum."):
+        tokens = dict(input=100, output=20, reasoning=5, cache=dict(read=7, write=0))
+        return [dict(type="step_start", part=dict(id="1")), dict(type="text", part=dict(id="t", text=said)),
+                dict(type="step_finish", part=dict(id="f", reason=reason, tokens=tokens))]
+
+    def test_a_list_of_all_messages_is_read_to_its_last_words(self):
+        """Mistral Vibe 3.2.8 printed this, but for what was said."""
+        def message(role, text):
+            return dict(id=role, turnId="turn-1", inputEntryId=None, createdAt=1797998639971, generationStatus="completed", type="message", role=role,
+                        content=[dict(type="text", text=text)], source="harness", userDisplayContent=None, outcome=None)
+        said = "I looked at both.\n\nAsk the operator: Which of the two names?\n- old\n- new"
+        messages = [message("user", "Fix the sum."), message("assistant", "First I look around."), message("assistant", said)]
+        for spaces in 2, None:
+            # The question reaches the person only as a line of its own.
+            code, reply = self.told(json.dumps(messages, indent=spaces))
+            self.assertEqual((code, reply), (0, dict(brief=said, edits={"sum.py": "a + b\n"})))
+        # An answer in words can begin with the same letter.
+        code, reply = self.told("[x] Fixed the sum.")
+        self.assertEqual((code, reply["brief"]), (0, "[x] Fixed the sum."))
+
+    def test_a_plain_line_beside_the_events_changes_nothing(self):
+        fixed = {"sum.py": "a + b\n"}
+        for at in range(4):
+            with self.subTest(at=at):
+                good, cut = self.events("stop"), self.events("length")
+                good.insert(at, self.NOTICE)
+                code, reply = self.told(*good)
+                self.assertEqual((code, reply and (reply["brief"], reply["edits"])), (0, ("Fixed the sum.", fixed)))
+                # Its answer broke off at the limit of its model, whatever else stands there.
+                cut.insert(at, self.NOTICE)
+                self.assertEqual(self.told(*cut)[0], 68)
+
+    def test_an_answer_in_words_can_show_an_event(self):
+        said = ["I fixed the sum.", "The log has lines such as this:", json.dumps(dict(type="turn.failed")), "They are fine."]
+        code, reply = self.told(*said)
+        self.assertEqual((code, reply["brief"]), (0, "\n".join(said)))
+
+    def test_a_line_that_breaks_off_is_no_plain_line(self):
+        good = self.events("stop")
+        self.assertEqual(self.told(*good, '{"type":"text","part":{"id":"u","te')[0], 68)
+
+    def test_a_long_answer_keeps_the_names_of_files_that_are_not_kept(self):
+        do = FIX + "pathlib.Path('tool.py').write_text('changed')"
+        for end in ("", "\n\n**Ask the operator:** which sum?"):
+            with self.subTest(end):
+                code, reply = self.told(*self.events("stop", "I fixed the sum. " + "This is why it was wrong. " * 400 + end), do=do)
+                self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+                self.assertEqual(reply["brief"][:28], "I fixed the sum. This is why")
+                self.assertTrue(reply["brief"].endswith("\n\nAlso changed, but not kept: tool.py" + end), reply["brief"][-200:])
+                self.assertLessEqual(len(reply["brief"].encode()), 4096)
+
+
 class MuseTests(Desk):
     def muse(self, do, *words):
         self.program("muse", MUSE)
@@ -167,7 +229,7 @@ echo '{"method":"turn/completed","params":{"terminal":"completed"}}'
             (self.home / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.home / name)
         (self.home / ".config" / "muse").mkdir(parents=True)
-        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}")
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}")
         done = subprocess.run([sys.executable, self.home / "adapters/agents/record.py", "muse"], env=env, capture_output=True, text=True)
         self.assertIn("Muse Code 1.5.2 did it", done.stdout, done.stderr)
         kept = json.loads((self.home / "adapters/agents/muse.json").read_text())

@@ -2217,6 +2217,21 @@ else:
         app.handle(token, Request::Team {})?["revision"],
         team["revision"]
     );
+    // Nobody but the leader's person can put its mail away.
+    let ack = |more: Value| -> Result<Value> {
+        let mut body = json!({"op":"teamAck","id":"other"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        app.handle(token, serde_json::from_value(body)?)
+    };
+    assert!(ack(json!({})).is_err());
+    let team = ack(json!({"leader":true}))?;
+    let done = |id: &str| {
+        let all = team["messages"].as_array().unwrap();
+        !all.iter().find(|m| m["id"] == id).unwrap()["acknowledged_at"].is_null()
+    };
+    assert!(done("other") && !done("review"));
     Ok(())
 }
 

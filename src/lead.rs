@@ -15,7 +15,7 @@ use crate::{
     },
     overview, report, show,
     spec::{Action, InputSizes, Map, Mission, Pool, Reply, hash, identifier, left_of_limit, read},
-    store::{Ledger, Record, lock, lock_run, now, run_dir, save},
+    store::{Ledger, Record, holds, lock, lock_run, now, run_dir, save},
     team::{Focus, Focused},
     transport::object,
 };
@@ -531,6 +531,16 @@ fn u8_is_zero(n: &u8) -> bool {
     *n == 0
 }
 
+/// No writer that may have this message can read so much at once. Another one can still fit.
+#[derive(Debug)]
+pub(crate) struct TooLong;
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the complete message and fleet exceed the selected writers' context")
+    }
+}
+impl std::error::Error for TooLong {}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -727,7 +737,7 @@ impl Snapshot {
             self.resources
                 .iter()
                 .any(|id| pool.resources[id].input_limit() >= size),
-            "the complete message and fleet exceed the selected writers' context"
+            TooLong
         );
         Ok(())
     }
@@ -915,6 +925,7 @@ impl Snapshot {
             limits: Map::new(),
             revision: None,
             source: Default::default(),
+            programs: Default::default(),
         })
     }
 
@@ -1033,6 +1044,8 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
             record.candidate_sha256 == Some(hash(&files)?),
             "leader candidate drift"
         );
+        // What it was asked stands there too.
+        holds(&dir.join("candidate"), &files)?;
         Some(value)
     } else {
         None
@@ -1280,6 +1293,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1296,7 +1310,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
     let record = engine.execute(&id, Some(choice))?;
     let mut result = json!({
         "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
+        "units":record.counted()
     });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;
@@ -1525,6 +1539,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1772,7 +1787,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             && saved.replies.is_empty()
             && !Ledger::load(state)?.pending.contains_key(id)
         {
-            snapshot.refresh(pool, state, &opts, saved.units)?;
+            snapshot.refresh(pool, state, &opts, saved.counted())?;
         }
         Ok(())
     })?;
@@ -1844,7 +1859,7 @@ pub(crate) fn settled_answer(
             && r.live
             && r.status == "verified"
             && r.units > 0
-            && r.units <= s.budget.into()
+            && r.counted() <= s.budget.into()
             && r.batch_sha256 == Some(s.binding(id, r.all_in(), r.live)?)
             && r.route()
                 .0

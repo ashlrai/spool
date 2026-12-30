@@ -69,9 +69,9 @@ One job, with everything needed to do it and to judge it:
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
 | `root` | Where the files are, from the mission file |
-| `files` | What the agent gets: up to 512 text files of 2 MiB together. No links, no `.git`. They have to exist, so make an empty one for a new file |
+| `files` | What the agent gets: up to 512 text files of 2 MiB together, also after the change. No links, no `.git`. They have to exist, so make an empty one for a new file |
 | `writable` | Which of them it may change |
-| `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
+| `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
 | `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more. One that the provider refused with 75 does not count |
@@ -207,7 +207,7 @@ needs the matching object on standard output, with nothing else in it:
 | --- | --- | --- |
 | 75 | `{"version":1,"status":"quota_paused"}` | The provider refused the call because the plan is used up. The account rests |
 | 65 | `{"version":1,"status":"edit_rejected"}` | The answer is complete, but its edits do not fit the files |
-| 66 | `{"version":1,"status":"proposal_rejected"}` | The answer is complete, but it is not a proposal |
+| 66 | `{"version":1,"status":"proposal_rejected"}` | The answer is over, but it is not a proposal |
 | 68 | `{"version":1,"status":"worker_stopped","stage":"deadline"}` | The worker ended its agent and every helper, and there is no answer |
 | 67 | `{"version":1,"status":"dispatch_declined"}` | Only for the bundled Devin worker: it stopped before it asked |
 | 70 | `{"version":1,"status":"uncertain","stage":"transport"}` | The agent may still run, and ends within `timeout_ms`. The call [stays reserved](#settle-an-uncertain-call) until then |
@@ -224,6 +224,9 @@ then on. The units of each call stay spent. Only a call that ended with 75 takes
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
   again or change the key, or `no_answer`, when a model ended its turn without a word.
+  With 66 it says why there is no proposal: `reply_size`, when the answer was cut off at
+  the limit of `--max-tokens`, or `refused`, when the model did not want to answer. The next
+  attempt is told so.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
   rests until that moment, and without it for five minutes. With `"of":"model"` only the model
   of this worker has reached a limit. Then only this worker rests.
@@ -255,7 +258,8 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
   and code. Spool takes out the keys that it gave this worker.
 - `failed`, `tokens`, `undone` and `digest` are optional. `undone` marks an edit that
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
-  with the same `target`.
+  with the same `target`. Send one with `reading` too if `target` names a program and
+  not a file, so that two files do not count as one that was read again.
 - `ends` in the first line says that the worker ends its agent within a minute once
   nobody reads its output any more. Spool then frees the account of a cancelled job
   sooner. Leave it out if the agent can go on alone.
@@ -330,7 +334,7 @@ without it gets nothing to do under `--live`.
 | `state` | `evidence` |
 | --- | --- |
 | `available` | `worker_ready`, `model_listed`, `cli_present`, `settings_present` |
-| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `placeholder` |
+| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `project_invalid`, `placeholder` |
 | `unknown` | `inventory_unknown` |
 
 Only the first gets work. `spool doctor --all-in --live` asks every worker that is
@@ -389,6 +393,10 @@ the new folder. `spool cycle` runs several such rounds and then uses the winner 
 work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
 nobody has seen, and keep variants of one job on the same side.
 
+If either breaks off, or a plan has no room for a while, give the same command again. It
+goes on from there and pays for nothing twice. `spool cycle` answers `paused` then. In a
+folder with a `report.json` it has ended.
+
 [How Spool is judged](design.md#is-it-getting-better) tells what such results prove.
 
 A family describes a kind of job, not how hard it is. For a fair comparison,
@@ -401,6 +409,6 @@ not a mode Spool automatically infers.
 Compare the same held-out inputs and checks, with the same model, effort and
 worker version within each arm. Count a verified result once per task per arm.
 Include failed attempts and report inconclusive work separately. The experiment
-report has units per pair and elapsed time for the whole panel, not measured
-per-pair wall time or a provider bill. Do not infer those missing measurements
+report has units per pair and elapsed time for the whole panel, unless it broke off
+in between, not measured per-pair wall time or a provider bill. Do not infer those missing measurements
 from units, or infer performance on one kind of work from the overall pass rate.

@@ -320,6 +320,35 @@ fn time_with_nothing_left_says_nothing_about_the_pace() {
 }
 
 #[test]
+fn hours_before_a_reset_that_nobody_saw_belong_to_the_last_day_too() {
+    let pool = pool();
+    // A busy day, then nobody looked until some hours after it started over.
+    let week = |unseen: u64, since: u64| {
+        let reset = NOW - since;
+        let mut levels = until(reset - unseen, 24, 240, 4000, reset);
+        let left = FULL - since / HOUR * 50;
+        for level in until(NOW, since / HOUR, 50, left, reset + 7 * DAY) {
+            note(&mut levels, level);
+        }
+        let data = told(&pool, history(vec![("claude-week", levels)]));
+        let early = "It is too early to say how much of Claude's week will be left ";
+        let row = &data["windows"]["claude-week"]["forecast"];
+        let told = summary(&data, "claude-week").starts_with(early);
+        assert_eq!(told, row.is_null(), "{data:#}");
+        (row["bps_per_hour"].as_u64(), row["sure"].as_bool())
+    };
+    // What went five days ago says nothing about this week, and two hours say too little.
+    assert_eq!(week(5 * DAY, 2 * HOUR), (None, None));
+    // After a night two of the 24 hours are from today and 14 from yesterday.
+    assert_eq!(
+        week(8 * HOUR, 2 * HOUR),
+        (Some((2 * 50 + 14 * 240) / 16), Some(false))
+    );
+    // How the last hours went is not known before most of them were seen.
+    assert_eq!(week(8 * HOUR, 0), (Some(240), Some(false)));
+}
+
+#[test]
 fn what_went_before_the_first_reading_of_a_period_counts() {
     let pool = pool();
     // It started over ten hours ago. Two percent an hour went, also in the first five of
@@ -332,6 +361,20 @@ fn what_went_before_the_first_reading_of_a_period_counts() {
     let data = told(&pool, history(vec![("key", levels)]));
     let key = &data["windows"]["key"]["forecast"];
     assert_eq!(key["bps_per_hour"], 200);
+}
+
+#[test]
+fn a_night_in_which_nobody_worked_does_not_slow_the_morning_down() {
+    let pool = pool();
+    // Five hours ended at midnight. The next ones began at eight, with the first request.
+    // An eighth went in each hour of work, before the night and after it.
+    let (midnight, end) = (NOW - 10 * HOUR, NOW + 3 * HOUR);
+    let mut levels = until(midnight - HOUR, 3, 1250, 4000, midnight);
+    note(&mut levels, Level::new(NOW, 7500, end));
+    let data = told(&pool, history(vec![("google-short", levels)]));
+    let short = &data["windows"]["google-short"]["forecast"];
+    assert_eq!(short["bps_per_hour"], 1250);
+    assert_eq!(short["left_bps"], 3750);
 }
 
 #[test]
@@ -398,6 +441,31 @@ fn limits_are_called_what_people_call_them() {
     pool.windows.insert("codex-secondary".into(), window);
     assert_eq!(called(&pool, "codex-primary"), "Codex's five-hour limit");
     assert_eq!(called(&pool, "codex-secondary"), "Codex's week");
+}
+
+#[test]
+fn a_plan_is_not_used_up_while_a_limit_of_your_own_gives_nothing() {
+    let mut pool = pool();
+    let own = json!({"kind":"periodic","limit":40,"seconds":7 * DAY});
+    let own = serde_json::from_value(own).unwrap();
+    pool.windows.remove("google-short");
+    pool.windows.insert("google-own".into(), own);
+    let google = pool.groups.get_mut("google").unwrap();
+    google.windows = vec!["google-week".into(), "google-own".into()];
+    let forecast = |opens: u64| {
+        let week = steady(30, 200, 3000, NOW + 60 * HOUR);
+        let own = steady(30, 150, 0, NOW + opens * HOUR);
+        let all = history(vec![("google-week", week), ("google-own", own)]);
+        told(&pool, all)["windows"]["google-week"]["forecast"].take()
+    };
+    // At two percent an hour it is gone after 15, and these begin in 40.
+    let week = forecast(40);
+    assert_eq!(week["used_up_at"], NOW + 55 * HOUR, "{week}");
+    // Only the last five hours are left for it, and the rest is lost.
+    let week = forecast(55);
+    assert_eq!(week["used_up_at"], json!(null), "{week}");
+    assert_eq!(week["left_bps"], 3000 - 5 * 200);
+    assert_eq!(week["held_by"], "google-own");
 }
 
 #[test]
@@ -616,6 +684,102 @@ fn a_limit_whose_time_has_not_begun_loses_nothing() {
 }
 
 #[test]
+fn an_end_that_moves_along_is_none_however_soon_somebody_looks_again() {
+    let pool = pool();
+    let starts = NOW - HOUR;
+    let end = NOW + 4 * DAY;
+    for apart in [1, 3, 59, 61, 5 * MINUTE, HOUR] {
+        // What the readers of Claude, z.ai and the pages name before the first request. Some
+        // tools ask for the time twice, so theirs is off by a second.
+        for ahead in [5 * MINUTE, 15 * MINUTE] {
+            for late in [0, 1] {
+                let near = |at: u64, late| Level::new(at, FULL, at + ahead + late);
+                let mut levels = vec![];
+                note(&mut levels, near(starts, 0));
+                note(&mut levels, near(starts + apart, late));
+                assert!(!begun(&levels), "{apart} {ahead} {late}");
+                // So nothing of it ends, when somebody looks after it as well.
+                note(&mut levels, near(starts + 2 * apart + HOUR, 0));
+                thin(&mut levels, starts + 2 * apart + HOUR);
+                assert!(levels.iter().all(|l| l.ended_at.is_none()), "{levels:?}");
+                assert!(!begun(&levels), "{apart} {ahead} {late}");
+                let again = Level::new(NOW, FULL, NOW + ahead);
+                let all = vec![Level::new(NOW - apart, FULL, NOW - apart + ahead), again];
+                let data = told(&pool, history(vec![("claude-week", all)]));
+                assert_eq!(data["windows"]["claude-week"]["forecast"], Value::Null);
+                assert_eq!(data["leftover"]["would_expire"], json!([]));
+            }
+        }
+        // One that runs keeps its end, but for the seconds that its provider rounds. That
+        // little was used shows as all of it.
+        for wobble in [0, 1, 4] {
+            let runs = |at, wobble| Level::new(at, FULL, end + wobble);
+            let mut levels = vec![];
+            note(&mut levels, runs(NOW - apart, wobble));
+            note(&mut levels, runs(NOW, 0));
+            assert!(begun(&levels), "{apart} {wobble}");
+            let last = Level::new(end - 60, FULL, end);
+            note(&mut levels, last);
+            note(&mut levels, Level::new(end + 60, FULL, end + 360));
+            let past: Vec<_> = levels.iter().filter_map(|l| l.ended_at).collect();
+            assert_eq!(past, [end], "{apart} {wobble}");
+        }
+    }
+    // In its last hour only a while between two looks tells that it runs.
+    let soon = NOW + 10 * MINUTE;
+    let runs = |ago, wobble| Level::new(NOW - ago, FULL, soon + wobble);
+    assert!(!begun(&[runs(0, 0)]) && !begun(&[runs(3, 0), runs(0, 1)]));
+    assert!(begun(&[runs(59, 2), runs(0, 0)]));
+    assert!(begun(&[runs(HOUR, 1), runs(3, 0), runs(0, 1)]));
+    // A week whose end moves along is known by that once two looks are far enough apart.
+    let moves = |ago| Level::new(NOW - ago, FULL, NOW - ago + 7 * DAY);
+    for apart in [59, 61, HOUR] {
+        assert!(!begun(&[moves(apart), moves(0)]), "{apart}");
+        assert!(!begun(&[moves(apart), moves(3), moves(0)]), "{apart}");
+    }
+}
+
+#[test]
+fn a_limit_of_your_own_that_you_change_did_not_start_over() {
+    let pool: Pool = serde_json::from_value(json!({
+        "version":1,"default":"api",
+        "windows":{"key-month":{"kind":"monthly","limit":40}},
+        "groups":{"key":{"billing":"api","slots":1,"limit":100,"windows":["key-month"]}},
+        "resources":{"api":{"group":"key","command":["work"],"context_bytes":4096,"units":1}},
+        "actions":{"api":{"writer":"api"}}
+    }))
+    .unwrap();
+    let ends = NOW + 9 * DAY;
+    let used = |at, used: u64, limit: u64| {
+        let left = limit.saturating_sub(used) * FULL / limit;
+        Level::new(at, left, ends).limit(limit)
+    };
+    // Three of twelve calls, and then the limit becomes another one.
+    for (limit, left) in [(40, 9250), (7, 5715), (3, 0), (12, 7500)] {
+        for next in [3, 4] {
+            let mut levels = vec![];
+            note(&mut levels, used(NOW - 3 * HOUR, 1, 12));
+            note(&mut levels, used(NOW - 2 * HOUR, 3, 12));
+            note(&mut levels, used(NOW, next, limit));
+            assert!(levels.iter().all(|l| l.ended_at.is_none()), "{levels:?}");
+            // What was used stays used, so the pace is right too.
+            assert_eq!(levels[1].left_bps, left);
+            assert!(levels[0].left_bps > levels[1].left_bps);
+        }
+    }
+    // The same before the next call, when only the pool knows of it.
+    let before = history(vec![("key-month", vec![used(NOW - 2 * HOUR, 3, 12)])]);
+    let row = json!({"error":null,"remaining":37,"reset_at":ends});
+    let mut data = json!({"as_of":NOW,"windows":{"key-month":row}});
+    report(&pool, before, &mut data, |at| at);
+    assert_eq!(data["windows"]["key-month"]["past"], json!([]));
+    // What really comes back early still does.
+    let mut levels = vec![used(NOW - HOUR, 9, 12)];
+    note(&mut levels, used(NOW, 1, 12));
+    assert_eq!(levels[0].ended_at, Some(NOW));
+}
+
+#[test]
 fn the_report_tells_how_the_last_periods_ended() {
     let pool = pool();
     let period = |n: u64, left| {
@@ -812,7 +976,7 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
         assert_eq!(data["windows"][id]["at_resets"], Value::Null);
     }
     let none = json!({"last_bps":null,"average_bps":null,"under_goal":null,"read":0,"unread":0,
-        "says":"No reset of Antigravity's week was read yet."});
+        "says":"Antigravity's week was not read yet."});
     assert_eq!(data["windows"]["google-week"]["at_resets"], none);
     let good = resets(&left(&[(2, 600), (1, 200)]));
     let says = "Claude's week had 2% left at its last reset. Over four weeks it was 4% on average, which is under 5%.";
@@ -826,6 +990,23 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
         (&gone["says"], &gone["last_bps"]),
         (&json!(says), &Value::Null)
     );
+    // Much that was left days before the end somebody may have used after that.
+    let old = |bps: u64| {
+        let mut levels = vec![Level::new(end - 14 * DAY - HOUR, 600, end - 14 * DAY)];
+        note(&mut levels, Level::new(end - 12 * DAY, bps, end - 7 * DAY));
+        note(&mut levels, Level::new(NOW, 9000, end));
+        told(&pool, history(vec![("claude-week", levels)]))
+    };
+    let data = old(6200);
+    assert_eq!(resets(&data), gone);
+    let ends = "Its last periods ended with unknown, 6% left, the latest first.";
+    assert!(summary(&data, "claude-week").ends_with(ends), "{data:#}");
+    let row = &data["windows"]["claude-week"]["past"][0];
+    assert_eq!(
+        (&row["left_bps"], &row["read_at"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(resets(&old(400))["last_bps"], 400);
     // One that came early ended nothing that somebody could have used in time.
     let mut levels = vec![];
     note(&mut levels, Level::new(NOW - 7 * DAY, 200, NOW - 6 * DAY));
@@ -1014,8 +1195,8 @@ fn a_broken_line_does_not_cost_the_others() {
 fn what_jobs_took_begins_where_all_of_them_are_known() {
     let levels = steady(2, 600, 5000, NOW + DAY);
     let jobs = [(NOW, 600_000), (NOW - HOUR, 600_000)];
-    assert_eq!(took(&levels, 0, &jobs), (200.0, 2.0));
-    assert_eq!(took(&levels, NOW - HOUR, &jobs), (100.0, 1.0));
+    assert_eq!(took(&levels, None, 0, &jobs), (200.0, 2.0));
+    assert_eq!(took(&levels, None, NOW - HOUR, &jobs), (100.0, 1.0));
 }
 
 #[test]
@@ -1081,6 +1262,10 @@ fn a_credit_gives_each_day_its_share() {
     assert!(!given(&pool, busy(24)));
     // On its last day it may give all.
     assert!(!given(&pool, steady(24, 200, 5000, NOW + 20 * HOUR)));
+    // It gave its share, and then it ended. Tomorrow it gives nothing either.
+    let last_day = |end| until(NOW - 2 * HOUR, 20, 100, 100, end);
+    assert!(given(&pool, last_day(NOW + HOUR)));
+    assert!(!given(&pool, last_day(NOW)));
     // A key without a credit costs what it is used for, and a plan has its own pace.
     pool.groups.get_mut("key").unwrap().billing = "subscription".into();
     assert!(!given(&pool, busy(20)));

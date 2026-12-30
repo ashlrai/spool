@@ -16,10 +16,10 @@ pub(super) struct Contribution {
     pub expect: Option<String>,
 }
 
-fn tokens(s: &str) -> BTreeSet<String> {
+fn tokens(s: &str, most: usize) -> BTreeSet<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|s| s.len() >= 3)
-        .take(128)
+        .take(most)
         .map(|t| t.to_lowercase())
         .collect()
 }
@@ -95,7 +95,7 @@ impl Team {
     ) -> Result<bool> {
         ensure!(
             !id.starts_with("reply-") && !id.starts_with("inbound-") && !bus::relay::reserved(&id),
-            "reserved message ID"
+            "Spool keeps message IDs that begin with reply- or inbound-, and relay-<digest>, for itself, choose another one"
         );
         self.agent(&from)?;
         self.agent(&to)?;
@@ -162,6 +162,33 @@ impl Team {
             .filter(|(_, m)| m.to == actor && m.acknowledged_at.is_none())
             .collect()
     }
+
+    /// Messages that were done before this moment. One stays while another one that stays
+    /// answers it, or while a channel or a job still knows it.
+    pub fn done(&self, before: u64) -> Result<BTreeSet<String>> {
+        let known = self.bus.known()?;
+        let done = |id: &str, m: &Message| {
+            m.acknowledged_at.is_some_and(|at| at < before)
+                && !known.contains(&json!(id).to_string())
+                && !self.promoted.contains_key(id)
+        };
+        let all = self.messages.iter();
+        let mut out: BTreeSet<String> = all
+            .clone()
+            .filter(|(id, m)| done(id, m))
+            .map(|(id, _)| id.clone())
+            .collect();
+        loop {
+            let stay = all.clone().filter(|(id, _)| !out.contains(*id));
+            let answered: Vec<_> = stay.filter_map(|(_, m)| m.reply_to.clone()).collect();
+            let count = out.len();
+            out.retain(|id| !answered.contains(id));
+            if out.len() == count {
+                return Ok(out);
+            }
+        }
+    }
+
     pub fn inbox(&self, actor: &str, offset: usize) -> Result<Value> {
         self.agent(actor)?;
         let pending = self.pending(actor);
@@ -184,11 +211,11 @@ impl Team {
     }
 
     fn ranked(&self, query: &str, at: u64) -> Vec<(&String, &Memory)> {
-        let terms = tokens(query);
+        let terms = tokens(query, 128);
         let mut rows: Vec<_> = self.memories.iter().filter(|(_, n)| n.active(at)).collect();
         rows.sort_by_cached_key(|(id, n)| {
-            let title = tokens(id).intersection(&terms).count();
-            let body = tokens(&n.text).intersection(&terms).count();
+            let count = |text| tokens(text, usize::MAX).intersection(&terms).count();
+            let (title, body) = (count(id), count(&n.text));
             (
                 Reverse(3 * title + body),
                 Reverse(n.revision),
@@ -256,7 +283,8 @@ impl Team {
             }
             Ok(())
         };
-        for (id, m) in pending.iter().take(4) {
+        // The newest first, because most answer what happened just now.
+        for (id, m) in pending.iter().rev().take(4) {
             push(
                 "handoffs",
                 json!({"id":id,"from":m.from,"at":m.at,"text":m.text}),

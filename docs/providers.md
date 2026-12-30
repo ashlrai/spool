@@ -26,11 +26,9 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 
 | You have | `--track` | `--connect` | It also needs |
 | --- | --- | --- | --- |
-| Claude plan with a weekly limit | `claude-cli` | `claude`, `opus` | Node.js 22 and the `npm` step |
-| The same with a limit for a few hours | `claude-cli-dual` | `claude`, `opus` | Node.js 22 and the `npm` step |
+| Claude plan | `claude-cli` | `claude`, `opus` | Node.js 22 and the `npm` step |
 | A Claude plan that counts Fable apart | add `fable` | add `fable` | |
-| ChatGPT plan with one Codex limit | `codex` | `codex` | |
-| ChatGPT plan with two Codex limits | `codex-dual` | `codex` | |
+| ChatGPT plan | `codex` | `codex` | |
 | Google plan with Antigravity | `agy` | `agy` | |
 | Grok plan | `grok-cli` | `grok` | |
 | Devin Max | `devin-max-cli` | `devin` | `--devin-workspace`, see [Devin](#devin) |
@@ -87,7 +85,8 @@ counted. With `--json` each has its `state`: `signed_in`, `signed_out`, `missing
 Where nobody is signed in, your [inbox](inbox.md) has one entry for the tool and the
 computer. **Sign in** opens a terminal with the tool's own command, also for another
 computer, through SSH. You sign in with the provider. Then Spool asks the tool, the entry
-goes, and the jobs that wait go on. The same without the inbox:
+goes, and the jobs that wait go on. If it cannot ask just then, it says `unknown`, and a
+shift asks later. The same without the inbox:
 
 ```sh
 spool access --sign-in codex
@@ -150,14 +149,14 @@ mission may use in `allow_resources` if that matters.
 
 ### Codex
 
-To find out how many limits your plan has, ask in the folder of the pool. The
-answer has `recommended_track`:
+Some plans have a limit for five hours and one for the week, others only the one for the
+week. Spool counts what your plan has. To see it yourself, ask in the folder of the pool:
 
 ```sh
 python3 -I usage.py codex --inventory --limit-id codex --fetch
 ```
 
-A plan that is used up still gets one, and you see which limit has nothing left and
+A plan that is used up still gets an answer, and you see which limit has nothing left and
 when it comes back. An account that is blocked for another reason gets none.
 
 ### Antigravity
@@ -402,8 +401,9 @@ uses, and the folder with the models:
 ```
 
 When nothing answers on that port, the worker starts Ollama there, with room for 65,536
-tokens in each request. It ends about eight minutes after the last answer. Between jobs
-the model then takes space on the disk only. A server that somebody else started is used
+tokens in each request. It ends about eight minutes after the last answer, also when the
+job that started it ran out of time. Between jobs the model then takes space on the disk
+only. A server that somebody else started is used
 and never ended. On Windows the server ends with each call, so every job loads the model
 again.
 
@@ -436,6 +436,8 @@ agent changed other files too, its summary names them.
   your `config.toml` for the same reason, so name its model with `--model`.
 - Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
   so an agent on a plan stays on the plan.
+- What the agent started and forgot, such as a server, ends with its call. On a Mac, one that
+  it set apart from itself can go on.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
 - `--replace` and `--quota-events` do not go with it.
 
@@ -513,6 +515,9 @@ In a factory that is already there:
 spool pool --connect opencode --project /absolute/path/to/repository
 ```
 
+The project has to be a Git repository with a commit, because each job begins with a copy
+of the last one. A folder inside of it stands for all of it.
+
 The app lists them too, under **Resources**, **Connections**, **Agents**, and copies the
 command for each.
 
@@ -531,7 +536,7 @@ command for each.
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.8 |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
@@ -615,16 +620,18 @@ Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS
 Spool puts [a fence](../adapters/fence.py) of its own around them:
 
 - The agent writes only in the copy, in a scratch folder and in what `--keep` names. Name
-  the folders with its sign-in and sessions, and no more. They have to exist. A setting that
-  it changes there also counts when you start it yourself.
+  the folders with its sign-in and sessions, and no more. They have to exist, but for one in
+  `~/.cache`, which Spool makes again when you emptied that. A setting that it changes there
+  also counts when you start it yourself.
 - It can still **read** what your account can read, ask its keychain and use the network.
   That includes servers on this computer, and every computer that lets you in over SSH
   without a question.
 - The fence needs `sandbox-exec`, which every Mac has, or
   [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the agent does
   not start, and [`--probe`](#check-one-worker) says `unavailable`.
-- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop` and `~/.docker/run` are empty for it,
-  because other programs keep their sockets there.
+- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop`, `~/.docker/run` and the folders where
+  LXD, Incus, libvirt and Podman listen are empty for it, because other programs keep their
+  sockets there.
 - macOS starts no sandbox inside another. If the agent uses one, turn it off, such as with
   `cursor-agent --sandbox disabled`.
 - Spool gives it no connectors and says no when it asks to use one. What you set up in the
@@ -700,7 +707,7 @@ begins, or the job fails if that was its last one. These go into the worker's `c
 | `--quota-events` | Claude Code, Z.ai | Checks every line that the tool writes before its answer counts. When the plan refuses a call, the account rests, and with `--all-in` the job passes on. Claude Code tells that without this too. `spool init --all-in` adds it |
 | `--timeout 300` | all | Gives an answer at most 300 seconds, also when the job allows more |
 | `--replace` | all | Asks for exact replacements instead of whole files. Saves output on long files |
-| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it |
+| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it. An answer that is cut off there is a used attempt |
 
 Every worker that leaves the computer needs `--allow-remote`. After an edit of the
 pool, start a running `spool queue work` again. It skips jobs that you added before

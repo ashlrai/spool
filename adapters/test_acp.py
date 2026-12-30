@@ -111,8 +111,13 @@ class Desk(unittest.TestCase):
         self.repo.mkdir()
         self.program("agent", AGENT)
         self.program("takes-a-task", COMMAND)
+        # The fence takes no bwrap that an agent could have written.
+        self.path = os.environ["PATH"]
         if not FENCE:
-            self.program("bwrap", NO_FENCE)
+            (self.home / "fence").mkdir()
+            (self.home / "fence/bwrap").write_text(NO_FENCE)
+            (self.home / "fence/bwrap").chmod(0o755)
+            self.path = f"{self.home / 'fence'}:{self.path}"
         for args in ("init", "-q"), ("add", "-A"), ("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "First"):
             (self.repo / "sum.py").write_text("old\n")
             (self.repo / "tool.py").write_text("helper\n")
@@ -123,7 +128,7 @@ class Desk(unittest.TestCase):
         (self.kept / name).chmod(0o755)
 
     def worker(self, *words, do="", program=("agent",), provider="acp", keep=".agent", apps=None, **request):
-        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
                    XAI_API_KEY="paid", GH_TOKEN="paid", DB_PASSWORD="paid", CLIENT_SECRET="paid",
                    **({"SPOOL_APPS": json.dumps(apps)} if apps else {}))
         return subprocess.run(
@@ -163,6 +168,15 @@ update("something_new", more=1)
         self.assertNotIn("paid", self.seen["env"].values())
         self.assertEqual("USER" in self.seen["env"], MAC)  # The keychain there needs it.
         self.assertTrue((self.kept / "saved").exists())
+
+    def test_a_cache_that_was_emptied_is_made_again_and_settings_are_not(self):
+        code, reply = self.work(FIX, words=("--keep", "~/.cache/agent/more"))
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        self.assertTrue((self.home / ".cache/agent/more").is_dir())
+        done = self.worker("--keep", "~/.config/agent", do=FIX)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("~/.config/agent is not there", done.stdout + done.stderr)
+        self.assertFalse((self.home / ".config").exists())
 
     def test_a_reader_reports_and_the_last_words_count(self):
         code, reply = self.work(FIX + """
@@ -295,8 +309,50 @@ update("token_usage", model="model-3", usage="much")
             jobs.append(({"ending": name}, one))
         together.cases(self, jobs)
 
+    def test_an_agent_that_failed_can_still_save_its_sign_in(self):
+        error = 'say(id=turn["id"], error=dict(code=-32603, message="x"))\n'
+        self.assertEqual(self.work(error + 'sys.stdin.read()\ntime.sleep(0.5)\n(home / ".agent/saved").write_text("")\nsys.exit()')[0], 68)
+        self.assertTrue((self.kept / "saved").exists())
+
+    @unittest.skipUnless(FENCE, "needs a fence")
+    def test_an_agent_in_its_fence_has_time_to_save_its_sign_in_at_the_deadline(self):
+        do = """
+import signal
+def save(*_):
+    time.sleep(0.5)
+    (home / ".agent/saved").write_text("")
+    os._exit(0)
+signal.signal(signal.SIGTERM, save)
+leave()
+time.sleep(60)
+"""
+        worker = subprocess.Popen(
+            [sys.executable, "-I", WORKER, "acp", "--allow-remote", "--project", self.repo, "--keep", ".agent", "--timeout", "600", "--", "agent"],
+            env=dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(worker.kill)
+        worker.stdin.write(json.dumps({**BASE, "goal": f"Fix it. DO:{do}END"}).encode())
+        worker.stdin.close()
+        until = time.monotonic() + 60
+        while not (self.kept / "port").exists() or not (self.kept / "port").read_text():
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+        began = time.monotonic()
+        worker.send_signal(signal.SIGALRM)  # As its clock does.
+        self.assertEqual(json.loads(worker.stdout.read())["stage"], "deadline")
+        worker.stdout.close()
+        self.assertEqual(worker.wait(), 68)
+        self.assertLess(time.monotonic() - began, 10)  # The 12 seconds are for one that does not listen.
+        self.assertTrue((self.kept / "saved").exists())
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", int((self.kept / "port").read_text())), 5)
+
     def test_no_change_is_no_proposal(self):
         self.assertEqual(self.work("pass"), (65, {"version": 1, "status": "edit_rejected"}))
+
+    def test_a_change_without_a_word_is_one(self):
+        code, reply = self.work(FIX + "talk = str")
+        self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
 
     @unittest.skipUnless(FENCE, "needs a fence")
     def test_a_killed_worker_leaves_nothing_either(self):
@@ -331,6 +387,21 @@ update("token_usage", model="model-3", usage="much")
                 done = self.worker(program=(*program, "--probe"), keep=keep)
                 self.assertEqual(json.loads(done.stdout), {"version": 1, "state": state[0], "evidence": state[1]})
         self.assertFalse((self.kept / "started").exists())
+
+    def test_a_probe_tells_when_no_job_could_copy_the_project(self):
+        repo, plain, empty = self.repo, self.home / "plain", self.home / "empty"
+        for folder in repo / "web", plain, empty:
+            folder.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=empty, check=True)
+        ready, broken = ("available", "cli_present"), ("unavailable", "project_invalid")
+        for folder, words, state in (
+            (repo, (), ready), (repo / "web", (), broken), (plain, (), broken), (empty, (), broken),
+            (self.home / "gone", (), broken), (repo, ("--at", "nowhere"), broken),
+        ):
+            with self.subTest(folder=folder.name, words=words):
+                self.repo = folder
+                said = json.loads(self.worker(*words, program=("agent", "--probe")).stdout)
+                self.assertEqual((said["state"], said["evidence"]), state)
 
     def test_a_command_gets_the_task_in_its_words_or_its_input(self):
         for program in ("takes-a-task", "--message", "{prompt}"), ("takes-a-task", "-p"):

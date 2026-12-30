@@ -5,6 +5,10 @@ the same one twice. Use the same command by hand, in CI and for
 [what lands by itself](improve.md#checks). It needs Git and one file, and no
 account, agent or network of its own.
 
+Git reads a folder of another user of this computer only after you said `git config --global
+--add safe.directory` and its path. That counts for Spool too, here and in every other
+command. What the project says of itself does not.
+
 ## Get a first list
 
 ```sh
@@ -14,7 +18,8 @@ spool check --write
 It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
 these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
-it adds the usual command. Then it tries each one:
+it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
+the requirements or a test ask for it. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
@@ -45,6 +50,8 @@ Read the result before you commit it. What was left out may only need your help:
 | It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores and does not track, and only the variables that `env` names |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
 | Spool cannot tell that it only checks | If you can, add it yourself |
+| Only pytest finds this test | Add a command that runs it |
+| None of the commands here finds this test | The same, or put an `__init__.py` into its folder and each one above. For `unittest` a name begins with `test`, for pytest with `test_` |
 
 Then:
 
@@ -103,7 +110,8 @@ has it. Spool never writes to the index of your project.
 **`needs` decides what it is worth.** With too many files, everything runs every
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list
-starts from every file, `**`, and only takes away. What is new counts by itself.
+starts from every file, `**`, and only takes away. What is new counts by itself. Where
+`needs` fits no file at all, `spool check` stops and names the group.
 Take away more where you are sure. If a check then fails and names a file of the
 project that it does not get, the last line of what it said tells you.
 
@@ -114,11 +122,23 @@ told to with `noatime`. Then every check gets every file, and the result says so
 
 ## How a pass is remembered
 
-A pass belongs to the command, the versions in `tools` and the content of the files the
-check could use. As long as these stay the same, it counts: in every branch and
-worktree, and after you go back to an older version. It is kept for 30 days. A failure
-is never remembered. In a terminal the end of what it said comes last. A check that
-failed first and passed alone is reported as unsteady and has to pass again.
+A pass belongs to the command, the versions in `tools`, the values of the variables in
+`env` and the content of the files the check could use. As long as these stay the same,
+it counts: in every branch and worktree, and after you go back to an older version. It is
+kept for 30 days. A failure is never remembered, and takes back an earlier pass on the
+same files. In a terminal the end of what it said comes last. A check that failed first
+and passed alone is reported as unsteady and has to pass again.
+
+Nothing else counts, so tell Spool where something else decides:
+
+- **A package of Python, or a program that a test starts.** Name a command in `tools` that
+  lists it, such as `["python3", "-m", "pip", "freeze"]`.
+- **What lies behind a path in a variable**, such as `JAVA_HOME`. The path is another one on
+  each computer, so only counts that there is one. Again a command in `tools` says more.
+- **A proxy, or a key from the [vault](vault.md).** Use `spool check --all` after you
+  changed it.
+
+No value of a variable is written down, only one digest of all that a pass belongs to.
 
 ## Install packages once
 
@@ -131,11 +151,15 @@ that decide which ones these are, and Spool installs them once:
   "keep": ["node_modules"] }
 ```
 
-`first` runs again when one of these files changes, or the version of Node or of the
-command itself, if `tools` names it. It also runs again after a check failed, because
+`first` runs again when one of these files changes, the value of a variable in `env`, or
+the version of Node or of the command itself, if `tools` names it. It also runs again after a check failed, because
 the packages can be the reason. On macOS and Linux, groups that install the same way get
 a copy of the same packages, which takes about a second. On most Linux disks each copy
 takes its full room. On Windows each group installs them once for itself.
+
+In a workspace, `keep` needs the `node_modules` of each member that has one. A new member
+can bring another one. Then `spool check` names it, and `first` runs each time until you
+add it.
 
 Name every file that `first` reads, also a `package.json` in a workspace and a script
 that runs after the install. Spool does not notice one that is missing here. The list
@@ -214,8 +238,9 @@ them, also when there is room here.
 
 A factory with this pool also lets them [prove its changes](improve.md#checks) while this
 computer is full, unless its checks run [in a sandbox](sandbox.md). Once the same tests have
-passed there, a change that fails them there has failed, and its agent hears why. Before that,
-after five failures in a row and when the time was up, it is proven here again.
+passed there with the same versions of `tools`, a change that fails them there has failed, and
+its agent hears why. Before that, after five failures in a row and when the time was up, it is
+proven here again.
 
 - **What it needs there.** The same system and kind of processor, Python, Git and an SSH
   connection that asks for nothing. Spool sends itself and the files that the checks use,
@@ -230,7 +255,8 @@ after five failures in a row and when the time was up, it is proven here again.
   free](queue.md#keep-room-for-yourself) as you say there. One that finds no room stays here.
 - **When it is slow or gone.** After 12 seconds of silence, the check runs here. So does one
   that takes much longer than it did before. While nobody knows yet how long a check takes
-  there, it keeps its place in the line here.
+  there, it keeps its place in the line here. A computer that says nothing for three seconds,
+  such as one that sleeps, keeps no other waiting. For an hour it is asked after the others.
 - **What stays there.** Everything is in `~/spool-home/checks`: the files, what was built, and
   a home folder for the programs that the checks start, with the packages they download. The
   checks end with the connection. To take all of it back, delete that folder.

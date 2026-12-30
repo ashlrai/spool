@@ -128,11 +128,7 @@ pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
         .resources
         .iter()
         .map(|(id, r)| {
-            // Another command makes what was said before worthless.
-            let asked = asked(r);
-            let last = ledger.models.get(id).filter(|last| last.asked == asked);
-            let said = last.map_or(&[][..], |last| &last.said);
-            let mut row = describe(&asked, said, listed(r, ledger));
+            let mut row = works(id, &asked(r), listed(r, ledger), ledger);
             row["title"] = match &row["model"] {
                 Value::Null => Value::Null,
                 _ => row["words"].clone(),
@@ -167,6 +163,14 @@ pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
         }
     }
     all
+}
+
+/// What a worker works with when it is asked for this, as far as anybody knows before
+/// the call.
+pub(super) fn works(id: &str, asked: &Use, list: Option<&Listed>, ledger: &Ledger) -> Value {
+    // Another command makes what was said before worthless.
+    let last = ledger.models.get(id).filter(|last| last.asked == *asked);
+    describe(asked, last.map_or(&[][..], |last| &last.said), list)
 }
 
 /// Which tool's list holds for a worker. It was read on this computer, and only a
@@ -315,7 +319,7 @@ fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
 /// Antigravity: https://antigravity.google/docs/models/
 /// (Gemini Neon and Gemini Helium default to High; most others to Medium).
 /// Devin: https://docs.devin.ai/desktop/models (SWE-2.1, Medium).
-pub(super) fn documented(id: &str) -> Option<&'static str> {
+fn documented(id: &str) -> Option<&'static str> {
     let name = read(id);
     if !name.exact || name.effort.is_some() {
         return None;

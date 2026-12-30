@@ -127,8 +127,9 @@ export type Snapshot = {
     hold?:{reason:'update'; until:number}
     /** Jobs that ended longer ago than the ten thousand that are listed. */
     older?:number
-    // Starts again after each shift, until somebody stops it. The last one can have failed.
-    kept?:{error:string|null}|null}
+    // Starts again after each shift, until somebody stops it. The last one can have failed, or
+    // another computer that shares the queue works on it now.
+    kept?:{error:string|null;waits?:string}|null}
   inbox?:Inbox
   /** What stands still, the most expensive first. Nothing while all goes on. */
   still?:Still[]
@@ -292,7 +293,8 @@ export type Operation =
   | {op:'teamForget';id:string;expect:string}
   | {op:'teamSend';id:string;to:string;text:string;replyTo?:string}
   | {op:'teamRead';id:string;kind:'message'|'memory'}
-  | {op:'teamAck'|'teamRespond';id:string}
+  | {op:'teamAck';id:string;leader?:true}
+  | {op:'teamRespond';id:string}
   | {op:'teamWork';poolSha256:string;revision:number;agents:string[];messages:string[]}
   | {op:'providers';refresh:boolean;cloud?:boolean}
   | {op:'offers';refresh:boolean;openUsage?:boolean}

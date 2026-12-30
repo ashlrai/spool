@@ -6,10 +6,10 @@ use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
-    OnceLock,
+    Mutex, OnceLock, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod unix;
@@ -20,7 +20,8 @@ pub(crate) use unix::{end, ended};
 #[cfg(windows)]
 pub(crate) use windows::{end, ended, wait_stdio};
 
-/// While `spool check` runs, Ctrl-C and SIGTERM end every command it started.
+/// While `spool check` runs, Ctrl-C, SIGTERM and a terminal that closes end every
+/// command it started.
 pub(crate) struct Watch;
 
 impl Watch {
@@ -38,6 +39,21 @@ impl Drop for Watch {
     }
 }
 
+/// Run a check of a shift or a single run on this thread. A signal that ends Spool ends
+/// it too, because then nobody waits for its result or knows when its time is up. An
+/// agent hears of that by itself and first saves its sign-in, so no signal ends one. On
+/// Windows both are in a job that ends with Spool, whatever ended it.
+pub(crate) fn ends_with_spool<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        unix::ends_with_spool(run)
+    }
+    #[cfg(windows)]
+    {
+        run()
+    }
+}
+
 pub(crate) fn interrupted() -> bool {
     #[cfg(unix)]
     {
@@ -49,12 +65,24 @@ pub(crate) fn interrupted() -> bool {
     }
 }
 
-/// Leave with the code a shell expects, if a signal asked `spool check` to stop.
+/// Run something that has to take back what it began, such as a comment that others see.
+/// The first signal ends its agent and its check, and it sees that with `interrupted`.
+/// Spool ends once it is done, after a minute, or with a second signal.
+pub(crate) fn takes_back<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        unix::takes_back(run)
+    }
+    #[cfg(windows)]
+    {
+        run()
+    }
+}
+
+/// Leave if a signal asked for it.
 pub(crate) fn leave_if_interrupted() {
     #[cfg(unix)]
-    if let Some(code) = unix::interrupt_code() {
-        std::process::exit(code);
-    }
+    unix::leave_if_interrupted();
 }
 
 // Use the standard local installer name when generating commands. Literal
@@ -90,13 +118,16 @@ pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
 }
 
 // Do not look in the caller's working directory, honor shell aliases, or
-// resolve an implicit Windows command extension such as .cmd or .bat.
+// resolve an implicit Windows command extension such as .cmd or .bat. Keep the name of
+// a link: it is all by which a version manager knows which of its programs is meant.
 pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
     use std::env;
     let name = format!("{name}{}", env::consts::EXE_SUFFIX);
     env::split_paths(&env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())
-        .filter_map(|dir| dir.join(&name).canonicalize().ok())
+        .map(|dir| dir.join(&name))
+        // Windows puts a link there that only opens its store, and that one leads nowhere.
+        .filter(|file| cfg!(unix) || file.canonicalize().is_ok())
         .find(|file| runs(file))
 }
 
@@ -215,6 +246,9 @@ pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
+/// How Spool calls another computer. A line that died is noticed within about a minute, and
+/// not only when the time of the call is over. A call can use a connection that a person
+/// shares, but never becomes one that others use. They would end with it.
 pub(crate) fn ssh(alias: &str) -> Vec<String> {
     vec![
         "ssh".into(),
@@ -225,6 +259,7 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
         "-oForwardAgent=no".into(),
         "-oServerAliveInterval=15".into(),
         "-oServerAliveCountMax=4".into(),
+        "-oControlMaster=no".into(),
         "--".into(),
         alias.into(),
     ]
@@ -291,8 +326,10 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
+    let here = r.computer() == Some(crate::fleet::LOCAL);
     let Some(mut ear) = ear else {
-        return watch(command, input, timeout_ms, limit, None, None, None);
+        let end = End { wish: None, here };
+        return watch(command, input, timeout_ms, limit, None, Some(end), None);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -301,13 +338,15 @@ pub fn worker(
     command
         .envs(ear.asks().map(|name| (name, "1")))
         .stderr(tells);
-    let here = r.computer() == Some(crate::fleet::LOCAL);
     // Here the group is the agent. Elsewhere it is only this `ssh`.
     let note = Some(ear.path.with_extension(if here { "group" } else { "link" }));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
-    let end = ear.wish.take().map(|wish| End { wish, here });
+    let end = End {
+        wish: ear.wish.take(),
+        here,
+    };
     // A disconnected worker elsewhere may still be working.
     let silence = ear
         .silence_ms
@@ -323,7 +362,7 @@ pub fn worker(
         timeout_ms,
         limit,
         note.as_deref(),
-        end,
+        Some(end),
         silence,
     );
     // Its last steps may still be in the pipe. A program it left behind can
@@ -438,6 +477,76 @@ pub(crate) fn for_git(path: &Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// Whether this repository is certainly this person's own, so that Git asks nothing. A
+/// link can lead to somebody else's.
+fn own(repo: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: it only says who runs this.
+        let me = unsafe { libc::geteuid() };
+        let mine = |path: &Path| {
+            let meta = path.symlink_metadata();
+            meta.is_ok_and(|meta| !meta.is_symlink() && meta.uid() == me)
+        };
+        let from = std::path::absolute(repo).unwrap_or_default();
+        let Some(top) = from.ancestors().find(|dir| dir.join(".git").exists()) else {
+            return false;
+        };
+        let git = top.join(".git");
+        // In a linked worktree this is a file that names the folder with its data.
+        let named = std::fs::read_to_string(&git).unwrap_or_default();
+        let named = named.strip_prefix("gitdir: ");
+        mine(top) && mine(&git) && named.is_none_or(|folder| mine(&top.join(folder.trim_end())))
+    }
+    #[cfg(windows)]
+    {
+        let _ = repo;
+        false
+    }
+}
+
+/// Git reads no folder of somebody else unless its reader trusts it. Spool keeps the
+/// person's settings out of Git, so it passes on this one. It asks outside of every
+/// repository, because one must not be able to name itself.
+fn trusted(repo: &Path) -> Vec<String> {
+    if own(repo) {
+        return vec![];
+    }
+    static LAST: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    // Git takes longer to start than to answer. A shift hears of a new folder a minute
+    // later.
+    if let Some((at, flags)) = last.as_ref()
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return flags.clone();
+    }
+    let ask = ["git", "config", "-z", "--type=path", "--get-all"].map(String::from);
+    let ask = [&ask[..], &["safe.directory".into()]].concat();
+    // These say where a person's own settings and those of the system are.
+    let env = [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+    ];
+    let told = command(&ask, &std::env::temp_dir(), &env.map(String::from)).and_then(|mut git| {
+        git.env("GIT_DIR", git_null());
+        run(git, &[], 10_000, 1 << 16)
+    });
+    let told = told.ok().filter(|out| out.success);
+    let told = told.and_then(|out| String::from_utf8(out.stdout).ok());
+    // An empty one takes back those before it, so the order counts.
+    let folders = told.iter().flat_map(|told| told.split_terminator('\0'));
+    let flags: Vec<_> = folders
+        .flat_map(|folder| ["-c".into(), format!("safe.directory={folder}")])
+        .collect();
+    *last = Some((Instant::now(), flags.clone()));
+    flags
+}
+
 /// Flags that keep a repository from starting a program of its own. Command
 /// line `-c` wins over `.git/config`, including settings an include brings in.
 pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
@@ -475,8 +584,10 @@ fn git_defaults() -> Vec<String> {
 fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
     let null = git_null();
     let repo = for_git(repo);
-    let argv = [
-        "git".into(),
+    // One that Git does not trust seems to have no filter.
+    let mut argv = vec!["git".into()];
+    argv.extend(trusted(&repo));
+    argv.extend([
         "-c".into(),
         format!("core.hooksPath={null}"),
         "-c".into(),
@@ -485,7 +596,7 @@ fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
         "--name-only".into(),
         "--get-regexp".into(),
         r"^filter\.".into(),
-    ];
+    ]);
     let mut cmd = command(&argv, &repo, &[])?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     if isolate {
@@ -534,7 +645,8 @@ pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
         | ["cat-file", "--batch" | "--batch-check"] => git_defaults(),
         _ => git_guard(&repo, true)?,
     };
-    cmd.args(guard)
+    cmd.args(trusted(&repo))
+        .args(guard)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
@@ -701,7 +813,7 @@ impl Silence {
 /// Somebody can want a call to end before its time.
 struct End {
     /// The file that says so. It can come at any moment.
-    wish: PathBuf,
+    wish: Option<PathBuf>,
     /// Whether the worker itself runs on this computer. Windows ends it either way.
     #[cfg_attr(not(unix), allow(dead_code))]
     here: bool,
@@ -715,7 +827,11 @@ impl End {
     const PATIENCE: Duration = Duration::from_secs(20);
 
     fn wanted(&self) -> bool {
-        self.wish.exists()
+        #[cfg(unix)]
+        if unix::lingers() {
+            return true;
+        }
+        self.wish.as_ref().is_some_and(|wish| wish.exists())
     }
 }
 

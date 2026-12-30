@@ -6,8 +6,9 @@ use std::{
     io::Write,
     os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Command, Output, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const GH: &str = r#"#!/usr/bin/env python3
@@ -49,6 +50,9 @@ elif args[:2] == ["repo", "clone"]:
 elif args[:2] == ["pr", "list"] and "merged" in args:
     print(json.dumps(state["merged"]))
 elif args[:2] == ["pr", "view"]:
+    if mode == "meanwhile":
+        kept = root / ".spool/contributions.json"
+        kept.write_text(json.dumps(json.loads(kept.read_text()) + [dict(issue=9, state="check_failed")]))
     print(json.dumps(dict(state=state["became"])))
 elif args[:2] == ["pr", "list"]:
     late = []
@@ -82,7 +86,9 @@ elif args[:2] == ["pr", "create"]:
                                        "--name-only", branch], text=True).split()
     with (root / "sent").open("a") as log:
         print(*changed, file=log)
-    print(f"{repo}/pull/{branch.rsplit('-', 1)[1]}")
+    if mode == "refused":
+        sys.exit("GraphQL: was submitted too quickly")
+    print(f"{repo}/pull/{branch.split('-', 1)[1]}")
 else:
     sys.exit(f"unexpected command {args}")
 "#;
@@ -118,8 +124,10 @@ from pathlib import Path
 args = sys.argv[1:]
 folder = str(Path.cwd())
 if Path(sys.argv[0]).name == "bwrap":
-    docker = Path.cwd().parent / ".docker/desktop"
-    hidden = ["--tmpfs", str(docker)] if docker.is_dir() else []
+    # The last one that Spool finds goes first.
+    places = [Path.cwd().parent / ".docker/desktop", *map(Path, (
+        "/var/lib/lxd", "/var/snap/lxd/common", "/var/lib/incus", "/var/lib/incus-user"))]
+    hidden = [word for place in reversed(places) if place.is_dir() for word in ("--tmpfs", str(place))]
     fence = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
              "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
              "--chdir", folder, "--unshare-all", "--die-with-parent",
@@ -166,8 +174,10 @@ if "manifests" in state:
     assert set(task["files"]) == {"AGENTS.md", *expected} and task["writable"] == expected
 else:
     assert set(task["files"]) == {"AGENTS.md", "code", "other"} and task["writable"] == ["code", "other"]
+(root / "pid").write_text(str(os.getpid()))
 with (root / "workers").open("a") as log:
     print("asked", file=log)
+(root / "nice").write_text(str(os.getpriority(os.PRIO_PROCESS, 0)))
 asked = len((root / "workers").read_text().splitlines())
 if mode == "taken-back":
     (root / ".spool/leftovers.json").unlink()
@@ -191,6 +201,29 @@ edits = {
 }.get(mode, {"code" if asked == 1 else "other": "new\n"})
 print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_TOKEN",
                       edits=edits, tokens=123)))
+"#;
+
+/// An agent that takes no call as long as the file `away` says why.
+const AWAY: &str = r#"
+import json, sys
+from pathlib import Path
+
+root = Path(sys.argv[2])
+if not (root / "away").exists():
+    exec((root / "worker.py").read_text())
+    sys.exit(0)
+why, probe = (root / "away").read_text(), "--probe" in sys.argv
+with (root / "in-vain").open("a") as log:
+    print("probe" if probe else "call", file=log)
+if probe and why == "signed out":
+    print(json.dumps(dict(version=1, state="unavailable", evidence="signed_out")))
+elif probe:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+elif why == "limit":
+    print('{"version":1,"status":"quota_paused"}')
+    sys.exit(75)
+else:
+    sys.exit(1)
 "#;
 
 const CHECK: &str = r#"
@@ -290,6 +323,18 @@ impl Lab {
         reply: &str,
         override_check: bool,
     ) -> Output {
+        let process = self.start(scenario, repo, options, reply, override_check);
+        process.wait_with_output().unwrap()
+    }
+
+    fn start(
+        &self,
+        scenario: Value,
+        repo: &[&str],
+        options: &[&str],
+        reply: &str,
+        override_check: bool,
+    ) -> Child {
         let dir = self.dir();
         fs::write(dir.join("scenario"), scenario.to_string()).unwrap();
         fs::write(dir.join("pool.json"), self.pool.to_string()).unwrap();
@@ -306,6 +351,9 @@ impl Lab {
             .env("GH_TOKEN", "PRIVATE_TEST_TOKEN")
             .env("GITHUB_TOKEN", "PRIVATE_TEST_TOKEN")
             .env("PRIVATE_ENV", "PRIVATE_TEST_TOKEN")
+            // Set when this very test runs in a check of Spool, or on GitHub.
+            .env_remove("SPOOL_CORES")
+            .env_remove("CI")
             .args(["--json", "--pool", "pool.json", "contribute"])
             .args(repo)
             .args(options);
@@ -323,7 +371,19 @@ impl Lab {
             .spawn()
             .unwrap();
         let _ = process.stdin.take().unwrap().write_all(reply.as_bytes());
-        process.wait_with_output().unwrap()
+        process
+    }
+
+    /// Another agent, which is asked first.
+    fn another(&mut self, why: &str) {
+        let dir = self.dir().join("another");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("worker.py"), AWAY).unwrap();
+        fs::write(self.dir().join("away"), why).unwrap();
+        self.pool["groups"]["there"] = json!({"billing":"local","slots":1,"limit":10});
+        self.pool["resources"]["another"] = json!({"group":"there","units":1,"probe":true,
+            "context_bytes":65536,"command":["python3","-I",dir.join("worker.py"),"claude",self.dir(),
+                "--model","claude-opus-5-6","--effort","high"]});
     }
 
     /// What `--weekly` keeps for the rounds, which `spool service` begins.
@@ -516,6 +576,15 @@ fn from_one_yes_to_two_pull_requests_and_no_more() {
     let ledger: Value = serde_json::from_slice(&ledger).unwrap();
     assert_eq!(ledger["spent"]["here"], 2);
     assert_eq!(ledger["pending"], json!({}));
+}
+
+#[test]
+fn a_contribution_gives_way_to_what_a_person_does() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"issues":[1]}), &[], "Y\n");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+    let nice = fs::read_to_string(lab.dir().join("nice")).unwrap();
+    assert!(nice.parse::<i32>().unwrap() >= 5, "{nice}");
 }
 
 #[test]
@@ -1019,6 +1088,44 @@ fn a_job_that_failed_waits_until_its_text_changes() {
 }
 
 #[test]
+fn an_issue_whose_request_was_closed_gets_another_one_beside_its_old_branch() {
+    let lab = Lab::new();
+    let scenario = |body: &str| json!({"issues":[1],"body":body});
+    lab.run(scenario("As it was."), &["--yes"], "");
+    let old = lab.branches("fork.git");
+    // Somebody closed it and said more in the issue.
+    let out = lab.run(scenario("Now it is clear."), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
+    let heads = lab.published();
+    let heads = heads.iter().map(|call| {
+        let at = call.iter().position(|arg| arg == "--head").unwrap();
+        call[at + 1].as_str()
+    });
+    let heads: Vec<_> = heads.collect();
+    assert_eq!(
+        heads,
+        ["operator:spool/issue-1", "operator:spool/issue-1-2"]
+    );
+    assert!(lab.branches("fork.git").starts_with(&old));
+
+    // It is open now, whatever its branch is called.
+    let open = json!([{"headRefName":"spool/issue-1-2"}]);
+    let more = json!({"issues":[1],"body":"And one more word.","open":open});
+    let out = lab.run(more, &["--yes"], "");
+    assert_eq!(reasons(&report(&out)["skipped"]), ["taken"]);
+}
+
+#[test]
+fn what_goes_wrong_after_the_agent_answered_is_tried_once_more() {
+    let lab = Lab::new();
+    let refused = json!({"mode":"refused","issues":[1]});
+    for tries in [1, 2, 2] {
+        lab.run(refused.clone(), &["--yes"], "");
+        assert_eq!(lab.records("workers").len(), tries);
+    }
+}
+
+#[test]
 fn a_check_that_cannot_pass_here_stops_it_before_anybody_hears_of_it() {
     let lab = Lab::new();
     let out = lab.run(json!({"mode":"never-passes","issues":[1]}), &["--yes"], "");
@@ -1027,6 +1134,151 @@ fn a_check_that_cannot_pass_here_stops_it_before_anybody_hears_of_it() {
     assert!(lab.calls("issue", "comment").is_empty());
     assert!(lab.records("workers").is_empty());
     lab.off();
+}
+
+#[test]
+fn an_agent_that_takes_no_call_leaves_the_issue_to_the_next_one() {
+    for (why, calls) in [("limit", 1), ("signed out", 0)] {
+        let mut lab = Lab::new();
+        lab.another(why);
+        let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+        assert_eq!(report(&out)["opened"][0]["issue"], 1, "{why}: {out:?}");
+        assert_eq!(lab.calls("issue", "comment").len(), 1, "{why}");
+        assert_eq!(lab.released(), 0, "{why}");
+        let asked = |what: &str| {
+            let all = lab.records("in-vain");
+            all.iter().filter(|line| *line == what).count()
+        };
+        assert_eq!(asked("call"), calls, "{why}");
+        // Everybody knows of the limit now, and nobody asks for more.
+        lab.run(json!({"issues":[2]}), &["--yes"], "");
+        assert_eq!(asked("call"), calls, "{why}");
+        assert_eq!(lab.published().len(), 2, "{why}");
+    }
+}
+
+#[test]
+fn an_agent_that_takes_no_call_does_not_use_up_the_issues() {
+    for why in ["limit", "breaks"] {
+        let mut lab = Lab::new();
+        lab.another(why);
+        let pool = &mut lab.pool["resources"];
+        pool.as_object_mut().unwrap().remove("private_worker");
+        lab.pool["actions"]["one"]["writer"] = json!("another");
+        let issues = json!({"issues":[1, 2, 3, 4]});
+        let out = lab.run(issues.clone(), &["--limit", "9", "--yes"], "");
+        assert_eq!(report(&out)["status"], "limit_reached", "{why}: {out:?}");
+        assert_eq!(report(&out)["attempted"], 1, "{why}");
+        assert_eq!(lab.calls("issue", "comment").len(), 1, "{why}");
+        assert_eq!(lab.released(), 1, "{why}");
+        lab.off();
+        // Once it is back, all of them are still there.
+        fs::remove_file(lab.dir().join("away")).unwrap();
+        fs::remove_file(lab.dir().join(".spool/capacity.json")).unwrap();
+        let out = lab.run(issues, &["--yes"], "");
+        assert_eq!(report(&out)["opened"][0]["issue"], 1, "{why}: {out:?}");
+    }
+}
+
+#[test]
+fn the_advice_fits_why_no_agent_can_help() {
+    let lab = Lab::new();
+    lab.run(json!({"issues":[]}), &["--yes"], "");
+    let off = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(lab.dir())
+        .env("HOME", lab.dir())
+        .args(["--pool", "pool.json", "pool", "--off", "private_worker"])
+        .output()
+        .unwrap();
+    assert!(off.status.success(), "{off:?}");
+    let out = report(&lab.run(json!({"issues":[1]}), &["--yes"], ""));
+    assert_eq!(out["status"], "limit_reached");
+    let why = out["why"].as_str().unwrap();
+    assert!(!why.contains("--use-plan"), "{why}");
+    assert!(why.contains("spool doctor --all-in --live"), "{why}");
+}
+
+#[test]
+fn ending_it_takes_back_what_others_see() {
+    let lab = Lab::new();
+    let scenario = json!({"mode":"hangs","issues":[1]});
+    let mut spool = lab.start(scenario, &["owner/project"], &["--yes"], "", true);
+    let began = Instant::now();
+    while lab.records("workers").is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(20), "no agent");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let signal = |what: &str, id: &str| {
+        let out = Command::new("kill").args([what, id]).output().unwrap();
+        out.status.success()
+    };
+    assert!(signal("-INT", &spool.id().to_string()));
+    while spool.try_wait().unwrap().is_none() {
+        assert!(began.elapsed() < Duration::from_secs(40), "it goes on");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+    assert_eq!(lab.released(), 1);
+    assert!(!signal("-0", &lab.records("pid")[0]), "its agent goes on");
+    let ledger = fs::read_to_string(lab.dir().join(".spool/capacity.json")).unwrap();
+    let ledger: Value = serde_json::from_str(&ledger).unwrap();
+    assert_eq!(ledger["pending"], json!({}));
+    lab.off();
+    // That was no try, so the issue is the next one again.
+    let out = lab.run(json!({"issues":[1, 2]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+}
+
+#[test]
+fn what_ends_while_somebody_looks_at_the_results_is_kept() {
+    let lab = Lab::new();
+    lab.run(json!({"issues":[1]}), &["--yes"], "");
+    lab.results(json!({"mode":"meanwhile","became":"MERGED","merged":[]}));
+    let kept = fs::read_to_string(lab.dir().join(".spool/contributions.json")).unwrap();
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    let states: Vec<_> = kept
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|done| &done["state"])
+        .collect();
+    assert_eq!(states, ["landed", "check_failed"]);
+}
+
+#[test]
+fn a_project_that_spool_cannot_copy_rests_and_the_results_say_why() {
+    let lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    let source = lab.dir().join("source");
+    std::os::unix::fs::symlink("code", source.join("link")).unwrap();
+    lab.commit("Link");
+    for _ in 0..3 {
+        lab.round(json!({"issues":[1]}));
+    }
+    assert_eq!(lab.calls("repo", "clone").len(), 1);
+    let summary = lab.results(json!({}))["summary"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        summary.contains("owner/project gets nothing until "),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("This project holds links or submodules"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_project_with_many_long_requests_gets_a_change_too() {
+    let lab = Lab::new();
+    let long = "words ".repeat(1000);
+    let open: Vec<_> = (0..500)
+        .map(|n| json!({"headRefName":format!("branch-{n}"),"author":{"login":format!("p{n}")},"body":long}))
+        .collect();
+    let out = lab.run(json!({"issues":[1],"open":open}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
 }
 
 #[test]
@@ -1130,6 +1382,11 @@ fn a_yes_taken_back_while_the_agent_works_holds_for_that_job_too() {
     assert_eq!(lab.records("workers").len(), 1);
     assert_eq!(lab.released(), 1);
     lab.off();
+    // With another yes the same issue is the first one again.
+    lab.yes(&["owner/project"]);
+    lab.round(json!({"issues":[1, 2]}));
+    let sent = lab.published();
+    assert!(body(&sent[0]).contains("Closes #1."), "{sent:?}");
 }
 
 #[test]

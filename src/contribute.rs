@@ -2,14 +2,14 @@
 //! do it, prove it and send the change. What strangers write only describes the job.
 //! An agent without tools reads it, and nothing but the files it returns goes on.
 use crate::{
-    Permissions, cores, health, integrations, leftover, meter,
+    Permissions, cores, health, integrations, meter,
     models::name,
     prices,
     queue::improve::{Hub, seen, unlinked},
     sandbox, service,
-    spec::{self, Map, Pool, Reply, Request, hash},
+    spec::{self, Map, Pool, Request, hash},
     storage,
-    store::{self, Ledger, Reservation, now},
+    store::{self, Ledger, now},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -19,7 +19,6 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    slice::from_ref,
     time::{Duration, Instant},
 };
 
@@ -38,19 +37,26 @@ const RULES: [&str; 4] = [
 const STEERS: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md"];
 /// Why there is no change when the time ran out, and not the agent or the issue failed.
 const LIMIT: &str = "limit_reached_during_the_call";
-/// Issues that an agent of this person tried, and until when a project rests.
+/// No agent worked on it, because its provider did not take the call.
+const REFUSED: &str = "agent_refused";
+const STOPPED: &str = "stopped";
+/// Issues that an agent of this person tried, and until when a project rests, and why.
 const TRIED: &str = "contribute.json";
 const OPEN_PR_LIMIT: &str = "open_pr_limit";
 const TOO_MANY_PRS: &str = "The project has enough open pull requests from you or from Spool. --max-open-prs says how many.";
 const GITHUB_MS: u64 = 300_000;
+/// The open requests of a big project with all they say.
+const ANSWER: usize = 32 << 20;
 const CALL_MS: u64 = 600_000;
 /// A shift waits for this answer before a job begins.
 const VISIBLE_MS: u64 = 20_000;
 const CHECK_MS: u64 = 1_800_000;
 const DAY: u64 = 86_400;
 
+mod ask;
 pub(crate) mod receive;
 mod weekly;
+use ask::{Answer, Helpers, ask, call};
 pub(crate) use weekly::told;
 
 #[derive(clap::Args, Default)]
@@ -186,7 +192,7 @@ impl<'a> GitHub<'a> {
         let mut cmd = Hub::command(self.cwd, argv)?;
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", transport::git_null());
-        let out = transport::run(cmd, &[], GITHUB_MS, spec::MAX).context(failed)?;
+        let out = transport::run(cmd, &[], GITHUB_MS, ANSWER).context(failed)?;
         ensure!(out.success, failed);
         Ok(out.stdout)
     }
@@ -291,22 +297,38 @@ impl<'a> GitHub<'a> {
             )?
         };
         let clone = clone.to_str().context("expected a UTF-8 path")?;
+        let git = [
+            "git",
+            "-C",
+            clone,
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.helper=!gh auth git-credential",
+        ];
+        // A request that was closed leaves its branch behind, and that one is not touched.
         let send = || {
-            self.command(
-                &[
-                    "git",
-                    "-C",
-                    clone,
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    "credential.helper=!gh auth git-credential",
-                    "push",
-                    &to.clone_url,
-                    branch,
-                ],
-                "could not send the branch",
-            )
+            let all = format!("refs/heads/{branch}*");
+            let list = [&git[..], &["ls-remote", &to.clone_url, &all]].concat();
+            let there = self.command(&list, "could not look for the branch")?;
+            let there = String::from_utf8(there)?;
+            let used = |name: &String| {
+                let name = format!("refs/heads/{name}");
+                there
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some(&name))
+            };
+            let mut names = (2..)
+                .map(|n| format!("{branch}-{n}"))
+                .take(20)
+                .collect::<Vec<_>>();
+            names.insert(0, branch.into());
+            let name = names.into_iter().find(|name| !used(name));
+            let name = name.context("too many branches for this issue")?;
+            let refs = format!("{branch}:refs/heads/{name}");
+            let push = [&git[..], &["push", &to.clone_url, &refs]].concat();
+            self.command(&push, "could not send the branch")?;
+            anyhow::Ok(name)
         };
         let mut sent = send();
         // A new fork takes a moment before it can be written to.
@@ -317,11 +339,10 @@ impl<'a> GitHub<'a> {
             std::thread::sleep(Duration::from_secs(5));
             sent = send();
         }
-        sent?;
-        Ok(if ours {
-            branch.into()
-        } else {
-            format!("{}:{branch}", to.owner.login)
+        let name = sent?;
+        Ok(match ours {
+            true => name,
+            false => format!("{}:{name}", to.owner.login),
         })
     }
 }
@@ -405,6 +426,18 @@ impl Issue {
     fn branch(&self) -> String {
         format!("spool/issue-{}", self.number)
     }
+
+    /// Whether Spool names a branch for this issue like that. A later one has a number
+    /// behind it.
+    fn names(&self, branch: &str) -> bool {
+        let rest = branch.strip_prefix(&self.branch());
+        rest.is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('-')
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -438,7 +471,7 @@ impl Pull {
             name.and_then(|r| r.name_with_owner.as_deref())
                 .is_none_or(|name| name.eq_ignore_ascii_case(repo))
         };
-        self.head_ref_name == issue.branch()
+        issue.names(&self.head_ref_name)
             || self
                 .closing_issues_references
                 .iter()
@@ -511,103 +544,37 @@ fn look(pool: &Pool, state: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The first helper that has room for a call, and by when the call has to end.
-fn free<'a>(
-    pool: &Pool,
-    state: &Path,
-    helpers: &[&'a String],
-    options: &Options,
-) -> Result<Option<(&'a String, u64)>> {
-    let (at, ledger) = (now(), Ledger::load(state)?);
-    let unused = leftover::unused(pool, state, &ledger, at);
-    Ok(helpers.iter().find_map(|&id| {
-        let name = &pool.resources[id].group;
-        let group = &pool.groups[name];
-        if options.standing && !weekly::within(state, name, options.most) {
-            return None;
-        }
-        let any_time = options.use_plan || group.billing == "local";
-        let end = if any_time {
-            u64::MAX
-        } else {
-            *unused.get(name)?
-        };
-        ledger.clone().stage_at(pool, from_ref(id), at).ok()?;
-        Some((id, end.min(group.expires_at.unwrap_or(u64::MAX))))
-    }))
-}
-
-/// Ask one agent once, on the books of this factory. None if it had no usable answer.
-fn ask(
-    pool: &Pool,
-    state: &Path,
-    worker: &String,
-    end: u64,
-    request: &[u8],
-) -> Result<Option<Reply>> {
-    let mut resource = pool.resources[worker].clone();
-    let ledger = Ledger::load(state).ok();
-    if let Some(old) = ledger.and_then(|all| crate::rehearsal::fits(&all, pool, worker)) {
-        resource.command.extend(["--release".into(), old]);
-    }
-    let run = format!("contribute-{}", &hash(&(now(), std::process::id()))?[..24]);
-    let mut booked = false;
-    store::change(state, |ledger| {
-        let at = now();
-        if let Ok(groups) = ledger.stage_at(pool, from_ref(worker), at) {
-            let call = Reservation {
-                groups,
-                step: 0,
-                role: "writer".into(),
-                total_units: u64::from(resource.units),
-                until: Some(at + CALL_MS / 1000 + 60),
-                first: false,
-            };
-            booked = ledger.pending.insert(run.clone(), call).is_none();
-        }
-        Ok(())
-    })?;
-    if !booked {
-        return Ok(None);
-    }
-    let time = CALL_MS.min(end.saturating_sub(now()).saturating_mul(1000));
-    let out = transport::worker(&resource, Some((request, time.max(1))), None, None);
-    store::change(state, |ledger| {
-        ledger.pending.remove(&run);
-        Ok(())
-    })?;
-    let out = out.ok().filter(|out| out.success);
-    Ok(out.and_then(|out| transport::object(&out.stdout)))
-}
-
 fn git(dir: &Path, args: &[&str], failed: &'static str) -> Result<Vec<u8>> {
     let out = transport::project_git(dir, args, &[], None).context(failed)?;
     ensure!(out.success, failed);
     Ok(out.stdout)
 }
 
+/// Why Spool cannot copy a project.
+const LINKS: &str =
+    "This project holds links or submodules, which `spool contribute` cannot copy yet.";
+const ODD_NAME: &str = "This project has a file name that `spool contribute` cannot copy.";
+
 /// The files of the project. A link could lead out of it.
-fn files(clone: &Path) -> Result<Vec<String>> {
+fn files(clone: &Path) -> Result<Result<Vec<String>, &'static str>> {
     let listed = git(
         clone,
         &["ls-files", "--stage", "-z"],
         "could not list the project's files",
     )?;
     let listed = std::str::from_utf8(&listed)?.split_terminator('\0');
-    listed
-        .map(|entry| {
-            let (mode, name) = entry.split_once('\t').context("odd entry in Git's index")?;
-            ensure!(
-                mode.starts_with("100644 ") || mode.starts_with("100755 "),
-                "this project holds links or submodules, which `spool contribute` cannot copy yet"
-            );
-            ensure!(
-                spec::source_path(name) && !name.contains(['\\', ':']),
-                "this project has a file name that `spool contribute` cannot copy"
-            );
-            Ok(name.to_owned())
-        })
-        .collect()
+    let mut names = vec![];
+    for entry in listed {
+        let (mode, name) = entry.split_once('\t').context("odd entry in Git's index")?;
+        if !mode.starts_with("100644 ") && !mode.starts_with("100755 ") {
+            return Ok(Err(LINKS));
+        }
+        if !spec::source_path(name) || name.contains(['\\', ':']) {
+            return Ok(Err(ODD_NAME));
+        }
+        names.push(name.to_owned());
+    }
+    Ok(Ok(names))
 }
 
 /// Whether the project says that it wants no agents. Rules that cannot be read count.
@@ -926,7 +893,8 @@ fn passes(
         git(copy.path(), &["add", "--force", "--all"], failed)?;
     }
     let _turn = (!storage::trial(state)).then(|| cores::take(None));
-    let out = sandbox::run(pool, &check.argv, copy.path(), CHECK_MS);
+    let run = || sandbox::run(pool, &check.argv, copy.path(), CHECK_MS);
+    let out = transport::ends_with_spool(run);
     Ok(out.is_ok_and(|out| out.success))
 }
 
@@ -992,7 +960,8 @@ fn consent(options: &Options, login: &str, pool: &Pool, helpers: &[&String]) -> 
         "For {}, as {login} on GitHub, {many}.\n\
          The oldest comes first. For each one, Spool\n\
          - writes \"{CLAIM}\" there, and takes that back if nothing comes of it,\n\
-         - gives the issue and public files of the project to one of these, once:",
+         - gives the issue and public files of the project to one of these, once. If its\n\
+         \x20 provider takes no call, the next one gets them:",
         options.repos.join(", then ")
     )?;
     for id in helpers {
@@ -1049,6 +1018,34 @@ fn title(text: &str) -> String {
     unlinked(&words).chars().take(120).collect()
 }
 
+/// Why nothing was sent.
+struct Miss {
+    reason: &'static str,
+    /// Whether the issue had its try. Something else can go wrong without a word about it.
+    tried: bool,
+    /// Whether this agent would do the same with the next issue.
+    away: bool,
+}
+
+impl Miss {
+    fn but(reason: &'static str) -> Self {
+        Self {
+            tried: false,
+            ..reason.into()
+        }
+    }
+}
+
+impl From<&'static str> for Miss {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            tried: true,
+            away: false,
+        }
+    }
+}
+
 struct Job<'a> {
     options: &'a Options,
     gh: &'a GitHub<'a>,
@@ -1069,18 +1066,31 @@ impl Job<'_> {
     }
 
     /// From the issue to the pull request, or why there is none.
-    fn work(
-        &self,
-        issue: &Issue,
-        worker: &String,
-        end: u64,
-    ) -> Result<Result<Value, &'static str>> {
+    fn work(&self, issue: &Issue, worker: &String, end: u64) -> Result<Result<Value, Miss>> {
         let (clone, pool) = (&self.clone, self.pool);
         let start = Instant::now();
         let limit = pool.resources[worker].input_limit();
         let (request, writable) = request(clone, issue, &self.names, limit)?;
-        let Some(reply) = ask(pool, self.state, worker, end, &request)? else {
-            return Ok(Err(if now() >= end { LIMIT } else { "agent_failed" }));
+        let stopped = || Ok(Err(Miss::but(STOPPED)));
+        if transport::interrupted() {
+            return stopped();
+        }
+        let answer = call(pool, self.state, worker, end, &request)?;
+        if transport::interrupted() {
+            return stopped();
+        }
+        let away = |reason| {
+            Ok(Err(Miss {
+                away: true,
+                ..Miss::but(reason)
+            }))
+        };
+        let reply = match answer {
+            Answer::Reply(reply) => reply,
+            _ if now() >= end => return Ok(Err(Miss::but(LIMIT))),
+            Answer::Refused => return away(REFUSED),
+            Answer::Broke => return away("agent_failed"),
+            Answer::Failed | Answer::Unusable => return Ok(Err("agent_failed".into())),
         };
         let edits = &reply.edits;
         if edits.is_empty()
@@ -1089,17 +1099,21 @@ impl Job<'_> {
                 .keys()
                 .all(|name| allowed(name, &self.names, &writable))
         {
-            return Ok(Err("no_valid_edits"));
+            return Ok(Err("no_valid_edits".into()));
         }
         let new: Vec<_> = edits
             .keys()
             .filter(|name| !self.names.contains(name))
             .collect();
         if ignored(clone, &new)? {
-            return Ok(Err("no_valid_edits"));
+            return Ok(Err("no_valid_edits".into()));
         }
-        if !passes(pool, self.state, clone, &self.names, &self.check, edits)? {
-            return Ok(Err("check_failed"));
+        let passes = passes(pool, self.state, clone, &self.names, &self.check, edits)?;
+        if transport::interrupted() {
+            return stopped();
+        }
+        if !passes {
+            return Ok(Err("check_failed".into()));
         }
         write(clone, edits)?;
         git(clone, &["add", "-u"], "could not stage the change")?;
@@ -1112,7 +1126,7 @@ impl Job<'_> {
             "could not read the change",
         )?;
         if changed.is_empty() {
-            return Ok(Err("no_valid_edits"));
+            return Ok(Err("no_valid_edits".into()));
         }
         let title = format!("{} (#{})", title(&issue.title), issue.number);
         git(
@@ -1121,14 +1135,18 @@ impl Job<'_> {
             "could not commit the change",
         )?;
         let pulls = self.gh.pulls()?;
+        // From here on it goes to the end, so that nothing is left half done.
+        if transport::interrupted() {
+            return stopped();
+        }
         if self.options.standing && !weekly::on(self.state) {
-            return Ok(Err("stopped"));
+            return stopped();
         }
         if self.full(&pulls) {
-            return Ok(Err(OPEN_PR_LIMIT));
+            return Ok(Err(Miss::but(OPEN_PR_LIMIT)));
         }
         if pulls.iter().any(|pull| pull.answers(self.gh.repo, issue)) {
-            return Ok(Err("somebody_else_was_faster"));
+            return Ok(Err("somebody_else_was_faster".into()));
         }
         let head = self.gh.push(clone, &issue.branch())?;
 
@@ -1187,7 +1205,7 @@ pub fn run(
         "this runs code that strangers wrote, so your pool needs a sandbox. Install bwrap on Linux, use sandbox-exec on macOS, or add `check_inside` as docs/sandbox.md says"
     );
     if let Some(seconds) = options.for_seconds {
-        return weekly::pass(pool, state, seconds);
+        return transport::takes_back(|| weekly::pass(pool, state, seconds));
     }
     ensure!(
         options.check.is_empty() || options.repos.len() == 1,
@@ -1203,14 +1221,18 @@ pub fn run(
         return Ok(weekly::cancelled());
     }
     let (mut left, mut all) = (options.limit, vec![]);
-    for repo in &options.repos {
-        let out = visit(options, (repo, &login), left, pool, state, &helpers)?;
-        left -= out["attempted"].as_u64().unwrap_or(0) as u32;
-        all.push(out);
-        if left == 0 {
-            break;
+    let mut helpers = Helpers::new(helpers);
+    transport::takes_back(|| {
+        for repo in &options.repos {
+            let out = visit(options, (repo, &login), left, pool, state, &mut helpers)?;
+            left -= out["attempted"].as_u64().unwrap_or(0) as u32;
+            all.push(out);
+            if left == 0 || transport::interrupted() {
+                break;
+            }
         }
-    }
+        anyhow::Ok(())
+    })?;
     let last = all.last().context("a project")?;
     Ok(if options.repos.len() == 1 {
         last.clone()
@@ -1219,14 +1241,39 @@ pub fn run(
     })
 }
 
+/// What is known of issues and projects.
+fn tried(state: &Path) -> Result<Map<String>> {
+    let kept = state.join(TRIED);
+    if kept.exists() {
+        return spec::read(&kept);
+    }
+    Ok(Map::new())
+}
+
+/// Keep something about one of them, or forget it. Another round can do so meanwhile.
+fn keep_tried(state: &Path, key: &str, now: Option<String>) -> Result<()> {
+    let _turn = turn(state)?;
+    let mut all = tried(state)?;
+    match now {
+        Some(now) => all.insert(key.into(), now),
+        None => all.remove(key),
+    };
+    store::save(&state.join(TRIED), &all)
+}
+
+/// Held while a file of the contributions is read and written.
+fn turn(state: &Path) -> Result<fs::File> {
+    store::lock_within(&state.join("contribute.lock"), Duration::from_secs(10))
+}
+
 /// Do so many jobs for one project.
-fn visit(
+fn visit<'a>(
     options: &Options,
     (repo, login): (&str, &str),
     limit: u32,
     pool: &Pool,
     state: &Path,
-    helpers: &[&String],
+    helpers: &mut Helpers<'a>,
 ) -> Result<Value> {
     let session = tempfile::tempdir()?;
     let gh = &GitHub::new(session.path(), repo);
@@ -1242,16 +1289,20 @@ fn visit(
     sandbox::prove(pool)?;
     fs::create_dir_all(state)?;
     look(pool, state)?;
-    let spent = "No agent has room for a job. Of a plan this takes only what the forecast in `spool usage` expects to expire unused, unless you add --use-plan.";
-    if free(pool, state, helpers, options)?.is_none() {
-        return report.end("limit_reached", spent);
+    if helpers.next(pool, state, options)?.is_none() {
+        return report.end("limit_reached", helpers.why(pool, state, options)?);
     }
     gh.gh(
         &["repo", "clone", repo, "project", "--", "--template="],
         "could not copy the project",
     )?;
     let clone = session.path().join("project");
-    let names = files(&clone)?;
+    let names = match files(&clone)? {
+        Ok(names) => names,
+        // A lasting yes asks again and again, and need not copy it each time.
+        Err(why) if options.standing => return report.end("cannot_copy", why),
+        Err(why) => bail!(why),
+    };
     if refuses(&clone) {
         return report.end(
             "agents_not_allowed",
@@ -1273,12 +1324,6 @@ fn visit(
         check,
     };
 
-    let kept = state.join(TRIED);
-    let mut tried: Map<String> = if kept.exists() {
-        spec::read(&kept)?
-    } else {
-        Map::new()
-    };
     let mut sound = false;
     for issue in gh.issues(&options.label)? {
         let number = issue.number;
@@ -1286,13 +1331,17 @@ fn visit(
             issue: number,
             reason,
         };
+        if transport::interrupted() {
+            return report.end(STOPPED, "You stopped it.");
+        }
         if report.attempted >= limit {
             break;
         }
         // Another try makes sense once the issue says something else.
         let key = format!("{}#{number}", repo.to_ascii_lowercase());
         let text = hash(&(&issue.title, &issue.body))?;
-        if tried.get(&key) == Some(&text) {
+        let before = tried(state)?.remove(&key);
+        if before.as_ref() == Some(&text) {
             report.skipped.push(skip("tried_before"));
             continue;
         }
@@ -1306,8 +1355,8 @@ fn visit(
             report.skipped.push(skip("taken"));
             continue;
         }
-        let Some((worker, end)) = free(pool, state, helpers, options)? else {
-            return report.end("limit_reached", spent);
+        let Some((mut worker, mut end)) = helpers.next(pool, state, options)? else {
+            return report.end("limit_reached", helpers.why(pool, state, options)?);
         };
         git(
             &job.clone,
@@ -1333,18 +1382,37 @@ fn visit(
             continue;
         };
         report.attempted += 1;
-        tried.insert(key.clone(), text);
+        // Something else than the issue can go wrong once. The second time it is over too,
+        // because each try asks an agent.
+        let again = format!("again {text}");
+        let last = before.as_ref() == Some(&again);
+        let mut before = weekly::left(pool, state, &pool.resources[worker].group);
+        let done = loop {
+            let done = keep_tried(state, &key, Some(text.clone()));
+            let done = done.and_then(|()| job.work(&issue, worker, end));
+            let Ok(Err(miss)) = &done else { break done };
+            if miss.away {
+                helpers.leaves(worker);
+            }
+            // Its provider took no call, so nobody has seen the issue yet.
+            let next =
+                (miss.reason == REFUSED).then(|| helpers.next(pool, state, options).ok().flatten());
+            let Some((id, until)) = next.flatten() else {
+                break done;
+            };
+            (worker, end) = (id, until);
+            before = weekly::left(pool, state, &pool.resources[worker].group);
+        };
         let account = &pool.resources[worker].group;
-        let before = weekly::left(pool, state, account);
-        let done = store::save(&kept, &tried).and_then(|()| job.work(&issue, worker, end));
         if !matches!(done, Ok(Ok(_))) {
             gh.release(claim);
         }
         // This says nothing about the issue, so it can have another try.
-        if matches!(done, Err(_) | Ok(Err(LIMIT | OPEN_PR_LIMIT))) {
-            tried.remove(&key);
-            let _ = store::save(&kept, &tried);
-        }
+        let _ = match &done {
+            Ok(Err(miss)) if !miss.tried => keep_tried(state, &key, None),
+            Err(_) if !last => keep_tried(state, &key, Some(again)),
+            _ => Ok(()),
+        };
         // What it took shows only once the plan is read again.
         let read = look(pool, state);
         let after = weekly::left(pool, state, account);
@@ -1366,7 +1434,7 @@ fn visit(
                 },
                 state: match &done {
                     Ok(Ok(_)) => "open",
-                    Ok(Err(reason)) => reason,
+                    Ok(Err(miss)) => miss.reason,
                     Err(_) => "failed",
                 }
                 .into(),
@@ -1375,11 +1443,13 @@ fn visit(
         )?;
         match done {
             Ok(Ok(opened)) => report.opened.push(opened),
-            Ok(Err(OPEN_PR_LIMIT)) => {
-                report.skipped.push(skip(OPEN_PR_LIMIT));
-                return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
-            }
-            Ok(Err(reason)) => report.failed.push(skip(reason)),
+            Ok(Err(miss)) => match miss.reason {
+                OPEN_PR_LIMIT => {
+                    report.skipped.push(skip(OPEN_PR_LIMIT));
+                    return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
+                }
+                reason => report.failed.push(skip(reason)),
+            },
             // Say what was opened before, whatever went wrong now.
             Err(error) if report.opened.is_empty() => return Err(error),
             Err(error) => return report.end("failed", &format!("{error:#}")),
