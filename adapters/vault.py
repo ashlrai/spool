@@ -374,14 +374,16 @@ class Door(BaseHTTPRequestHandler):
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
+        transfer = self.headers.get_all("Transfer-Encoding", ())
         codings = [
             n.strip().lower()
-            for v in self.headers.get_all("Transfer-Encoding", ())
+            for v in transfer
             for n in v.split(",")
             if n.strip()
         ]
         if (
-            any(n not in ("identity", "chunked") for n in codings)
+            (transfer and not codings)
+            or any(n not in ("identity", "chunked") for n in codings)
             or codings.count("chunked") > 1
             or ("chunked" in codings and codings[-1] != "chunked")
         ):
