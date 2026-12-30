@@ -470,7 +470,10 @@ fn a_running_service_beats_the_cloud_lease_while_the_mac_is_up() {
     let _ = service.wait();
     assert!(beat, "the service never beat the cloud lease");
     assert!(
-        seen.lock().unwrap().iter().any(|body| body["op"] == "save_checkpoint"),
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|body| body["op"] == "save_checkpoint"),
         "the service never stored the checkpoint"
     );
 }

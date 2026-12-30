@@ -982,7 +982,9 @@ impl<'a> Keeper<'a> {
             && let Some(map) = checkpoint.as_object_mut()
         {
             map.remove("vault");
-            let _ = crate::cloud::post_lease(json!({"op": "save_checkpoint", "checkpoint": checkpoint}));
+            let _ = crate::cloud::post_lease(
+                json!({"op": "save_checkpoint", "checkpoint": checkpoint}),
+            );
         }
     }
     fn log(&self, row: Value) {
