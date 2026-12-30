@@ -668,6 +668,9 @@ struct Change {
     /// What a judge found wrong with it after it had landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fault: Option<String>,
+    /// When. An older Spool did not write it down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fault_at: Option<u64>,
     /// The job of the change whose fault this one repairs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repairs: Option<String>,
@@ -2174,7 +2177,7 @@ fn view(
         let why = c.why.as_deref();
         c.state == State::Landed && (why == Some(NOBODY) || why == Some(UNFINISHED))
     };
-    let faulty = log.iter().filter(|c| look::faulty(log, c)).count();
+    let faulty = look::open(log);
     // Only its history is read, whatever its branch is called.
     let tree = Tree {
         dir: dir.join("tree"),
@@ -2218,7 +2221,8 @@ fn view(
         "lines":lines.sum::<i64>(),
         "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min(),
             "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
-        "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty},
+        "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty.len()},
+        "open_faults":faulty,
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "nothing_because":reasons.iter().map(|(why, changes)| json!({"changes":changes, "why":why})).collect::<Vec<_>>(),
         "recent":recent.into_iter().map(row).collect::<Vec<_>>(),

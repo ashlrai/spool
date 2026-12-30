@@ -868,6 +868,8 @@ struct Run {
     order: Order,
     began: Instant,
     seconds: u64,
+    /// The program was replaced after this began, so the next one takes over.
+    leaves: bool,
     /// All that it prints. The file has no name, so nobody has to remove it.
     said: File,
 }
@@ -951,6 +953,8 @@ struct Keeper<'a> {
     writes: u64,
     stop_checks: u64,
     own: Stamp,
+    /// The program that new runs start with.
+    program: Stamp,
     handing: bool,
 }
 
@@ -966,6 +970,7 @@ impl<'a> Keeper<'a> {
             writes: 0,
             stop_checks: 0,
             own: None,
+            program: None,
             handing: false,
         }
     }
@@ -1044,7 +1049,7 @@ impl<'a> Keeper<'a> {
             return Ok(Value::Null);
         }
         let own = stamp(if copied { &self.book.program } else { &this });
-        self.own = own;
+        (self.own, self.program) = (own, own);
         handover::clear(self.state);
         // Status still calls the last run running until this is written. Do it
         // before `began`, so whoever waits for that sees how those runs ended.
@@ -1150,29 +1155,31 @@ impl<'a> Keeper<'a> {
                 return Ok(false);
             }
             let changed = stamp(&self.book.program);
-            if !self.handing && changed.is_some() && changed != self.own {
-                handover::ask(self.state)?;
-                self.handing = true;
+            if changed.is_some() && changed != self.program {
+                // Each of them ends by itself, also a shift. One that somebody
+                // else started goes on.
+                handover::note(self.state)?;
+                (self.program, self.handing) = (changed, true);
+                for run in runs.values_mut() {
+                    (run.leaves, run.child.stdin) = (true, None);
+                }
                 self.log(json!({"event":"handover"}));
             }
-            if self.handing {
+            if runs.values().any(|run| run.leaves) {
+                // A shift that let go of the queue finishes its jobs beside the next one.
                 let held = queue.consumer_active().unwrap_or(true);
-                let mut handed = vec![];
-                for (name, run) in &mut runs {
-                    let queue_work = self.book.commands.get(name).is_some_and(Kept::is_queue);
-                    if queue_work {
-                        if !held {
-                            handed.push(name.clone());
-                        }
-                    } else {
-                        run.child.stdin = None;
-                    }
-                }
-                for name in handed {
-                    if let Some(run) = runs.remove(&name) {
-                        finishing.insert(name, run);
-                    }
-                }
+                let let_go = |name: &String| {
+                    let kept = self.book.commands.get(name);
+                    !held && !finishing.contains_key(name) && kept.is_some_and(Kept::is_queue)
+                };
+                let (handed, others): (Map<_>, _) = std::mem::take(&mut runs)
+                    .into_iter()
+                    .partition(|(name, run)| run.leaves && let_go(name));
+                runs = others;
+                finishing.extend(handed);
+            } else if self.handing && finishing.is_empty() {
+                self.handing = false;
+                handover::clear(self.state);
             }
             let stops = if self
                 .book
@@ -1320,6 +1327,7 @@ impl<'a> Keeper<'a> {
                 order: order.clone(),
                 began,
                 seconds,
+                leaves: false,
                 said,
             }),
             note,
