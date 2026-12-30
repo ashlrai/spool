@@ -319,7 +319,7 @@ enum Command {
         #[arg(long, requires = "connect")]
         may_cost_money: bool,
         /// Read what is left of its plan, and give it work only then. Repeat for more.
-        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse", "codex", "claude-cli", "claude-web", "fable", "grok", "grok-cli", "agy"])]
         track: Vec<String>,
         /// Pin a model for --connect claude-console.
         #[arg(long, requires = "connect", conflicts_with_all = ["project", "track", "may_cost_money"])]
@@ -969,7 +969,13 @@ fn app(cli: Cli) -> Result<Value> {
             if let Some(project) = project {
                 return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
-            ensure!(connect.is_empty(), "--connect needs --project REPOSITORY");
+            if !connect.is_empty() {
+                ensure!(
+                    agents::described(&connect).is_empty(),
+                    "--connect needs --project REPOSITORY"
+                );
+                return init::join(&path, &connect, &track);
+            }
             let chose = !uses.is_empty();
             if !off.is_empty() || !on.is_empty() || chose {
                 let until = until.map(|time| share::end(&time, now())).transpose()?;
@@ -978,7 +984,14 @@ fn app(cli: Cli) -> Result<Value> {
                         .resources
                         .get(id)
                         .with_context(|| format!("unknown worker {id}"))?;
-                    ensure!(!r.disabled, "{id} is disabled in the pool file");
+                    if r.disabled {
+                        let how =
+                            init::later(&pool, id).map(|run| format!(". `{run}` connects it"));
+                        anyhow::bail!(
+                            "{id} is disabled in the pool file{}",
+                            how.unwrap_or_default()
+                        );
+                    }
                     ensure!(
                         !(off.contains(id) && on.contains(id)),
                         "cannot switch {id} both off and on"

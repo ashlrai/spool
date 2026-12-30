@@ -407,7 +407,10 @@ fn it_says_what_is_missing_and_makes_nothing() {
             "Start aider once and sign in",
         ),
         ("--connect aider", "--connect aider needs --project"),
-        ("--connect claude", "requires --track claude and --all-in"),
+        (
+            "--connect claude",
+            "requires --track claude-cli and --all-in",
+        ),
         (
             "--connect claude --project repo",
             "--project is for agents without --track or --limit",
@@ -418,10 +421,94 @@ fn it_says_what_is_missing_and_makes_nothing() {
         assert!(!desk.0.path().join("new").exists(), "{words}");
     }
     assert!(desk.spool("init new").0);
-    desk.refuses(
-        "--pool new/pool.json pool --connect codex --project repo",
-        "codex is connected when you make a factory",
+    let pool = "--pool new/pool.json pool";
+    for (words, why) in [
+        (
+            "--connect devin",
+            "devin is connected when you make a factory",
+        ),
+        (
+            "--connect codex --project repo",
+            "with `spool pool --connect codex --track codex`",
+        ),
+        (
+            "--connect codex",
+            "`spool pool --connect codex --track codex`",
+        ),
+        ("--on codex", "`spool pool --connect codex --track codex`"),
+    ] {
+        desk.refuses(&format!("{pool} {words}"), why);
+    }
+    // What it says is enough, for one that is there too.
+    let again = "init new --all-in --track codex --connect codex";
+    desk.refuses(again, "new is a factory already");
+    assert!(
+        desk.spool(&format!("{pool} --connect codex --track codex"))
+            .0
     );
+    desk.refuses(
+        &format!("{pool} --connect codex --track codex"),
+        "codex is connected already",
+    );
+}
+
+#[test]
+fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
+    let made = |words: &str| {
+        let desk = Desk::new(&[], &[]);
+        let (done, said) = desk.spool(&format!("init new {words}"));
+        assert!(done, "{said}");
+        desk
+    };
+    // Each has a path of its own in it.
+    let read = |desk: &Desk| {
+        let root = desk.0.path().canonicalize().unwrap();
+        let pool = desk.pool().to_string();
+        serde_json::from_str::<Value>(&pool.replace(root.to_str().unwrap(), "")).unwrap()
+    };
+    let both = "--all-in --track claude-cli,codex --connect claude,codex";
+    let whole = made(both);
+    let files = |desk: &Desk| {
+        let root = desk.0.path().join("new");
+        ["claude-usage/read.mjs", "claude-usage/package.json"]
+            .map(|name| fs::read_to_string(root.join(name)).unwrap())
+    };
+    for (first, then, track) in [
+        (
+            "--all-in --track claude-cli --connect claude",
+            "codex",
+            "codex",
+        ),
+        (
+            "--all-in --track codex --connect codex",
+            "claude",
+            "claude-cli",
+        ),
+        (
+            "--track claude-cli,codex",
+            "claude,codex",
+            "claude-cli,codex",
+        ),
+    ] {
+        let desk = made(first);
+        let path = desk.0.path().join("new/pool.json");
+        let mut own = desk.pool();
+        own["resources"]["mini-codex"]["host"] = json!("other");
+        fs::write(&path, own.to_string()).unwrap();
+        let add = format!("--pool new/pool.json pool --connect {then} --track {track}");
+        let (done, said) = desk.spool(&add);
+        assert!(done && said.contains(r#""contacted":false"#), "{said}");
+        assert_eq!(said.contains("npm ci"), first.contains("track codex"));
+
+        let mut now = read(&desk);
+        // What a person changed stays.
+        assert_eq!(now["resources"]["mini-codex"]["host"], "other");
+        now["resources"]["mini-codex"]["host"] = json!("spool-mini");
+        // Nobody works with this one, so it is as `init` leaves it without `--all-in`.
+        now["resources"]["glm"] = read(&whole)["resources"]["glm"].clone();
+        assert_eq!(now, read(&whole), "{first}");
+        assert_eq!(files(&desk), files(&whole));
+    }
 }
 
 /// Cloud session routes the factory can list. Jules is left out.

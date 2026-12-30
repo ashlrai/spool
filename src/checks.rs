@@ -448,7 +448,8 @@ fn place(repo: &Path, what: &[&str]) -> Result<PathBuf> {
     Ok(repo.join(String::from_utf8(out.stdout)?.trim()))
 }
 
-fn objects(repo: &Path) -> Result<PathBuf> {
+/// Where Git keeps what this repository and its worktrees share.
+pub(crate) fn objects(repo: &Path) -> Result<PathBuf> {
     let dir = place(repo, &["--git-common-dir"])?;
     Ok(dir.canonicalize()?.join("objects"))
 }

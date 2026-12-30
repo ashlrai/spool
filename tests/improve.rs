@@ -1077,6 +1077,31 @@ fn a_worktree_on_another_branch_says_how_to_go_on() {
 }
 
 #[test]
+fn a_loop_lands_nothing_in_a_project_that_its_file_no_longer_names() {
+    let f = Factory::new();
+    f.pass();
+    // Another project with the same first commit, so that nothing but its place differs.
+    let place = f.root().join("clone");
+    let clone = place.to_str().unwrap();
+    f.git(&["clone", "-q", ".", clone]);
+    f.program(json!({"repo":"clone"}));
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let from = f.root().canonicalize().unwrap();
+    let said = format!("for another project, {}", from.join("app").display());
+    assert!(!out.status.success() && err.contains(&said), "{err}");
+    // Doing what it says is enough.
+    assert!(err.contains("--id NAME"), "{err}");
+    f.json(&["improve", "run", "improve.json", "--id", "clone"]);
+    f.git(&["-C", clone, "rev-parse", "--verify", "spool/improve"]);
+
+    // The same project under another name goes on where it was.
+    fs::rename(&place, f.root().join("renamed")).unwrap();
+    f.program(json!({"repo":"renamed"}));
+    f.json(&["improve", "run", "improve.json", "--id", "clone"]);
+}
+
+#[test]
 fn unreadable_worktree_branch_is_not_reported_as_detached() {
     let f = Factory::new();
     assert_eq!(f.round()["landed"], 1);
