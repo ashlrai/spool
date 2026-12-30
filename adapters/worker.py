@@ -318,7 +318,7 @@ def at_the_end(event):
     """What the last event of a call says was used. Claude Code has a row for each
     model there, with all its helpers. Its `usage` leaves those out."""
     models = event.get("modelUsage") or {}
-    rows = [counts(usage, model=name) for name, usage in models.items()]
+    rows = [counts(usage, model=name) for name, usage in models.items() if isinstance(usage, dict)]
     return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 

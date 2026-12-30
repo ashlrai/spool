@@ -315,6 +315,13 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.close()
         self.assertEqual([line["target"] for line in lines if line.get("undone")], ["sum.py"])
 
+    def test_a_bad_usage_row_does_not_hide_tokens_from_another_model(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        models = {"one": dict(input_tokens=5, output_tokens=2), "two": "unknown"}
+        steps.feed(dict(type="result", modelUsage=models))
+        self.assertEqual(steps.used(), [dict(model="one", input=5, output=2)])
+
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
             scans = 0
