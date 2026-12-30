@@ -35,8 +35,10 @@ others go on. `missing` in `spool improve status` names the file. A path the pro
 deleted is dropped from the area. If the listed tests are gone, the loop uses a test
 file the area's command already runs, or the usual test beside the remaining source.
 An area left with no files is left out. Before a writer is asked, the area's test
-command runs on the base. If it fails, that area waits and `failing` in
-`spool improve status` says so. The result is kept until those files change.
+command runs on the base. If it fails, no change can prove itself there, so the area waits
+and `failing` in `spool improve status` says so. It is tried again on every new commit,
+because the repair can be in another file, and after you change the command. An issue called
+"Repair main" does not wait, and neither does an idea of yours that names the failing test.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
