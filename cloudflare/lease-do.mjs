@@ -1,22 +1,19 @@
 /** One writer lease per factory. A second holder is refused. */
-export class Lease {
-  constructor() {
-    this.holder = null;
-    this.epoch = 0;
-  }
+import {DurableObject} from 'cloudflare:workers'
+import {apply, empty} from './lease.mjs'
 
-  claim(host) {
-    if (this.holder && this.holder !== host) {
-      return {ok: false, holder: this.holder, epoch: this.epoch};
+export class Lease extends DurableObject {
+  async fetch(request) {
+    let body
+    try {
+      body = await request.json()
+    } catch {
+      return Response.json({error: 'body'}, {status: 400})
     }
-    if (this.holder !== host) this.epoch += 1;
-    this.holder = host;
-    return {ok: true, holder: this.holder, epoch: this.epoch};
-  }
-
-  release(host) {
-    if (this.holder !== host) return {ok: false, holder: this.holder, epoch: this.epoch};
-    this.holder = null;
-    return {ok: true, holder: null, epoch: this.epoch};
+    const book = (await this.ctx.storage.get('book')) ?? empty()
+    const at = Number.isInteger(body.at) ? body.at : Math.floor(Date.now() / 1000)
+    const result = apply(book, body, at)
+    if (result.ok) await this.ctx.storage.put('book', result.book)
+    return Response.json(result.ok ? result.book : {error: result.error}, {status: result.status})
   }
 }
