@@ -338,6 +338,10 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
     } else {
         (left.context("--left is missing")?, of, ends, monthly)
     };
+    ensure!(
+        of.is_some() || left > 0,
+        "--of is missing. Nothing is left, so say how much there was"
+    );
     let of = of.unwrap_or(left);
     ensure!(of > 0 && left <= of, "--left cannot be more than --of");
     ensure!(ends.is_some() || left == 0, "--ends is missing");

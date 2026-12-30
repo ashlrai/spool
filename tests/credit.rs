@@ -294,6 +294,10 @@ fn what_cannot_be_a_credit_is_refused() {
     let (fine, said) = f.cli(&["credit", "anthropic", "--left", "1", "--of", "2"]);
     assert!(!fine);
     assert!(said["error"].as_str().unwrap().contains("--ends"), "{said}");
+    let (fine, said) = f.cli(&["credit", "anthropic", "--left", "0"]);
+    assert!(!fine);
+    let why = said["error"].as_str().unwrap();
+    assert!(why.starts_with("--of is missing"), "{said}");
 }
 
 #[test]
