@@ -309,6 +309,9 @@ impl Lab {
             .env("GH_TOKEN", "PRIVATE_TEST_TOKEN")
             .env("GITHUB_TOKEN", "PRIVATE_TEST_TOKEN")
             .env("PRIVATE_ENV", "PRIVATE_TEST_TOKEN")
+            // Set when this very test runs in a check of Spool, or on GitHub.
+            .env_remove("SPOOL_CORES")
+            .env_remove("CI")
             .args(["--json", "--pool", "pool.json", "contribute"])
             .args(repo)
             .args(options);
