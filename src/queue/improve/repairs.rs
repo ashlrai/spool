@@ -9,6 +9,9 @@ const RUBYGEMS_FILES: &[&str] = &["Gemfile", "Gemfile.lock"];
 /// Python projects of uv, which `spool news repair --ecosystem pypi` takes as well as those of Pipenv.
 const UV_FILES: &[&str] = &["pyproject.toml", "uv.lock"];
 const PIP_FILE: &str = "requirements.txt";
+/// JavaScript projects of pnpm. The versions that all of its packages share stand in a third file.
+const PNPM_FILES: &[&str] = &["package.json", "pnpm-lock.yaml"];
+const PNPM_SHARED: &str = "pnpm-workspace.yaml";
 const ECOSYSTEMS: [Ecosystem; 5] = [
     Ecosystem::Npm,
     Ecosystem::Go,
@@ -74,6 +77,7 @@ impl Ecosystem {
             };
             let python = matches!(self, Self::Pypi);
             pair(self.files())
+                .or_else(|| matches!(self, Self::Npm).then(|| pair(PNPM_FILES))?)
                 .or_else(|| python.then(|| pair(UV_FILES))?)
                 .or_else(|| python.then(|| pair(&[PIP_FILE, PIP_FILE]))?)
         };
@@ -98,13 +102,16 @@ impl Ecosystem {
         // Where its range allows the fixed version, only the lock changes.
         let alone = self.locks()[0];
         let python = matches!(self, Self::Pypi) && (files == UV_FILES || files == [PIP_FILE]);
-        files == self.files() || files == [alone] || python
+        let more = |file: &String| ![PNPM_FILES[0], PNPM_SHARED].contains(&file.as_str());
+        let pnpm =
+            matches!(self, Self::Npm) && files.iter().filter(|file| more(file)).eq([PNPM_FILES[1]]);
+        files == self.files() || files == [alone] || python || pnpm
     }
 
     /// The files that can hold the version of each package.
     fn locks(self) -> &'static [&'static str] {
         match self {
-            Self::Npm => &["package-lock.json"],
+            Self::Npm => &["package-lock.json", "pnpm-lock.yaml"],
             Self::Cargo => &["Cargo.lock"],
             Self::Rubygems => &["Gemfile.lock"],
             Self::Go => &["go.mod"],
@@ -132,8 +139,9 @@ fn every_project(repo: &Path, commit: &str) -> Result<Area> {
     let known = ECOSYSTEMS
         .iter()
         .flat_map(|eco| eco.files())
-        .chain(UV_FILES);
-    let known: Vec<&str> = known.copied().chain([PIP_FILE]).collect();
+        .chain(UV_FILES)
+        .chain(PNPM_FILES);
+    let known: Vec<&str> = known.copied().chain([PIP_FILE, PNPM_SHARED]).collect();
     let git = |args: &[&str]| transport::project_git(repo, args, &[], None);
     // Against nothing at all, a diff names every file, and it takes patterns. The names of all
     // files of a large repository are too many.
@@ -182,6 +190,7 @@ pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
                 files[0],
                 files[1],
                 match ecosystem {
+                    Ecosystem::Npm => ", or package.json and pnpm-lock.yaml",
                     Ecosystem::Pypi => ", or pyproject.toml and uv.lock, or requirements.txt",
                     _ => "",
                 }
@@ -1704,6 +1713,41 @@ esac
         ] {
             assert!(!accepts(files), "{files:?}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn javascript_projects_of_npm_and_pnpm_share_their_repairs() -> Result<()> {
+        let area: Area = serde_json::from_value(json!({
+            "id":"deps","files":["package.json","package-lock.json","app/package.json",
+                "app/pnpm-lock.yaml","lib/package.json"],
+            "tests":["test.js"],"test":["npm","test"]
+        }))?;
+        assert_eq!(Ecosystem::Npm.projects(&area), ["", "app"]);
+        let accepts = |files: &[&str]| {
+            Ecosystem::Npm.accepts(files.iter().map(|&file| file.to_owned()).collect())
+        };
+        for files in [
+            &["package-lock.json"][..],
+            &["package-lock.json", "packages/one/package.json"],
+            &["pnpm-lock.yaml"],
+            &["package.json", "pnpm-lock.yaml"],
+            &["packages/one/package.json", "pnpm-lock.yaml"],
+            &["pnpm-lock.yaml", "pnpm-workspace.yaml"],
+        ] {
+            assert!(accepts(files), "{files:?}");
+        }
+        for files in [
+            &["package.json"][..],
+            &["package.json", "pnpm-workspace.yaml"],
+            &["package-lock.json", "pnpm-workspace.yaml"],
+            &["package-lock.json", "pnpm-lock.yaml"],
+            &["index.js", "pnpm-lock.yaml"],
+        ] {
+            assert!(!accepts(files), "{files:?}");
+        }
+        assert!(holds("  '@a/b@1.0.0':\n    resolution", "@a/b", "1.0.0"));
+        assert!(!holds("  b@1.0.0(c@2.0.0):\n", "c", "1.0.0"));
         Ok(())
     }
 
