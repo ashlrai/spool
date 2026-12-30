@@ -30,6 +30,7 @@ DEADLINE = 18
 CLEANUP = 3  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
+WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
 IDENTITIES = {
     "codex": rf"codex-cli {VERSION}",
@@ -65,7 +66,10 @@ def folder_entries(folder, windows):
         return frozenset()
     except OSError:
         return None
-    return frozenset(name.casefold() if windows else name for name in names)
+    if windows:
+        return frozenset(name for name in map(str.casefold, names)
+                         if name.endswith(WINDOWS_SUFFIXES))
+    return frozenset(names)
 
 
 @lru_cache(maxsize=1)
@@ -100,7 +104,7 @@ def executable(name):
 
 @lru_cache(maxsize=16)
 def executable_in(name, entries, windows):
-    suffixes = (".exe", ".cmd") if windows else ("",)
+    suffixes = WINDOWS_SUFFIXES if windows else ("",)
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
         for suffix in suffixes:

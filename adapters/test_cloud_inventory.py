@@ -444,6 +444,16 @@ class InventoryTests(unittest.TestCase):
         time.sleep(2.5)
         self.assertEqual(list(self.root.glob("late*")), [])
 
+    def test_windows_path_cache_keeps_only_exe_and_cmd_names(self):
+        names = ["Codex.EXE", "Claude.CmD"] + [f"lib{i}.dll" for i in range(30)]
+        with patch.object(os, "listdir", return_value=names) as listdir:
+            self.assertIsNone(cloud.executable_in("grok", (self.root,), True))
+            entries = cloud.folder_entries(self.root, True)
+            listdir.assert_called_once_with(self.root)
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(entries, {"codex.exe", "claude.cmd"})
+            self.assertEqual(cloud.folder_entries(self.root, False), set(names))
+
     def test_windows_cmd_shim_counts_as_installed_cli(self):
         shim = self.root / "codex.cmd"
         shim.write_bytes(b"never execute")
