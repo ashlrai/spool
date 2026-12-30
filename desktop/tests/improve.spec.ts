@@ -511,6 +511,8 @@ test('an idea that is not sent yet stays while somebody looks at another page, a
   const stands=()=>page.evaluate(()=>(window as unknown as {stands?:unknown}).stands)
   await expect.poll(stands).toBeTruthy()
   await page.addInitScript(stands=>{Object.assign(window,{spoolStood:stands})},await stands())
+  // A restart opens a new page. The same address once more could count as a reload, which tells nothing.
+  await page.goto('about:blank')
   await page.goto('/')
   await visit(page,'Improve')
   await expect(box).toHaveValue(idea)
