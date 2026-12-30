@@ -173,6 +173,7 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
+    r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"serial|uuid|udid|asset.?tag|user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
@@ -224,8 +225,8 @@ def linux_processor(raw):
 def linux_identity(root=Path("/")):
     # product_name is the model. Serial, UUID and asset tags stay unread.
     model = read_label(root / "sys/class/dmi/id/product_name")
-    vendor = read_label(root / "sys/class/dmi/id/sys_vendor")
-    if vendor and model and vendor.lower() not in model.lower() and vendor.lower() not in (
+    vendor = read_label(root / "sys/class/dmi/id/sys_vendor") if model else None
+    if vendor and vendor.lower() not in model.lower() and vendor.lower() not in (
             "qemu", "bochs", "xen", "innotek gmbh", "vmware, inc.", "microsoft corporation"):
         model = label(vendor + " " + model) or model
     processor = None
@@ -269,9 +270,9 @@ def windows_identity(read=None):
     bios = r"HARDWARE\DESCRIPTION\System\BIOS"
     cpu = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
     model = value(bios, "SystemProductName")
-    maker = value(bios, "SystemManufacturer")
+    maker = value(bios, "SystemManufacturer") if model else None
     processor = value(cpu, "ProcessorNameString")
-    if maker and model and maker.lower() not in model.lower() and maker.lower() not in (
+    if maker and maker.lower() not in model.lower() and maker.lower() not in (
             "microsoft corporation", "o.e.m.", "to be filled by o.e.m."):
         model = label(maker + " " + model) or model
     return dict(model=named(model, processor), processor=processor)
@@ -604,8 +605,7 @@ def windows_memory(stats, pagefiles):
         signal = strongest(signal, memory_signal(limit, max(0, limit - used)))
     # A dynamic commit limit can change during the read. Preserve the
     # remaining observations if the pair is temporarily inconsistent.
-    if used is not None and (limit is None or used > limit):
-        used = None
+    used = within(used, limit)
     swap_total, swap_used = (pages(count, stats.page_size) for count in pagefiles or (None, None))
     return dict(ram_total_bytes=total, ram_available_bytes=available,
                 swap_total_bytes=swap_total, swap_used_bytes=swap_used,
@@ -843,6 +843,9 @@ def main(argv=()):
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
+            if report["disk_pressure"] == "unknown":
+                explain("Compute sampling could not measure space on the home volume. "
+                        "Check that the home directory path is absolute and accessible, then try again.")
         elif argv:
             explain("Compute sampling does not understand its arguments. "
                     "Run it with no arguments, or with --disk-only for only disk data.")

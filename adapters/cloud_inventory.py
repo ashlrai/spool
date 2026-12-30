@@ -193,6 +193,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         profile = Path(profile)
         require(local_path(profile))
         profile = profile.resolve()
+        require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
@@ -202,6 +203,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
             options = ["-D", "PROFILE=" + str(profile)]
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
+    elif MAC:
+        require(profile is None)
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
@@ -267,7 +270,7 @@ def help_fields(text, usage):
             heading = line.strip().lower()
             section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
                        or (usage == "devin" and heading == "sessions:"))
-        if section:
+        elif section:
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
@@ -413,19 +416,25 @@ def report():
 
 
 def write_report(data):
+    message = "cloud inventory could not write its report; run it again with an open stdout"
+    if sys.stdout is None:
+        sys.exit(message)
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except OSError as error:
+        if error.errno == errno.ENOSPC:
+            message = ("cloud inventory could not write its report because the disk is full. "
+                       "Free space or redirect stdout to another disk and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
-        if (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+        elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         if devnull != sys.stdout.fileno():
             os.close(devnull)
-        sys.exit("cloud inventory could not write its report; run it again with an open stdout")
+        sys.exit(message)
 
 
 if __name__ == "__main__":

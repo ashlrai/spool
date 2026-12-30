@@ -343,6 +343,13 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_run_rejects_profiles_that_resolve_to_network_paths(self):
+        with patch.object(Path, "resolve", return_value=Path("//evil/share/.claude")), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(cloud.Invalid):
+                cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5,
+                          profile=self.root / ".claude")
+
     def test_run_rejects_relative_and_network_profiles(self):
         for bad in (Path("relative") / ".claude", Path("//evil/share/.claude"), Path(r"\\evil\share\.claude")):
             with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
@@ -553,6 +560,11 @@ class InventoryTests(unittest.TestCase):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_missing_stdout_reports_the_interrupted_write(self):
+        with patch.object(sys, "stdout", None):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+
     def test_closed_stdout_pipe_reports_the_interrupted_write(self):
         read_end, write_end = os.pipe()
         os.close(read_end)
@@ -598,6 +610,17 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
         close.assert_not_called()
+
+    def test_full_disk_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "disk is full.*Free space.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
 
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
@@ -847,6 +870,14 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
         self.assertIn(("exec", "--help"), self.calls)
 
+    def test_command_matching_skips_table_headings(self):
+        text = ("Usage: codex [OPTIONS]\nCommands:\n  exec   Run\n"
+                "Additional Commands:\n  cloud   Cloud\n")
+        with patch.object(cloud.re, "match", wraps=cloud.re.match) as match:
+            _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec", "cloud"})
+        self.assertEqual(match.call_count, 2)
+
     def test_qualified_commands_headings_are_command_tables(self):
         for heading in ("Available Commands:", "Additional Commands:"):
             _, commands = cloud.help_fields(f"Usage:\n  codex [command]\n\n{heading}\n  exec   Run\n", "codex")
@@ -954,6 +985,14 @@ class InventoryTests(unittest.TestCase):
             with patch.object(os, "listdir", listdir), patch.object(Path, "is_file", is_file):
                 self.assertIsNone(cloud.executable("codex"))
         self.assertEqual(checked, [blocked / "codex"])
+
+    def test_macos_rejects_claude_profile_without_sandbox_exec(self):
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "sandbox_exec", return_value=False), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(cloud.Invalid):
+                cloud.run(self.root / "claude", list(ACTIVE), self.root, time.monotonic() + 5,
+                          profile=self.root / ".claude")
 
     def test_unreadable_sandbox_exec_does_not_fail_macos_run(self):
         seen = {}
