@@ -568,6 +568,14 @@ print(json.dumps(packet))
             self.assertTrue(packet["result"]["isError"])
             self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
 
+    def test_unconfirmed_note_edit_says_where_to_get_its_sha256(self):
+        self.native.contribute = True
+        self.native.call.side_effect = ValueError()
+        [edit] = self.exchange(call(1, "remember", id="notes", text="updated", expect=SCOPE))
+        self.assertTrue(edit["result"]["isError"])
+        self.assertEqual(edit["result"]["content"][0]["text"],
+                         "Edit unconfirmed. Get its sha256 from spool_team_brief.")
+
     def test_slow_reads_say_to_try_again_and_slow_writes_stay_unconfirmed(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))

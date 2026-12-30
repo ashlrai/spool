@@ -265,7 +265,6 @@ def project(result, op, actor, scope, offset):
         members = result["agents"]
         require(isinstance(members, list) and 1 <= len(members) <= 512)
         if not offset:
-            # Later pages do not repeat the roster.
             page["agents"] = members = [profile(a) for a in members]
             ids = {a["id"] for a in members}
         else:
@@ -435,6 +434,7 @@ class Server:
                 # Never auto-retry a killed write or leak CLI diagnostics.
                 message = ("Proposal unconfirmed. Submit exactly the same edits again."
                            if self.proposal is not None else
+                           "Edit unconfirmed. Get its sha256 from spool_team_brief." if "expect" in fields else
                            "Team operation unconfirmed. Check access, pool revision and the local record.")
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
                     message = "Nothing read or changed. " + (
@@ -444,7 +444,6 @@ class Server:
                 if "version" in fields and not isinstance(problem, (Slow, OSError)):
                     message = "There is no such version. Leave out `version` to read the changelog."
                 if "revision" in fields:
-                    # Only the inbox pins a revision. A stale one cannot succeed.
                     message += " If the inbox moved on, start again without offset or revision."
                 value = tool_error(message)
             with self.lock:
