@@ -218,6 +218,7 @@ def archive_member(stream, name, limit):
         require(expected is None or len(members) == expected, "unsupported_format")
         matches = [entry for entry in members if entry.filename == name]
         item = only(matches, "member_not_found_check_full_path_in_zip", "select_one_member")
+        require(item.volume == 0)
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)

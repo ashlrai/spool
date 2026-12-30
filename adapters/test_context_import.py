@@ -282,7 +282,8 @@ class Import(unittest.TestCase):
         raw = archive([("summary.md", ANS)])
         end = raw.rfind(b"PK\x05\x06")
         args = self.args("claude-memory", bundle, "--member", "summary.md")
-        for offset in (end + 4, end + 6):
+        entry = raw.rfind(b"PK\x01\x02")
+        for offset in (end + 4, end + 6, entry + 34):
             bundle.write_bytes(raw[:offset] + b"\x01" + raw[offset + 1:])
             with self.subTest(offset=offset):
                 with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
