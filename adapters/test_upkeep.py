@@ -866,6 +866,17 @@ class UpkeepTests(unittest.TestCase):
         for row in rows.values():
             self.assertEqual((row["state"], row["detail"], row["available"]), ("manual", "use_app_updater", None))
 
+    def test_feed_checks_each_distinct_version_once(self):
+        enclosure = b'<enclosure shortVersionString="1.2.0" version="1.2"/>'
+        feed = (
+            b"<rss><channel><item><shortVersionString> 1.2.0 </shortVersionString>"
+            + enclosure * 50
+            + b"</item></channel></rss>"
+        )
+        with patch.object(u, "version", wraps=u.version) as check:
+            self.assertEqual(u.feed_version("devin-desktop", feed), "1.2.0")
+        self.assertEqual(check.call_count, 2)
+
     def test_devin_reads_the_sparkle_feed_it_names(self):
         self.bundle(
             u.MAC_APPS / "Devin.app",

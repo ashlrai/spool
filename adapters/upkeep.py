@@ -484,12 +484,12 @@ def feed_version(tool, raw):
     else:
         fields = yml_fields(raw)
         found.extend(fields.get(key) for key in ("productVersion", "version"))
+    # Keep the first spelling when version numbers tie.
+    values = dict.fromkeys(value.strip() for value in found if isinstance(value, str))
     newest = None
-    for value in found:
-        if not isinstance(value, str):
-            continue
+    for value in values:
         try:
-            parsed = version(tool, value.strip())
+            parsed = version(tool, value)
         except Refusal:
             continue
         if newest is None or number(parsed) > number(newest):
