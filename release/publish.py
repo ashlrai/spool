@@ -598,26 +598,26 @@ def publish(given, every=0, at_once=False):
         require(every, f"main is red: {failed}")
         return say(f"main is red, so {tag} waits: {failed}")
     # Spool's own loop begins this once a judge has read what it made up to here.
-    seen = os.environ.get("SPOOL_COMMIT")
-    if starting and seen:
-        require(re.fullmatch(r"[a-f0-9]{7,40}", seen), "SPOOL_COMMIT is not a commit hash.")
-        if run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
-            return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
-    sent = outside(before, head) if starting and not at_once else None
-    if starting and not at_once and (why := held(tag, sent)):
+    seen, sent = os.environ.get("SPOOL_COMMIT"), None
+
+    def waiting(at_head):
+        nonlocal sent
+        if seen:
+            require(re.fullmatch(r"[a-f0-9]{7,40}", seen), "SPOOL_COMMIT is not a commit hash.")
+            if run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{at_head}"):
+                return f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits."
+        return None if at_once else held(tag, sent := outside(before, at_head))
+
+    if starting and (why := waiting(head)):
         return say(why)
     found = entry_for(ROOT / CHANGELOG, tag)
     if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The source says what is new before its packages are built.
         text = "" if found else given or entry(tag, before)
         newest = newest_main()
-        if newest != head and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{newest}"):
-            return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
-        # Something from outside can land while an agent writes.
-        if newest != head and not at_once:
-            sent = outside(before, newest)
-            if (why := held(tag, sent)):
-                return say(why)
+        # Something from outside or an unread loop change can land while an agent writes.
+        if newest != head and (why := waiting(newest)):
+            return say(why)
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     if not release and not active:
