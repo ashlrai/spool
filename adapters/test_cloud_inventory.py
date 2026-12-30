@@ -688,6 +688,17 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         close.assert_not_called()
 
+    def test_blocked_stdout_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "stdout would block.*redirect stdout.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_full_disk_says_how_to_retry_the_report(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.ENOSPC, "No space left on device")
