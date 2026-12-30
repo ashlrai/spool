@@ -110,10 +110,7 @@ def decode(raw):
         require(len(result) == len(pairs))
         return result
 
-    def invalid(_):
-        raise ValueError()
-
-    return json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=invalid)
+    return json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=lambda _: require(False))
 
 
 def matches(value, pattern):
@@ -334,8 +331,7 @@ class Native:
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
 
     def call(self, name, fields, cancelled, checked=None):
-        catalog = TOOLS if self.proposal is None else PROPOSAL
-        require(name in catalog and (self.contribute or catalog[name][0] in READS))
+        require(name in tools(self.contribute, self.proposal))
         command, body = checked or arguments(name, fields, self.actor, self.proposal)
         public = command[0] in PUBLIC
         argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
