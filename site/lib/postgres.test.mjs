@@ -244,6 +244,17 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     assert.equal(await store.usage('u1', 'factories'), 1)
     await store.saveCheckpoint({ user_id: 'u1', factory_id: 'f', body: '{"jobs":[]}' })
     assert.equal((await other.checkpointOf('u1', 'f')).body, '{"jobs":[]}')
+    // Of two that save from the same version, one is too late, also with letters that are not English.
+    let base = createHash('sha256').update('{"jobs":[]}').digest('hex')
+    for (const word of ['Zoë', 'Привет', '你好 \\u0000 😀']) {
+      const bodies = ['one', 'two'].map(name => JSON.stringify({ name, word }))
+      const saved = await Promise.all([store, other].map((one, at) => one.saveCheckpoint({ user_id: 'u1', factory_id: 'f', body: bodies[at] }, base)))
+      assert.deepEqual([...saved].sort(), [false, true])
+      const { body } = await store.checkpointOf('u1', 'f')
+      assert.equal(body, bodies[saved.indexOf(true)])
+      base = createHash('sha256').update(body).digest('hex')
+    }
+    assert.equal(await store.saveCheckpoint({ user_id: 'u1', factory_id: 'none', body: '{}' }, base), false)
     await store.saveGrant({ user_id: 'u1', grant_id: 'g', ciphertext: 'c', scope: 'plan.claude' })
     assert.deepEqual((await other.grants('u1')).map(row => row.scope), ['plan.claude'])
     // A name that somebody gave stays, also in a database from before there were names.

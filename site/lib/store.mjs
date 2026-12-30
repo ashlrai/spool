@@ -1,5 +1,6 @@
 /** Account store: any Postgres, and Neon over HTTPS. Tests use memory. */
 import { readFileSync } from 'node:fs'
+import { sha256 } from './cloud.mjs'
 import { postgres } from './postgres.mjs'
 
 // Vercel gives a function only the files whose names it can read here. With a name that
@@ -172,7 +173,12 @@ function memory() {
       return true
     },
     async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
-    async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
+    async saveCheckpoint(row, base = null) {
+      const key = row.user_id + ':' + row.factory_id
+      if (base !== null && (!checkpoints.has(key) || sha256(checkpoints.get(key).body) !== base)) return false
+      checkpoints.set(key, row)
+      return true
+    },
     async checkpointOf(userId, factoryId) { return checkpoints.get(userId + ':' + factoryId) ?? null },
     async saveGrant(row) { grants.set(row.grant_id, row) },
     async dropGrant(userId, grantId) { return grants.get(grantId)?.user_id === userId && grants.delete(grantId) },
@@ -451,11 +457,21 @@ function tables(query) {
        ON CONFLICT (user_id, factory_id) DO UPDATE SET beat_at = EXCLUDED.beat_at`,
       [userId, factoryId, Math.floor(Date.now() / 1000)],
     ),
-    saveCheckpoint: row => query(
-      `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body`,
-      [row.user_id, row.factory_id, row.body],
-    ),
+    /** Whether it is kept. With a `base` it only follows the one that has this hash, in one statement, so of two
+     * that come at once the second is too late. */
+    async saveCheckpoint(row, base = null) {
+      const what = [row.user_id, row.factory_id, row.body]
+      const rows = await (base === null ? query(
+        `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body RETURNING factory_id`,
+        what,
+      ) : query(
+        `UPDATE checkpoints SET body = $3 WHERE user_id = $1 AND factory_id = $2
+         AND encode(sha256(convert_to(body, 'UTF8')), 'hex') = $4 RETURNING factory_id`,
+        [...what, base],
+      ))
+      return rows.length === 1
+    },
     checkpointOf: (userId, factoryId) => one(
       'SELECT user_id, factory_id, body FROM checkpoints WHERE user_id = $1 AND factory_id = $2',
       [userId, factoryId],
