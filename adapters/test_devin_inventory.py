@@ -141,6 +141,9 @@ class DevinCatalogTests(unittest.TestCase):
             "Signed in\nPlan: Pro\nNot authenticated",
             "Logged in\nPlan: Pro\nLogged out",
             "Signed in\nPlan: Pro\nNot currently logged in",
+            "Signed in\nPlan: Pro\nYou are no longer logged in",
+            "Logged in\nPlan: Max\nNo longer signed in",
+            "Logged in\nPlan: Max\nNo longer\nauthenticated",
             "Logged in\nPlan: Max\nAuthentication failed",
             "Logged in\nPlan: Max\nNot\nsigned in",
             "Logged in\nPlan: Max\nSigned in:\nno",
@@ -1017,6 +1020,7 @@ class DevinCommandTests(unittest.TestCase):
             "Logged in\nPlan: Free",
             "Logged in\nPlan: Enterprise",
             "Signed out\nPlan: Max",
+            "Logged in\nPlan: Max\nYou are no longer authenticated",
         ):
             for uid, preview in ((HIGH, None), ("glm-5.3", "glm-5.3")):
                 self.args.clear()
