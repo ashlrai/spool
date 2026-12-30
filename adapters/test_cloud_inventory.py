@@ -156,6 +156,15 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn(ACTIVE, self.calls)
         self.assertIsNone(row["active_local"])
 
+    def test_claude_ignores_flags_from_the_next_usage_block(self):
+        help_text = ("Usage: claude agents [options]\n  --json\n\n"
+                     "Usage: claude [options]\n  --setting-sources <list>")
+        row = self.inspect("claude", "Commands:\n  agents [options]",
+                           {("agents", "--help"): help_text, ACTIVE: "[]"})
+        self.assertIn("claude_agents_json", row["evidence"])
+        self.assertNotIn(ACTIVE, self.calls)
+        self.assertIsNone(row["active_local"])
+
     def test_missing_count_protocol_or_profile_never_falls_back_to_history(self):
         top = "Commands:\n  agents [options]"
         for flags in ("  --all", "  --json", "  --json-schema <spec>\n  --setting-sources <sources>",

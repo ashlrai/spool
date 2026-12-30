@@ -273,7 +273,7 @@ def help_fields(text, usage):
     tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
     match = re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain)
     require(match)
-    plain = plain[match.start():]
+    plain = re.split(r"(?i)\nusage:", plain[match.start():], maxsplit=1)[0]
     flags = set()
     if "--" in plain:
         flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
