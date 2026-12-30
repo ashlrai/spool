@@ -188,6 +188,7 @@ class SourceBuild:
             integrity = package.get("integrity", "")
             # npm takes the install folder of each package from its key.
             cls.check(key.startswith("node_modules/") and ".." not in key.split("/")
+                      and not package.get("link")
                       and package.get("resolved", "").startswith("https://registry.npmjs.org/")
                       and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity), "unsupported_lockfile")
             checksum = base64.b64decode(integrity[7:], validate=True).hex()

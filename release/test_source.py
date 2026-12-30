@@ -351,6 +351,15 @@ class SourceTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
 
+    def test_linked_npm_packages_are_refused(self):
+        spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
+                "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode(),
+                "link": True}
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"packages": {"node_modules/x": spec}}))
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, self.root, self.output)
+
     def test_a_damaged_or_outdated_lockfile_is_reported_as_unsupported(self):
         lock, cargo = self.root / "desktop/package-lock.json", self.root / "Cargo.lock"
         lock.parent.mkdir()
