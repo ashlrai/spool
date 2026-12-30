@@ -152,6 +152,24 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(collected, [1])
 
+    def test_category_checks_do_not_walk_the_body_one_character_at_a_time(self):
+        class Counted(str):
+            read = []
+
+            def __iter__(self):
+                for char in super().__iter__():
+                    self.read.append(char)
+                    yield char
+
+        text = Counted("a" * 4000 + "\u00a0" * 40)
+        row = dict(self.row, text=text)
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        Counted.read = []
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus.json, "loads", return_value=row):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(len(Counted.read), 0)
+
     def test_printable_non_ascii_text_skips_unicode_category_lookup(self):
         text = "".join(chr(0x400 + index) for index in range(64)) * 2
         data = json.dumps(dict(self.row, text=text)).encode()
