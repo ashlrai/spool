@@ -22,6 +22,7 @@ MAC = sys.platform == "darwin"
 SSH = "SSH_CONNECTION" in os.environ
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
+LISTING_LIMIT = 64
 NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 # Those that have a command which tells it and asks no model.
@@ -75,7 +76,9 @@ def path_listings(names=None):
         except (FileNotFoundError, NotADirectoryError):
             return listed
         with directory as files:
-            for entry in files:
+            for count, entry in enumerate(files, 1):
+                if wanted is not None and count > LISTING_LIMIT:
+                    return None
                 name = entry.name.casefold()
                 if wanted is None or name in wanted:
                     listed.add(name)
@@ -146,15 +149,13 @@ def executable(name):
                     # Keep the first antigravity and look only for agy.
                     fallback = candidate
                     aliases = (name,)
-                    break
             shims = (alias + ".cmd", alias + ".bat") if WINDOWS else ()
-            if shims and any((listed is None or shim in listed)
-                             and os.path.isfile(parent / shim) for shim in shims):
+            if any((listed is None or shim in listed)
+                   and os.path.isfile(parent / shim) for shim in shims):
                 blocked.add(alias)
         if len(blocked) == len(aliases):
             break
-    if blocked and fallback is None:
-        raise Unavailable()
+    require(not blocked or fallback is not None)
     return fallback
 
 
@@ -183,6 +184,9 @@ def environment(folder, status):
     # Windows network shares are absolute too.
     for path in (folder, home) if status else (folder,):
         require(path.is_absolute() and (not path.drive or re.fullmatch(r"[A-Za-z]:", path.drive)))
+    # inspect resolves the working folder. Check the profile's target too.
+    if status and home.drive:
+        require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(str(home))))
     env = dict(PATH=join_search_path(SEARCH), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",

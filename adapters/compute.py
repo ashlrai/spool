@@ -179,7 +179,7 @@ PRIVATE = re.compile(
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
     r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
-    r"\b(?:user|owner)\s*[:=]|(?:\b|_)(?:api[ _-]?key|password|passwd)\s*[:=]|"
+    r"(?:\b|_)(?:user|owner|api[ _-]?key|password|passwd)\s*[:=]|"
     r"user.?name|host.?name|computer.?name|(?:device|machine).?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(

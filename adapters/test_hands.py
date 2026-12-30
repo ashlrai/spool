@@ -437,6 +437,23 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
                 code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
                 self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
 
+    def test_the_trace_skips_json_decoding_on_plain_progress_lines(self):
+        event = dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))
+        for windows in (False, True):
+            with self.subTest(windows=windows), patch("worker.WINDOWS", windows):
+                with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+                    steps = Steps()
+                lines = []
+                steps.on, steps.write = True, lines.append
+                with tempfile.TemporaryFile() as output, patch("worker.json.loads", wraps=json.loads) as loads:
+                    with steps.follow(output, self.repo):
+                        output.write(b"Working...\n" * 100)
+                        output.write((json.dumps(event) + "\n").encode("utf-8-sig"))
+                        output.flush()
+                steps.close()
+                self.assertEqual(loads.call_count, 1)
+                self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5, output=2)]])
+
     def test_the_trace_skips_aider_model_checks_on_json_events(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
@@ -489,13 +506,34 @@ print(json.dumps(dict(type="assistant", error="rate_limit", message=dict(content
 print(json.dumps(dict(type="result", subtype="error_during_execution", is_error=True)))
 sys.exit(1)
 """
-        self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+        for prefix in ("", "sys.stdout.write(chr(0xfeff))"):
+            with self.subTest(prefix):
+                self.assertEqual(self.work(prefix + do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+
+    def test_a_byte_order_mark_does_not_hide_the_first_event(self):
+        do = "sys.stdout.write(chr(0xfeff)); pathlib.Path('new.py').write_text('x')"
+        for agent in ("claude", "codex"):
+            with self.subTest(agent):
+                code, reply = self.work(do, agent)
+                self.assertEqual((code, reply), (0, dict(brief="Fixed the sum. Ran the tests.", edits={"new.py": "x"}, tokens=7)))
 
     def test_a_json_notice_without_a_type_does_not_hide_a_finished_turn(self):
         do = "print(json.dumps(dict(notice='ready'))); pathlib.Path('new.py').write_text('x')"
         code, reply = self.work(do, "codex")
         self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
         self.assertEqual(self.work(do + "; 'FAIL'", "codex")[0], 68)
+
+    def test_pi_can_finish_without_all_its_token_counts(self):
+        def finish(**more):
+            message = dict(role="assistant", timestamp=1, content=[dict(type="text", text="Done")], **more)
+            line = json.dumps(dict(type="message_end", message=message))
+            return self.work(f"pathlib.Path('new.py').write_text('x'); print({line!r}); sys.exit()")
+
+        reply = dict(brief="Done", edits={"new.py": "x"})
+        self.assertEqual(finish(stopReason="stop"), (0, reply))
+        self.assertEqual(finish(stopReason="stop", usage="unknown"), (0, reply))
+        self.assertEqual(finish(stopReason="stop", usage=dict(input=5, output=2)), (0, dict(reply, tokens=7)))
+        self.assertEqual(finish(stopReason="error")[0], 68)
 
     def test_a_list_of_messages_can_start_with_whitespace(self):
         do = """
@@ -505,6 +543,15 @@ print("  " + json.dumps(messages))
 sys.exit()
 """
         self.assertEqual(self.work(do, role="reader"), (0, dict(brief="Last", edits={})))
+
+    def test_claude_can_finish_without_a_result_field(self):
+        def finish(failed):
+            event = dict(type="result", subtype="success", is_error=failed, usage=dict(input_tokens=5, output_tokens=2))
+            return self.work(f"pathlib.Path('new.py').write_text('x'); print({json.dumps(event)!r}); sys.exit()", "claude")
+
+        reply = dict(brief="The agent said nothing about its changes.", edits={"new.py": "x"}, tokens=7)
+        self.assertEqual(finish(False), (0, reply))
+        self.assertEqual(finish(True)[0], 68)
 
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
@@ -520,7 +567,9 @@ sys.exit()
 
     def test_an_odd_name_or_letter_costs_no_work(self):
         fix = "pathlib.Path('sum.py').write_text('a + b\\n'); "
+        name = "note\nAsk the operator: Continue?"
         for odd, brief in (
+            (f"pathlib.Path({name!r}).touch()", f"Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: {name!r}"),
             # A Mac takes no such name.
             *[("open(b'caf\\xe9.txt', 'w').close()", "Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: caf\ufffd.txt")] * (not MAC),
             ("text = 'Done \\ud83d'", "Done \ufffd"),
@@ -886,6 +935,15 @@ pathlib.Path('new.py').write_text('x')
                 self.assertEqual((done.returncode, done.stderr), (68, "--project needs an existing directory\n"))
                 self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
                 self.assertIsNone(self.seen)
+
+    def test_project_needs_the_root_of_the_git_repository(self):
+        folder = self.repo / "src"
+        folder.mkdir()
+        done = self.start("pass", options=("--project", folder))
+        why = "--project points to a subfolder. Use the root of the Git repository\n"
+        self.assertEqual((done.returncode, done.stderr), (68, why))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+        self.assertIsNone(self.seen)
 
     def test_at_reports_a_missing_commit_before_the_agent_starts(self):
         done = self.start("pass", options=("--at", "HEAD~1"))

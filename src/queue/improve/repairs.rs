@@ -82,10 +82,11 @@ impl Ecosystem {
             Self::Cargo => files.retain(|file| !file.ends_with("/Cargo.toml")),
             _ => (),
         }
-        // Where its range allows the fixed version, only the lock of npm or Cargo changes.
+        // Where its range allows the fixed version, only the lock changes.
         let alone = match self {
             Self::Npm => "package-lock.json",
             Self::Cargo => "Cargo.lock",
+            Self::Rubygems => "Gemfile.lock",
             Self::Go => "go.mod",
             _ => return files == self.files(),
         };
@@ -1174,7 +1175,8 @@ esac
                 Ecosystem::Rubygems,
                 ["ruby-a", "ruby-b"],
                 [
-                    "gem 'ruby-a', 'FIRST'\ngem 'ruby-b', 'SECOND'\n",
+                    // Without a version in the Gemfile only the lock changes.
+                    "gem 'ruby-a', 'FIRST'\ngem 'ruby-b'\n",
                     "GEM\n  specs:\n    ruby-a (FIRST)\n    ruby-b (SECOND)\n",
                 ],
                 "bundle exec rake test",

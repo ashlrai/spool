@@ -162,7 +162,12 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 """
 
 _TABLE = r"""
-    const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
+    const expected = HEADERS;
+    const inColumn = (el, column) => {
+        const index = el.getAttribute('aria-colindex');
+        return index === null || index === String(column);
+    };
+    const plain = (c, i) => c.colSpan === 1 && c.rowSpan === 1 && inColumn(c, i + 1) && visible(c);
     const matches = table => {
         const head = table.tHead, headerRows = head && head.rows;
         if (!headerRows || headerRows.length !== 1) return false;
@@ -170,7 +175,7 @@ _TABLE = r"""
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
-            headers.every(plain) && visible(table);
+            inColumn(headerRows[0], 1) && visible(table) && headers.every(plain);
     };
     let table;
     for (const candidate of document.querySelectorAll('table')) {
@@ -196,7 +201,8 @@ _TABLE = r"""
         for (const tr of Array.from(body)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
-            if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
+            if ((index !== null && index !== String(rows.length + 2)) ||
+                !inColumn(tr, 1) || !visible(tr)) return '';
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
             rows.push(cells.map(text));
@@ -544,12 +550,19 @@ def observe(argv):
     parser.add_argument("--url", choices=PAGES, required=True)
     parser.add_argument("--label", required=True)
     parser.add_argument("--window", required=True)
-    parser.add_argument("--reset-at", required=True, type=int)
+    parser.add_argument("--reset-at", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--limit-cents", type=int)
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
+    try:
+        args.reset_at = int(args.reset_at)
+    except ValueError:
+        args.reset_at = None
+    if args.reset_at is None:
+        raise _Problem("Invalid --reset-at. Use a future Unix timestamp in seconds "
+                       "and retry.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
