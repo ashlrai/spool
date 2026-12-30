@@ -77,6 +77,8 @@ precondition(opaqueID("  SYNTHETIC ONE ") == opaqueID("Synthetic One"))
 precondition(opaqueID("Café") == opaqueID("Cafe\u{301}"))
 precondition(opaqueID("J\u{30C}") == opaqueID("\u{1F0}"))
 precondition(opaqueID("https://example.invalid") == nil && opaqueID("a\nb") == nil)
+precondition(opaqueID("\u{1F469}\u{200D}\u{1F4BB}") != nil && opaqueID("a\u{200C}b") != nil)
+precondition(opaqueID("a\u{202E}b") == nil)
 let data = String(decoding: try! JSONSerialization.data(withJSONObject: packet(good.state, good)), as: UTF8.self)
 precondition(!data.contains("Synthetic") && !data.contains("PRIVATE") && data.contains("unknown"))
 second.rect.size.height = 1
