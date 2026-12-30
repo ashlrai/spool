@@ -7,8 +7,12 @@ import { memoryStore } from '../lib/store.mjs'
 import { handler as account } from './account.mjs'
 import { handler as approve } from './auth/device/approve.mjs'
 import { handler as start } from './auth/device/start.mjs'
+import { handler as signout } from './auth/signout.mjs'
+import { POST as revoke } from './cloud/connect/revoke.mjs'
 import { handler as device } from './cloud/device.mjs'
+import { GET as resources } from './cloud/resources.mjs'
 import { useStore } from './cloud/state.mjs'
+import { POST as unlink } from './cloud/unlink.mjs'
 
 const origin = 'https://spoolsf.com', secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
 const env = { SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory' }
@@ -27,6 +31,7 @@ async function world({ signedIn = true, broken = false } = {}) {
   const functions = {
     '/api/account': account(options), '/api/auth/device/approve': approve(options), '/api/auth/device/start': start(options),
     '/api/cloud/device': device, '/api/cloud/device/confirm': device, '/api/cloud/device/token': device,
+    '/api/auth/signout': signout(options), '/api/cloud/resources': resources, '/api/cloud/connect/revoke': revoke, '/api/cloud/unlink': unlink,
   }
   const call = (path, { headers = {}, ...rest } = {}) => functions[path](new Request(origin + path, {
     headers: { 'x-vercel-forwarded-for': '203.0.113.8', ...(rest.method ? { origin } : {}), ...(signedIn ? { cookie: 'spool_session=cookie' } : {}), ...headers },
@@ -45,11 +50,13 @@ async function open(path, call) {
   })
   const nodes = new Map([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(([tag, id]) => [id, element(tag)]))
   const document = { getElementById: id => nodes.get(id) ?? null, createElement: () => element() }
-  await script(document, { origin, pathname: path, search: '' }, call)
+  let went = null
+  await script(document, { origin, pathname: path, search: '', assign: to => { went = to } }, call)
   // The script starts its first question and does not wait for it.
   await new Promise(done => setTimeout(done, 20))
   return {
     $: id => nodes.get(id),
+    at: () => went,
     async press(code) {
       nodes.get('device-code').value = code
       nodes.get('device-form').onsubmit({ preventDefault() {} })
@@ -107,4 +114,59 @@ test('the account page shows who is signed in', async () => {
   assert.equal(page.$('account-user').hidden, false)
   assert.equal(page.$('account-guest').hidden, true)
   assert.deepEqual(page.$('account-factories').kids.map(kid => kid.textContent), ['fac_1'])
+})
+
+test('whoever is signed in ends a link, a connection and every sign-in from the account page', async () => {
+  const { store, call } = await world()
+  await store.addFactory({ user_id: 'u1', factory_id: 'fac_1', pool_sha256: 'abc' })
+  await store.saveGrant({ user_id: 'u1', grant_id: 'gr_1', ciphertext: 'x', scope: 'plan.codex', name: 'My plan', kind: 'plan', provider: 'codex' })
+  await store.saveInstallation({ user_id: 'u1', installation_id: 'lost', token_hash: 'h' })
+  const page = await open('/account', call)
+  const said = () => page.$('account-status').textContent
+  const press = async button => { button.on.click(); await new Promise(done => setTimeout(done, 20)) }
+  const row = list => [page.$(list).kids[0].textContent, page.$(list).kids[0].kids.at(-1)]
+
+  // The first press only says what it ends.
+  const [factory, unlink] = row('account-factories')
+  assert.deepEqual([factory, unlink.textContent], ['fac_1', 'Unlink'])
+  await press(unlink)
+  assert.match(said(), /^This removes fac_1 .* Press the button again to do it\.$/)
+  assert.equal((await store.factories('u1')).length, 1)
+  await press(unlink)
+  assert.equal(said(), 'fac_1 is not linked any more.')
+  assert.deepEqual([await store.factories('u1'), row('account-factories')[0]], [[], 'None linked yet.'])
+
+  assert.equal(page.$('account-connected').hidden, false)
+  const [plan, takeBack] = row('account-connections')
+  assert.equal(plan, 'My plan')
+  await press(takeBack)
+  assert.equal((await store.grants('u1')).length, 1)
+  await press(takeBack)
+  assert.deepEqual([await store.grants('u1'), page.$('account-connected').hidden], [[], true])
+
+  const everywhere = page.$('account-leave').kids[1]
+  assert.equal(everywhere.textContent, 'Sign out everywhere')
+  await press(everywhere)
+  assert.ok(await store.installationByToken('h'))
+  await press(everywhere)
+  assert.equal(await store.installationByToken('h'), null)
+  assert.equal(page.at(), '/account')
+})
+
+test('the account page still shows the rest when the connections do not answer', async () => {
+  const { call } = await world()
+  const page = await open('/account', (path, options) => path === '/api/cloud/resources' ? Promise.reject(new TypeError('no network')) : call(path, options))
+  assert.equal(page.$('account-login').textContent, 'octocat')
+  assert.equal(page.$('account-connected').hidden, true)
+})
+
+test('a page that could not sign out a lost computer says so', async () => {
+  const { store, call } = await world()
+  await store.saveInstallation({ user_id: 'u1', installation_id: 'lost', token_hash: 'h' })
+  const page = await open('/account', call)
+  store.signOutAll = async () => { throw new Error('no database') }
+  const everywhere = page.$('account-leave').kids[1]
+  for (let n = 0; n < 2; n++) { everywhere.on.click(); await new Promise(done => setTimeout(done, 20)) }
+  assert.match(page.$('account-status').textContent, /still signed in/)
+  assert.equal(page.at(), null)
 })

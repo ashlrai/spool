@@ -5,7 +5,7 @@
 use crate::{
     fleet,
     spec::{Pool, read, ssh_alias},
-    store::{home, lock, now, run_dir},
+    store::{home, lock, now, replace, run_dir},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -383,6 +383,8 @@ struct Hands {
     copy: Option<PathBuf>,
     /// Installed apps this agent acted on, until it is done.
     held: HashMap<PathBuf, File>,
+    /// The last picture that this agent took. Another one of the same run has its own.
+    picture: Option<tempfile::TempPath>,
     /// Set while an agent is connected.
     client: Option<Arc<Client>>,
     /// The request of the client that is being answered.
@@ -420,7 +422,7 @@ impl Hands {
         Ok(Hands {
             desk: None,
             pool: pool.into(),
-            shared: options.shared.clone().map_or_else(home, Ok)?,
+            shared: options.shared.clone().map_or_else(shared, Ok)?,
             record: folder.join("hands.jsonl"),
             worker,
             copy: options
@@ -440,6 +442,7 @@ impl Hands {
                 })
                 .transpose()?,
             held: HashMap::new(),
+            picture: None,
             client: None,
             request: String::new(),
             asker: None,
@@ -585,10 +588,15 @@ impl Hands {
     fn call(&mut self, verb: &Verb) -> Result<Answer> {
         let answer = self.perform(verb).and_then(|(text, picture)| {
             if let Err(error) = self.running() {
-                if let Some(file) = picture {
-                    fs::remove_file(file)?;
-                }
+                self.picture = None;
                 return Err(error);
+            }
+            if let Some(file) = &picture {
+                let last = self.last_picture();
+                let folder = last.parent().context("folder")?;
+                let new = tempfile::NamedTempFile::new_in(folder)?;
+                fs::copy(file, &new)?;
+                replace(new, &last)?;
             }
             Ok((text, picture))
         });
@@ -605,6 +613,11 @@ impl Hands {
             self.note(what, &clean(app, 80), &[("failed", clean(reason, 200))])?;
         }
         answer
+    }
+
+    /// It stays with the run, whoever of its agents took it.
+    fn last_picture(&self) -> PathBuf {
+        self.record.with_file_name("hands.png")
     }
 
     fn check_path(&mut self, app: &str, names: &[String]) -> Result<Value> {
@@ -743,14 +756,17 @@ impl Hands {
             }
             Verb::Picture { .. } => {
                 let window = self.window(&app)?;
-                let file = self.record.with_file_name("hands.png");
+                let file = tempfile::Builder::new()
+                    .prefix("hands-")
+                    .suffix(".png")
+                    .tempfile()?
+                    .into_temp_path();
                 self.desk()?.picture(window.window, &file)?;
                 // A panel can have opened while it was taken.
-                if let Err(error) = self.window(&app) {
-                    fs::remove_file(file)?;
-                    return Err(error);
-                }
-                return Ok((format!("{}\n", window.label(80)), Some(file)));
+                self.window(&app)?;
+                let path = file.to_path_buf();
+                self.picture = Some(file);
+                return Ok((format!("{}\n", window.label(80)), Some(path)));
             }
             Verb::Press { .. } | Verb::Type { .. } => unreachable!(),
         };
@@ -1041,7 +1057,7 @@ pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let (spool, shared) = (std::env::current_exe()?, home()?);
+    let (spool, shared) = (std::env::current_exe()?, shared()?);
     let (spool, path, shared) = (
         spool.to_string_lossy(),
         path.to_string_lossy(),
@@ -1059,9 +1075,39 @@ pub fn refused() -> Option<String> {
     desk.err().map(|why| why.to_string())
 }
 
+/// Where the stop and the locks of the apps are, in one place for every program of this person.
+/// The service of the system and the app do not get the XDG_CONFIG_HOME of a terminal.
+pub(crate) fn shared() -> Result<PathBuf> {
+    let own = std::env::var_os("HOME").filter(|home| !home.is_empty() && !cfg!(windows));
+    own.map_or_else(home, |own| Ok(Path::new(&own).join(".config/spool")))
+}
+
+/// Where a stop can stand. An older Spool left it where XDG_CONFIG_HOME says.
+fn stops(shared: &Path) -> Vec<PathBuf> {
+    // The tests in here have no home of their own.
+    let older = (!cfg!(test)).then(|| home().ok()).flatten();
+    let all = std::iter::once(shared.to_owned()).chain(older);
+    all.map(|folder| folder.join(STOP)).collect()
+}
+
 /// Whether the operator stopped the hands of every agent, in every project.
 pub fn stopped(shared: &Path) -> Result<bool> {
-    Ok(shared.join(STOP).try_exists()?)
+    for stop in stops(shared) {
+        if stop.try_exists()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The same for what Spool itself does in a window of the person, such as in their browser.
+pub(crate) fn may_use_apps() -> Result<()> {
+    ensure!(
+        !stopped(&shared()?)?,
+        "You stopped all use of apps, so Spool left the browser alone. \
+         `spool hands resume` allows it again."
+    );
+    Ok(())
 }
 
 /// What agents did with apps in one run, oldest first.
@@ -1107,6 +1153,15 @@ impl Options {
         }
     }
 
+    /// Whoever stops this computer may be anywhere on it, and needs no pool for that.
+    pub fn anywhere(&self) -> bool {
+        match &self.command {
+            Command::Stop(scope) => scope.host.as_deref().is_none_or(|h| h == fleet::LOCAL),
+            Command::Resume => true,
+            _ => false,
+        }
+    }
+
     pub fn computer_only(&self) -> Result<bool> {
         let only = self.scope().is_some_and(|s| s.computer_only);
         if only {
@@ -1128,7 +1183,7 @@ impl Options {
     }
 
     pub fn run_computer(&self) -> Result<Value> {
-        let shared = home()?;
+        let shared = shared()?;
         if matches!(self.command, Command::Stop(_)) {
             stop_on(&shared)?;
             Ok(json!(StopReceipt {
@@ -1150,14 +1205,11 @@ struct StopReceipt {
 
 fn stop_on(shared: &Path) -> Result<()> {
     fs::create_dir_all(shared)?;
-    match File::options()
-        .write(true)
-        .create_new(true)
-        .open(shared.join(STOP))
-    {
+    let stop = shared.join(STOP);
+    match File::options().write(true).create_new(true).open(&stop) {
         Ok(_) => (),
         Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {
-            ensure!(stopped(shared)?, "Could not set the Hands stop marker");
+            ensure!(stop.try_exists()?, "Could not set the Hands stop marker");
         }
         Err(why) => return Err(why.into()),
     }
@@ -1248,12 +1300,17 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             };
         }
     }
-    let shared = options.shared.clone().map_or_else(home, Ok)?;
+    let shared = options.shared.clone().map_or_else(shared, Ok)?;
     match (&options.command, &options.through) {
         (Command::Do(verb), through) => {
             let (text, picture) = match through {
                 Some(folder) => folder::ask(folder, verb)?,
-                None => Hands::new(&options, pool, state)?.call(verb)?,
+                None => {
+                    let mut hands = Hands::new(&options, pool, state)?;
+                    let (text, picture) = hands.call(verb)?;
+                    // Its own one is gone when this command ends.
+                    (text, picture.map(|_| hands.last_picture()))
+                }
             };
             print!("{text}");
             if let Some(file) = picture {
@@ -1289,8 +1346,10 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             Ok(json!(readiness(&shared)?))
         }
         (Command::Resume, None) => {
-            if stopped(&shared)? {
-                fs::remove_file(shared.join(STOP))?;
+            for stop in stops(&shared) {
+                if stop.try_exists()? {
+                    fs::remove_file(stop)?;
+                }
             }
             Ok(json!(readiness(&shared)?))
         }

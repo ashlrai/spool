@@ -21,7 +21,7 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // part of a test. Windows env names ignore case. What a test builds goes with it.
   // An agent that runs the tests stands for a person in them.
   const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_(SLACK_TOKEN|WORKER)$|_API_KEY$/i.test(key))),
-    XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config'),SPOOL_TEST_NOTIFY:join(root,'macos')}
+    HOME:join(root,'..'),XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config'),SPOOL_TEST_NOTIFY:join(root,'macos')}
   // What the developer works on beside this is not part of a test either.
   mkdirSync(join(root,'..','config','spool'),{recursive:true})
   writeFileSync(join(root,'..','config','spool','outside.json'),'{"off":true}')
@@ -155,7 +155,7 @@ async function busy(root:string,jobs=1){
   writeFileSync(join(root,'hold'),'')
   // With the options of the app, as only a shift with the same ones goes on with the job.
   const shift=spawn(engine,['queue','work','--jobs',String(jobs),'--live','--learn'],{cwd:root,stdio:'ignore',
-    env:{...process.env,XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config')}})
+    env:{...process.env,HOME:join(root,'..'),XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config')}})
   const closed=new Promise(done=>shift.once('close',done))
   await expect.poll(()=>existsSync(holding),{timeout:20_000}).toBe(true)
   return {shift,closed}

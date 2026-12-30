@@ -1814,10 +1814,33 @@ def speaks_in_events(output):
     return first is not None and events >= words
 
 
+def messages_reply(output):
+    """The last thing the agent said, from a list of all messages, which some print at
+    their end in place of events. None when it is something else."""
+    first = output.read(1)
+    output.seek(0)
+    if first != b"[":
+        return None
+    with suppress(ValueError):
+        messages = json.loads(output.read())
+        output.seek(0)
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "assistant":
+                content = message.get("content")
+                if not isinstance(content, str):
+                    content = "".join(part["text"] for part in content or () if part.get("type") == "text")
+                if content.strip():
+                    return content
+    output.seek(0)
+    return None
+
+
 def stream_reply(provider, output, reading=None):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    said = None
+    said = messages_reply(output)
+    if said is not None:
+        return said, None
     finished, wrong, steps = False, {}, Steps()
     if not speaks_in_events(output):
         return None
@@ -2377,12 +2400,18 @@ def fenced(args, *folders):
     home = Path(key("HOME")).resolve()
     kept = [(home / Path(name).expanduser()).resolve() for name in args.keep]
     require(not {home, *home.parents} & {*kept}, "--keep takes a settings folder, not the home folder or one above it")
+    # People empty these two to get room, and the agent fills them again.
+    caches = {(home / name).resolve() for name in (".cache", "Library/Caches")}
+    for name, folder in zip(args.keep, kept):
+        if caches & {*folder.parents}:
+            folder.mkdir(parents=True, exist_ok=True)
+        require(folder.is_dir(), f"{name} is not there. Start the agent once by hand, so that it has its settings again")
     fence = [sys.executable, "-I", str(HERE.with_name("fence.py"))]
     fence += [word for folder in (*folders, *kept) for word in ("--write", str(folder))]
     fence += ["--local"] if args.shell else []
     # Only a program that ran gives this code.
     done = subprocess.run([*fence, "--", "sh", "-c", "exit 7"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    require(done.returncode == 7, "the fence does not start. It needs fence.py beside this file, bubblewrap on Linux, and every --keep folder")
+    require(done.returncode == 7, "the fence does not start. It needs fence.py beside this file and bubblewrap on Linux")
     return fence
 
 
