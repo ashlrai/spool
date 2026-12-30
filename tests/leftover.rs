@@ -297,6 +297,8 @@ type Week = (u64, u64, u64);
 
 const LASTS: Week = (5000, 50, 2);
 const GONE: Week = (3000, 200, 2);
+/// Its week begins with the first request. Until then its page names an end that is near.
+const UNTOUCHED: Week = (10_000, 0, 0);
 
 /// Opus with this week and grok, whose week maybe nobody knows.
 fn two_plans(claude: Week, grok: Option<Week>) -> Plan {
@@ -318,13 +320,17 @@ fn two_plans(claude: Week, grok: Option<Week>) -> Plan {
     let (mut lines, mut windows) = (String::new(), json!({}));
     let grok = grok.map(|grok| ("grok-week", grok));
     for (id, (left, per_hour, days)) in [("claude-week", claude)].into_iter().chain(grok) {
-        let end = now() + days * DAY;
+        let end = |at: u64| match days {
+            0 => at + 300,
+            days => now() + days * DAY,
+        };
         for ago in (1..=24).rev() {
-            let level = json!({"window":id,"at":now() - ago * HOUR,
-                "left_bps":left + ago * per_hour,"ends_at":end});
+            let at = now() - ago * HOUR;
+            let level = json!({"window":id,"at":at,
+                "left_bps":left + ago * per_hour,"ends_at":end(at)});
             lines += &format!("{level}\n");
         }
-        windows[id] = json!({"remaining_bps":left,"reset_at":end});
+        windows[id] = json!({"remaining_bps":left,"reset_at":end(now())});
     }
     plan.write(".spool/usage.jsonl", &lines);
     let sample = json!({"version":1,"observed_at":now(),"windows":windows});
@@ -363,6 +369,9 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
         why,
         "grok goes first because the plan of opus is used up before its reset anyway."
     );
+    // Nothing is lost of a week that has not begun, however near its page says that it ends.
+    assert_eq!(first(LASTS, Some(UNTOUCHED)).0, "opus");
+    assert_eq!(first(GONE, Some(UNTOUCHED)).0, "grok");
     // Nobody has a number for the other one. It still spares what runs out.
     assert_eq!(first(GONE, None).0, "grok");
     assert_eq!(first(LASTS, None).0, "opus");
