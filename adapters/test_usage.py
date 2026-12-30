@@ -1185,6 +1185,14 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         bucket["remaining_fraction"] = 0
         self.check(data, *GOOGLE, short=0)
 
+    def test_rfc3339_resets_accept_more_than_nine_fractional_digits(self):
+        data = agy()
+        _, short = data["command"]["data"]["groups"][-1]["buckets"]
+        short["reset_time"] = STAMP[:-1] + ".9999999999Z"
+        self.check(data, *AGY, short=9876)
+        self.check({"quota": {"bucket": short}}, *GOOGLE, short=9876)
+        self.assertEqual(self.inventory(data)[1]["5h"]["reset_at"], RESET)
+
     def test_rfc3339_lowercase_designator_keeps_the_utc_instant(self):
         bucket = {"remaining_fraction": 1, "reset_time": STAMP[:-1].lower() + "z"}
         self.check({"quota": {"bucket": bucket}}, *GOOGLE, short=10000)
