@@ -566,6 +566,9 @@ struct Track {
     /// A file it names that the project does not have, or not yet.
     #[serde(default)]
     missing: Option<String>,
+    /// The test command fails without a change, so no writer is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failing: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -846,6 +849,8 @@ struct Round<'a> {
     /// Nothing takes off before.
     grounded: Option<Instant>,
     others: others::Others,
+    /// Whether the area's tests passed on this source, so a red base is not rechecked.
+    bases: BTreeMap<String, (String, bool)>,
 }
 
 impl Round<'_> {
@@ -869,6 +874,24 @@ impl Round<'_> {
             files.insert(name.clone(), text);
         }
         hash(&files).map(Ok)
+    }
+
+    /// Run the area's tests on the base before a writer is asked. Cached for this source.
+    fn base_ok(&mut self, id: &str, command: &[String], source: &str) -> Result<bool> {
+        if let Some((had, ok)) = self.bases.get(id)
+            && had == source
+        {
+            return Ok(*ok);
+        }
+        let ok = crate::prove::on_base(command, &self.tree.dir, self.program.timeout_ms)?;
+        self.bases.insert(id.to_owned(), (source.to_owned(), ok));
+        let track = self.progress.areas.entry(id.to_owned()).or_default();
+        let failing = (!ok).then(|| "The test command fails without a change.".to_owned());
+        if failing.is_some() && track.failing != failing {
+            eprintln!("area {id} waits: its tests fail without a change");
+        }
+        track.failing = failing;
+        Ok(ok)
     }
 
     /// Whether the budget has this much left after judging what nobody was asked
@@ -1035,7 +1058,8 @@ impl Round<'_> {
         let others = away.is_some();
         let busy = self.busy(away.unwrap_or_default());
         let mut best: Option<(u8, u64, usize)> = None;
-        for (index, area) in self.program.areas.iter().enumerate() {
+        for index in 0..self.program.areas.len() {
+            let area = self.program.areas[index].clone();
             if area
                 .files
                 .iter()
@@ -1044,7 +1068,7 @@ impl Round<'_> {
             {
                 continue;
             }
-            let source = self.source(area)?;
+            let source = self.source(&area)?;
             let track = self.progress.areas.entry(area.id.clone()).or_default();
             let missing = source.as_ref().err().cloned();
             if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
@@ -1055,23 +1079,28 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
+            let (id, command) = (area.id.clone(), area.test.clone());
+            if !self.base_ok(&id, &command, &source)? {
+                continue;
+            }
+            let track = self.progress.areas.entry(area.id.clone()).or_default();
             if track.source != source {
                 track.source = source;
                 track.tried = 0;
             }
             if track.ideas.is_empty()
-                && (track.tried >= ANGLES.len() || sure && !lands(&self.progress.log, area))
+                && (track.tried >= ANGLES.len() || sure && !lands(&self.progress.log, &area))
             {
                 continue;
             }
-            if others && !self.progress.tracker.offers.fits(area, track) {
+            if others && !self.progress.tracker.offers.fits(&area, track) {
                 continue;
             }
             let first = track.ideas.first();
             let after = match first {
                 Some(idea) if idea.urgent => 0,
                 // What the loop only thought of itself can wait for others.
-                _ if first.is_none_or(|idea| idea.judge) && self.others.have(area) => 3,
+                _ if first.is_none_or(|idea| idea.judge) && self.others.have(&area) => 3,
                 Some(_) => 1,
                 None => 2,
             };
@@ -2198,7 +2227,9 @@ fn view(
         "issues":progress.tracker.view(), "trouble":progress.trouble,
         "trial":progress.trials.told(),
     });
-    let resting = |t: &Track| t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len();
+    let resting = |t: &Track| {
+        t.missing.is_some() || t.failing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len()
+    };
     if all {
         for (key, state) in [("landings", State::Landed), ("refusals", State::Refused)] {
             let changes = log.iter().filter(|c| c.state == state);
@@ -2210,11 +2241,30 @@ fn view(
             "closed":log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
             "missing":t.missing, "resting":resting(t),
         })).collect();
+        if let Some(rows) = report["areas"].as_array_mut() {
+            for (row, (_, t)) in rows.iter_mut().zip(&progress.areas) {
+                if let Some(failing) = &t.failing {
+                    row["failing"] = json!(failing);
+                }
+            }
+        }
     } else {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        let missing = progress.areas.iter().filter(|(_, t)| t.missing.is_some());
-        report["areas"] = missing
-            .map(|(id, t)| json!({"id":id, "missing":t.missing}))
+        let waiting = progress
+            .areas
+            .iter()
+            .filter(|(_, t)| t.missing.is_some() || t.failing.is_some());
+        report["areas"] = waiting
+            .map(|(id, t)| {
+                let mut row = json!({"id":id});
+                if let Some(missing) = &t.missing {
+                    row["missing"] = json!(missing);
+                }
+                if let Some(failing) = &t.failing {
+                    row["failing"] = json!(failing);
+                }
+                row
+            })
             .collect();
         report["resting"] = json!(progress.areas.values().filter(|t| resting(t)).count());
         report["older"] = json!(older);
@@ -2528,6 +2578,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         flight: None,
         grounded: None,
         others: Default::default(),
+        bases: BTreeMap::new(),
     };
     p.fit()?;
     p.save()?;

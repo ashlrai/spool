@@ -34,7 +34,9 @@ its files change. If one of them is gone or not there yet, that part waits and t
 others go on. `missing` in `spool improve status` names the file. A path the project
 deleted is dropped from the area. If the listed tests are gone, the loop uses a test
 file the area's command already runs, or the usual test beside the remaining source.
-An area left with no files is left out.
+An area left with no files is left out. Before a writer is asked, the area's test
+command runs on the base. If it fails, that area waits and `failing` in
+`spool improve status` says so.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
