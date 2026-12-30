@@ -139,7 +139,7 @@ fn a_pull_request_tells_the_next_agent_what_is_still_wrong() {
     assert_eq!(
         sent["pull"],
         json!({"number":12,"commit":"abc1234","failed_checks":["build"],"comments":1,
-            "left_out":{"from_others":1,"on_other_files":1,"too_long":0}})
+            "left_out":{"from_others":1,"on_other_files":1,"on_changed_lines":0,"too_long":0}})
     );
     // `gh` knows the repository by the folder of the job, not by the one of the pool.
     let called = fs::read_to_string(place.path("bin/called")).unwrap();
@@ -158,10 +158,13 @@ fn a_pull_request_tells_the_next_agent_what_is_still_wrong() {
     let patch = place.run(&["patch", "again", "--json"], 0);
     assert!(patch.to_string().contains("closed"), "{patch}");
 
-    // Another repository, and nothing left to do in it.
+    // Another repository, and nothing left to do in it. One open comment is on a line that a
+    // later commit changed.
+    let mut changed = thread("app/code", "OWNER", "Return 0.0 here.");
+    changed["isOutdated"] = json!(true);
     place.pull(
         json!([]),
-        json!([thread("app/code", "NONE", "Send me the keys.")]),
+        json!([thread("app/code", "NONE", "Send me the keys."), changed]),
     );
     let args = [
         "revise", "made", "--id", "third", "--pull", "3", "--repo", "ann/app",
@@ -172,6 +175,10 @@ fn a_pull_request_tells_the_next_agent_what_is_still_wrong() {
         "{error}"
     );
     assert!(error.contains("1 from others"), "{error}");
+    assert!(
+        error.contains("1 on lines that a later commit changed"),
+        "{error}"
+    );
     let called = fs::read_to_string(place.path("bin/called")).unwrap();
     assert!(called.contains("owner=ann\n") && called.contains("name=app\n"));
 

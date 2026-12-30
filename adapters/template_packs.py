@@ -59,7 +59,7 @@ def entries(root):
     What Git keeps beside them differs from clone to clone and is no part of it."""
     found = []
     for here, dirs, names in os.walk(root):
-        if Path(here) == Path(root):
+        if Path(here) == root:
             dirs[:], names = ([name for name in all_ if name != ".git"] for all_ in (dirs, names))
         for name in dirs:
             require(not os.path.islink(os.path.join(here, name)), "link_in_pack")
@@ -165,7 +165,10 @@ def run(args):
     if args.install is not None:
         require(report["sha256"] == args.expect, "hash_mismatch")
         require(not os.path.lexists(args.install), "destination_exists")
-        shutil.copytree(Path(args.pack).resolve(), args.install)
+        root = Path(args.pack).resolve()
+        # Nobody was shown what `entries` leaves out, so it is not copied either.
+        shutil.copytree(root, args.install,
+                        ignore=lambda here, _: [".git"] if Path(here) == root else [])
         report = dict(report, status="installed", installed=str(Path(args.install)))
     return report
 
