@@ -2116,6 +2116,17 @@ class NewsTests(unittest.TestCase):
         self.assertIn("December 9, 2026", titles)
         self.assertNotIn("December 1, 2026", titles)
 
+    def test_long_changelogs_stop_parsing_after_64_entries(self):
+        titles = [f"v1.0.{n}" for n in range(1300, 0, -1)]
+        atom = "".join(f"<entry><title>{t}</title><content>Note</content></entry>" for t in titles)
+        markdown = "".join(f"## {t}\nNote\n" for t in titles)
+        # Markdown needs the next heading to know where the last note ends.
+        for source, page, count in (("mlx", f"<feed>{atom}</feed>", 64), ("tauri", markdown, 65)):
+            with self.subTest(source=source), patch.object(news, "when", wraps=news.when) as dates:
+                rows = self.read(source, page)["entries"]
+                self.assertEqual([(r["title"], r["text"]) for r in rows], [(t, "Note") for t in titles[:64]])
+                self.assertEqual(dates.call_count, count)
+
     def test_a_page_without_dates_gives_its_newest_64_and_none_of_them_twice(self):
         versions = [99, *range(99, 0, -1)]
         rows = self.read("tauri", "".join(f"## 2.{n}.0\n- Change {n}\n" for n in versions))["entries"]
