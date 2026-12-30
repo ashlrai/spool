@@ -35,6 +35,8 @@ What does not count:
 - a change that went to the main branch without a pull request,
 - a change from before the project had checks on GitHub,
 - a request that was merged while its check still ran, even if it passed a minute later,
+- a request with more than 100 checks, because the count reads the first 100 and another one can
+  have failed,
 - of a request that GitHub merged by rebase, all commits but the last.
 
 A check proves what it checks, and nothing else. So this number says how a project works. It
