@@ -676,6 +676,15 @@ class SourceTests(unittest.TestCase):
             Builder.run(self.root, None, [sys.executable, "-I", "-S", "-c", ""],
                         "source_build_failed", timeout=1)
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_full_disk_before_checkout_is_reported_as_a_failed_build(self):
+        for call in ("tempfile.mkdtemp", "pathlib.Path.mkdir"):
+            with self.subTest(call=call), patch.object(source.sys, "platform", "darwin"), \
+                    patch(call, side_effect=OSError(28, "No space left on device")), \
+                    self.assertRaisesRegex(Stop, "source_build_failed"):
+                Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
     def prepare_targets(self):
         self.files["desktop/scripts/engine.mjs"] = b"process.env.SPOOL_ENGINE_TARGET_DIR"
         self.files["tests/desktop_bundle.py"] = b"parser.add_argument('--release')"

@@ -387,12 +387,16 @@ class SourceBuild:
     def build(cls, home, source, row, destination):
         cls.check(sys.platform == "darwin", "unsupported_platform")
         cls.check(sys.version_info >= (3, 11), "source_python_required")
-        # As with the targets, a busy folder must not cost the build result.
-        with tempfile.TemporaryDirectory(prefix="spool-local-", ignore_cleanup_errors=True) as tmp:
+        try:
+            # As with the targets, a busy folder must not cost the build result.
+            workspace = tempfile.TemporaryDirectory(prefix="spool-local-", ignore_cleanup_errors=True)
+        except OSError as error:
+            raise SourceError("source_build_failed") from error
+        with workspace as tmp:
             work = Path(tmp).resolve()
             fresh, root, checked = work / "profile", work / "checkout", work / "tested"
-            fresh.mkdir(mode=0o700)
             try:
+                fresh.mkdir(mode=0o700)
                 cls.unpack(source, row["tag"], row["sha"], root)
             except OSError as error:
                 raise SourceError("source_build_failed") from error
