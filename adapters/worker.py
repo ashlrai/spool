@@ -366,7 +366,7 @@ class Steps:
         """Keep what the agent says it used. Each of its answers counts for itself,
         until the end of the call counts all of them again. A stopped call has no end."""
         change = event.get("step_update") or event.get("params", {}).get("update") or {}
-        if event.get("type") in ("result", "turn.completed") or event.get("event") == "result":
+        if event.get("type") in ("result", "turn.completed", "turn.failed") or event.get("event") == "result":
             rows = at_the_end(event if "type" in event else event["result"])
             fast = {row.get("model") for row in self.spent.values() if row.get("fast")}
             for row in rows:

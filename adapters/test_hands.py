@@ -319,6 +319,12 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         used = [step["used"] for step in map(json.loads, done.stderr.splitlines()) if "used" in step]
         self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
 
+    def test_the_trace_counts_tokens_when_a_codex_turn_fails(self):
+        done = self.start("'FAIL'", "codex", env={"LC_SPOOL_TRACE": "1"})
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
+        used = [step["used"] for step in map(json.loads, done.stderr.splitlines()[:-1]) if "used" in step]
+        self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
+
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
             with self.subTest(agent):
