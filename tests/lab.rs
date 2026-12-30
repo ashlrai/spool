@@ -1009,3 +1009,82 @@ fn an_experiment_without_training_tasks_says_so() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("supply at least one training task"), "{err}");
 }
+
+/// A local model that knows the bundled bugs, or nothing.
+#[cfg(unix)]
+fn model(knows: bool) -> u16 {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let tasks = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/tasks");
+    let tasks: Vec<Value> = fs::read_dir(tasks)
+        .unwrap()
+        .map(|file| serde_json::from_slice(&fs::read(file.unwrap().path()).unwrap()).unwrap())
+        .collect();
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = door.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in door.incoming().flatten() {
+            let mut from = BufReader::new(stream);
+            let (mut size, mut line) = (0, String::new());
+            while from.read_line(&mut line).unwrap() > 2 {
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    size = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut asked = vec![0; size];
+            from.read_exact(&mut asked).unwrap();
+            let asked = String::from_utf8(asked).unwrap();
+            let known = tasks
+                .iter()
+                .find(|t| knows && asked.contains(t["goal"].as_str().unwrap()))
+                .map_or("pass\n", |t| t["reference"].as_str().unwrap());
+            let answer = json!({"brief":"Done.","edits":{"solution.py":known}}).to_string();
+            let said = json!({
+                "data":[{"id":"tiny"}],
+                "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":answer}}]
+            })
+            .to_string();
+            let _ = write!(
+                from.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
+                said.len()
+            );
+        }
+    });
+    port
+}
+
+#[cfg(unix)]
+#[test]
+fn the_demo_tells_only_what_a_model_did_itself() {
+    for (knows, told) in [
+        (
+            false,
+            "Spool tried two ways to fix three small bugs for practice.\n\n\
+             \x20 A small script              fixed 1 of 3 for 3 units\n\
+             \x20 tiny                        fixed 0 of 3 for 9 units\n\n\
+             The second was no better at any of them, so Spool did not use it again. \
+             It used the first way on a new bug. ",
+        ),
+        (
+            true,
+            "Spool tried two ways to fix three small bugs.\n\n\
+             \x20 A small script              fixed 1 of 3 for 3 units\n\
+             \x20 tiny, for 2 of them         fixed 3 of 3 for 7 units\n\n\
+             It kept the second way and used it on a new bug. ",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .args(["up", "demo", "--model", "tiny", "--port"])
+            .arg(model(knows).to_string())
+            .output()
+            .unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        let summary = said["summary"].as_str().unwrap();
+        assert!(summary.starts_with(told), "{summary}");
+    }
+}

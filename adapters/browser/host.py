@@ -50,12 +50,10 @@ def reading(data, profile, zone):
     require(isinstance(rows, list) and 1 <= len(rows) <= 32)
     for row in rows:
         require(isinstance(row, list) and len(row) == width)
-        require(
-            all(
-                isinstance(v, str) and 0 < len(v) <= 256 and v.isprintable()
-                for v in row
-            )
-        )
+        # Claude names no end for a limit that nobody has used yet.
+        filled = row[:2] if source == "claude" else row
+        require(all(isinstance(v, str) and len(v) <= 256 and v.isprintable() for v in row))
+        require(all(filled))
     if source in ("claude", "grok"):
         require(sorted(row[0] for row in rows) == sorted(profile["windows"]))
         # Claude's page names no zone. It shows the time of this computer.

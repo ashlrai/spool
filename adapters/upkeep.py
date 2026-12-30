@@ -297,7 +297,9 @@ def brew_version(tool, raw):
 
 def bundle_info(path, tool):
     try:
-        info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+        contents = path / "Contents"
+        require(not contents.is_symlink())
+        info = plistlib.loads(bounded(contents / "Info.plist"))
     except Exception as exc:
         raise Refusal("invalid_metadata") from exc
     require(isinstance(info, dict), "invalid_metadata")
@@ -322,10 +324,11 @@ def cask_receipt(tool, markers, current):
         labels.append(label)
         if label == current:
             matching.append(marker.name)
-    require(len(matching) <= 1, "manager_version_mismatch")
+    require(labels and len(matching) <= 1, "manager_version_mismatch")
     if matching:
         return matching[0]
-    require(labels and all(number(current) > number(label) for label in labels), "manager_version_mismatch")
+    installed = number(current)
+    require(all(installed > number(label) for label in labels), "manager_version_mismatch")
     return None
 
 
@@ -392,13 +395,17 @@ def downloaded(install):
 def https_feed(url):
     if not isinstance(url, str) or len(url) > 512:
         return None
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
     if (
         parts.scheme != "https"
         or not parts.hostname
         or parts.username
         or parts.password
-        or parts.port not in (None, 443)
+        or port not in (None, 443)
         or parts.fragment
     ):
         return None
@@ -942,8 +949,10 @@ def node_script(words):
     for word in words:
         if word in {"-r", "--require", "--import", "--loader"}:
             next(words, None)
+        elif word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
+            # Inline code and its arguments can look like paths.
+            return []
         elif not word.startswith("-"):
-            # What follows `-e` is no path.
             return [os.path.realpath(word)] if os.path.isabs(word) else []
     return []
 
@@ -1789,6 +1798,9 @@ def inspect(tool, args, scan):
                 detail = "update_lms_with_lm_studio" if tool == "lms" else "version_not_reported"
                 return install, report("manual", detail, install)
             ready = downloaded(install) if install.app and install.manager == "app" else None
+            if (ready or args.check or args.apply) and native_package(install):
+                stage = install.path.parent / (".spool-recovery-" + install.tool)
+                require(not os.path.lexists(stage), "recovery_required")
             if ready:
                 try:
                     ensure_stopped(install, cwd, scan)
@@ -1799,9 +1811,6 @@ def inspect(tool, args, scan):
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
-            if native_package(install):
-                stage = install.path.parent / (".spool-recovery-" + install.tool)
-                require(not os.path.lexists(stage), "recovery_required")
             target = release(install, args.claude_channel, cwd)
             if not target:
                 return install, report("manual", "use_app_updater", install)
@@ -1944,7 +1953,7 @@ def parse(argv):
             2, "Nothing was updated. Use --now together with --apply and one --tool.\n"
         )
     if args.expect_current is not None or args.expect_available is not None:
-        if not (args.apply and args.expect_current and args.expect_available):
+        if not args.apply or args.expect_current is None or args.expect_available is None:
             parser.exit(
                 2,
                 "Nothing was updated. Use --expect-current and --expect-available together with --apply. "

@@ -173,7 +173,7 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
-    r"serial|uuid|udid|username|user.?name|hostname|computer.?name|registered.?owner|"
+    r"serial|uuid|udid|username|user.?name|host.?name|computer.?name|registered.?owner|"
     r"logon|account.?name|product_serial|board_serial|chassis_serial|product_uuid",
     re.I)
 BLANK = re.compile(
@@ -476,8 +476,10 @@ def mac_memory(total, vm, page_size, swap, level):
 
 def ask(argv):
     # The reply of a system tool. It sees a fixed environment and gets five seconds.
-    return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          timeout=5, env=PROBE_ENV).stdout
+    result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=5, env=PROBE_ENV)
+    result.check_returncode()
+    return result.stdout
 
 
 class Mac:
@@ -790,12 +792,12 @@ def spool():
     if len(raw) > 64 * 1024:
         raise ValueError
     record = json.loads(raw)
-    version = next(
-        place.get("version") for place in record["places"].values()
-        if isinstance(place, dict) and place.get("kind") == "cli"
-    )
-    if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
-        return {"spool": version}
+    for place in record["places"].values():
+        if not isinstance(place, dict) or place.get("kind") != "cli":
+            continue
+        version = place.get("version")
+        if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
+            return {"spool": version}
     return {}
 
 

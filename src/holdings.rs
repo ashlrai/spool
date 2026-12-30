@@ -148,6 +148,20 @@ pub(crate) fn parts(window: &str) -> (&str, &str) {
     }
 }
 
+/// Whether the time of a limit starts with its first use, and nobody has used it yet.
+/// Until then it has no end, and its reading names one soon that only stands in.
+pub(crate) fn waits(id: &str, row: &Value) -> bool {
+    let at = |key: &str| row[key].as_u64();
+    let soon = at("reset_at").zip(at("observed_at"));
+    let soon = soon.and_then(|(end, read)| end.checked_sub(read));
+    row["observed_remaining_bps"] == 10_000
+        && match id {
+            "duet-day" | "glm-short" | "glm-week" => soon.is_some_and(|soon| soon < HOUR),
+            // `adapters/claude-usage/read.mjs` says exactly that.
+            _ => is(id, "claude-code") && soon == Some(300),
+        }
+}
+
 fn is(window: &str, mark: &str) -> bool {
     known(parts(window).0).is_some_and(|(n, _)| KNOWN[n].mark == mark)
 }
@@ -709,12 +723,7 @@ impl View<'_> {
         let bps = row["observed_remaining_bps"].as_f64();
         let left = units.map(|units| units as f64 * 100.0 / window.limit().max(1) as f64);
         let left = left.or(bps.map(|bps| bps / 100.0));
-        // Until its first use it has no end. Its reading has one soon.
-        let waits = matches!(id, "duet-day" | "glm-short" | "glm-week")
-            && left == Some(100.0)
-            && end
-                .zip(read)
-                .is_some_and(|(end, read)| end.checked_sub(read).is_some_and(|left| left < HOUR));
+        let waits = waits(id, row);
         let over = !waits && end.is_some_and(|end| end <= self.at);
         // What a person read on the page, less what calls cost since.
         let said = &row["credit"];

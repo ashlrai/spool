@@ -111,6 +111,14 @@ impl Attempt<'_> {
         Ok(dropped || queue.checkpoint_requested()?)
     }
 
+    /// Before an agent is asked. Outside of a shift nothing else counts how many are.
+    fn take_turn(&self, run: &str) -> Result<()> {
+        match self.queue {
+            Some(queue) => queue.take_turn(run, || self.checkpoint_requested()),
+            None => Ok(()),
+        }
+    }
+
     /// How long to wait for a writer that has no place just now. Another job
     /// can take it while an answer of this one is checked. Its next place is
     /// worth about as much time as that answer took.
@@ -1550,6 +1558,13 @@ impl Engine<'_> {
             };
         } else if !reply.edits.keys().all(allowed) {
             return unusable("The proposal edits a file that is not writable.");
+        } else {
+            // Nobody could ever take it, however well it does in the check.
+            let mut files = self.files.clone();
+            files.extend(reply.edits.clone());
+            if !crate::patch::room(&files) {
+                return unusable("The files would be larger than 2 MiB together.");
+            }
         }
         Ok(Outcome::Reply(reply, question))
     }
@@ -2492,6 +2507,7 @@ impl Engine<'_> {
                 queue,
                 authorize,
             };
+            attempt.take_turn(&rec.id)?;
             let Some(reply) = self.attempt(attempt, &mut rec)? else {
                 if over(&rec, step) {
                     continue;
@@ -2545,14 +2561,7 @@ impl Engine<'_> {
                 rec.hint_ids.insert(step, hints);
             }
             if passed {
-                let staged = tempfile::tempdir_in(dir)?;
-                self.mission.place(staged.path(), &files)?;
-                let dest = dir.join("candidate");
-                if dest.try_exists()? {
-                    ensure!(tree_hash(&dest)? == sha, "candidate drift");
-                } else {
-                    rename(staged.path(), &dest)?;
-                }
+                keep_candidate(dir, self.mission, &files)?;
                 rec.candidate_sha256 = Some(sha.clone());
                 rec.status = "verified".into();
             } else if step == attempts || self.leads() {

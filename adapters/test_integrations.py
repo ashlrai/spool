@@ -80,6 +80,7 @@ class Integrations(unittest.TestCase):
             ("phantom_secrets_mcp", "phantom-secrets"),
             ("Ashlr Lexicon", "lexicon"),
             ("Frontend Design", "frontend-design"),
+            ("GoogleMaps", "google-maps"),
         ]:
             self.assertEqual(scan.label(alias), expected)
 
@@ -279,6 +280,21 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
             self.assertEqual(scandir.call_count, 1)
             self.assertEqual(stat.call_count, 0)
+
+    def test_python_sdks_scan_paths_with_internal_dots_and_repeated_separators_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site-packages"
+            (root / "openai-1.dist-info").mkdir(parents=True)
+            dotted = os.path.join(temp, ".", root.name)
+            repeated = temp + os.sep * 2 + root.name
+            with (
+                patch("integrations.sysconfig.get_path", return_value=str(root)),
+                patch("integrations.site.getusersitepackages", return_value=dotted),
+                patch("integrations.site.getsitepackages", return_value=[repeated]),
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(scandir.call_count, 1)
 
     def test_python_sdks_deduplicate_site_paths_with_trailing_separators(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -576,6 +592,21 @@ class Integrations(unittest.TestCase):
             self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
             self.safe(found)
 
+    def test_mcp_listing_stops_at_the_reply_byte_limit(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, SERVER, cursor=PRIVATE),
+        )
+        found = {}
+        with patch("integrations.LIMIT", len(child.stdout.getvalue())):
+            with self.assertRaises(ValueError):
+                scan.server(child, found)
+        self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+        self.assertNotIn(PRIVATE.encode(), child.stdin.getvalue())
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
+
     def test_mcp_listing_stops_at_the_first_unusable_page(self):
         child = wire(
             response(2, apps=[APP]),
@@ -685,6 +716,8 @@ class Integrations(unittest.TestCase):
             ),
             (dict(id=3, error=dict(code=-32601, message=PRIVATE)), "unsupported"),
             (dict(id=3, error=dict(code=-32000, message=PRIVATE)), "failed"),
+            (dict(id=3, result=None), "failed"),
+            (dict(id=3, result=[PRIVATE]), "failed"),
         ]:
             child, found = wire(response(2, apps=[APP]), frame, page(4, SERVER)), {}
             scan.server(child, found)
@@ -840,6 +873,15 @@ class Integrations(unittest.TestCase):
         with patch("integrations.run_cli", side_effect=fake_run) as cli:
             result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
         self.assertEqual(result["claude_plugins"], scan.source("missing"))
+        self.assertEqual(cli.call_count, 2)
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_claude_plugin_permission_error_skips_the_extra_help_check(self):
+        replies = [b"  plugin\n", PermissionError(PRIVATE), b"  --all\n"]
+        with patch("integrations.run_cli", side_effect=replies) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("failed"))
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
@@ -1294,10 +1336,12 @@ class Integrations(unittest.TestCase):
             with (
                 patch("integrations.executable", return_value=str(root / "nodejs" / "node.exe")),
                 patch("integrations.WINDOWS", True),
-                patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                patch.dict(os.environ),
                 patch("integrations.os.stat", wraps=os.stat) as check,
             ):
-                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+                for suffix in ("", os.sep, os.sep + "."):
+                    os.environ["APPDATA"] = str(appdata) + suffix
+                    self.assertEqual(scan.node_sdks(), scan.sdks(()))
             checked = {os.fspath(call.args[0]) for call in check.call_args_list}
             self.assertNotIn(os.fspath(appdata / "npm"), checked)
             self.assertNotIn(os.fspath(appdata / "npm" / "node_modules"), checked)

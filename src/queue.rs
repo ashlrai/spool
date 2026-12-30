@@ -333,6 +333,11 @@ impl Entry {
         )
     }
 
+    /// Whether it has a place in line.
+    fn waits(&self) -> bool {
+        self.resumable() && !matches!(self.status, Status::Running | Status::Uncertain)
+    }
+
     /// Whether it was approved for one version of the pool: a step of a plan, a find or
     /// a message of a team. Any other job outlives an edit of the pool.
     fn pinned(&self) -> bool {
@@ -409,12 +414,9 @@ pub(crate) struct Queue<'a> {
     // finishes, even between the reader join and the writer's live probe.
     // These hints never debit capacity or outlive the active consumer.
     reviewing: std::sync::Mutex<Map<String>>,
-    // Runs whose last answer is only checked here just now.
-    checking: std::sync::Mutex<BTreeSet<String>>,
+    agents: std::sync::Mutex<Agents>,
     // The shift goes on as another version, or in its next round, once its calls have ended.
     changing: AtomicBool,
-    // Runs whose agent works on another job just now. They get its next place.
-    waiting: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
     closed: std::sync::Mutex<BTreeSet<String>>,
     // Receipts of jobs that wait, as long as their files stay the same. A shift looks at
@@ -424,6 +426,44 @@ pub(crate) struct Queue<'a> {
     // without opening every waiting job again.
     splits: std::sync::Mutex<BTreeSet<String>>,
     unrouted: std::sync::Mutex<BTreeSet<String>>,
+}
+
+/// Which jobs of this shift have an agent, and how many may have one at once.
+#[derive(Default)]
+struct Agents {
+    most: Option<usize>,
+    runs: BTreeSet<String>,
+    without: Map<Without>,
+}
+
+/// Why nobody works on a run just now.
+#[derive(Clone, Copy, PartialEq)]
+enum Without {
+    /// Its last answer is only checked here.
+    Checked,
+    /// Its agent works on another job. It gets the next place.
+    Busy,
+    /// As many jobs as may at once have an agent. It goes on before a new one begins.
+    Turn,
+}
+
+impl Agents {
+    fn forget(&mut self, run: &str) {
+        self.runs.remove(run);
+        self.without.remove(run);
+    }
+
+    /// Whether this run may ask an agent now. Then it counts as one that has one.
+    fn take(&mut self, run: &str) -> bool {
+        let works = |other: &&String| *other != run && !self.without.contains_key(*other);
+        let others = self.runs.iter().filter(works).count();
+        let free = self.most.is_none_or(|most| others < most);
+        match free {
+            true => self.without.remove(run),
+            false => self.without.insert(run.into(), Without::Turn),
+        };
+        free
+    }
 }
 
 /// What tells a file from every one that was there before it. A save makes a new file.
@@ -460,9 +500,8 @@ impl<'a> Queue<'a> {
             state,
             dir: state.join("queue"),
             reviewing: Default::default(),
-            checking: Default::default(),
+            agents: Default::default(),
             changing: Default::default(),
-            waiting: Default::default(),
             closed: Default::default(),
             open: Default::default(),
             splits: Default::default(),
@@ -470,31 +509,45 @@ impl<'a> Queue<'a> {
         }
     }
 
+    fn agents(&self) -> std::sync::MutexGuard<'_, Agents> {
+        self.agents.lock().expect("runs and their agents")
+    }
+
     /// Check an answer. Its agent has nothing to do meanwhile, so its place is
     /// free for another job.
     pub(crate) fn between_calls<T>(&self, run: &str, check: impl FnOnce() -> T) -> T {
-        let runs = || self.checking.lock().expect("runs between calls");
-        runs().insert(run.into());
+        let checked = Without::Checked;
+        self.agents().without.insert(run.into(), checked);
         let done = check();
-        runs().remove(run);
+        self.agents().without.remove(run);
         done
     }
 
     /// Wait a moment for an agent that is busy. Nobody works on the run meanwhile, so
     /// another job may begin with another agent.
     pub(crate) fn wait_for_agent(&self, run: &str, moment: Duration) {
-        let runs = || self.waiting.lock().expect("runs that wait for an agent");
-        runs().insert(run.into());
+        self.agents().without.insert(run.into(), Without::Busy);
         std::thread::sleep(moment);
-        runs().remove(run);
+        self.agents().without.remove(run);
     }
 
-    /// Whether an agent works on this run, as far as this shift knows.
+    /// Another job may have begun while this one had no agent. Then it waits until fewer
+    /// of them have one than may at once, or until it has to stop anyway.
+    pub(crate) fn take_turn(&self, run: &str, stops: impl Fn() -> Result<bool>) -> Result<()> {
+        while !self.agents().take(run) && !stops()? {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    fn is_checked(&self, run: &str) -> bool {
+        self.agents().without.get(run) == Some(&Without::Checked)
+    }
+
+    /// Whether an agent works on this run or soon will, as far as this shift knows.
     fn has_agent(&self, run: &str) -> bool {
-        let has = |runs: &std::sync::Mutex<BTreeSet<String>>| {
-            runs.lock().expect("runs without an agent").contains(run)
-        };
-        !has(&self.checking) && !has(&self.waiting)
+        let why = self.agents().without.get(run).copied();
+        why.is_none_or(|why| why == Without::Turn)
     }
 
     pub(crate) fn project_writer(&self, run: &str, key: &str) {
@@ -1149,6 +1202,9 @@ impl Queue<'_> {
         let id = submission.id.as_deref().context("missing ID")?;
         validate_id(id)?;
         ensure!(!discover::reserved(id), "reserved discovery ID");
+        if let Some(job) = split::owner(self, id) {
+            bail!("a part of {job} has this name. Use a new ID");
+        }
         let mission = submission.mission.as_ref().context("missing mission")?;
         let snapshot = Snapshot::capture(mission, pool)?;
         let identity = &snapshot.identity;
@@ -1416,23 +1472,8 @@ impl Queue<'_> {
         let stage = tempfile::tempdir_in(&self.dir)?;
         let root = stage.path().join("source");
         snapshot.mission.place(&root, &snapshot.files)?;
-        // Flush the frozen inputs before publishing the receipt, each folder
-        // once and the drive itself once.
-        let mut folders = std::collections::BTreeSet::new();
-        for file in snapshot.files.keys() {
-            let path = root.join(file);
-            sync_file(&File::options().write(true).open(&path)?)?;
-            folders.extend(
-                path.ancestors()
-                    .skip(1)
-                    .take_while(|p| p.starts_with(&root))
-                    .map(Path::to_owned),
-            );
-        }
-        #[cfg(unix)]
-        for dir in &folders {
-            sync_file(&File::open(dir)?)?;
-        }
+        // Flush the frozen inputs before publishing the receipt, and the drive itself once.
+        sync_tree(&root, &snapshot.files, sync_file)?;
         sync_directory(&root)?;
         save(&stage.path().join("root.json"), &snapshot.root)?;
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
@@ -1587,7 +1628,7 @@ impl Queue<'_> {
         let _lock = self.edit()?;
         let old = self.get(id)?;
         ensure!(
-            old.resumable() && !matches!(old.status, Status::Running | Status::Uncertain),
+            old.waits(),
             "only a job that waits has a place in line. A held one gets it back with spool \
              queue retry"
         );
@@ -1600,6 +1641,7 @@ impl Queue<'_> {
             e.first = Some(since.as_nanos().try_into()?);
         }
         self.save_receipt(&old, &e)?;
+        split::pass_on(self, id)?;
         Ok(serde_json::to_value(e)?)
     }
 
@@ -1955,6 +1997,12 @@ pub(crate) fn activity(
 pub(crate) fn can_return(state: &Path, id: &str) -> bool {
     let began = run_dir(state, &format!("q-{id}")).is_ok_and(|dir| dir.exists());
     !began && improve::origin(&improve::loops(state), id).is_none()
+}
+
+/// Whether somebody has put this job before all others.
+pub(crate) fn is_first(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.first.is_some())
 }
 
 /// A job that was queued for an answer waits for the person again.

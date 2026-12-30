@@ -40,7 +40,9 @@ pub(crate) fn broken(pool: &Pool, ledger: &Ledger) -> Vec<Broken> {
     let past = &ledger.calls;
     let answered = |id: &str| past.answered.get(id).copied().unwrap_or_default();
     let mut groups = Map::<Vec<(&String, &Resource, &Rest)>>::new();
-    for (id, rest) in ledger.rests.iter().filter(|(_, rest)| rest.calls >= CALLS) {
+    let rests = ledger.rests.iter().filter(|(_, rest)| rest.calls >= CALLS);
+    // Whoever turned one off does not wait for it.
+    for (id, rest) in rests.filter(|(id, _)| !ledger.off.contains(*id)) {
         let Some(r) = pool.resources.get(id).filter(|r| !r.disabled) else {
             continue;
         };
