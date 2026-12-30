@@ -149,25 +149,10 @@ of yours can use them before it decides. The first lines of each show such an ob
 
 | Question | Program |
 | --- | --- |
-| Which waiting jobs can run now without touching the same files? | `disjoint_job_batches.py` |
 | Which cloud sessions should start, stop or take the next job? | `cloud_scale_plan.py` |
-| Which jobs should use up a plan before it starts again? | `expiring_plan_allocation.py` |
-| How long did workers wait although there was work? | `idle_capacity.py` |
-| Which way of working brings the most proven results in an hour? | `routing_outcome_review.py` |
-| Which of several attempts at one job should stay? | `parallel_attempts.py` |
-| Which checks does a change need, and on which computer should each run? | `check_shards.py` |
-| Which change of a failed merge batch is to blame? | `failed_batch_bisect.py` |
-| Which failure came back within a day and deserves an issue? | `repeated_failure_issues.py` |
 | Which proven results were taken back, and what is owed for them? | `outcome_credit.py` |
 | Which computer should stand by for the first one? | `standby_choice.py` |
 | Does the other computer have to take over? | `standby_heartbeat.py` |
 | What happens to each job when the first computer is back? | `standby_handback.py` |
 | How many seconds did the change take, there and back? | `failover_timeline.py` |
 | Was a job lost, begun twice or done twice in between? | `failover_ledger.py`, `duplicate_dispatch.py` |
-
-```sh
-echo '{"start": 0, "end": 60, "workers": [{"id": "a", "intervals": [
-  {"start": 0, "end": 45, "state": "busy"},
-  {"start": 45, "end": 60, "state": "idle", "reason": "waiting_work"}]}]}' |
-  python3 $A/idle_capacity.py
-```
