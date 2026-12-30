@@ -167,11 +167,18 @@ pub(crate) fn arrived(state: &Path, way: &Way) -> Result<()> {
     Ok(file.write_all(line.as_bytes())?)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ARRIVAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn load(state: &Path, since: u64) -> Vec<Arrival> {
     let raw = File::open(state.join(FILE)).and_then(|mut file| {
         let size = file.metadata()?.len();
         file.seek(SeekFrom::Start(size.saturating_sub(MOST)))?;
         let mut raw = vec![];
+        #[cfg(test)]
+        ARRIVAL_READS.set(ARRIVAL_READS.get() + 1);
         file.take(MOST).read_to_end(&mut raw)?;
         Ok(raw)
     });
@@ -393,6 +400,38 @@ mod tests {
             json!({"job":"two", "area":"docs", "ms":1_200_000})
         );
         assert_eq!(said["day_before"]["longest"], "sending");
+    }
+
+    #[test]
+    fn reports_delivery_time_for_each_area() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir(state.join("queue")).unwrap();
+        let at = now();
+        let line = |job: &str, area: &str, took: Value| {
+            json!({"job":job, "area":area, "to":"main", "at":at, "took":took}).to_string()
+        };
+        let lines = [
+            line("one", "docs", json!({"agent":100})),
+            line("two", "docs", json!({"agent":300})),
+            line("three", "ship", json!({"github":900})),
+            line("two", "docs", json!({"agent":300})),
+        ];
+        std::fs::write(state.join(FILE), lines.join("\n")).unwrap();
+
+        ARRIVAL_READS.set(0);
+        let said = report(state);
+        assert_eq!(
+            said["areas"],
+            json!([
+                {"area":"ship", "changes":1, "total_ms":900_000, "mean_ms":900_000,
+                    "p95_ms":900_000, "longest":"github"},
+                {"area":"docs", "changes":2, "total_ms":400_000, "mean_ms":200_000,
+                    "p95_ms":300_000, "longest":"agent"}
+            ])
+        );
+        assert_eq!(ARRIVAL_READS.get(), 1);
+        assert_eq!(said["week"], week(state));
     }
 
     #[test]
