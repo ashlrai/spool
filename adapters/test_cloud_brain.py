@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cloud_brain import Refused, jobs_of, pull
+from cloud_brain import Refused, jobs_of, pull, run_started
 
 
 class Lease:
@@ -52,6 +52,11 @@ class CloudBrainTests(unittest.TestCase):
         second = pull(lease, "factory", checkpoint, 105)
         self.assertEqual(second["started"], [])
         self.assertEqual(second["epoch"], first["epoch"])
+
+    def test_each_started_job_is_run_once(self):
+        ran = []
+        self.assertEqual(run_started(["fix", "docs"], ran.append), ["fix", "docs"])
+        self.assertEqual(ran, ["fix", "docs"])
 
     def test_a_laptop_that_is_still_beating_keeps_the_lease(self):
         lease = Lease()

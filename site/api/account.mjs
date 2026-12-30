@@ -1,5 +1,5 @@
 import { fail, json } from '../lib/cloud.mjs'
-import { checkQuota, currentSession, pricingOf, readEntitlement } from '../lib/account.mjs'
+import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed } from '../lib/account.mjs'
 import { guard, runtime } from '../lib/runtime.mjs'
 
 export function handler(options = {}) {
@@ -20,7 +20,7 @@ export function handler(options = {}) {
     return json({
       user: { login: current.user.login, name: current.user.name },
       csrf: current.session.csrf,
-      plan: { id: entitlement.planId, name: entitlement.planName, status: entitlement.status },
+      plan: { id: entitlement.planId, name: entitlement.planName, status: entitlement.status, subscribed: subscribed(entitlement.stripeSubscriptionId, entitlement.status) },
       plans: (pricing?.plans ?? []).map(({ id, name, price, stripePriceId }) => ({ id, name, price, paid: Boolean(stripePriceId) })),
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
