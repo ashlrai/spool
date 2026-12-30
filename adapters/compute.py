@@ -359,6 +359,10 @@ def proc(name):
     return lines()
 
 
+def linux_lines(raw):
+    return io.StringIO(raw) if isinstance(raw, str) else (raw or ())
+
+
 FIRST_FIELD = re.compile(r"\S+")
 
 
@@ -369,8 +373,7 @@ def linux_cpu(raw, selected=None):
     if not wanted:
         return None
     work = idle = 0
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         # A small affinity mask can leave most CPUs outside the sample.
         match = FIRST_FIELD.search(line)
         if not match or match[0] not in wanted:
@@ -392,8 +395,7 @@ def linux_counters(raw, names, unit, size):
     # Bytes for each name, in order. Stop reading once all are found.
     values = {}
     names = tuple(names)
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         if not line.lstrip().startswith(names):
             continue
         parts = line.split()
@@ -415,8 +417,7 @@ def linux_memory(raw):
 def linux_stalls(raw):
     # Use the kernel's 10-second PSI averages, not its cumulative stall time.
     levels = {}
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         parts = line.split()
         if len(parts) >= 2 and parts[1].startswith("avg10="):
             percentage = optional(float, parts[1][6:])
