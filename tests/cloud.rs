@@ -527,8 +527,10 @@ fn a_token_that_no_longer_counts_is_an_error_that_says_what_to_do() {
 fn a_login_waits_for_the_person_also_when_an_answer_is_lost() {
     let factory = Factory::new();
     let pending = || Some((400, json!({"error":"authorization_pending"})));
+    let busy = Some((429, json!({"error":"slow_down"})));
+    let away = Some((503, json!({"error":"unavailable"})));
     let token = Some((200, json!({"device_token":TOKEN})));
-    let url = answers(vec![started(), pending(), None, pending(), token]);
+    let url = answers(vec![started(), pending(), None, busy, away, token]);
     let out = factory.spool(&url, &["login"]);
     assert!(
         out.status.success(),

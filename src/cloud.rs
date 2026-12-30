@@ -223,8 +223,10 @@ fn login() -> Result<Value> {
         if error == "expired" {
             bail!("the device code expired; run spool cloud login again");
         }
+        // It gets too many questions, or its database is away for a moment. That passes.
+        let waits = ["", "authorization_pending", "slow_down", "unavailable"];
         ensure!(
-            error == "authorization_pending" || error.is_empty(),
+            waits.contains(&error),
             "the cloud API refused the device login"
         );
         thread::sleep(Duration::from_secs(interval));
