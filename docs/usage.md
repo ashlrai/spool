@@ -30,6 +30,10 @@ claude-week    At this pace Claude's week is used up on Friday at about 1 PM, 21
                latest first.
 codex-primary  At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
                period ended with 31% left.
+claude-week    Claude's week had 0% left at its last reset. Over four weeks it was 4% on
+               average, which is under 5%.
+codex-primary  Codex's week had 31% left at its last reset. Over four weeks it was 31% on
+               average, which is not under 5%.
 ```
 
 This starts no model. Without `--refresh` you see the last readings. `--watch 120`
@@ -90,6 +94,9 @@ In JSON, `leftover` has the first line, and each window its `summary`, its `fore
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
 `past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
 a period that nobody read has `null` for what was left, which is not nothing.
+`at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
+weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
+ones and those that came early.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
@@ -132,6 +139,9 @@ because A's one call stays good until the week is over.
 
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
+
+`spool usage --resets` lists each account by what starts over or ends next on it, the
+soonest first, with how much is left of that. An account without a known reset comes last.
 
 ## What a job takes
 
