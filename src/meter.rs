@@ -331,6 +331,9 @@ struct Collected {
     windows: Map<Reading>,
     #[serde(default)]
     disabled_windows: Vec<String>,
+    /// Limits that the plan does not have, so they hold nothing back.
+    #[serde(default)]
+    absent_windows: Vec<String>,
     /// What the models of a tool are called, for each tool and alias.
     #[serde(default)]
     models: Map<Map<name::Offer>>,
@@ -338,13 +341,16 @@ struct Collected {
 
 impl Collected {
     fn validate(&self, c: &Collector, start: u64) -> Result<()> {
-        let all: BTreeSet<_> = self.windows.keys().chain(&self.disabled_windows).collect();
+        let without = self.disabled_windows.iter().chain(&self.absent_windows);
+        let count = self.windows.len() + without.clone().count();
+        let all: BTreeSet<_> = self.windows.keys().chain(without).collect();
         ensure!(
             self.version == 1
                 && self.observed_at >= start
                 // A call during the poll must not excuse an impossible reading as late.
                 && self.windows.values().all(|r| r.remaining_bps <= 10_000)
-                && self.windows.len() + self.disabled_windows.len() == c.windows.len()
+                && !self.windows.is_empty()
+                && count == c.windows.len()
                 && c.windows.iter().all(|id| all.contains(id))
                 && (self.disabled_windows.is_empty()
                     || self.windows.values().any(|r| r.remaining_bps == 0)),
@@ -355,7 +361,7 @@ impl Collected {
     }
 
     fn apply(self, pool: &Pool, ledger: &mut Ledger, at: u64, before: &Ledger) -> Result<()> {
-        for id in &self.disabled_windows {
+        for id in self.disabled_windows.iter().chain(&self.absent_windows) {
             ensure!(
                 window_unchanged(before, ledger, id)
                     && ledger
@@ -365,7 +371,7 @@ impl Collected {
                     && ledger.failure(id, at).is_none_or(
                         |f| f.at < self.observed_at || (f.at == self.observed_at && !f.passive)
                     ),
-                "disabled window changed during collection"
+                "a window without a reading changed during collection"
             );
         }
         Sample {
@@ -387,6 +393,11 @@ impl Collected {
             let models = models.into_iter().map(|(id, offer)| (id, plain(offer)));
             let (at, models) = (self.observed_at, models.collect());
             ledger.listed.insert(tool, name::Listed { at, models });
+        }
+        for id in self.absent_windows {
+            let usage = &mut ledger.usage;
+            usage.apply_absent(pool, &id, self.observed_at, at);
+            ledger.clear_window(&id);
         }
         for id in self.disabled_windows {
             ledger.block_window(

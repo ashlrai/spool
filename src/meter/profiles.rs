@@ -9,6 +9,7 @@ const SCREEN: u64 = 600;
 pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for source in names {
+        // The names with `dual` are from before a reading said which limits a plan has.
         let provider = match source.as_str() {
             "codex-dual" => "codex",
             "claude-web" | "claude-cli" | "claude-cli-dual" => "claude",
@@ -68,10 +69,8 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
         };
         match provider {
             "codex" => {
-                map("primary", "codex-primary");
-                if source == "codex-dual" {
-                    map("secondary", "codex-secondary");
-                }
+                map("primary", "codex-short");
+                map("secondary", "codex-week");
                 command.extend(["--limit-id".into(), "codex".into()]);
                 command.push("--require-complete".into());
             }
@@ -85,7 +84,7 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 map("weekly", "muse-week");
             }
             "claude" => {
-                if matches!(source.as_str(), "claude" | "claude-cli-dual") {
+                if source != "claude-web" {
                     map("five_hour", "claude-short");
                 }
                 map("seven_day", "claude-week");
@@ -122,10 +121,8 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
             command = vec![
                 "node".into(),
                 reader.to_str().context("expected UTF-8 path")?.into(),
+                "--dual".into(),
             ];
-            if source == "claude-cli-dual" {
-                command.push("--dual".into());
-            }
             // Collect all tracked Claude balances in one call. Fable is a
             // separate model allowance, never a gate on the entire group.
             if names.iter().any(|id| id == "fable") {

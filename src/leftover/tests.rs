@@ -812,7 +812,7 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
         assert_eq!(data["windows"][id]["at_resets"], Value::Null);
     }
     let none = json!({"last_bps":null,"average_bps":null,"under_goal":null,"read":0,"unread":0,
-        "says":"No reset of Antigravity's week was read yet."});
+        "says":"Antigravity's week was not read yet."});
     assert_eq!(data["windows"]["google-week"]["at_resets"], none);
     let good = resets(&left(&[(2, 600), (1, 200)]));
     let says = "Claude's week had 2% left at its last reset. Over four weeks it was 4% on average, which is under 5%.";

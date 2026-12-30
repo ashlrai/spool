@@ -221,7 +221,6 @@ def codex_inventory(data, now):
         "version": 1,
         "source": "codex",
         "observed_at": now,
-        "recommended_track": "codex-dual" if "secondary" in sources else "codex",
     }
     for source in sources:
         remaining, reset, duration = codex_reading(limits, alias, source, now)
@@ -338,15 +337,21 @@ def mappings_for(provider, mappings):
 def normalize(data, provider, mappings, limit_id, group, now, *, require_complete=False):
     require(isinstance(data, dict) and "error" not in data)
     observed = now
+    absent = []
     if provider == "codex":
         limits, alias = codex_limits(data, limit_id)
         if require_complete:
             sources = codex_sources(limits, alias)
-            again = "Start over in a new folder with "
             if len(sources) > len(mappings):
-                raise Reason(f"Your plan has a second limit. {again}codex-dual in place of codex.")
+                # Only a pool from before December 30 does not know both.
+                raise Reason("Your plan has a second limit, which this pool does not know. "
+                             "Start over in a new folder with spool init.")
             if len(sources) < len(mappings):
-                raise Reason(f"Your plan has only one limit. {again}codex in place of codex-dual.")
+                # Codex calls the only limit primary, whatever its length.
+                _, _, minutes = codex_reading(limits, alias, "primary", now)
+                short = minutes is not None and minutes < 24 * 60
+                absent = [mappings["secondary" if short else "primary"]]
+                mappings = {"primary": mappings["primary" if short else "secondary"]}
     elif provider == "agy":
         limits = agy_limits(data, group)
     elif provider == "muse":
@@ -396,6 +401,9 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         # this form. Never synthesize a reset for the disabled sibling.
         require(exhausted)
         result["disabled_windows"] = disabled
+    if absent:
+        # This plan does not have that limit.
+        result["absent_windows"] = absent
     return result
 
 

@@ -228,7 +228,7 @@ claude --cloud "Do the job in issue 12 of this project, as it says there."
 - Sign in here with `codex login`. A session draws on your ChatGPT plan, and then on credits
   if you have some.
 - Write `"provider": "codex"`, `"env": ["HOME"]` and your Codex windows from `pool.json` (such as
-  `"windows": ["codex-primary"]`, or `["codex-primary", "codex-secondary"]` with `codex-dual`)
+  `"windows": ["codex-short", "codex-week"]`, or `["codex-primary"]` in an older pool)
   instead of `["claude-week"]`, and end the command with `"codex", "--environment", "asenvcfg_ID"`.
 
 OpenAI does not say that a session opens a pull request by itself. If yours does not, open it

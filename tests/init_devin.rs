@@ -483,7 +483,7 @@ fn connect_without_matching_track_names_the_account_and_profile() {
                 "--connect",
                 "opus",
             ],
-            "--connect opus requires --track claude-cli or claude-cli-dual",
+            "--connect opus requires --track claude-cli",
         ),
         (
             vec![
@@ -495,7 +495,7 @@ fn connect_without_matching_track_names_the_account_and_profile() {
                 "--connect",
                 "fable",
             ],
-            "--connect fable requires --track claude-cli or claude-cli-dual with fable",
+            "--connect fable requires --track claude-cli,fable",
         ),
     ] {
         let err = invoke(root, &args, 2);
@@ -1201,11 +1201,11 @@ fn opus_and_fable_without_track_also_name_all_in() {
     for (worker, expected) in [
         (
             "opus",
-            "--connect opus requires --track claude-cli or claude-cli-dual and --all-in",
+            "--connect opus requires --track claude-cli and --all-in",
         ),
         (
             "fable",
-            "--connect fable requires --track claude-cli or claude-cli-dual with fable and --all-in",
+            "--connect fable requires --track claude-cli,fable and --all-in",
         ),
     ] {
         let err = invoke(root, &["init", "kit", "--connect", worker], 2);

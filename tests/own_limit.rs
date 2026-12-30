@@ -138,7 +138,10 @@ fn what_spool_reads_still_counts_beside_it() {
     let pool = home.pool();
     let (groups, fable) = (&pool["groups"], &pool["resources"]["fable"]);
     assert_eq!(groups["claude"]["windows"], json!(["claude-your-limit"]));
-    assert_eq!(groups["codex"]["windows"], json!(["codex-primary"]));
+    assert_eq!(
+        groups["codex"]["windows"],
+        json!(["codex-short", "codex-week"])
+    );
     assert_eq!(fable["windows"], json!(["fable"]));
 }
 

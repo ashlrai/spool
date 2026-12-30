@@ -1008,6 +1008,7 @@ impl Server {
         let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);
         let rows = |key: &str, keys: &[&str]| -> serde_json::Map<_, _> {
             let all = report[key].as_object().into_iter().flatten();
+            let all = all.filter(|(_, row)| row["absent"] != true);
             all.map(|(id, row)| (id.clone(), pick(row, keys))).collect()
         };
         let mut jobs: Vec<_> = queue["jobs"]

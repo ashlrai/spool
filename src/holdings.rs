@@ -465,6 +465,9 @@ impl View<'_> {
             .collect();
         let mut limits = vec![];
         for window in windows {
+            if self.usage["windows"][*window]["absent"] == true {
+                continue;
+            }
             let mut row = self.limit(groups, window);
             let users = members.iter().filter(|(_, r)| draws(r, window));
             let (off, users): (Vec<_>, Vec<_>) = users.partition(|(_, r)| r.disabled);

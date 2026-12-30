@@ -6,6 +6,7 @@ use crate::store::save;
 use crate::transport::{self, PYTHON};
 use crate::{agents, factories, map, meter, show};
 use anyhow::{Context, Result, ensure};
+use clap::builder::{PossibleValue, PossibleValuesParser};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -37,7 +38,7 @@ pub struct Options {
     )]
     peers: Vec<String>,
     /// Configure collectors or dashboard windows without contacting providers.
-    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","grok-cli","glm","muse","devin-pro","devin-max","devin-max-cli","openai","anthropic"])]
+    #[arg(long, value_delimiter = ',', value_parser = profiles())]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
     #[arg(long, requires = "limits")]
@@ -134,6 +135,33 @@ except OSError:
     raise SystemExit(2)
 raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)
 "#;
+
+/// What `--track` takes. The names with `dual` are from when a person had to know how many
+/// limits a plan has. They still work, and nobody has to choose between them any more.
+fn profiles() -> PossibleValuesParser {
+    const NAMES: [&str; 18] = [
+        "codex",
+        "codex-dual",
+        "agy",
+        "claude",
+        "claude-web",
+        "claude-cli",
+        "claude-cli-dual",
+        "duet",
+        "fable",
+        "grok",
+        "grok-cli",
+        "glm",
+        "muse",
+        "devin-pro",
+        "devin-max",
+        "devin-max-cli",
+        "openai",
+        "anthropic",
+    ];
+    let name = |name: &'static str| PossibleValue::new(name).hide(name.ends_with("-dual"));
+    PossibleValuesParser::new(NAMES.map(name))
+}
 
 fn own_limit(text: &str) -> Result<(String, Window), String> {
     let (id, rest) = text.split_once('=').unwrap_or_default();
@@ -1113,8 +1141,8 @@ pub fn init(options: Options) -> Result<Value> {
         .collect();
     for &id in &own {
         let need = match id.as_str() {
-            "opus" => "claude-cli or claude-cli-dual",
-            "fable" => "claude-cli or claude-cli-dual with fable",
+            "opus" => "claude-cli",
+            "fable" => "claude-cli,fable",
             "devin" => "devin-pro, devin-max or devin-max-cli",
             "grok" => "grok or grok-cli",
             _ => id.as_str(),
@@ -1425,10 +1453,7 @@ mod tests {
         assert!(pool.resources["agy"].disabled);
         assert_eq!(pool.groups["agy"].windows, ["google-short", "google-week"]);
         assert_eq!(pool.groups["agy"].limit, 5);
-        assert_eq!(
-            pool.groups["codex"].windows,
-            ["codex-primary", "codex-secondary"]
-        );
+        assert_eq!(pool.groups["codex"].windows, ["codex-short", "codex-week"]);
         assert_eq!(
             pool.groups["claude"].windows,
             ["claude-short", "claude-week"]
@@ -1439,7 +1464,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_profiles_require_all_reported_windows() -> Result<()> {
+    fn a_codex_profile_asks_for_every_limit_a_plan_can_have() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         for profile in ["codex", "codex-dual"] {
             let dir = tmp.path().join(profile);
@@ -1452,11 +1477,8 @@ mod tests {
             let collector = json!(pool.collectors["codex"]);
             let command = collector["command"].as_array().unwrap();
             assert!(command.contains(&json!("--require-complete")));
-            assert!(command.contains(&json!("primary=codex-primary")));
-            assert_eq!(
-                command.contains(&json!("secondary=codex-secondary")),
-                profile == "codex-dual"
-            );
+            assert!(command.contains(&json!("primary=codex-short")));
+            assert!(command.contains(&json!("secondary=codex-week")));
             assert_eq!(collector["windows"], json!(pool.groups["codex"].windows));
         }
         Ok(())
@@ -1950,11 +1972,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir()?;
-        for (profile, dual, fable) in [
-            ("claude-cli", false, false),
-            ("claude-cli-dual", true, false),
-            ("claude-cli,fable", false, true),
-            ("fable,claude-cli-dual", true, true),
+        for (profile, fable) in [
+            ("claude-cli", false),
+            ("claude-cli-dual", false),
+            ("claude-cli,fable", true),
+            ("fable,claude-cli-dual", true),
         ] {
             let dir = temp.path().join(format!("kit {profile}"));
             let kit = cli_init(&dir, &["--track", profile])?;
@@ -1978,13 +2000,8 @@ mod tests {
                 fs::read_to_string(dir.join(".gitignore"))?.contains("claude-usage/node_modules/")
             );
             let path = reader.join("read.mjs");
-            let mut command = vec!["node", path.to_str().unwrap()];
-            let mut windows = vec![];
-            if dual {
-                command.push("--dual");
-                windows.push("claude-short");
-            }
-            windows.push("claude-week");
+            let mut command = vec!["node", path.to_str().unwrap(), "--dual"];
+            let mut windows = vec!["claude-short", "claude-week"];
             assert_eq!(pool.groups["claude"].windows, windows);
             assert_eq!(pool.groups["claude"].limit, 5);
             if fable {
