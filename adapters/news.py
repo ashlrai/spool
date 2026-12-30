@@ -1141,9 +1141,7 @@ def npm_repair_all(project):
             finding.update(evidence[finding["package"]])
         add_fix_evidence(findings, "npm")
         repairs = repairs_in_time(findings, lambda finding: npm_repair_cause(root, finding))
-        return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": skipped,
-                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+        return repair_report(base, len(versions), skipped, repairs)
 
 
 SOURCE_STRING = r'''"(?:[^"\\\n]|\\[^\n])*"'''
@@ -1467,6 +1465,11 @@ def newly_vulnerable(before, after, ecosystem):
     return any((name, advisory) not in known for name, ids in holes for advisory in ids)
 
 
+def repair_report(base, checked, skipped, repairs):
+    return {"version": 1, "source": "osv", "base": base, "checked": checked, "skipped": skipped,
+            "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+
+
 def repairs_in_time(findings, repair):
     """What the project itself names comes first. What there is no time for says so."""
     findings.sort(key=lambda finding: "brought_by" in finding)
@@ -1729,9 +1732,8 @@ def go_repair_all(project):
             finding.update(go_brought_by(clone, relative, module, selected, finding["package"]))
         add_fix_evidence(findings, "Go", GO_REPAIR_MITIGATION)
         repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "Go", go_test_fix))
-        return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": len(module.get("Require") or []) - len(versions),
-                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+        skipped = len(module.get("Require") or []) - len(versions)
+        return repair_report(base, len(versions), skipped, repairs)
 
 
 def cargo_repair_command(root, workspace, args, **options):
@@ -2009,9 +2011,8 @@ def cargo_repair_all(project):
             return repair_cause(clone / relative, finding, "crates.io", test)
 
         repairs = repairs_in_time(findings, repair)
-        return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": sum(not cargo_public(row) for row in graph if row != own),
-                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+        skipped = sum(not cargo_public(row) for row in graph if row != own)
+        return repair_report(base, len(versions), skipped, repairs)
 
 
 def pipenv_repair_files(root):
@@ -2211,9 +2212,7 @@ def pypi_repair_all(project):
         add_import_evidence(root, findings, "PyPI", top_levels=pypi_top_levels(lock, pins))
         add_fix_evidence(findings, "PyPI")
         repairs = [repair_cause(root, finding, "PyPI", pipenv_test_pin) for finding in findings]
-        return {"version": 1, "source": "osv", "base": base, "checked": len(pins),
-                "skipped": total - len(pins),
-                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+        return repair_report(base, len(pins), total - len(pins), repairs)
 
 
 def rubygems_repair_files(root):
@@ -2402,9 +2401,7 @@ def rubygems_repair_all(project):
         add_import_evidence(root, findings, "RubyGems")
         add_fix_evidence(findings, "RubyGems")
         repairs = [repair_cause(root, finding, "RubyGems", rubygems_test_pin) for finding in findings]
-        return {"version": 1, "source": "osv", "base": base, "checked": len(pins),
-                "skipped": total - len(pins),
-                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+        return repair_report(base, len(pins), total - len(pins), repairs)
 
 
 def visible_spans(text):
