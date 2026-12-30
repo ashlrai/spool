@@ -437,7 +437,7 @@ if (split.reads !== 2) process.exit(4);
     def test_excluded_container_text_is_not_measured(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
-function capture(items, selector = "button") {
+function capture(items, selector = "button", opacity = "1") {
     let reads = 0, next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
@@ -445,7 +445,7 @@ function capture(items, selector = "button") {
     const excluded = {parentElement:root, closest:s => s.split(",").includes(selector) ? {} : null};
     const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
     const nodes = items.map(([data, skip]) => ({data, length:data.length, parentElement:skip ? excluded : root}));
-    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const getComputedStyle = el => ({visibility:"visible", opacity:el === excluded ? opacity : "1", color:"black"});
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null,
@@ -468,6 +468,11 @@ if (busy.result !== "[]" || busy.reads !== 0) process.exit(5);
 if (capture(usage, '[aria-busy="false"]').result !== '[["Usage","0% used"]]') process.exit(6);
 const offer = capture([["Credits: $50", true]], '[role="button"]');
 if (offer.result !== "[]" || offer.reads !== 0) process.exit(7);
+const faded = capture(buttons, null, "0");
+if (faded.result !== "[]" || faded.reads !== 1) process.exit(8);
+// A known hidden parent can still separate a label from an amount.
+const blocked = capture([buttons[0], ["Promotional credits", false], buttons[1], ["$5", false]], null, "0");
+if (blocked.result !== "[]" || blocked.reads !== 3) process.exit(9);
 """
         self.node(harness, body)
 

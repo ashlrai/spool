@@ -107,7 +107,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
-        if (hidden(el)) continue;
+        if (hidden(el)) {
+            excluded.set(el, true);
+            continue;
+        }
         if (!match) {
             previous = {text:name, el:el, rect:r};
             continue;
