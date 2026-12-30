@@ -183,6 +183,9 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     await store.createDevice({ device_hash: 'd', user_code: 'ABCD', status: 'pending', expires_at: later })
     assert.deepEqual([await store.approveDevice('d', 'u1'), await other.approveDevice('d', 'u1')], [true, false])
     assert.deepEqual([(await other.consumeDevice('d')).user_id, await store.consumeDevice('d')], ['u1', null])
+    // A code that was used is there for a minute more.
+    assert.equal((await store.deviceByHash('d', now)).user_id, 'u1')
+    assert.equal(await store.deviceByHash('d', now + 120_000), null)
     assert.deepEqual([await store.hitLimit('b', 1), await other.hitLimit('b', 1)], [1, 2])
     // What is over goes as soon as something of its kind comes.
     const count = async table => (await ask(`SELECT count(*)::int AS n FROM ${table}`))[0].n
@@ -217,11 +220,41 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
       await other.saveEntitlement(event(at, status))
       assert.equal((await store.entitlement('u1')).status, now)
     }
+    // The end of a subscription counts before all else, also in a database from before it was kept.
+    await ask('ALTER TABLE subscription_events DROP COLUMN ended')
+    const newer = open()
+    await newer.ready()
+    await newer.saveEntitlement({ ...event(150, 'canceled'), ended: true })
+    for (const at of [191, 300, undefined]) {
+      await store.saveEntitlement(event(at, 'active'))
+      assert.equal((await other.entitlement('u1')).status, 'canceled')
+    }
+    // The customer of an account is kept before it buys, and the first one stays.
+    await store.upsertUser({ user_id: 'u3', github_id: '44', login: 'three', name: null })
+    const [customer, same] = await Promise.all([store.keepCustomer('u3', 'cus_a'), other.keepCustomer('u3', 'cus_b')])
+    assert.equal(customer, same)
+    const { plan, stripe_customer_id } = await store.entitlementByCustomer(customer)
+    assert.deepEqual([plan, stripe_customer_id], ['', customer])
+    assert.equal(await store.keepCustomer('u1', 'cus_a'), 'cus')
+    // Only the one that Stripe does not know any more gives way.
+    assert.equal(await store.keepCustomer('u1', 'cus_a', 'cus_z'), 'cus')
+    assert.equal(await store.keepCustomer('u1', 'cus_a', 'cus'), 'cus_a')
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)
     await store.saveCheckpoint({ user_id: 'u1', factory_id: 'f', body: '{"jobs":[]}' })
     assert.equal((await other.checkpointOf('u1', 'f')).body, '{"jobs":[]}')
+    // Of two that save from the same version, one is too late, also with letters that are not English.
+    let base = createHash('sha256').update('{"jobs":[]}').digest('hex')
+    for (const word of ['Zoë', 'Привет', '你好 \\u0000 😀']) {
+      const bodies = ['one', 'two'].map(name => JSON.stringify({ name, word }))
+      const saved = await Promise.all([store, other].map((one, at) => one.saveCheckpoint({ user_id: 'u1', factory_id: 'f', body: bodies[at] }, base)))
+      assert.deepEqual([...saved].sort(), [false, true])
+      const { body } = await store.checkpointOf('u1', 'f')
+      assert.equal(body, bodies[saved.indexOf(true)])
+      base = createHash('sha256').update(body).digest('hex')
+    }
+    assert.equal(await store.saveCheckpoint({ user_id: 'u1', factory_id: 'none', body: '{}' }, base), false)
     await store.saveGrant({ user_id: 'u1', grant_id: 'g', ciphertext: 'c', scope: 'plan.claude' })
     assert.deepEqual((await other.grants('u1')).map(row => row.scope), ['plan.claude'])
     // A name that somebody gave stays, also in a database from before there were names.

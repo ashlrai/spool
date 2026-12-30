@@ -1269,6 +1269,58 @@ test('another factory at the same address costs the phone neither its key nor it
   await expect(page.getByLabel('Message the leader')).toHaveValue('What is next?')
   await close();await server.stop()
 })
+test('a refusal that comes late takes no key away from a phone that went on with another one',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root)
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  const held=()=>page.evaluate(()=>localStorage.getItem('spool.device')),key=await held()
+  await page.evaluate(()=>{
+    const keys=JSON.parse(localStorage.getItem('spool.keys')??'{}')
+    localStorage.setItem('spool.keys',JSON.stringify({...keys,'0123456789abcdef':'old'}))
+    localStorage.setItem('spool.device','old')
+  })
+  const answer:(()=>void)[]=[]
+  await page.route('**/api/state',async route=>{
+    if(route.request().headers().authorization==='Bearer old')await new Promise<void>(done=>answer.push(done))
+    await route.continue()
+  })
+  await page.reload()
+  await page.evaluate(()=>{window.dispatchEvent(new Event('online'))})
+  await expect.poll(()=>answer.length).toBe(2)
+  answer[0]()
+  await expect.poll(held).toBe(key)
+  const late=page.waitForResponse(r=>r.status()===401)
+  answer[1]()
+  await (await late).finished()
+  await soon(page,expect=>expect(page.getByRole('main',{name:'Home'})).toBeVisible())
+  await expect(page.getByRole('heading',{name:'Pair with Spool'})).toHaveCount(0)
+  expect(await held()).toBe(key)
+  await close();await server.stop()
+})
+test('a message that fails while somebody looks elsewhere comes back into the box that is there',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root,'--leader','local')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  const ask=page.getByLabel('Message the leader'),talk='**/api/leader'
+  await tab(page,'Leader')
+  let cut=()=>{}
+  await page.route(talk,async route=>{
+    if(route.request().method()!=='POST')return route.continue()
+    await new Promise<void>(done=>{cut=done})
+    await route.abort()
+  })
+  await ask.fill('And then?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await tab(page,'Home')
+  await tab(page,'Leader')
+  await expect(page.locator('.mine')).toHaveText('And then?')
+  cut()
+  await soon(page,expect=>expect(ask).toHaveValue('And then?'))
+  await expect(page.locator('.mine')).toHaveCount(0)
+  await close();await server.stop()
+})
 
 test('a refresh leaves everything where the person scrolled it',async({browser,native})=>{
   createFleet(native.root)

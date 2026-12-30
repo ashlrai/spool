@@ -49,6 +49,8 @@ use std::{
 pub(crate) static ENDED: AtomicU64 = AtomicU64::new(0);
 
 const PROOF_SETUP_MS: u64 = 30_000;
+/// Which jobs here were added on the other computer that shares this queue.
+pub(crate) const ELSEWHERE: &str = "elsewhere.json";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -258,7 +260,7 @@ pub(crate) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    plan: Option<String>,
+    pub(crate) plan: Option<String>,
     pub(crate) run: String,
     priority: u8,
     /// When somebody put it first in line, after it had come. The last one wins.
@@ -1687,6 +1689,11 @@ impl Queue<'_> {
         Ok(serde_json::to_value(e)?)
     }
 
+    /// Whether this job was added on the other computer that shares this queue.
+    fn came_from_elsewhere(&self, id: &str) -> bool {
+        read::<BTreeSet<String>>(&self.dir.join(ELSEWHERE)).is_ok_and(|all| all.contains(id))
+    }
+
     /// Put a job before all others that wait, or back where it was.
     fn put_first(&self, id: &str, back: bool) -> Result<Value> {
         let _lock = self.edit()?;
@@ -1991,7 +1998,7 @@ pub(crate) fn activity(
     last: bool,
 ) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let known = match q.known(ledger, since, last.then_some(pool_hash)) {
+    let known = match q.known(ledger, since, last) {
         Some(known) => known,
         None => {
             let (entries, unreadable) = q.entries_at(Some(ledger))?;
@@ -2029,8 +2036,8 @@ pub(crate) fn activity(
             last_verified = sums.last_verified;
         }
     }
-    let of_pool = |e: &&Entry| last && e.status.finished() && e.identity.pool_sha256 == pool_hash;
-    let ended: BTreeSet<_> = entries.iter().filter(of_pool).map(counts::ended).collect();
+    let ended = entries.iter().filter(|e| last && e.status.finished());
+    let ended: BTreeSet<_> = ended.map(counts::ended).collect();
     let last: BTreeSet<_> = ended.iter().take(LAST).map(|(.., id)| id).collect();
     let listed = |e: &Entry| {
         last.contains(&e.id) || since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from))
