@@ -2,7 +2,11 @@
 //! placement. The queue has already checked eligibility for learned receipts.
 mod standby;
 use super::*;
-use crate::engine::{Choice, Engine};
+use crate::{
+    cost,
+    engine::{Choice, Engine},
+    holdings, leftover, outcomes,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LOOKBACK: usize = 128;
@@ -144,6 +148,50 @@ impl Samples {
     }
 }
 
+/// What each plan is likely to leave when it starts over, at the pace `spool usage`
+/// goes by, and how many jobs of the usual size fit in that. A plan is the longest
+/// limit of an account. What the readings or the jobs do not tell is null.
+fn plans(engine: &Engine<'_>, ledger: &Ledger, at: u64) -> Value {
+    let pool = engine.pool;
+    let mut usage = json!({"as_of":at, "windows":ledger.balances(pool, at)});
+    leftover::add_report(pool, engine.state, &mut usage);
+    let levels = leftover::load(engine.state);
+    let mut history = outcomes::History::default();
+    // Without it the usual size is not known.
+    let _ = history.refresh(engine.state);
+    // Accounts with a limit in common are one plan, and the jobs of all of them count.
+    let mut workers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (id, group) in &pool.groups {
+        let limits = group.windows.iter().rev().map(String::as_str);
+        let longest = limits.max_by_key(|id| holdings::length(pool, id));
+        if group.billing == "subscription"
+            && let Some(window) = longest
+        {
+            let members = pool.resources.iter().filter(|(_, r)| r.group == *id);
+            let members = members.map(|(name, _)| name.as_str());
+            workers.entry(window).or_default().extend(members);
+        }
+    }
+    let rows = workers.into_iter().map(|(window, ids)| {
+        let (jobs, since) = history.of(&ids, at);
+        let times: Vec<_> = jobs.iter().map(|job| (job.at, job.ms)).collect();
+        let size = levels.get(window).and_then(|levels| {
+            let (bps, seen) = leftover::took(levels, since, &times);
+            (seen >= cost::ENOUGH && bps > 0.0).then_some(bps / seen)
+        });
+        let row = &usage["windows"][window];
+        let left = row["forecast"]["left_bps"].as_u64();
+        let fit = left
+            .zip(size)
+            .map(|(left, size)| (left as f64 / size) as u64);
+        let plan = json!({"left_bps":left, "sure":row["forecast"]["sure"].as_bool(),
+            "reset_at":row["reset_at"], "bps_per_job":size.map(|size| size.round() as u64),
+            "jobs_left":fit});
+        (window.to_owned(), plan)
+    });
+    Value::Object(rows.collect())
+}
+
 pub(crate) fn forecast(
     engine: &Engine<'_>,
     choice: &Choice,
@@ -249,7 +297,8 @@ pub(crate) fn forecast(
         })
         .collect();
     let mut result = json!({"as_of":at, "minimum_verified":MIN_VERIFIED, "lookback":LOOKBACK,
-              "unreadable":unreadable.len() + damaged.len(), "actions":actions});
+              "unreadable":unreadable.len() + damaged.len(), "actions":actions,
+              "plans":plans(engine, ledger, at)});
     if !damaged.is_empty() || !unreadable.is_empty() {
         let mut next = String::new();
         if !damaged.is_empty() {

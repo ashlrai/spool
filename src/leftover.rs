@@ -31,9 +31,13 @@ const GIVEN: u64 = 500;
 /// Some pools give a limit that never ends an enormous end. No sum with one before this
 /// is too large to count.
 const FAR: u64 = 1 << 40;
-/// How many ended periods are kept of each limit, and how many a report shows.
-const PERIODS: usize = 30;
+/// How many ended periods are kept of each limit. That is four weeks of five hours each,
+/// the shortest that a plan has.
+const PERIODS: usize = 135;
+/// How many a report shows, and how far back it goes for the limit that decides what a plan
+/// loses.
 const SHOWN: usize = 5;
+const FOUR_WEEKS: u64 = 28 * DAY;
 
 /// What was left of a limit at some time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,6 +50,9 @@ pub(crate) struct Level {
     /// makes it earlier than `ends_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended_at: Option<u64>,
+    /// When somebody looked again after that. An older Spool did not write it down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_at: Option<u64>,
 }
 
 impl Level {
@@ -55,6 +62,7 @@ impl Level {
             left_bps,
             ends_at,
             ended_at: None,
+            next_at: None,
         }
     }
 
@@ -156,12 +164,13 @@ fn note(levels: &mut Vec<Level>, new: Level) {
         && (before.ended_at.is_some() || doubtful.over(&new).is_some())
         && before.over(&new).is_none()
     {
-        before.ended_at = None;
+        (before.ended_at, before.next_at) = (None, None);
         levels.pop();
     }
     let begun = begun(levels);
     if let Some(last) = levels.last_mut() {
         last.ended_at = last.over(&new).filter(|_| begun);
+        last.next_at = last.ended_at.map(|_| new.at);
     }
     levels.push(new);
 }
@@ -199,6 +208,25 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
         !drop
     });
     *levels = kept;
+}
+
+/// When each period ended, the latest first, and its last reading. There is none for one
+/// that went by while nobody looked, which only the `length` of a limit tells.
+fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Level>)> {
+    let mut all = vec![];
+    for (n, level) in levels.iter().enumerate() {
+        let Some(end) = level.ended_at else {
+            continue;
+        };
+        all.push((end, Some(level)));
+        let last = n + 1 == levels.len();
+        if let (Some(length), Some(next)) = (length, level.next_at.or(last.then_some(at))) {
+            let missed = next.saturating_sub(end) / length;
+            all.extend((1..=missed).map(|n| (end + n * length, None)));
+        }
+    }
+    all.reverse();
+    all
 }
 
 /// From each reading to the next, the latest first: since when, for how many seconds
@@ -706,6 +734,9 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         let (read_at, end) = levels.last().map_or((0, 0), |l| (l.at, l.ends_at));
         let ends = say(end, false);
         let paid = view.paid(id);
+        // Shorter limits lose nothing that the longest one does not have in the end.
+        let chain = view.chain(id);
+        let decides = paid && chain.first() == Some(&id.as_str());
         let mut text = vec![];
         let row = &mut data["windows"][id];
         row["forecast"] = Value::Null;
@@ -729,7 +760,6 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 ));
             }
             // Until the longest one starts over, this decides how much work there can be.
-            let chain = view.chain(id);
             let used_up = |id: &&&str| found.get(*id).is_some_and(|f| f.used_up_at.is_some());
             let first = chain.iter().find(used_up).copied();
             let holds = first.or_else(|| found.get(chain.first()?)?.through);
@@ -744,8 +774,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             } else {
                 (format!("up to {}", percent(most)), "could", most)
             };
-            // Shorter limits lose nothing that the longest one does not have in the end.
-            if paid && chain.first() == Some(&id.as_str()) && loss >= LITTLE as f64 {
+            if decides && loss >= LITTLE as f64 {
                 lost.push((end, id, format!("{what} of {limit} {would} expire {ends}")));
             }
             row["forecast"] = json!({"left_bps":f.left.round() as u64,"sure":f.sure(),
@@ -773,14 +802,20 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             text.push("It gave its share for today, so other plans go first.".into());
         }
         row["gave_share"] = json!(gave);
-        let ended = levels.iter().rev().filter(|l| l.ended_at.is_some());
-        let ended: Vec<_> = ended.take(SHOWN).collect();
+        // Spool counts the others itself, so it knows them also where nothing was used.
+        let read = decides && matches!(window, Window::Observed { .. });
+        let length = holdings::length(pool, id).filter(|_| read);
+        let past = ended(levels, length, at).into_iter().enumerate();
+        let counts = |n, end| n < SHOWN || decides && end + FOUR_WEEKS >= at;
+        let past = past.take_while(|(n, (end, _))| counts(*n, *end));
+        let past: Vec<_> = past.map(|(_, period)| period).collect();
         let early = |l: &Level| l.ended_at < Some(l.ends_at);
-        let left: Vec<_> = ended.iter().map(|l| percent(l.left_bps as f64)).collect();
-        text.extend(match &ended[..] {
+        let left = |l: Option<&Level>| l.map_or("unknown".into(), |l| percent(l.left_bps as f64));
+        let left: Vec<_> = past.iter().take(SHOWN).map(|(_, l)| left(*l)).collect();
+        text.extend(match &past[..] {
             [] => None,
-            [last, ..] if early(last) => {
-                let when = say(last.ended_at.unwrap_or(0), false);
+            [(when, Some(last)), ..] if early(last) => {
+                let when = say(*when, false);
                 let mut told = format!("It started over early, {when}, with {} left.", left[0]);
                 // The ledger takes no other end while the one it knows is ahead.
                 if row["reset_at"] == last.ends_at && last.ends_at > at && last.ends_at != end {
@@ -800,8 +835,11 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 left.join(", ")
             )),
         });
-        let past = |l: &&Level| json!({"ended_at":l.ended_at,"left_bps":l.left_bps,"read_at":l.at,"early":early(l)});
-        row["past"] = ended.iter().map(past).collect();
+        let past = past.iter().map(|(end, l)| {
+            json!({"ended_at":end,"left_bps":l.map(|l| l.left_bps),"read_at":l.map(|l| l.at),
+                "early":l.is_some_and(early)})
+        });
+        row["past"] = past.collect();
         row["summary"] = json!((!text.is_empty()).then(|| text.join(" ")));
     }
     if view.now.is_empty() {
