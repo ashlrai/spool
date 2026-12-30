@@ -362,7 +362,7 @@ def proc(name):
             while line := optional(file.readline, 1024 * 1024 + 1 - read):
                 read += len(line)
                 if read > 1024 * 1024:
-                    raise ValueError
+                    return
                 yield line.decode("ascii", "replace")
 
     return lines()

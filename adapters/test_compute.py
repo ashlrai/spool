@@ -864,6 +864,14 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
             self.assertEqual(len(read), 103)
 
+    def test_linux_snapshot_keeps_complete_swap_counters_at_the_proc_read_limit(self):
+        host = m.Linux.__new__(m.Linux)
+        host.selected, host.page = None, 4096
+        # The extra byte past the limit is only the first digit of 12.
+        raw = b"pswpin 4\npswpout ".ljust(1024 * 1024) + b"12\n"
+        with patch.object(m.Path, "open", side_effect=[io.BytesIO(b"cpu 1 2 3 4\n"), io.BytesIO(raw)]):
+            self.assertEqual(host.snapshot(), ((6, 4), 16384, None))
+
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
 
