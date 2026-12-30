@@ -443,48 +443,71 @@ fn partition(
     if mission.files.len() < 2 || fits(mission, files, pool, permissions, live)? {
         return Ok(None);
     }
-    let mut parts = Vec::new();
-    let mut current = Part {
-        files: vec![],
-        writable: vec![],
-    };
-    for name in &mission.files {
-        let mut trial_files = current.files.clone();
-        trial_files.push(name.clone());
-        if current.files.is_empty()
-            || part_fits(mission, files, &trial_files, pool, permissions, live)?
-        {
-            current.files = trial_files;
-            if mission.writable.contains(name) {
-                current.writable.push(name.clone());
-            }
-            continue;
-        }
-        if current.writable.is_empty()
-            || !part_fits(mission, files, &current.files, pool, permissions, live)?
-        {
-            return Ok(None);
-        }
-        parts.push(current);
-        current = Part {
-            files: vec![name.clone()],
-            writable: mission
-                .writable
-                .contains(name)
-                .then(|| name.clone())
-                .into_iter()
-                .collect(),
-        };
-        if !part_fits(mission, files, &current.files, pool, permissions, live)? {
-            return Ok(None);
-        }
-    }
-    if current.writable.is_empty()
-        || !part_fits(mission, files, &current.files, pool, permissions, live)?
-    {
+    let reads: Vec<String> = mission
+        .files
+        .iter()
+        .filter(|name| !mission.writable.contains(name))
+        .cloned()
+        .collect();
+    let writes: Vec<String> = mission
+        .files
+        .iter()
+        .filter(|name| mission.writable.contains(name))
+        .cloned()
+        .collect();
+    if writes.is_empty() {
         return Ok(None);
     }
-    parts.push(current);
+    let with_reads = |writable: &[String]| {
+        let mut names = writable.to_vec();
+        names.extend(reads.iter().cloned());
+        names.sort_by_key(|name| {
+            mission
+                .files
+                .iter()
+                .position(|file| file == name)
+                .unwrap_or(usize::MAX)
+        });
+        names
+    };
+    let fits_part = |writable: &[String]| {
+        part_fits(
+            mission,
+            files,
+            &with_reads(writable),
+            pool,
+            permissions,
+            live,
+        )
+    };
+    let mut parts = Vec::new();
+    let mut current = Vec::new();
+    for name in &writes {
+        let mut trial = current.clone();
+        trial.push(name.clone());
+        if current.is_empty() || fits_part(&trial)? {
+            current = trial;
+            continue;
+        }
+        if current.is_empty() || !fits_part(&current)? {
+            return Ok(None);
+        }
+        parts.push(Part {
+            files: with_reads(&current),
+            writable: current,
+        });
+        current = vec![name.clone()];
+        if !fits_part(&current)? {
+            return Ok(None);
+        }
+    }
+    if current.is_empty() || !fits_part(&current)? {
+        return Ok(None);
+    }
+    parts.push(Part {
+        files: with_reads(&current),
+        writable: current,
+    });
     if parts.len() < 2 {
         return Ok(None);
     }
@@ -640,5 +663,46 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_read_only_tail_still_splits_under_the_limit() {
+        let mut m = mission(&[
+            "src/queue/improve/ship.rs",
+            "tests/improve.rs",
+            "src/queue/improve.rs",
+        ]);
+        m.writable = vec![
+            "src/queue/improve/ship.rs".into(),
+            "tests/improve.rs".into(),
+        ];
+        let files = pad(
+            &m,
+            &[
+                "src/queue/improve/ship.rs",
+                "tests/improve.rs",
+                "src/queue/improve.rs",
+            ],
+            426_911,
+        );
+        let pool = pool(393_216);
+        let parts = partition(&m, &files, &pool, &Permissions::default(), false)
+            .unwrap()
+            .expect("writable files can split while the read-only file rides along");
+        assert!(parts.len() >= 2);
+        for part in &parts {
+            assert!(!part.writable.is_empty());
+            assert!(part.files.contains(&"src/queue/improve.rs".into()));
+            let mut body = Map::new();
+            for name in &part.files {
+                body.insert(name.clone(), files[name].clone());
+            }
+            let mut child = m.clone();
+            child.files = part.files.clone();
+            child.writable = part.writable.clone();
+            let size = InputSizes::minimum(&child, &body).unwrap();
+            assert!(size.writer <= 393_216, "{}", size.writer);
+        }
+        assert_eq!(m.verify, vec!["true".to_string()]);
     }
 }
