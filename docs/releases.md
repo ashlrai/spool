@@ -21,7 +21,8 @@ that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
 app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
 password. On Windows, its setup program runs without questions and puts it in the Start
 menu. From then on Spool [keeps itself up to date](#keep-spool-up-to-date). You can still
-run the line again, for the app after you quit it. It always selects the newest release
+run the line again, for the app after you quit it. A Mac app that Spool has updated itself
+is left to it, unless you turned that off. The line always selects the newest release
 on GitHub and does not replace a newer version. To go back to a previous release that
 Spool kept, use [rollback](#go-back) rather than deleting your current installation.
 
@@ -240,6 +241,8 @@ spool upkeep self rollback
 If Spool's updater kept a previous version, this brings it back while the program is idle.
 Spool then waits for a release newer than the one you left. With `--kind desktop` it is
 about the app, which you quit first. Pools, limits and waiting jobs stay as they are.
+On Windows this cannot replace the command line, because the program that you run is the one
+in use.
 It does not select any older release by version number. If no previous version is recorded,
 see [how to choose a download](#choose-a-download) and [verify it](#check-a-download-before-you-run-it).
 For a Homebrew-managed installation, use Homebrew rather than Spool's rollback.

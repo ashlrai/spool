@@ -646,7 +646,7 @@ fn releases() -> Vec<Release> {
 }
 
 /// Versions in their order, which is not that of their letters.
-fn number(version: &str) -> Option<Vec<u32>> {
+pub(crate) fn number(version: &str) -> Option<Vec<u32>> {
     let numbers = version.strip_prefix('v').unwrap_or(version).split('.');
     numbers
         .map(|number| {
