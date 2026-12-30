@@ -640,6 +640,29 @@ exit "$RESULT"
             with self.assertRaisesRegex(release.Unfinished, "has not finished"):
                 release.wait_ci(SHA, minutes=0)
 
+    def test_a_lost_answer_does_not_end_the_wait_for_the_checks(self):
+        good = release.api
+        for lost, goes in ((14, True), (15, False)):
+            left = [release.Lost("gh api did not complete successfully"), ValueError("no JSON")] * 8
+            left = left[:lost]
+
+            def api(route=""):
+                if left and "ci.yml" in route:
+                    raise left.pop()
+                return good(route)
+
+            with self.subTest(lost=lost), patch.object(release, "api", api), patch.object(release.time, "sleep"):
+                if goes:
+                    release.wait_ci(SHA)
+                else:
+                    with self.assertRaises((release.Lost, ValueError)):
+                        release.wait_ci(SHA)
+        # What GitHub did answer counts at once.
+        with patch.dict(self.workflow, {"conclusion": "failure"}), patch.object(release.time, "sleep") as sleep:
+            with self.assertRaisesRegex(release.ReleaseError, "ended with failure"):
+                release.wait_ci(SHA)
+        sleep.assert_not_called()
+
     def test_a_draft_waits_for_the_checks_of_its_commit(self):
         self.tag_object = None
         running = dict(self.workflow, status="in_progress", conclusion=None)
