@@ -2140,6 +2140,14 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let noted = f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
     assert_eq!(noted, json!({"version":1,"noted":"mean","waiting":1}));
+    // The plan shows the request that comes, and leaves the idea for it.
+    f.json(&["improve", "idea", "mean", "Skip rows that are empty."]);
+    for _ in 0..2 {
+        let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+        let goal = plan["next"][0]["goal"].as_str().unwrap();
+        assert!(goal.contains("Skip rows that are None."), "{goal}");
+        assert_eq!(f.json(&["improve", "status"])["waiting"], 2);
+    }
     f.pass();
     f.json(&["queue", "work", "--live"]);
     let asked = f.asked(false);

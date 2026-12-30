@@ -224,6 +224,12 @@ test('what only a person can do is one press away and waits until it is done',as
   await button(page,'See what it needs').click()
   await expect(title(page)).toHaveText('Usage')
   await place(page,'Home').click()
+  list.entries=[...several,{id:'slow-main-github',kind:'slow',ask:'Look at what keeps your changes waiting.',why:'Checks on GitHub took most of the time.',waiting:0,
+    answers:[{id:'open',label:'See the numbers',open:'analytics',away:false},{id:'go',label:'Leave it',away:true}]}]
+  await pick('Look at what keeps your changes waiting.')
+  await button(page,'See the numbers').click()
+  await expect(title(page)).toHaveText('Analytics')
+  await place(page,'Home').click()
   await pick('No agent could finish “Dark colors”. Try again?')
   await expect(button(page,'See what happened')).toBeVisible()
   await pick('Approve the maintenance again?')
