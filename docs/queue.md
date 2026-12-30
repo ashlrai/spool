@@ -147,8 +147,10 @@ finish first, and if they pass, the job is done after all.
 A job that was too large for every worker can have been split into smaller ones, such as
 `ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
 as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
-that nothing counts twice. The check of a smaller one only says that it changed something, so
-`spool queue land` takes the whole job, never one of these.
+that nothing counts twice. Together they stay within the budget of the job: each may spend an
+equal share, and the last one, which runs your checks, what they leave. A job whose budget does
+not pay for one call each is not split, and says so. The check of a smaller one only says that
+it changed something, so `spool queue land` takes the whole job, never one of these.
 
 ### Take over a local queue
 

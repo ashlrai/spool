@@ -1001,7 +1001,8 @@ class Installer:
                 require(not in_use(path), "desktop_running")
             require(local_payload(path, app) == replace, "destination_changed")
         existing = self.tree(path.parent) and exists(path)
-        require(running and is_hex(checksum), "missing_executable_identity")
+        require(running and checksum and re.fullmatch("[0-9a-f]{64}", checksum),
+                "missing_executable_identity")
         binary = Path(running)
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and digest(binary) == checksum, "identity_mismatch")

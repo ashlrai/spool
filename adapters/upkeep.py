@@ -644,17 +644,14 @@ def restart(install, target, now):
                 require(idle is not None, "idle_unknown")
                 require(idle >= REST, "person_at_work")
             quiet(install, cwd, now)
+            retry_reasons = {
+                "open_app_before_retry",
+                "close_extra_instances_before_retry",
+                "app_in_front",
+            }
             if remote:
                 seen = desktop_ready(install, cwd, now)
-                require(
-                    seen
-                    not in {
-                        "open_app_before_retry",
-                        "close_extra_instances_before_retry",
-                        "app_in_front",
-                    },
-                    seen,
-                )
+                require(seen not in retry_reasons, seen)
                 require(seen == "ready", "desktop_unseen")
             plist = install.path / "Contents/Info.plist"
             stamp = None
@@ -666,12 +663,7 @@ def restart(install, target, now):
             said = command(
                 [*words, "now"] if now or remote else words, cwd, timeout=30
             ).decode().strip()
-            if said in {
-                "open_app_before_retry",
-                "close_extra_instances_before_retry",
-                "person_at_work",
-                "app_in_front",
-            }:
+            if said in retry_reasons or said == "person_at_work":
                 asked = False
                 raise Refusal(said)
             require(said.isdecimal(), "restart_failed")

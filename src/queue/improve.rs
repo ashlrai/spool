@@ -1336,6 +1336,7 @@ impl Round<'_> {
             limits: Map::new(),
             revision: None,
             source: Source::default(),
+            programs: Default::default(),
         };
         (mission, tests)
     }
@@ -1588,6 +1589,7 @@ impl Round<'_> {
             revision: None,
             // Its files are the judge's own folder, but they come from the project.
             source: Source::of(&self.tree.dir),
+            programs: Default::default(),
         };
         self.progress.granted += 2;
         self.save()?;

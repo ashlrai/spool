@@ -1093,6 +1093,8 @@ sys.stdin.read()"""
                                        "it and everything inside belong to this user, can be read and lie on one disk, "
                                        "and clean again"})
 
+    # Windows gives every file the same owner, and the listing of a folder has no inode there.
+    @unittest.skipUnless(POSIX, "owners")
     def test_what_somebody_else_left_in_the_temp_folder_is_not_named(self):
         # Every Linux has such folders there, and nobody can do anything about them.
         self.file(self.temp / "image.iso", BLOCK * 6)
@@ -1332,6 +1334,14 @@ sys.stdin.read()"""
         models.found.reads = 0
         list(storage.Storage(60).caches(models))
         self.assertLessEqual(models.found.reads, 12)
+
+        for roots in ([], [str(self.work / "missing")]):
+            self.given["CACHES"] = roots
+            models.found.reads = 0
+            told = storage.Storage(60)
+            self.assertEqual(list(told.caches(models)), [])
+            self.assertEqual(models.found.reads, 0)
+            self.assertEqual(list(told.refused), roots)
 
     def test_a_cache_scan_does_not_compare_every_cache_against_every_other(self):
         for n in range(12):
