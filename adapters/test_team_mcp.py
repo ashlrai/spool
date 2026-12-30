@@ -713,6 +713,24 @@ print(json.dumps(packet))
             m.project(dict(brief, agent="other", enabled=True, share_all=True),
                       "send", "alice", SCOPE, 0)
 
+    def test_inbox_checks_for_blank_text_without_trimming_handoffs(self):
+        copied = []
+
+        class Counted(str):
+            def strip(self):
+                value = super().strip()
+                copied.append(len(value))
+                return value
+
+        text = Counted("x" * 4095 + "\n")
+        messages = [{"id": f"h{i}", "from": "bob", "to": "alice", "at": 1, "text": text} for i in range(16)]
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=16, messages=messages)
+        self.assertEqual(m.project(row, "inbox", "alice", SCOPE, 0)["messages"], messages)
+        self.assertEqual(sum(copied), 0)
+        for blank in ("", " \t\r\n", "\u2003"):
+            with self.assertRaises(ValueError):
+                m.message(dict(messages[0], text=blank), "alice")
+
     def test_inbox_projection_rejects_repeated_handoff_ids(self):
         handoff = {"id": "h", "from": "bob", "to": "alice", "at": 1, "text": "work"}
         row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=2,
