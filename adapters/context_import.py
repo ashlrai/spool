@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import unicodedata
 import zipfile
@@ -171,14 +172,11 @@ def archive_entries(stream):
         if pos < 0:
             break
         if pos + 22 <= len(tail):
-            directory = int.from_bytes(tail[pos + 12:pos + 16], "little")
-            offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
-            comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
+            directory, offset, comment = struct.unpack_from("<IIH", tail, pos + 12)
             if pos + 22 + comment == len(tail) and offset + directory == base + pos:
                 # The current disk and the disk where the directory starts must both be zero.
                 require(tail[pos + 4:pos + 8] == b"\x00" * 4)
-                disk_entries = int.from_bytes(tail[pos + 8:pos + 10], "little")
-                entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
+                disk_entries, entries = struct.unpack_from("<HH", tail, pos + 8)
                 require(disk_entries == entries)
                 if offset >= base:
                     require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
