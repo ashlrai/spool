@@ -440,6 +440,9 @@ def server(child, found):
         require(total <= MAX_ROWS)
         cursor = page["nextCursor"]
         if cursor is not None:
+            # Each earlier page supplied one distinct cursor.
+            if not budget or len(seen) + 1 == MAX_PAGES:
+                break
             require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         # One bad row fails the whole listing, so check before asking for more.
         for row in page["data"]:

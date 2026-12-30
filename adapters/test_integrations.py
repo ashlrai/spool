@@ -755,6 +755,26 @@ class Integrations(unittest.TestCase):
         requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
         self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
 
+    def test_mcp_skips_rows_when_a_limit_blocks_the_next_page(self):
+        for pages, spare_bytes in [(2, 1024), (3, 0)]:
+            child = wire(
+                response(2, apps=[APP]),
+                response(3, marketplaces=[]),
+                page(4, SERVER, cursor="first"),
+                page(5, *([SERVER] * 160), cursor=PRIVATE),
+            )
+            found = {}
+            with (
+                patch("integrations.MAX_PAGES", pages),
+                patch("integrations.LIMIT", len(child.stdout.getvalue()) + spare_bytes),
+                patch("integrations.mcp", wraps=scan.mcp) as project,
+            ):
+                with self.assertRaises(ValueError):
+                    scan.server(child, found)
+            self.assertEqual(project.call_count, 1)
+            self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+            self.safe(found)
+
     def test_mcp_skips_rows_when_the_cursor_repeats(self):
         child = wire(
             response(2, apps=[APP]),
