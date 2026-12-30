@@ -146,6 +146,14 @@ def parse(panel, now):
             "holiday_weekly": expires is not None and expires == deadline, "duet": duet}
 
 
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        require(key not in obj)
+        obj[key] = value
+    return obj
+
+
 if __name__ == "__main__":
     try:
         if len(sys.argv) > 1:
@@ -155,7 +163,7 @@ if __name__ == "__main__":
         if len(raw) > 8192:
             sys.exit("Claude offer labels were longer than 8192 bytes. "
                      "Send only labels from the Usage dialog.")
-        offer = json.loads(raw)
+        offer = json.loads(raw, object_pairs_hook=_unique_object)
         if not isinstance(offer, dict):
             sys.exit("Claude offer labels were not a JSON object. "
                      "Pipe the Usage dialog object itself to standard input.")

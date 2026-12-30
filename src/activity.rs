@@ -321,24 +321,34 @@ pub(crate) fn run_dirs(state: &Path) -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Recent,
+    IncludeLive,
+    LiveFirst,
+}
+
 fn record_paths(
     dirs: &[PathBuf],
     since: u64,
-    include_live: bool,
-) -> Vec<(Reverse<SystemTime>, PathBuf, u64)> {
+    selection: Selection,
+) -> Vec<(Reverse<bool>, Reverse<SystemTime>, PathBuf, u64)> {
     let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
     // The longest time that a job gives a call.
     let hour = Duration::from_secs(3600);
-    let found =
-        spread(dirs, |dir| {
-            let path = dir.join("record.json");
-            // Leftover files and half-made runs are not worth an error here.
-            let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
-            let modified = meta.modified().ok()?;
-            // Nothing is written while an agent works, so ask who still does.
-            (modified >= floor || include_live && modified + hour >= floor && alive(dir))
-                .then_some((Reverse(modified), path, meta.len()))
-        });
+    let found = spread(dirs, |dir| {
+        let path = dir.join("record.json");
+        // Leftover files and half-made runs are not worth an error here.
+        let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
+        let modified = meta.modified().ok()?;
+        // Nothing is written while an agent works, so ask who still does.
+        let older = modified < floor;
+        if older && (selection == Selection::Recent || modified + hour < floor || !alive(dir)) {
+            return None;
+        }
+        let first = selection == Selection::LiveFirst && (older || alive(dir));
+        Some((Reverse(first), Reverse(modified), path, meta.len()))
+    });
     let mut found: Vec<_> = found.into_iter().flatten().collect();
     found.sort_unstable();
     found
@@ -350,10 +360,10 @@ pub(crate) fn select_recent<T>(
     most: usize,
     mut select: impl FnMut(&Path, Record, SystemTime) -> Option<T>,
 ) -> Vec<T> {
-    record_paths(dirs, since, false)
+    record_paths(dirs, since, Selection::Recent)
         .into_iter()
-        .filter(|(_, _, size)| *size <= MAX_BODY)
-        .filter_map(|(Reverse(modified), path, _)| {
+        .filter(|(_, _, _, size)| *size <= MAX_BODY)
+        .filter_map(|(_, Reverse(modified), path, _)| {
             let record = record_head(&path, MAX_BODY).ok()?;
             select(path.parent()?, record, modified)
         })
@@ -367,13 +377,23 @@ pub(crate) fn scan_dirs<T: Send>(
     most: usize,
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> (Vec<T>, usize, bool) {
-    let found = record_paths(dirs, since, true);
+    scan_records(dirs, since, most, Selection::IncludeLive, read)
+}
+
+fn scan_records<T: Send>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    selection: Selection,
+    read: impl Fn(&Path, Record, bool) -> T + Sync,
+) -> (Vec<T>, usize, bool) {
+    let found = record_paths(dirs, since, selection);
     let mut truncated = false;
     let mut unreadable = 0;
     let mut left = MAX_SCAN;
     let mut paths = Vec::new();
     let mut counted = 0;
-    for (_, path, size) in found {
+    for (_, modified, path, size) in found {
         // Its size alone refuses it, so it costs no read and no limit.
         let oversized = size > MAX_BODY;
         if !oversized {
@@ -393,9 +413,13 @@ pub(crate) fn scan_dirs<T: Send>(
             continue;
         }
         left -= size;
-        paths.push(path);
+        paths.push((modified, path));
     }
-    let rows = spread(&paths, |path| -> Option<T> {
+    // Live runs get room in the scan, but the report stays newest first.
+    if selection == Selection::LiveFirst {
+        paths.sort_unstable();
+    }
+    let rows = spread(&paths, |(_, path)| -> Option<T> {
         let record: Record = record_head(path, MAX_BODY).ok()?;
         let dir = path.parent()?;
         let live = record.open() && alive(dir);
@@ -409,7 +433,7 @@ pub(crate) fn scan_dirs<T: Send>(
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
     let as_of = now();
     let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
-    let (mut rows, unreadable, truncated) = scan(state, since, MAX_RUNS, |dir, record, live| {
+    let read = |dir: &Path, record: Record, live: bool| {
         let (mut calls, mut marks) = calls(&record, dir, live);
         calls.retain(|c| c.end.is_none_or(|end| end >= since));
         marks.retain(|m| m.at >= since);
@@ -427,7 +451,14 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             hands: if live { last_app(dir) } else { None },
             run: record.id,
         }
-    })?;
+    };
+    let (mut rows, unreadable, truncated) = scan_records(
+        &run_dirs(state)?,
+        since,
+        MAX_RUNS,
+        Selection::LiveFirst,
+        read,
+    );
     let away = queue::improve::away(state).into_iter();
     rows.extend(away.filter(|a| a.open() || a.at() >= since).map(|a| {
         let mark = |at| Mark {
@@ -817,31 +848,74 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_call_from_before_the_chosen_time_shows_for_as_long_as_somebody_works() {
-        let state = tempfile::tempdir().unwrap();
-        let dir = state.path().join("runs/long");
+    fn long_run(state: &Path) -> fs::File {
+        let dir = state.join("runs/long");
         fs::create_dir_all(&dir).unwrap();
         let at = now() - 40 * 60;
         let events = json!([
             {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}}
         ]);
+        let mut live = record(events);
+        live.id = "long".into();
         let path = dir.join("record.json");
-        fs::write(&path, json!(record(events)).to_string()).unwrap();
+        fs::write(&path, serde_json::to_vec(&live).unwrap()).unwrap();
         let since = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(since).unwrap();
+        let lock = fs::File::create(dir.join("lock")).unwrap();
+        lock.lock().unwrap();
+        lock
+    }
+
+    #[test]
+    fn a_call_from_before_the_chosen_time_shows_for_as_long_as_somebody_works() {
+        let state = tempfile::tempdir().unwrap();
+        let lock = long_run(state.path());
         let options = Options {
             minutes: 15,
             all: false,
             still: false,
         };
         let shown = || run(state.path(), &options).unwrap()["runs"].clone();
-        let lock = fs::File::create(dir.join("lock")).unwrap();
-        lock.lock().unwrap();
         assert_eq!(shown()[0]["calls"][0]["outcome"], "working");
         // A program that starts in another test can still have a copy of it.
         lock.unlock().unwrap();
         assert_eq!(shown(), json!([]));
+    }
+
+    #[test]
+    fn live_runs_stay_visible_after_five_hundred_newer_runs() {
+        let state = tempfile::tempdir().unwrap();
+        let lock = long_run(state.path());
+        let mut finished = record(json!([]));
+        finished.status = "verified".into();
+        for i in 0..500 {
+            finished.id = format!("done-{i}");
+            let dir = state.path().join("runs").join(&finished.id);
+            fs::create_dir(&dir).unwrap();
+            fs::write(
+                dir.join("record.json"),
+                serde_json::to_vec(&finished).unwrap(),
+            )
+            .unwrap();
+        }
+        let options = Options {
+            minutes: 60,
+            all: true,
+            still: false,
+        };
+        let report = run(state.path(), &options).unwrap();
+        let runs = report["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 500);
+        assert_eq!(report["truncated"], true);
+        // The oldest run keeps its place at the end of the report.
+        assert_eq!(runs.last().unwrap()["run"], "long");
+        assert_eq!(runs.last().unwrap()["calls"][0]["outcome"], "working");
+
+        lock.unlock().unwrap();
+        let report = run(state.path(), &options).unwrap();
+        let runs = report["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 500);
+        assert!(runs.iter().all(|r| r["run"] != "long"));
     }
 }

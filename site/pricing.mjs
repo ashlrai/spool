@@ -31,6 +31,31 @@ function priceLine(plan) {
   return `${money(plan.monthly_usd)}${seat} a month, or ${money(plan.annual_usd)}${seat} a year`
 }
 
+const yesNo = value => (value ? 'yes' : 'no')
+
+const METER_NAMES = { hosted_factory_hour: 'Hosted factory hour', agent_run: 'Agent run', compute_minute: 'Compute minute' }
+
+// A unit price can have more than two places. Show all of them, and never only one.
+function unitMoney(amount) {
+  return typeof amount === 'number' && /\.\d$/.test(String(amount)) ? `$${amount}0` : money(amount)
+}
+
+function usageLines(config) {
+  return Object.entries(config.overage_usd ?? {}).map(([meter, overage]) => {
+    const name = Object.hasOwn(METER_NAMES, meter) ? METER_NAMES[meter] : meter
+    const unit = config.meters?.[meter]?.unit
+    const per = unit ? ` per ${unit}` : ''
+    return `${name}: ${unitMoney(overage)}${per} over what a plan includes, ${unitMoney(config.payg_usd?.[meter])}${per} pay as you go.`
+  })
+}
+
+function creditLine(config) {
+  const packs = (config.credit_packs_usd ?? []).map(money)
+  if (!packs.length) return ''
+  const last = packs.pop()
+  return `Credit packs: ${packs.length ? `${packs.join(', ')} and ${last}` : last}.`
+}
+
 function envNames(plan) {
   return [plan.stripe_price_monthly_env, plan.stripe_price_annual_env].filter(Boolean)
 }
@@ -45,15 +70,20 @@ export function html(config) {
 <h2>${safe(plan.name)}</h2>
 <p>${safe(priceLine(plan))}.</p>
 <p>Included each month: ${safe(included(plan))}.</p>
-<p>Hosted factory: ${plan.hosted_factory ? 'yes' : 'no'}. Outcome charging: ${plan.billing.outcome ? 'on' : 'off'}.</p>
+<p>Hosted factory: ${yesNo(plan.hosted_factory)}. Failover: ${yesNo(plan.failover)}. Outcome charging: ${plan.billing.outcome ? 'on' : 'off'}.</p>
 ${stripe}
 </article>`
   }).join('\n')
+  const lines = usageLines(config)
+  const usage = lines.length
+    ? `\n<section>\n<h2>Usage prices</h2>\n<ul>\n${lines.map(line => `<li>${safe(line)}</li>`).join('\n')}\n</ul>\n</section>`
+    : ''
+  const credits = creditLine(config)
   return `<main id="content" class="pricing">
 <h1>Spool Cloud pricing</h1>
 <p>Local stays free. Paid plans keep a factory running when the laptop is closed. A year is ${safe(config.annual_months_charged)} months of the monthly price.</p>
 <p>Bring your own compute is not billed. Outcome charging is off.</p>
-${plans}
+${plans}${usage}${credits ? `\n<p>${safe(credits)}</p>` : ''}
 </main>`
 }
 
@@ -63,14 +93,17 @@ export function markdown(config) {
     const stripe = names.length ? ` Stripe prices come from ${names.join(' and ')}.` : ' This plan has no Stripe price.'
     return `## ${plan.name}
 
-${priceLine(plan)}. Included each month: ${included(plan)}. Hosted factory: ${plan.hosted_factory ? 'yes' : 'no'}. Outcome charging: ${plan.billing.outcome ? 'on' : 'off'}.${stripe}`
+${priceLine(plan)}. Included each month: ${included(plan)}. Hosted factory: ${yesNo(plan.hosted_factory)}. Failover: ${yesNo(plan.failover)}. Outcome charging: ${plan.billing.outcome ? 'on' : 'off'}.${stripe}`
   }).join('\n\n')
+  const lines = usageLines(config)
+  const usage = lines.length ? `\n\n## Usage prices\n\n${lines.map(line => `- ${line}`).join('\n')}` : ''
+  const credits = creditLine(config)
   return `# Spool Cloud pricing
 
 Local stays free. Paid plans keep a factory running when the laptop is closed. A year is ${config.annual_months_charged} months of the monthly price.
 
 Bring your own compute is not billed. Outcome charging is off.
 
-${plans}
+${plans}${usage}${credits ? `\n\n${credits}` : ''}
 `
 }
