@@ -1213,29 +1213,7 @@ impl<'a> Hub<'a> {
             return self.closed(d, "Every change in it failed a check.");
         }
         self.push(branch, head, seen, &[])?;
-        let first = made.first().and_then(|(_, text)| text.lines().next());
-        let title = match (first, made.len()) {
-            (None, _) => "Bring the branches together".into(),
-            (Some(one), 1) => one.to_owned(),
-            (Some(one), all) => format!("{one} and {} more", all - 1),
-        };
-        let mut body = "Written and tested by Spool.".to_owned();
-        // Not in the commits, because one that is left out later stays in the
-        // history. And first, where a long text cannot push it out.
-        for (commit, _) in &made {
-            let change = self
-                .log
-                .iter()
-                .find(|c| c.commit.as_deref() == Some(commit));
-            if let Some(issue) = change.and_then(|c| c.issue) {
-                body.push_str(&format!("\n\nCloses #{issue}"));
-            }
-        }
-        for (_, text) in made {
-            body.push_str("\n\n### ");
-            body.push_str(&text);
-        }
-        shorten(&mut body, 60_000);
+        let (title, body) = self.words(&made);
         if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
@@ -1270,6 +1248,57 @@ impl<'a> Hub<'a> {
         d.search = None;
         d.unchecked = !self.tree.elsewhere;
         d.queued = false;
+        Ok(())
+    }
+
+    /// Title and body of the request for these changes. `Closes` is written
+    /// here, not in the commits, because a change left out later stays in the
+    /// history, and an issue edited after the request went out must not close.
+    fn words(&self, made: &[(String, String)]) -> (String, String) {
+        let first = made.first().and_then(|(_, text)| text.lines().next());
+        let title = match (first, made.len()) {
+            (None, _) => "Bring the branches together".into(),
+            (Some(one), 1) => one.to_owned(),
+            (Some(one), all) => format!("{one} and {} more", all - 1),
+        };
+        let mut body = "Written and tested by Spool.".to_owned();
+        // First, where a long text cannot push it out.
+        for (commit, _) in made {
+            let change = self
+                .log
+                .iter()
+                .find(|c| c.commit.as_deref() == Some(commit));
+            if let Some(issue) = change.and_then(|c| c.issue) {
+                body.push_str(&format!("\n\nCloses #{issue}"));
+            }
+        }
+        for (_, text) in made {
+            body.push_str("\n\n### ");
+            body.push_str(text);
+        }
+        shorten(&mut body, 60_000);
+        (title, body)
+    }
+
+    /// Rewrite the open request from the log as it is now, without sending a
+    /// new commit or starting the checks again.
+    fn refresh(&self, d: &Delivery, head: &str) -> Result<()> {
+        let made = self.tree.made(&format!("{}..{head}", self.there()))?;
+        let (title, body) = self.words(&made);
+        let number = d.number.context("missing number")?.to_string();
+        self.text(
+            &[
+                "gh",
+                "pr",
+                "edit",
+                &number,
+                "--title",
+                &title,
+                "--body-file",
+                "-",
+            ],
+            body.as_bytes(),
+        )?;
         Ok(())
     }
 
@@ -1910,6 +1939,8 @@ impl<'a> Hub<'a> {
         }
         if d.queued {
             if self.queued(&number)? {
+                // The queue merges later. Keep Closes in step with the issues.
+                self.refresh(d, head)?;
                 d.why = Some("In GitHub's merge queue".into());
             } else if !self.merged(d, &view()?)? {
                 // The queue gave it back, because a check failed together with what
@@ -1919,6 +1950,9 @@ impl<'a> Hub<'a> {
             }
             return Ok(None);
         }
+        // The issue may have been edited since the request went out. GitHub
+        // closes whatever the merged text still names.
+        self.refresh(d, head)?;
         // Only the exact commit whose checks were read here.
         self.text(
             &[

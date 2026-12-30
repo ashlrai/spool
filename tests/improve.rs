@@ -3921,6 +3921,25 @@ fn an_issue_edited_while_its_change_is_out_is_not_closed_by_it() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
+    let mut asked = issue(12, "An empty list fails", &["mean"]);
+    let f = with_issues(&[asked.clone()]);
+    f.round();
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+
+    // The request already says it closes the issue. A later edit and a new
+    // label mean that merge must not close the new text.
+    asked["bodyText"] = json!("It should give one.");
+    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
+    f.issues(&[asked]);
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
+    assert!(!f.request()["body"].to_string().contains("Closes"));
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_stays_open_when_its_change_is_left_out_and_goes_again() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     f.ci("");
