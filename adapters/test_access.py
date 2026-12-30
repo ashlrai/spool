@@ -756,6 +756,17 @@ class Readiness(unittest.TestCase):
             self.addCleanup(item.stop)
         self.assertEqual(access.executable("codex"), self.root / program)
 
+    def test_windows_path_links_cannot_add_network_shares(self):
+        local = PureWindowsPath(r"C:\bin")
+        spec = importlib.util.spec_from_file_location("linked_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch("pathlib.Path", PureWindowsPath), patch.object(os, "name", "nt"), \
+                patch.object(os, "pathsep", ";"), patch.dict(os.environ, PATH=rf"C:\link;{local}", clear=True), \
+                patch.object(os.path, "realpath", side_effect=[r"\\server\share\bin", str(local)]):
+            spec.loader.exec_module(fresh)
+            self.assertEqual(fresh.SEARCH, (local,))
+            self.assertEqual(fresh.environment(local, False)["PATH"], str(local))
+
     def test_repeated_path_entries_are_validated_once(self):
         spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)
         fresh = importlib.util.module_from_spec(spec)
