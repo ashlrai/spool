@@ -1547,6 +1547,12 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
 
+    def test_label_drops_uuids_without_a_key(self):
+        value = "01234567-89AB-4cde-8F01-23456789abcd"
+        for text in (value, f"Model X ({value})", value.replace("-", "")):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
+
     def test_label_drops_host_names_with_or_without_a_separator(self):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
