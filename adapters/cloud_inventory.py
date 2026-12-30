@@ -297,13 +297,12 @@ def active_count(body):
                 and isinstance(row.get("cwd"), str) and row["cwd"]
                 and not any(key in row for key in ("cloud", "remote", "cloudSessionId")))
         if row.get("kind") == "interactive":
-            require(type(row.get("pid")) is int and row["pid"] > 0
-                    and row.get("status") in ("busy", "waiting", "idle"))
-            key = row["pid"]
+            key = row.get("pid")
+            require(type(key) is int and key > 0 and row.get("status") in ("busy", "waiting", "idle"))
         else:
+            key = row.get("id")
             require(row.get("kind") == "background" and row.get("state") in ("working", "blocked")
-                    and isinstance(row.get("id"), str) and row["id"])
-            key = row["id"]
+                    and isinstance(key, str) and key)
         require(key not in seen)
         seen.add(key)
     return len(rows)
