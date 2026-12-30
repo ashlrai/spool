@@ -293,7 +293,8 @@ export type Operation =
   | {op:'teamForget';id:string;expect:string}
   | {op:'teamSend';id:string;to:string;text:string;replyTo?:string}
   | {op:'teamRead';id:string;kind:'message'|'memory'}
-  | {op:'teamAck'|'teamRespond';id:string}
+  | {op:'teamAck';id:string;leader?:true}
+  | {op:'teamRespond';id:string}
   | {op:'teamWork';poolSha256:string;revision:number;agents:string[];messages:string[]}
   | {op:'providers';refresh:boolean;cloud?:boolean}
   | {op:'offers';refresh:boolean;openUsage?:boolean}

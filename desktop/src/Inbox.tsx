@@ -64,7 +64,7 @@ function go(app:App,{job,account,key,provider,host}:Entry,to:string){
       return of?.fix==='key'?helpFor(of)![2](app,of):open({type:'factory'})
     }
     case 'offers':return navigate('usage','Offers')
-    case 'queue':case 'improve':case 'updates':return navigate(to)
+    case 'queue':case 'improve':case 'updates':case 'analytics':return navigate(to)
     default:navigate(({disk:'compute',proposal:'memory',outbox:'network'} as const)[to]??'overview')
   }
 }

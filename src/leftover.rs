@@ -263,13 +263,14 @@ fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Le
 }
 
 /// What a limit had left when it started over, the last time and on average of four weeks.
-fn at_resets(limit: &str, past: &[(u64, Option<&Level>)], at: u64) -> Value {
+fn at_resets(limit: &str, read: bool, past: &[(u64, Option<&Level>)], at: u64) -> Value {
     // What was there at one that came early nobody had the time to use.
     let due = |l: &Level| l.ended_at == Some(l.ends_at);
     let past = past.iter().filter(|(_, l)| l.is_none_or(due));
     let past: Vec<_> = past.map(|(end, l)| (*end, l.map(|l| l.left_bps))).collect();
     let mut says = match past.first() {
-        None => format!("No reset of {limit} was read yet."),
+        None if !read => format!("{limit} was not read yet."),
+        None => format!("{limit} has not started over since Spool reads it."),
         Some((_, None)) => format!("Nobody read what {limit} had left at its last reset."),
         Some((_, Some(left))) => {
             let left = percent(*left as f64);
@@ -821,6 +822,9 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         let mut text = vec![];
         let row = &mut data["windows"][id];
         row["forecast"] = Value::Null;
+        if row["absent"] == true {
+            continue;
+        }
         if let Some(f) = found.get(id.as_str()) {
             let credit = holdings::is_credit(pool, id);
             let over = if credit { "ends" } else { "starts over" };
@@ -892,7 +896,8 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         let past: Vec<_> = past.map(|(_, period)| period).collect();
         // A credit ends and does not start over, and a rolling limit never does at once.
         let starts = !holdings::is_credit(pool, id) && !matches!(window, Window::Rolling { .. });
-        row["at_resets"] = json!((decides && starts).then(|| at_resets(&limit, &past, at)));
+        let resets = || at_resets(&limit, !levels.is_empty(), &past, at);
+        row["at_resets"] = json!((decides && starts).then(resets));
         let early = |l: &Level| l.ended_at < Some(l.ends_at);
         let left = |l: Option<&Level>| l.map_or("unknown".into(), |l| percent(l.left_bps as f64));
         // What an early reset found was given back and not lost, so no period ended with it.
@@ -943,7 +948,8 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         all => format!("At this pace {}.", all.join(", and ")),
     };
     if known && !silent.is_empty() {
-        let all = pool.windows.keys().filter(|id| view.paid(id)).count();
+        let there = |id: &&String| view.paid(id) && data["windows"][*id]["absent"] != true;
+        let all = pool.windows.keys().filter(there).count();
         summary += &format!(
             " There is no forecast for {} of {all} limits.",
             silent.len()

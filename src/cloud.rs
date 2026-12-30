@@ -83,12 +83,11 @@ fn saved_path() -> Result<PathBuf> {
 
 fn load() -> Result<Saved> {
     let path = saved_path()?;
-    let raw = fs::read(&path).context("sign in with spool cloud login first")?;
+    let first = "sign in with `spool cloud login` first";
+    ensure!(path.try_exists()?, first);
+    let raw = fs::read(&path).context("cloud login is unreadable")?;
     let saved: Saved = serde_json::from_slice(&raw).context("cloud login is unreadable")?;
-    ensure!(
-        !saved.token.is_empty(),
-        "sign in with spool cloud login first"
-    );
+    ensure!(!saved.token.is_empty(), first);
     Ok(saved)
 }
 
