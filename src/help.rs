@@ -33,7 +33,7 @@ const GROUPS: [(&str, &str); 9] = [
         "Improve",
         "improve check prove news upkeep changelog experiment cycle community contribute receive",
     ),
-    ("Keys and accounts", "vault account as"),
+    ("Keys and accounts", "vault account as cloud"),
     ("Computers", "compute storage peer"),
     ("For programs", "schema mcp observe bus"),
 ];
@@ -522,6 +522,9 @@ spool integrations
 spool integrations --refresh --fleet
 spool offers
 spool offers --refresh
+spool cloud login
+spool cloud link
+spool cloud status
 spool topology
 spool topology --refresh --fleet
 spool browser status
