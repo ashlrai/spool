@@ -956,6 +956,19 @@ class Readiness(unittest.TestCase):
                 access.run(self.root, "claude", ("auth", "status"), self.root, 2.0)
             start.assert_not_called()
 
+    def test_probe_rejects_an_exit_code_received_after_the_deadline(self):
+        fake = Mock(returncode=1, stdout=io.BytesIO(b"Not logged in\n"))
+
+        def wait(timeout):
+            clock.return_value = 3.0
+            return 1
+
+        fake.wait.side_effect = wait
+        with patch.object(access.time, "monotonic", return_value=0.0) as clock, \
+                patch.object(access.subprocess, "Popen", return_value=fake):
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "codex", ("login", "status"), self.root, 2.0)
+
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
         with patch.object(access.subprocess, "Popen", return_value=fake) as start:

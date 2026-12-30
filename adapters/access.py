@@ -227,6 +227,7 @@ def run(exe, tool, args, folder, deadline):
             body = reader.result(timeout=max(0, until - time.monotonic()))
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
+        require(until > time.monotonic())
         if not WINDOWS:
             with suppress(OSError):
                 os.killpg(child.pid, signal.SIGKILL)
