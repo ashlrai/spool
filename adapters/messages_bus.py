@@ -92,7 +92,8 @@ def packet(args, action, reviewed=None):
         # Printable characters need no category lookup; the rest are looked up once each.
         check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
         if not body.isprintable():
-            non_ascii = re.sub(r"[\x00-\x7f]+", "", body)
+            # Unicode word characters are printable. Invisible fillers were rejected above.
+            non_ascii = re.sub(r"[\x00-\x7f\w]+", "", body)
             if not non_ascii.isprintable():
                 check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
                               for char in set(non_ascii)))

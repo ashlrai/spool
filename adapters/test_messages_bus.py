@@ -154,6 +154,13 @@ class PacketTests(unittest.TestCase):
 
     def test_category_checks_collect_only_non_ascii_characters(self):
         text = "".join(chr(index) for index in range(32, 127)) + "\u00a0" * 10
+        self.assert_one_collected_character(text)
+
+    def test_category_checks_skip_non_ascii_letters(self):
+        text = "".join(chr(0xAC00 + index) for index in range(1024)) + "\u00a0"
+        self.assert_one_collected_character(text)
+
+    def assert_one_collected_character(self, text):
         data = json.dumps(dict(self.row, text=text)).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
         collected = []
