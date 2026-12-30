@@ -343,7 +343,8 @@ def merged(since):
             stack.extend(by_sha[node][1].split())
     buckets = {sha: [] for sha in chain}
     for row in commits:
-        if " " not in row[1] and not row[3].startswith("Spool v"):
+        if " " not in row[1] and not re.fullmatch(
+                r"Spool v\d+\.\d+\.\d+(?: on the website| in Homebrew)?", row[3]):
             buckets[owner[row[0]]].append(row)
     sent, own = [], []
     for sha in chain:

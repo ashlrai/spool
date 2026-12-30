@@ -825,6 +825,15 @@ class PublishTests(unittest.TestCase):
             publish.entry("v0.1.1", "v0.1.0")
         self.assertEqual([change["title"] for change in asked.call_args[0][1]], ["Late"])
 
+    def test_release_notes_keep_other_titles_starting_with_spool_v(self):
+        for title, keep in (("Spool verifies downloads", True), ("Spool v0.1.1 fixes a crash", True),
+                            ("Spool v0.1.1", False), ("Spool v0.1.1 on the website", False),
+                            ("Spool v0.1.1 in Homebrew", False)):
+            fields = "\0".join((NEW, OLD, "a", title, "", "2026-01-01T00:00:00+00:00"))
+            with self.subTest(title=title), patch.object(publish, "run", side_effect=[fields, "[]"]):
+                sent, own = publish.merged("v0.1.0")
+                self.assertEqual([change["title"] for change in sent + own], [title] if keep else [])
+
     def test_a_pull_request_is_one_change_and_each_of_the_loop_too(self):
         repo, pulls = self.root / "repo", []
         repo.mkdir()
