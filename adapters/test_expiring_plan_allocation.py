@@ -98,6 +98,16 @@ class ExpiringPlanAllocation(unittest.TestCase):
         result = self.propose([plan("p", remaining=9007199254740993)], [job("j", cost=0.5)])
         self.assertEqual(result["plans"][0]["remaining"], Decimal("9007199254740992.5"))
 
+    def test_a_cost_in_exponent_notation_is_charged_in_full(self):
+        data = {"now": 100, "plans": [plan("p", remaining=1)], "jobs": [job("j", cost=1e-300)]}
+        raw = json.dumps(data).encode()
+        compact = self.invoke(raw)
+        self.assertEqual(compact.returncode, 0, compact.stderr)
+        self.assertEqual(compact.stdout, self.invoke(json.dumps(data, indent=4).encode()).stdout)
+        result = json.loads(compact.stdout, parse_float=Decimal)
+        self.assertEqual(result["plans"][0]["remaining"], Decimal("0." + "9" * 300))
+        self.assert_invalid(raw.replace(b"1e-300", b"1e-10001"), "precision")
+
     def test_no_jobs_or_plans(self):
         self.assertEqual(self.propose([], []), {"assignments": [], "plans": [], "unassigned": []})
         self.assertEqual(self.propose([], [job("j", requires=[])])["unassigned"],

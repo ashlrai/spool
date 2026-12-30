@@ -14,6 +14,7 @@ are lists of nonempty strings. Times are in seconds on the same clock. Times,
 costs and balances are nonnegative numbers. A null balance is unknown. Slots
 are nonnegative integers and priorities are integers. Billing is "subscription"
 or "paid". All jobs could start now and must finish strictly before reset.
+Decimal arithmetic that would round at 10,000 significant digits is rejected.
 
 Print assignments and unassigned jobs in descending priority order, breaking
 ties in priority and reset time by input order. The plans list gives each
@@ -149,9 +150,10 @@ def main():
         raw = sys.stdin.buffer.read().decode("utf-8")
         data = json.loads(raw, parse_float=Decimal, parse_constant=invalid_constant,
                           object_pairs_hook=unique)
-        # A rounded subtraction could fund another job with a spent balance.
+        # Exponent notation can need many more digits than the input contains.
+        # Bound the work and refuse to round a balance or a deadline.
         with localcontext() as context:
-            context.prec = max(context.prec, len(raw))
+            context.prec = 10_000
             context.traps[Inexact] = True
             result = allocate(data)
         output = encode(result)
