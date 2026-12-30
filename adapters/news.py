@@ -656,7 +656,8 @@ def advisories(path, fixes=False):
 
 def repair_command(root, args, *, capture=False, errors=False, check=True, timeout=240, env=None, data=None):
     try:
-        with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE if data is not None else None,
+        with subprocess.Popen(args, cwd=root, env=env,
+                              stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                               stderr=subprocess.STDOUT if errors else subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
             try:
@@ -1541,6 +1542,20 @@ def repair_cause(project, finding, ecosystem, test):
     return {**finding, "status": "no_tested_repair", "attempts": attempts}
 
 
+def repair_files(root, ecosystem, manifest, lock):
+    files = []
+    for name in (manifest, lock):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{ecosystem} repair needs committed {manifest} and {lock} files")
+        with path.open("rb") as file:
+            raw = file.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError(f"{ecosystem} repair files are too large")
+        files.append(raw)
+    return files
+
+
 def go_repair_command(root, workspace, args, **options):
     env = dict(os.environ, GO111MODULE="on", GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local",
                GOPATH=str(workspace / "go"), GOCACHE=str(workspace / "go-build"),
@@ -1551,17 +1566,7 @@ def go_repair_command(root, workspace, args, **options):
 
 
 def go_repair_files(root):
-    result = []
-    for name in ("go.mod", "go.sum"):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("Go repair needs committed go.mod and go.sum files")
-        with path.open("rb") as file:
-            raw = file.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("Go repair files are too large")
-        result.append(raw)
-    return result
+    return repair_files(root, "Go", "go.mod", "go.sum")
 
 
 def go_selected(root, workspace):
@@ -1695,17 +1700,7 @@ def cargo_repair_files(clone, relative):
         for name in ("config", "config.toml")
     ):
         raise ValueError("vendored modules and project Cargo config are not supported")
-    files = []
-    for name in ("Cargo.toml", "Cargo.lock"):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("Cargo repair needs committed Cargo.toml and Cargo.lock files")
-        with path.open("rb") as file:
-            raw = file.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("Cargo repair files are too large")
-        files.append(raw)
-    return files
+    return repair_files(root, "Cargo", "Cargo.toml", "Cargo.lock")
 
 
 def cargo_lock_sections(raw):
@@ -1971,17 +1966,7 @@ def cargo_repair_all(project):
 
 
 def pipenv_repair_files(root):
-    files = []
-    for name in ("Pipfile", "Pipfile.lock"):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("PyPI repair needs committed Pipfile and Pipfile.lock files")
-        with path.open("rb") as file:
-            raw = file.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("PyPI repair files are too large")
-        files.append(raw)
-    return files
+    return repair_files(root, "PyPI", "Pipfile", "Pipfile.lock")
 
 
 def pipenv_pins(manifest, raw):
@@ -2183,17 +2168,7 @@ def pypi_repair_all(project):
 
 
 def rubygems_repair_files(root):
-    result = []
-    for name in ("Gemfile", "Gemfile.lock"):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("RubyGems repair needs committed Gemfile and Gemfile.lock files")
-        with path.open("rb") as file:
-            raw = file.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("RubyGems repair files are too large")
-        result.append(raw)
-    return result
+    return repair_files(root, "RubyGems", "Gemfile", "Gemfile.lock")
 
 
 def gem_version_key(version):

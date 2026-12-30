@@ -302,6 +302,17 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(result, [dict(name="Ollama", memory_bytes=10 * m.GIB, cpu_ms=10000),
                                   dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=2000)])
 
+    def test_running_checks_repeated_commands_once_and_keeps_each_reading(self):
+        text = b"524288 00:00:01 ollama serve\n1048576 00:00:02 ollama serve\n" * 10
+        text += b"1024 00:00:03 grep ollama\n" * 20
+        text += b"1048576 00:00:04 vllm serve\n"
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "SERVER", wraps=m.SERVER) as server:
+            rows = list(m.running())
+        self.assertEqual(server.match.call_count, 3)
+        expected = [(m.GIB // 2, 1.0, "ollama serve"), (m.GIB, 2.0, "ollama serve")] * 10
+        self.assertEqual(rows, expected + [(m.GIB, 4.0, "vllm serve")])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"
@@ -1825,6 +1836,11 @@ class ComputeTests(unittest.TestCase):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
 
+    def test_label_drops_device_and_machine_names(self):
+        for key in ("Device Name", "device_name", "MachineName", "machine-name"):
+            self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
+        self.assertEqual(m.label("Model X"), "Model X")
+
     def test_label_drops_asset_tags_with_or_without_a_separator(self):
         for key in ("AssetTag", "Asset Tag", "asset_tag", "asset-tag"):
             self.assertIsNone(m.label(f"Model X ({key}: IT-2048)"), key)
@@ -1853,3 +1869,9 @@ class ComputeTests(unittest.TestCase):
         limit = 2**64 - 1
         self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
         self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))
+
+    def test_linux_cpu_rejects_oversized_counters_before_conversion(self):
+        counter = "9" * 4301
+        with patch.object(m, "int", wraps=int, create=True) as number:
+            self.assertIsNone(m.linux_cpu(f"cpu {counter} 0 0 0"))
+        number.assert_not_called()

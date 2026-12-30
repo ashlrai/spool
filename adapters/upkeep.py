@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from functools import cache
 import hashlib
 import http.client
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -254,6 +255,10 @@ def signed(path, bundle, team, cwd):
 def probed(tool, exe, cwd):
     flags = ["--no-auto-update"] if tool == "grok" else []
     raw = command([exe, *flags, "--version"], cwd)
+    return probe_version(tool, raw)
+
+
+def probe_version(tool, raw):
     try:
         line = raw.decode("ascii").strip()
     except UnicodeDecodeError as exc:
@@ -317,6 +322,7 @@ def cask_receipt(tool, markers, current):
     # LM Studio's cask updates itself, so Homebrew can keep an older receipt
     # or a leftover version folder after the app has already moved on.
     if tool != "lm-studio":
+        markers = list(islice(markers, 2))
         require(len(markers) == 1 and not markers[0].is_symlink(), "manager_version_mismatch")
         return markers[0].name
     matching = []
@@ -350,7 +356,7 @@ def mac_app(tool):
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
                 require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
-                markers = [p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir()]
+                markers = (p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir())
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)
@@ -1345,6 +1351,7 @@ def native_package(install):
 
 
 def check_macos_minimum(minimum):
+    require(isinstance(minimum, str), "unsupported_platform")
     require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
     require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
 
@@ -1356,10 +1363,16 @@ def package_source(install, target, meta):
     arch = {"arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
     require(arch, "unsupported_platform")
     requirements = meta.get("depends_on", {})
-    require(set(requirements) <= {"arch", "macos"}, "unsupported_package")
-    if requirements.get("macos"):
+    require(isinstance(requirements, dict) and set(requirements) <= {"arch", "macos"}, "unsupported_package")
+    if "macos" in requirements:
         minimum = requirements["macos"]
-        require(set(minimum) == {">="} and len(minimum[">="]) == 1, "unsupported_platform")
+        require(
+            isinstance(minimum, dict)
+            and set(minimum) == {">="}
+            and isinstance(minimum[">="], list)
+            and len(minimum[">="]) == 1,
+            "unsupported_platform",
+        )
         check_macos_minimum(minimum[">="][0])
     host = "downloads.cursor.com"
     suffix = meta["version"].partition(",")[2]
@@ -1631,10 +1644,8 @@ def check_bundle(path, tool, target, cwd):
         raise Refusal("preflight_timeout") from exc
     archs = command(["/usr/bin/lipo", "-archs", executable], cwd).decode("ascii").split()
     require(platform.machine() in archs, "unsupported_platform")
-    minimum = info.get("LSMinimumSystemVersion")
-    if minimum:
-        require(isinstance(minimum, str), "unsupported_platform")
-        check_macos_minimum(minimum)
+    if "LSMinimumSystemVersion" in info:
+        check_macos_minimum(info["LSMinimumSystemVersion"])
 
 
 def rename_macos(src, dst, *, swap):
@@ -1835,8 +1846,8 @@ def verify(install, cwd):
         package, bin_path = NPM[install.tool]
         modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
         script = install.prefix / modules / package / bin_path
-        raw = command([node, script, "--version"], cwd).decode("ascii")
-        require(raw.removeprefix("codex-cli ") == install.current)
+        raw = command([node, script, "--version"], cwd)
+        require(probe_version(install.tool, raw) == install.current)
     elif install.manager != "native":
         if (
             PLATFORM == "macos"

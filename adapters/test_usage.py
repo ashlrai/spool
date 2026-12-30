@@ -1782,6 +1782,37 @@ print(json.dumps(%r))
         self.assertEqual(models["gpt-6.0-sol"]["efforts"], ["medium", "low"])
         self.assertLessEqual(len(hashes), 5 * len(rows))
 
+    def test_read_codex_scans_each_service_tier_once_per_model(self):
+        scans = []
+
+        class Tiers(list):
+            def __iter__(self):
+                for tier in super().__iter__():
+                    scans.append(tier["id"])
+                    yield tier
+
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+                "serviceTiers": Tiers([{"id": "standard"}, {"id": "priority"}]),
+            }
+            for i in range(8)
+        ]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 9)
+        self.assertTrue(models["gpt-6.0-sol"]["faster"])
+        self.assertEqual(len(scans), 2 * len(rows))
+
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [
             {

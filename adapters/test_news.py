@@ -1276,6 +1276,15 @@ class NpmRepairTests(unittest.TestCase):
                     self.fail("the command left its child holding the lock")
                 break
 
+    def test_repair_commands_receive_only_explicit_input(self):
+        script = ("import news, sys\n"
+                  "args = [sys.executable, '-c', 'import sys; print(sys.stdin.read())']\n"
+                  "for data in (None, b'given'):\n"
+                  "    sys.stdout.buffer.write(news.repair_command('.', args, capture=True, data=data).stdout)\n")
+        result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parent,
+                                input=b"next job", capture_output=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), [b"", b"given"])
+
     def test_includes_dev_dependencies_when_the_project_omits_them(self):
         (self.root / ".npmrc").write_text("omit=dev\n", encoding="utf-8")
         self.command(self.root, ["git", "add", "--", ".npmrc"])
