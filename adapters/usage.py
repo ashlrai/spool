@@ -241,6 +241,7 @@ def agy_groups(data, wanted=None):
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
+    require("error" not in command["data"])
     groups = command["data"]["groups"]
     require(isinstance(groups, list))
     # Select by exact name only after ruling out ambiguous labels.

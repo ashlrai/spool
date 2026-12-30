@@ -1202,9 +1202,12 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         collision = agy()
         groups = collision["command"]["data"]["groups"]
         groups.append(dict(groups[-1], name="gemini MODELS", disabled=True))
+        failed = agy()
+        failed["command"]["data"]["error"] = PRIVATE
         for bad in (
             dict(data, error={"message": PRIVATE}),
             dict(data, command=dict(data["command"], error=PRIVATE)),
+            failed,
             collision,
         ):
             self.reject(bad, *AGY)
