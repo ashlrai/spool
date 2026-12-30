@@ -7,6 +7,7 @@
 //! signs in. A command finishes what it began once its standard input closes,
 //! so none outlives the supervisor for long, whatever happened to that.
 mod entry;
+pub(crate) mod handover;
 
 use crate::{
     Cli, Command as Typed,
@@ -190,6 +191,8 @@ struct Kept {
     starts: u64,
     /// When the run began that goes on now.
     since: Option<u64>,
+    /// The process of that run.
+    pid: Option<u32>,
     ended_at: Option<u64>,
     ended: Option<String>,
     error: Option<String>,
@@ -241,6 +244,7 @@ impl Kept {
             "status":self.status(alive), "command":self.command(), "starts":self.starts,
             "since":self.since.filter(|_| alive), "ended_at":self.ended_at, "ended":self.ended,
             "error":self.error, "next_at":self.next_at.filter(|_| alive),
+            "pid":self.pid.filter(|_| alive),
         })
     }
 
@@ -309,9 +313,23 @@ impl Kept {
         format!("{name:wide$}  {}\n", lines.join(&gap))
     }
 
+    fn older(
+        &self,
+        name: &str,
+        state: &Path,
+        program: &Path,
+        alive: bool,
+    ) -> Option<handover::Older> {
+        if !alive {
+            return None;
+        }
+        let pid = self.pid.or_else(|| handover::last_pid(state, name))?;
+        handover::older(pid, self.since, program)
+    }
+
     /// Writes down how a run ended and when the next one may start.
     fn finish(&mut self, status: Option<String>, error: Option<String>, quick: bool) {
-        (self.since, self.ended_at, self.after) = (None, Some(now()), false);
+        (self.since, self.ended_at, self.after, self.pid) = (None, Some(now()), false, None);
         (self.ended, self.error) = (status, error);
         let busy = self.error.is_some() && self.failure().is_none();
         if !busy {
@@ -579,8 +597,15 @@ fn status(entry: &Entry, state: &Path) -> Value {
     let wide = book.commands.keys().map(String::len).max().unwrap_or(0);
     let (mut commands, mut lines) = (Map::new(), String::new());
     for (name, kept) in &book.commands {
-        commands.insert(name.clone(), kept.row(alive));
-        lines += &kept.text(name, wide, alive);
+        let mut row = kept.row(alive);
+        let mut text = kept.text(name, wide, alive);
+        if let Some(older) = kept.older(name, state, &book.program, alive) {
+            row["waiting_on"] = json!({"pid": older.pid, "version": older.version});
+            let gap = format!("\n{:wide$}  ", "");
+            text = text.replacen('\n', &format!("{gap}{}\n", older.text()), 1);
+        }
+        commands.insert(name.clone(), row);
+        lines += &text;
     }
     let more = if let Some(error) = &error {
         format!(
@@ -841,6 +866,7 @@ enum Note {
         name: String,
         order: Order,
         at: u64,
+        pid: u32,
     },
     Ended {
         name: String,
@@ -854,14 +880,20 @@ enum Note {
 impl Note {
     fn apply(self, book: &mut Book) {
         match self {
-            Self::Started { name, order, at } => {
+            Self::Started {
+                name,
+                order,
+                at,
+                pid,
+            } => {
                 if let Some(kept) = book
                     .commands
                     .get_mut(&name)
                     .filter(|kept| kept.order == order)
                 {
                     kept.starts += 1;
-                    (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
+                    (kept.since, kept.next_at, kept.after, kept.pid) =
+                        (Some(at), None, false, Some(pid));
                 }
             }
             Self::Ended {
@@ -892,6 +924,8 @@ struct Keeper<'a> {
     reads: u64,
     writes: u64,
     stop_checks: u64,
+    own: Stamp,
+    handing: bool,
 }
 
 impl<'a> Keeper<'a> {
@@ -905,6 +939,8 @@ impl<'a> Keeper<'a> {
             reads: 1,
             writes: 0,
             stop_checks: 0,
+            own: None,
+            handing: false,
         }
     }
     fn log(&self, row: Value) {
@@ -982,6 +1018,8 @@ impl<'a> Keeper<'a> {
             return Ok(Value::Null);
         }
         let own = stamp(if copied { &self.book.program } else { &this });
+        self.own = own;
+        handover::clear(self.state);
         // Status still calls the last run running until this is written. Do it
         // before `began`, so whoever waits for that sees how those runs ended.
         if self.book.commands.values().any(|kept| kept.since.is_some())
@@ -993,7 +1031,7 @@ impl<'a> Keeper<'a> {
                     .filter(|kept| kept.since.is_some())
                 {
                     kept.ended = Some("cut off".into());
-                    (kept.since, kept.ended_at, kept.error) = (None, None, None);
+                    (kept.since, kept.ended_at, kept.error, kept.pid) = (None, None, None, None);
                 }
             })?
         {
@@ -1025,7 +1063,7 @@ impl<'a> Keeper<'a> {
                 return Ok(Value::Null);
             }
             let new = stamp(&self.book.program);
-            if new.is_none() || new == own {
+            if new.is_none() || new == self.own {
                 continue;
             }
             self.log(json!({"event":"renewed"}));
@@ -1050,6 +1088,7 @@ impl<'a> Keeper<'a> {
         let mut began: Option<Instant> = None;
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
+        let mut finishing: Map<Run> = Map::new();
         loop {
             let over = |(name, run): (&String, &mut Run)| {
                 let status = run.child.try_wait().ok()??;
@@ -1061,19 +1100,53 @@ impl<'a> Keeper<'a> {
                     ended.push(self.finish(&name, run, status));
                 }
             }
+            for (name, status) in finishing.iter_mut().filter_map(over).collect::<Vec<_>>() {
+                if let Some(run) = finishing.remove(&name) {
+                    let note = self.finish(&name, run, status);
+                    if !runs.contains_key(&name) {
+                        ended.push(note);
+                    }
+                }
+            }
             if !ended.is_empty()
                 && !self.edit(|book| {
                     for note in ended {
                         note.apply(book);
                     }
-                    book.commands
-                        .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+                    book.commands.retain(|name, kept| {
+                        !kept.stopped || runs.contains_key(name) || finishing.contains_key(name)
+                    });
                 })?
             {
                 return Ok(false);
             }
             if !self.refresh()? {
                 return Ok(false);
+            }
+            let changed = stamp(&self.book.program);
+            if !self.handing && changed.is_some() && changed != self.own {
+                handover::ask(self.state)?;
+                self.handing = true;
+                self.log(json!({"event":"handover"}));
+            }
+            if self.handing {
+                let held = queue.consumer_active().unwrap_or(true);
+                let mut handed = vec![];
+                for (name, run) in &mut runs {
+                    let queue_work = self.book.commands.get(name).is_some_and(Kept::is_queue);
+                    if queue_work {
+                        if !held {
+                            handed.push(name.clone());
+                        }
+                    } else {
+                        run.child.stdin = None;
+                    }
+                }
+                for name in handed {
+                    if let Some(run) = runs.remove(&name) {
+                        finishing.insert(name, run);
+                    }
+                }
             }
             let stops = if self
                 .book
@@ -1085,7 +1158,9 @@ impl<'a> Keeper<'a> {
             } else {
                 0
             };
-            let gone = |name: &String, kept: &Kept| kept.stopped && !runs.contains_key(name);
+            let gone = |name: &String, kept: &Kept| {
+                kept.stopped && !runs.contains_key(name) && !finishing.contains_key(name)
+            };
             if (self.book.wanted().any(|(_, kept)| kept.halted(stops))
                 || self
                     .book
@@ -1114,6 +1189,11 @@ impl<'a> Keeper<'a> {
             for (name, run) in &mut runs {
                 let same = |(id, kept): (&String, &Kept)| id == name && kept.order == run.order;
                 if last || !self.book.wanted().any(same) {
+                    run.child.stdin = None;
+                }
+            }
+            if last {
+                for run in finishing.values_mut() {
                     run.child.stdin = None;
                 }
             }
@@ -1160,7 +1240,12 @@ impl<'a> Keeper<'a> {
             if let Some(err) = failed {
                 return Err(err);
             }
-            if runs.is_empty() && (left == 0 || self.book.wanted().next().is_none()) {
+            if runs.is_empty()
+                && finishing.is_empty()
+                && (left == 0 || self.book.wanted().next().is_none())
+            {
+                self.handing = false;
+                handover::clear(self.state);
                 return Ok(true);
             }
             thread::sleep(Duration::from_millis(500));
@@ -1201,6 +1286,7 @@ impl<'a> Keeper<'a> {
             name: name.to_owned(),
             order: order.clone(),
             at: now(),
+            pid: child.id(),
         };
         Ok((
             Some(Run {
