@@ -113,6 +113,7 @@ request the program stops and says so.
 | Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
 | See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
 | Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
+| Bring the notes of an Orca project over, and see its worktrees | `python3 $A/orca_import.py --repository ../my-project --note ../my-project/MEMORY.md` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
 The first two change nothing until you name the hash that they printed. The pack is
