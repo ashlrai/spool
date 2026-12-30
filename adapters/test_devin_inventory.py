@@ -171,6 +171,14 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(devin.parse_plan(colored), "max")
         self.assertEqual(devin.parse_plan("✔ Logged in\n✔ Plan: Pro\n"), "pro")
 
+    def test_plan_rejects_colon_formatted_auth_failure(self):
+        for text in (
+            "Logged in\nPlan: Max\nAuthentication: failed",
+            "Logged in\nPlan: Max\nAuthentication:\nfailed",
+            "Logged in\nPlan: Max\nLogin: failed",
+        ):
+            self.assertEqual(devin.parse_plan(text), "unknown", text)
+
     def test_plan_rejects_unprintable_characters_that_hide_signout_evidence(self):
         for text in (
             "Logged in\nPlan: Max\nNot\tsigned in",
