@@ -598,8 +598,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn repair_evidence_combines_identical_matrix_failures() -> Result<()> {
+    fn with_repair_logs(
+        test: &str,
+        run: impl FnOnce(&std::path::Path, &Hub<'_>) -> Result<()>,
+    ) -> Result<()> {
         use std::{env, os::unix::fs::PermissionsExt, process::Command};
 
         let dir = tempfile::tempdir()?;
@@ -613,10 +615,7 @@ mod tests {
             let path = env::var_os("PATH").unwrap_or_default();
             let dirs = std::iter::once(root.to_owned()).chain(env::split_paths(&path));
             let out = Command::new(env::current_exe()?)
-                .args([
-                    "repair_evidence_combines_identical_matrix_failures",
-                    "--nocapture",
-                ])
+                .args([test, "--nocapture"])
                 .env_clear()
                 .env(key, "1")
                 .env("PATH", env::join_paths(dirs)?)
@@ -635,31 +634,77 @@ mod tests {
         let ship = super::super::Ship::repair_prs("main");
         let hub = Hub::new(&ship, &tree, root);
         tree.text(&["update-ref", &hub.there(), "HEAD"])?;
-        fs::write(root.join("1"), "  missing file 12ms\n")?;
-        // The tail fits in a quarter of the budget, but not a fifth.
-        fs::write(
-            root.join("2"),
-            format!("{}\nother failure", "x".repeat(900)),
-        )?;
-        fs::write(root.join("3"), "missing file 3.5s\n")?;
-        let check = |name: &str, job: u8| json!({"name":name,"detailsUrl":format!("/job/{job}")});
-        let bad = [
-            &check("test (macOS)", 1),
-            &check("test (Windows)", 2),
-            &check("test (Linux)", 3),
-            &check("lint (a)", 4),
-            &check("lint (b)", 5),
-        ];
-        let request = Request::new(&hub, "HEAD", "HEAD", &bad)?;
-        let files = request.evidence(&hub, 4096, "repair", "", 1000)?.unwrap();
-        let logs = &files["checks.txt"];
-        assert_eq!(fs::read_to_string(root.join("reads"))?, "1\n2\n3\n4\n5\n");
-        assert_eq!(logs.matches("missing file").count(), 1);
-        assert!(logs.starts_with("\n## test (macOS), test (Linux)\n\n  missing file 12ms\n"));
-        assert!(logs.contains("## test (Windows)") && logs.contains("other failure"));
-        assert!(logs.contains("## lint (a)\n\nNo log was available."));
-        assert!(logs.contains("## lint (b)\n\nNo log was available."));
-        Ok(())
+        run(root, &hub)
+    }
+
+    #[cfg(unix)]
+    fn check(name: &str, job: u8) -> Value {
+        json!({"name":name,"detailsUrl":format!("/job/{job}")})
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_evidence_combines_identical_matrix_failures() -> Result<()> {
+        let test = "repair_evidence_combines_identical_matrix_failures";
+        with_repair_logs(test, |root, hub| {
+            fs::write(root.join("1"), "  missing file 12ms\n")?;
+            // The tail fits in a quarter of the budget, but not a fifth.
+            fs::write(
+                root.join("2"),
+                format!("{}\nother failure", "x".repeat(900)),
+            )?;
+            fs::write(root.join("3"), "missing file 3.5s\n")?;
+            let bad = [
+                &check("test (macOS)", 1),
+                &check("test (Windows)", 2),
+                &check("test (Linux)", 3),
+                &check("lint (a)", 4),
+                &check("lint (b)", 5),
+            ];
+            let request = Request::new(hub, "HEAD", "HEAD", &bad)?;
+            let files = request.evidence(hub, 4096, "repair", "", 1000)?.unwrap();
+            let logs = &files["checks.txt"];
+            assert_eq!(fs::read_to_string(root.join("reads"))?, "1\n2\n3\n4\n5\n");
+            assert_eq!(logs.matches("missing file").count(), 1);
+            assert!(logs.starts_with("\n## test (macOS), test (Linux)\n\n  missing file 12ms\n"));
+            assert!(logs.contains("## test (Windows)") && logs.contains("other failure"));
+            assert!(logs.contains("## lint (a)\n\nNo log was available."));
+            assert!(logs.contains("## lint (b)\n\nNo log was available."));
+            Ok(())
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_evidence_reuses_space_from_short_logs() -> Result<()> {
+        let test = "repair_evidence_reuses_space_from_short_logs";
+        with_repair_logs(test, |root, hub| {
+            let bad = [&check("lint", 1), &check("test", 2), &check("build", 3)];
+            let request = Request::new(hub, "HEAD", "HEAD", &bad)?;
+            let lint = "l".repeat(4000);
+            let test = "t".repeat(4000);
+            let build = "b".repeat(4000);
+            fs::write(root.join("1"), &lint[..20])?;
+            fs::write(root.join("2"), &test)?;
+            fs::write(root.join("3"), &build[..20])?;
+            let files = request.evidence(hub, 6000, "repair", "", 1000)?.unwrap();
+            let logs = &files["checks.txt"];
+            assert!(logs.contains(&test));
+            assert!(logs.starts_with(&format!("\n## lint\n\n{}\n", &lint[..20])));
+            assert!(logs.ends_with(&format!("\n## build\n\n{}\n", &build[..20])));
+
+            fs::write(root.join("1"), &lint)?;
+            fs::write(root.join("3"), &build)?;
+            let files = request.evidence(hub, 6000, "repair", "", 1000)?.unwrap();
+            let logs = &files["checks.txt"];
+            for log in [&lint, &test, &build] {
+                assert!(logs.contains(&log[..1000]));
+                assert!(!logs.contains(log));
+            }
+            assert_eq!(logs.matches("[Output truncated.]").count(), 3);
+            assert!(pack::request_bytes("repair", &files, &[PATCH.into()], "", 1000)? <= 6000);
+            Ok(())
+        })
     }
 
     #[test]
