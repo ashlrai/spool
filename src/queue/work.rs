@@ -785,10 +785,14 @@ struct Checks {
 impl Checks {
     /// Whoever nobody could take without a worker that this round sees ready again is
     /// looked at anew. Returns those that the round has already passed by.
-    fn wake(&mut self, passed: &mut Vec<Entry>) -> Vec<Entry> {
-        self.blocked
-            .retain(|_, wait| !health::back(&wait.away, &self.live));
-        let still = |e: &Entry| self.blocked.contains_key(&e.id);
+    fn wake(&mut self, checked: &Map<Wait>, passed: &mut Vec<Entry>) -> Vec<Entry> {
+        let back = |away: &BTreeSet<String>| health::back(away, &self.live);
+        self.blocked.retain(|_, wait| !back(&wait.away));
+        let paused = |e: &Entry| {
+            let wait = checked.get(&e.id);
+            e.status == Status::Paused && wait.is_some_and(|wait| !back(&wait.away))
+        };
+        let still = |e: &Entry| self.blocked.contains_key(&e.id) || paused(e);
         let (rest, woken) = std::mem::take(passed).into_iter().partition(still);
         *passed = rest;
         woken
@@ -897,6 +901,8 @@ impl Blocked {
 struct Wait {
     ledger: String,
     until: u64,
+    /// Who was signed out or out of reach when nobody could go on with it.
+    away: BTreeSet<String>,
 }
 
 impl Wait {
@@ -913,6 +919,7 @@ impl Wait {
         Self {
             ledger: fingerprint.into(),
             until,
+            away: BTreeSet::new(),
         }
     }
 }
@@ -1302,7 +1309,7 @@ fn look(
     queue: &Queue,
     pool: &Pool,
     opts: &Options,
-    (active, full): (&[Slot], bool),
+    (active, full, over): (&[Slot], bool, Option<&'static str>),
     cache: &Checks,
     disks: &Keeper,
     issues: usize,
@@ -1356,6 +1363,7 @@ fn look(
         waiting: waiting.collect(),
         issues,
         paused: queue.paused()?,
+        over,
         full,
     }))
 }
@@ -1517,6 +1525,12 @@ fn consume(
                             paused.remove(&id);
                         }
                     }
+                    if receipt.status == Status::Paused
+                        && let Some(wait) = checked.get_mut(&receipt.id)
+                        && let Some(rec) = queue.record(&receipt)
+                    {
+                        wait.away = rec.away();
+                    }
                     match receipt.status {
                         // A revoked handback can resume a checkpoint in this shift.
                         Status::Paused
@@ -1569,6 +1583,9 @@ fn consume(
             let new =
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
+            // Every place waits for the last job, so each stops after the call that runs.
+            // The next version goes on with it.
+            queue.changing.store(pause, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
                 stopping = true;
@@ -1936,10 +1953,13 @@ fn consume(
                             continue;
                         }
                         if e.status == Status::Paused
-                            && checked
-                                .get(&e.id)
-                                .is_some_and(|wait| wait.ledger == actual && at < wait.until)
+                            && checked.get(&e.id).is_some_and(|wait| {
+                                wait.ledger == actual
+                                    && at < wait.until
+                                    && !health::back(&wait.away, &cache.live)
+                            })
                         {
+                            passed.push(e);
                             continue;
                         }
                         cache.blocked.remove(&e.id);
@@ -1963,7 +1983,7 @@ fn consume(
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.
-                        let woken = cache.wake(&mut passed);
+                        let woken = cache.wake(&checked, &mut passed);
                         let task = if woken.is_empty() {
                             task
                         } else {
@@ -2081,7 +2101,12 @@ fn consume(
             }
             if record.due() || started {
                 // A look that fails now must not end the shift.
-                let jobs = (&active[..], room(&active) == 0);
+                let over = match pause {
+                    true => Some(places::NEW_VERSION),
+                    false if stopping || timed && Instant::now() >= end => Some(places::SHIFT_ENDS),
+                    false => None,
+                };
+                let jobs = (&active[..], room(&active) == 0, over);
                 let (disks, issues) = (&beside.disks, looker.issues());
                 let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
                 record.turn(seen.unwrap_or_default());

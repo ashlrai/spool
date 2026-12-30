@@ -36,7 +36,7 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -344,6 +344,8 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
+    // The shift goes on as another version once its calls have ended.
+    changing: AtomicBool,
     // Runs whose agent works on another job just now. They get its next place.
     waiting: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
@@ -392,6 +394,7 @@ impl<'a> Queue<'a> {
             dir: state.join("queue"),
             reviewing: Default::default(),
             checking: Default::default(),
+            changing: Default::default(),
             waiting: Default::default(),
             closed: Default::default(),
             open: Default::default(),
@@ -541,7 +544,7 @@ impl Queue<'_> {
         fs::create_dir_all(&self.dir)?;
         wait(&self.dir.join("edit.lock"))
     }
-    fn paused(&self) -> Result<bool> {
+    pub(crate) fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
     /// Why new jobs wait, and until when. An end time in the past is over, even
@@ -610,7 +613,7 @@ impl Queue<'_> {
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
     pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
-        self.stop_says("checkpoint")
+        Ok(self.changing.load(Ordering::Acquire) || self.stop_says("checkpoint")?)
     }
     /// Whether the shift should let a new one start while it finishes its jobs.
     fn hand_over_requested(&self) -> Result<bool> {
@@ -620,7 +623,7 @@ impl Queue<'_> {
     pub(crate) fn drain(&self, checkpoint: bool, hand_over: bool) -> Result<(bool, bool)> {
         let active = self.consumer_active()?;
         // A second stop can upgrade a drain but cannot revoke a checkpoint.
-        let requested = active && (checkpoint || self.checkpoint_requested()?);
+        let requested = active && (checkpoint || self.stop_says("checkpoint")?);
         if active {
             let hand_over = hand_over || self.hand_over_requested()?;
             let stop = json!({"checkpoint":requested,"hand_over":hand_over});

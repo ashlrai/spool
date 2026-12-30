@@ -1205,6 +1205,19 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
     f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
     let done = f.pass();
     assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":1}));
+    let open = done["open_faults"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (&open[0]["job"], &open[0]["area"]),
+        (&json!("improve-main-mean-1"), &json!("mean"))
+    );
+    assert!(open[0]["found_at"].as_u64() >= done["landings"][0]["at"].as_u64());
+    assert!(
+        open[0]["fault"]
+            .as_str()
+            .unwrap()
+            .starts_with("A generator: It has")
+    );
     assert_eq!(done["open"][0]["repairs"], "improve-main-mean-1");
     assert_eq!(
         done["landings"][0]["fault"]
@@ -1232,6 +1245,7 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
 
     let done = f.pass();
     assert_eq!(done["faults"], json!({"found":1,"repaired":1,"open":0}));
+    assert_eq!(done["open_faults"], json!([]));
     assert_eq!(done["landed"], 2);
     assert_eq!(lost(), ["improve-main-mean-1"]);
     let first = f.git(&["rev-parse", "spool/improve^"]);
@@ -2292,6 +2306,107 @@ fn a_red_base_asks_no_writer() {
     );
     fs::write(f.root().join("app/check.py"), TEST).unwrap();
     f.commit("The tests pass again");
+    assert_eq!(f.pass()["open"][0]["area"], "mean");
+}
+
+/// The project divides by zero, and its own test says so.
+#[cfg(unix)]
+const RED: &str = "from code_ import mean\nassert mean([1, 3]) == 2\nassert mean([]) == 0\n";
+
+#[test]
+#[cfg(unix)]
+fn a_red_base_lets_its_own_repair_through() {
+    let f = with_issues(&[issue(13, "Round the sums", &["mean"])]);
+    fs::write(f.root().join("app/check.py"), RED).unwrap();
+    f.commit("Say what an empty list gives");
+    f.git(&["push", "-q", "origin", "main"]);
+    // Nobody could prove a change now.
+    assert_eq!(f.pass()["open"], json!([]));
+
+    // The repair is asked for before all that waits, and says what is wrong.
+    f.issues(&[
+        issue(13, "Round the sums", &["mean"]),
+        issue(14, "Repair main", &["mean"]),
+    ]);
+    let test = "assert mean([]) == 0\nassert mean(()) == 0\n";
+    f.changes(
+        FIXED,
+        test,
+        "Return zero for an empty list. It divided by zero.",
+    );
+    let done = f.round();
+    assert_eq!(done["recent"][0]["issue"], 14, "{done}");
+    assert_eq!(done["recent"][0]["state"], "landed", "{done}");
+    let asked = f.asked(false);
+    let goal = asked[0]["goal"].as_str().unwrap();
+    assert!(goal.contains("fail as the project is now"), "{goal}");
+    // With it the tests pass, so the rest goes on.
+    let done = f.pass();
+    assert_eq!(done["areas"][0].get("failing"), None, "{done}");
+    assert_eq!(done["open"][0]["issue"], 13, "{done}");
+}
+
+#[test]
+fn a_person_can_name_the_test_that_keeps_an_area_waiting() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/check.py"), "assert False\n").unwrap();
+    f.commit("The tests fail without a change");
+    f.json(&["improve", "idea", "mean", "Round the sums."]);
+    // That could not prove itself.
+    assert_eq!(f.pass()["open"], json!([]));
+    f.json(&[
+        "improve",
+        "idea",
+        "mean",
+        "Nothing true is asserted in check.py.",
+    ]);
+    f.round();
+    let goal = f.asked(false)[0]["goal"].clone();
+    assert!(
+        goal.as_str().unwrap().contains("asserted in check.py"),
+        "{goal}"
+    );
+}
+
+#[test]
+fn a_red_base_is_looked_at_again_once_something_could_have_repaired_it() {
+    let f = Factory::new();
+    let runs = f.root().join("runs");
+    let count = || fs::read_to_string(&runs).unwrap_or_default().len();
+    let (note, app) = (json!(runs), f.root().join("app"));
+    let test = format!("open({note}, 'a').write('.')\nimport helper\n{TEST}");
+    fs::write(app.join("check.py"), &test).unwrap();
+    f.commit("Need a helper that is not there yet");
+    f.pass();
+    let first = count();
+    f.pass();
+    assert_eq!((first, count()), (2, 2), "nothing had changed");
+
+    // No file of this part, and no repair. One look is enough for that.
+    fs::write(app.join("other.py"), "").unwrap();
+    f.commit("Begin another part");
+    f.pass();
+    f.pass();
+    assert_eq!(count(), 3);
+
+    // The repair is in a file that this part does not have.
+    fs::write(app.join("helper.py"), "").unwrap();
+    f.commit("Add the helper");
+    let done = f.pass();
+    assert_eq!(done["areas"][0].get("failing"), None, "{done}");
+    assert_eq!(done["open"][0]["area"], "mean", "{done}");
+}
+
+#[test]
+fn a_corrected_test_command_is_tried_once() {
+    let f = Factory::new();
+    let area = |test: &str| {
+        json!({"areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+            "test":[PYTHON,"-B",test]}]})
+    };
+    f.program(area("chek.py"));
+    assert_eq!(f.pass()["open"], json!([]));
+    f.program(area("check.py"));
     assert_eq!(f.pass()["open"][0]["area"], "mean");
 }
 

@@ -35,8 +35,10 @@ others go on. `missing` in `spool improve status` names the file. A path the pro
 deleted is dropped from the area. If the listed tests are gone, the loop uses a test
 file the area's command already runs, or the usual test beside the remaining source.
 An area left with no files is left out. Before a writer is asked, the area's test
-command runs on the base. If it fails, that area waits and `failing` in
-`spool improve status` says so. The result is kept until those files change.
+command runs on the base. If it fails, no change can prove itself there, so the area waits
+and `failing` in `spool improve status` says so. It is tried again on every new commit,
+because the repair can be in another file, and after you change the command. An issue called
+"Repair main" does not wait, and neither does an idea of yours that names the failing test.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
@@ -240,7 +242,8 @@ signed in to it. Then another account is asked.
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
 count. `given_up` counts those that nobody will judge any more. `faults` says how many
-were found, repaired or taken back, and are still open.
+were found, repaired or taken back, and are still open. `open_faults` lists these with their
+area and when a judge found them, the oldest first.
 
 Where one fault would cost more than a slower start, have each change judged before it
 may land:
@@ -270,8 +273,9 @@ one change and no extra commit to put the files in order, Spool can also use an
 earlier pass. If the log points nowhere and Spool remembers the same check passing
 just before the change, it runs that check once more on those files. Only if it
 passes again does the failure count against the change. In either case the change
-gets a second try. If a failure points to it again, Spool leaves it out. Other
-failures and timeouts are left to GitHub.
+gets a second try. If a failure points to it again, Spool leaves it out. Two changes
+that each pass this check alone and fail it together contradict each other, and both
+stay out. Other failures and timeouts are left to GitHub.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. More can land meanwhile. The next request begins
@@ -366,7 +370,8 @@ paused queue, plans that are used up or a GitHub standstill, the next hour count
 instead. A commit that Spool went back from is not tried again.
 
 `spool improve status` shows which commit runs, when the shift and loop changed,
-and the landed changes, calls and failed calls in the hours before and after.
+and the landed changes, calls and failed calls in the hours before and after. It
+also names the latest 20 commits that Spool went back from, with when and why.
 Going back also appears in `spool status` and becomes an idea for the loop.
 
 Only this factory changes programs. It does not replace an installed Spool or

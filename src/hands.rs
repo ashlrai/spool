@@ -1320,6 +1320,8 @@ pub fn talk_to(
     teammates::talk(&mut hands, pool, state, teammate, app, message)
 }
 
+pub(crate) use teammates::went_out;
+
 /// Open the app in the background if needed and read its window as text.
 pub fn read_app(pool: &Path, state: &Path, worker: &str, app: &str) -> Result<String> {
     let mut hands = Hands::new(&for_worker(worker), pool, state)?;
