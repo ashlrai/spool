@@ -2988,12 +2988,12 @@ def probe(args):
             state, evidence = "unknown", "inventory_unknown"
     except OSError:
         state, evidence = "unknown", "inventory_unknown"
-    billing = (
-        "local" if args.provider in LOCAL else "api" if args.provider in API or args.console else "subscription"
-    )
-    about = dict(version=1, state=state, evidence=evidence, billing_class=billing)
-    if args.provider in ANY:  # Only its own settings know who pays.
-        del about["billing_class"]
+    about = dict(version=1, state=state, evidence=evidence)
+    # For acp and command, only the agent's own settings say who pays.
+    if args.provider not in ANY:
+        about["billing_class"] = (
+            "local" if args.provider in LOCAL else "api" if args.provider in API or args.console else "subscription"
+        )
     if os.environ.get("SPOOL_MODELS") and args.models:  # An older Spool does not expect it.
         about["models"] = args.models
     print(json.dumps(about))
