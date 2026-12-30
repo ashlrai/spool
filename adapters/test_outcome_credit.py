@@ -110,13 +110,13 @@ class OutcomeCreditTests(unittest.TestCase):
         result = command(raw)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, b"")
-        self.assertTrue(result.stderr)
+        self.assertTrue(result.stderr.startswith(b"Invalid outcome input:"), result.stderr)
         self.assertNotIn(b"Traceback", result.stderr)
 
     def test_invalid_json_or_settings_produce_only_an_error(self):
         data = dict(now=1000, price=1, monthly_cap=10, pull_requests=[])
-        for raw in (b"{", b"\xff", b"[]", b"{}", b'{"now":0,"now":1,"price":1,'
-                    b'"monthly_cap":10,"pull_requests":[]}'):
+        repeated = b'{"now":0,"now":1,"price":1,"monthly_cap":10,"pull_requests":[]}'
+        for raw in (b"{", b"\xff", b"[]", b"{}", repeated):
             with self.subTest(raw=raw):
                 self.assert_invalid(raw)
         for change in (dict(now=True), dict(price=-1), dict(price=float("nan")),
