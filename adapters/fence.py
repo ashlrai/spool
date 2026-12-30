@@ -364,12 +364,13 @@ def serve(folders, room):
             if isinstance(name, str) and name != "run":
                 text = f'Unknown tool {name!r}. Call "run" instead.'
             elif name == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
+                key = frozen(frame["id"])
                 try:
                     call = Call(frame["id"], folders, room, command, seconds)
                     calls.add(call)
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))
-                    call.key = key = frozen(call.request)
+                    call.key = key
                     by_id.setdefault(key, set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.

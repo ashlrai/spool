@@ -583,6 +583,19 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         self.assertEqual(scans, 1)
 
+    def test_a_deeply_nested_request_id_does_not_start_a_command(self):
+        depth = sys.getrecursionlimit() // 2
+        line = b'{"id":' + b'{"a":' * depth + b'1' + b'}' * depth + b',"method":"tools/call","params":{"name":"run","arguments":{"command":"true"}}}\n'
+        running = Mock(request=None, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running) as start, \
+                patch("select.select", side_effect=[([0], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        start.assert_not_called()
+        answer = json.loads(said.getvalue())
+        self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
+
     def test_finishing_calls_does_not_scan_all_running_calls(self):
         checks = 0
 
