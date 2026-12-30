@@ -1,0 +1,218 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
+import { memoryStore } from './lib/store.mjs'
+import { handler as github } from './api/auth/github.mjs'
+import { handler as callback } from './api/auth/callback.mjs'
+import { handler as signout } from './api/auth/signout.mjs'
+import { handler as deviceStart } from './api/auth/device/start.mjs'
+import { handler as devicePoll } from './api/auth/device/poll.mjs'
+import { handler as deviceApprove } from './api/auth/device/approve.mjs'
+import { handler as account } from './api/account.mjs'
+import { handler as entitlements } from './api/account/entitlements.mjs'
+import { handler as quota } from './api/account/quota.mjs'
+import { handler as checkout } from './api/billing/checkout.mjs'
+import { handler as webhook } from './api/billing/webhook.mjs'
+import { open as openSeal } from './lib/cloud.mjs'
+
+const origin = 'https://spoolsf.com'
+const secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
+const pricing = {
+  defaultPlan: 'free',
+  plans: [
+    { id: 'free', name: 'Free', quotas: { factories: 1 } },
+    { id: 'cloud', name: 'Cloud', price: { amount: 20, currency: 'usd', interval: 'month' }, stripePriceId: 'price_test_cloud', quotas: { factories: 3 } },
+  ],
+}
+const env = {
+  SESSION_SECRET: secret, GITHUB_CLIENT_ID: 'github-client', GITHUB_CLIENT_SECRET: 'github-secret',
+  STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', STRIPE_WEBHOOK_SECRET: 'whsec_test_aaaaaaaa',
+  SPOOL_TEST_STORE: 'memory',
+}
+
+function cookies(response) {
+  return Object.fromEntries((response.headers.getSetCookie?.() ?? []).map(row => {
+    const [pair] = row.split(';')
+    const i = pair.indexOf('=')
+    return [pair.slice(0, i), pair.slice(i + 1)]
+  }))
+}
+function cookieHeader(jar) {
+  return Object.entries(jar).filter(([, value]) => value).map(([key, value]) => `${key}=${value}`).join('; ')
+}
+function req(path, { method = 'GET', headers = {}, body } = {}) {
+  return new Request(origin + path, {
+    method, headers: { origin, 'x-vercel-forwarded-for': '203.0.113.8', ...headers },
+    ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+  })
+}
+
+function world(fetcher) {
+  const store = memoryStore()
+  const options = { env, store, pricing, fetcher, now: () => Date.parse('2026-12-30T12:00:00Z') }
+  return {
+    store, options,
+    github: github(options), callback: callback(options), signout: signout(options),
+    deviceStart: deviceStart(options), devicePoll: devicePoll(options), deviceApprove: deviceApprove(options),
+    account: account(options), entitlements: entitlements(options), quota: quota(options),
+    checkout: checkout(options), webhook: webhook(options),
+  }
+}
+
+async function signIn(app, jar = {}) {
+  const start = await app.github(req('/api/auth/github'))
+  assert.equal(start.status, 303)
+  Object.assign(jar, cookies(start))
+  const sealed = openSeal(secret, jar.spool_oauth)
+  const fetchGithub = async (url, options) => {
+    if (String(url).includes('/login/oauth/access_token')) {
+      const body = JSON.parse(options.body)
+      assert.equal(body.code_verifier, sealed.verifier)
+      return Response.json({ access_token: 'gho_test' })
+    }
+    if (String(url).includes('api.github.com/user')) return Response.json({ id: 42, login: 'octocat', name: 'Octocat' })
+    throw new Error(url)
+  }
+  app.options.fetcher = fetchGithub
+  const done = await app.callback(new Request(origin + '/api/auth/callback?code=ok&state=' + sealed.state, {
+    headers: { cookie: cookieHeader(jar), 'x-vercel-forwarded-for': '203.0.113.8' },
+  }))
+  assert.equal(done.status, 303)
+  Object.assign(jar, cookies(done))
+  return jar
+}
+
+test('GitHub sign-in sets a host-only session cookie and rejects a mismatched state', async () => {
+  const app = world()
+  const start = await app.github(req('/api/auth/github'))
+  const set = start.headers.getSetCookie()[0]
+  assert.match(set, /HttpOnly/)
+  assert.match(set, /Secure/)
+  assert.match(set, /SameSite=Lax/)
+  assert.match(set, /Path=\//)
+  assert.doesNotMatch(set, /Domain=/i)
+  const jar = cookies(start)
+  const bad = await app.callback(new Request(origin + '/api/auth/callback?code=ok&state=nope', {
+    headers: { cookie: cookieHeader(jar), 'x-vercel-forwarded-for': '203.0.113.8' },
+  }))
+  assert.equal(bad.status, 303)
+  assert.match(bad.headers.get('location'), /error=csrf/)
+  const session = await signIn(world())
+  assert.ok(session.spool_session)
+  const flags = (await world().github(req('/api/auth/github'))).headers.getSetCookie()[0]
+  assert.match(flags, /Secure/)
+})
+
+test('account, CSRF sign-out, device login, quota and entitlements', async () => {
+  const app = world()
+  const jar = await signIn(app)
+  const headers = { cookie: cookieHeader(jar) }
+  const me = await app.account(req('/api/account', { headers }))
+  assert.equal(me.status, 200)
+  const body = await me.json()
+  assert.equal(body.user.login, 'octocat')
+  assert.equal(body.plan.id, 'free')
+  assert.equal(body.csrf.length > 10, true)
+  const denied = await app.signout(req('/api/auth/signout', {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: { csrf: 'wrong' },
+  }))
+  assert.equal(denied.status, 403)
+  const started = await app.deviceStart(req('/api/auth/device/start', { method: 'POST' }))
+  assert.equal(started.status, 200)
+  const device = await started.json()
+  const pending = await app.devicePoll(req('/api/auth/device/poll', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: { device_code: device.device_code },
+  }))
+  assert.equal((await pending.json()).error, 'authorization_pending')
+  const approved = await app.deviceApprove(req('/api/auth/device/approve', {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'x-csrf-token': body.csrf },
+    body: { user_code: device.user_code, csrf: body.csrf },
+  }))
+  assert.equal(approved.status, 200)
+  const polled = await app.devicePoll(req('/api/auth/device/poll', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: { device_code: device.device_code },
+  }))
+  const token = await polled.json()
+  assert.equal(token.token_type, 'Bearer')
+  const cli = await app.account(req('/api/account', { headers: { authorization: 'Bearer ' + token.token } }))
+  assert.equal(cli.status, 200)
+  const allowed = await app.quota(req('/api/account/quota?name=factories', { headers }))
+  assert.equal(allowed.status, 200)
+  await app.store.addFactory({ factory_id: 'f1', user_id: (await app.store.userByGithub('42')).user_id, pool_sha256: '0'.repeat(64) })
+  const blocked = await app.quota(req('/api/account/quota?name=factories', { headers }))
+  assert.equal(blocked.status, 403)
+  const plan = await app.entitlements(req('/api/account/entitlements', { headers }))
+  assert.equal((await plan.json()).planId, 'free')
+  const out = await app.signout(req('/api/auth/signout', {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'x-csrf-token': body.csrf },
+    body: { csrf: body.csrf },
+  }))
+  assert.equal(out.status, 200)
+  assert.match(out.headers.getSetCookie()[0], /Max-Age=0/)
+})
+
+test('checkout reads the paid plan from pricing config and refuses a missing CSRF token', async () => {
+  const calls = []
+  const stripe = async (url, options) => {
+    calls.push([url, options])
+    return Response.json({ url: 'https://checkout.stripe.com/c/pay/cs_test' })
+  }
+  const app = world(stripe)
+  const jar = await signIn(app)
+  app.options.fetcher = stripe
+  const me = await (await app.account(req('/api/account', { headers: { cookie: cookieHeader(jar) } }))).json()
+  const noCsrf = await app.checkout(req('/api/billing/checkout', {
+    method: 'POST', headers: { cookie: cookieHeader(jar), 'content-type': 'application/json' }, body: { plan: 'cloud' },
+  }))
+  assert.equal(noCsrf.status, 403)
+  const started = await app.checkout(req('/api/billing/checkout', {
+    method: 'POST',
+    headers: { cookie: cookieHeader(jar), 'content-type': 'application/json', 'x-csrf-token': me.csrf },
+    body: { plan: 'cloud', csrf: me.csrf },
+  }))
+  assert.equal(started.status, 200)
+  assert.equal((await started.json()).url, 'https://checkout.stripe.com/c/pay/cs_test')
+  assert.match(String(calls[0][1].body), /price_test_cloud/)
+  assert.doesNotMatch(JSON.stringify(pricing), /price_live/)
+})
+
+test('webhook signatures, entitlement updates and duplicate events', async () => {
+  const app = world()
+  await signIn(app)
+  const user = await app.store.userByGithub('42')
+  const payload = JSON.stringify({
+    id: 'evt_1', type: 'checkout.session.completed',
+    data: { object: { client_reference_id: user.user_id, customer: 'cus_1', subscription: 'sub_1', metadata: { user_id: user.user_id, plan_id: 'cloud' } } },
+  })
+  const stamp = Math.floor(Date.parse('2026-12-30T12:00:00Z') / 1000)
+  const sign = body => `t=${stamp},v1=${createHmac('sha256', env.STRIPE_WEBHOOK_SECRET).update(`${stamp}.${body}`).digest('hex')}`
+  const bad = await app.webhook(req('/api/billing/webhook', {
+    method: 'POST', headers: { 'stripe-signature': 't=1,v1=00', 'content-type': 'application/json' }, body: payload,
+  }))
+  assert.equal(bad.status, 400)
+  const ok = await app.webhook(req('/api/billing/webhook', {
+    method: 'POST', headers: { 'stripe-signature': sign(payload), 'content-type': 'application/json' }, body: payload,
+  }))
+  assert.equal(ok.status, 200)
+  assert.equal((await app.store.entitlement(user.user_id)).plan, 'cloud')
+  const again = await app.webhook(req('/api/billing/webhook', {
+    method: 'POST', headers: { 'stripe-signature': sign(payload), 'content-type': 'application/json' }, body: payload,
+  }))
+  assert.equal((await again.json()).duplicate, true)
+  const updated = JSON.stringify({
+    id: 'evt_2', type: 'customer.subscription.updated',
+    data: { object: { id: 'sub_1', customer: 'cus_1', status: 'past_due', metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ price: { id: 'price_test_cloud' } }] } } },
+  })
+  await app.webhook(req('/api/billing/webhook', {
+    method: 'POST', headers: { 'stripe-signature': sign(updated), 'content-type': 'application/json' }, body: updated,
+  }))
+  assert.equal((await app.store.entitlement(user.user_id)).status, 'past_due')
+})
+
+test('auth and device-code endpoints rate-limit a single address', async () => {
+  const app = world()
+  let last
+  for (let i = 0; i < 11; i++) last = await app.deviceStart(req('/api/auth/device/start', { method: 'POST' }))
+  assert.equal(last.status, 429)
+  assert.equal(last.headers.get('retry-after'), '60')
+})

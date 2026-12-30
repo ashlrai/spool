@@ -12,6 +12,8 @@ import subprocess
 import sys
 
 LIST = Path("target/tests.json")
+# These tests mostly sleep, so more of them run side by side than there are cores.
+THREADS = {"service": "8"}
 
 
 def selected():
@@ -57,6 +59,8 @@ def run(name, args):
     program = json.loads(LIST.read_text())[name]
     # As Cargo would set them.
     env = dict(os.environ, CARGO_MANIFEST_DIR=os.getcwd())
+    if name in THREADS:
+        env.setdefault("RUST_TEST_THREADS", THREADS[name])
     return subprocess.run([program, "--quiet", *args], env=env).returncode
 
 
