@@ -44,6 +44,60 @@ fn a_nonzero_test_gets_one_more_try_in_the_same_folder() {
     }
 }
 
+#[test]
+fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
+    for (test, runs, result) in [
+        ("grep -q new code || test $(cat ../log) = xx", "xx", false),
+        ("grep -q new code", "xx", true),
+        ("exit 0", "x", false),
+    ] {
+        // From its files alone, inside a project, and there with both runs side by side.
+        for way in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            git_repo(&root.join("app"));
+            for (side, code) in [("original", "old\n"), ("changed", "new\n")] {
+                fs::create_dir(root.join(side)).unwrap();
+                fs::write(root.join(side).join("code"), code).unwrap();
+            }
+            let log = root.join("log").to_str().unwrap().to_owned();
+            let test = test.replace("../log", &log);
+            let test = format!("grep -q new code || printf x >> {log}; {test}");
+            fs::write(root.join("changed/check"), test).unwrap();
+            let mut args = vec!["--original", "../original", "--test-file", "check"];
+            if way > 0 {
+                args.extend([
+                    "--project",
+                    "../app",
+                    "--at",
+                    "main",
+                    "--memory",
+                    "../memory",
+                ]);
+            }
+            if way > 1 {
+                args.extend(["--parallel", "--seconds", "60"]);
+            }
+            args.extend(["--", "sh", "check"]);
+            let out = spool()
+                .current_dir(root.join("changed"))
+                .env("XDG_CACHE_HOME", root.join("cache"))
+                .env("SPOOL_CORES", "2")
+                .arg("prove")
+                .args(&args)
+                .output()
+                .unwrap();
+            let expected = if result {
+                json!({"version":1,"status":"proven"})
+            } else {
+                json!({"version":1,"failed":["test-proves-nothing"]})
+            };
+            assert_eq!(said(&out), expected, "{args:?}: {out:?}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), runs, "{args:?}");
+        }
+    }
+}
+
 fn spool() -> Command {
     Command::new(env!("CARGO_BIN_EXE_spool"))
 }

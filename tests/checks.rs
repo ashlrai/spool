@@ -1368,7 +1368,7 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
 }
 
 #[test]
-fn parallel_proof_runs_each_version_once_in_its_own_checkout() {
+fn parallel_proof_runs_each_version_in_its_own_checkout() {
     let repo = Repo::plain(&[("code", "before\n"), ("test.sh", "")]);
     let [old, work, seen] = ["old", "work", "seen"].map(|name| repo.0.path().join(name));
     for dir in [&old, &work, &seen] {
@@ -1412,9 +1412,11 @@ test "$side" = after
     );
     let [before, after] =
         ["before.runs", "after.runs"].map(|name| fs::read_to_string(seen.join(name)).unwrap());
-    assert_eq!(before.lines().count(), 1, "{before}");
+    // Without the change it has to fail twice.
+    let place = before.lines().next().unwrap();
+    assert_eq!(before, format!("{place}\n{place}\n"));
     assert_eq!(after.lines().count(), 1, "{after}");
-    assert_ne!(before, after);
+    assert_ne!(place, after.trim_end());
 }
 
 #[test]
@@ -1459,10 +1461,11 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         work.join("test.sh"),
         format!(
             "pwd >> '{}'\n\
-             test -f node_modules/item && test ! -e node_modules/dirty || exit 0\n\
+             mine=$(cat code); other=after; test $mine = before || other=before\n\
+             test -f node_modules/item && test ! -e node_modules/$other || exit 0\n\
              test \"$(cat node_modules/mode)\" = \"$NODE_ENV\" || exit 0\n\
-             touch node_modules/dirty\n\
-             grep -qx after code\n",
+             touch node_modules/$mine\n\
+             test $mine = after\n",
             places.display()
         ),
     )
@@ -1501,18 +1504,20 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         assert_eq!(installs(&repo), 0);
         let places = fs::read_to_string(&places).unwrap();
         let runs: Vec<_> = places.lines().collect();
-        assert_eq!(runs.len(), 2, "{places}");
+        // With the change and twice without it.
+        assert_eq!(runs.len(), 3, "{places}");
         assert_ne!(runs[0], runs[1]);
+        assert_eq!(runs[1], runs[2]);
     } else {
-        assert_eq!(installs(&repo), 2);
+        assert_eq!(installs(&repo), 3);
     }
 
     prove(true);
-    assert_eq!(installs(&repo), 2);
+    assert_eq!(installs(&repo), 3);
 
     fs::write(work.join("package-lock.json"), "{\"changed\":true}\n").unwrap();
     prove(false);
-    assert_eq!(installs(&repo), 2);
+    assert_eq!(installs(&repo), 3);
 }
 
 #[test]

@@ -310,6 +310,29 @@ fn alone(
     Some(short.into_iter().map(str::to_owned).chain(names).collect())
 }
 
+/// Whether the tests pass at the first or a second try, and how many seconds the longer
+/// one took. An unsteady test can fail once, so that says nothing about the change.
+fn tried(
+    seconds: Option<u64>,
+    command: &[String],
+    dir: &Path,
+    last: Option<u64>,
+    share: Option<usize>,
+) -> Result<(Option<bool>, u64)> {
+    let mut took = 0;
+    let mut again = || {
+        let began = Instant::now();
+        let passed = passes(seconds, command, dir, last, share);
+        took = took.max(began.elapsed().as_secs());
+        passed
+    };
+    let mut passed = again()?;
+    if passed == Some(false) {
+        passed = again()?;
+    }
+    Ok((passed, took))
+}
+
 /// Run the tests with the change. Says how many seconds they took, or why they
 /// refuse it.
 fn with(
@@ -319,15 +342,7 @@ fn with(
     last: Option<u64>,
     share: Option<usize>,
 ) -> Result<std::result::Result<u64, &'static str>> {
-    let began = Instant::now();
-    let mut passed = passes(seconds, command, dir, last, share)?;
-    let first = began.elapsed().as_secs();
-    let mut took = first;
-    if passed == Some(false) {
-        let retry = Instant::now();
-        passed = passes(seconds, command, dir, last, share)?;
-        took = first.max(retry.elapsed().as_secs());
-    }
+    let (passed, took) = tried(seconds, command, dir, last, share)?;
     Ok(match passed {
         Some(true) => Ok(took),
         Some(false) => Err("tests-fail"),
@@ -460,7 +475,7 @@ impl Proof {
     ) -> Result<Option<bool>> {
         // They can pass where an older test fails that uses a changed helper.
         for command in self.alone.as_deref().into_iter().chain([command]) {
-            let passed = passes(self.seconds, command, there, took, share)?;
+            let (passed, _) = tried(self.seconds, command, there, took, share)?;
             if passed != Some(true) {
                 return Ok(passed);
             }
@@ -567,7 +582,7 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         )?;
         tagged("setup", place(&here.join(name), &to))?;
     }
-    let also = passes(
+    let (also, _) = tried(
         opts.seconds,
         &opts.command,
         without.path(),
@@ -588,10 +603,11 @@ pub(crate) fn on_base(
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
     let seconds = Some((timeout_ms / 1000).clamp(1, 3600));
-    let mut passed = passes(seconds, command, dir, None, None)?;
-    if twice && passed == Some(false) {
-        passed = passes(seconds, command, dir, None, None)?;
-    }
+    let passed = if twice {
+        tried(seconds, command, dir, None, None)?.0
+    } else {
+        passes(seconds, command, dir, None, None)?
+    };
     Ok(passed == Some(true))
 }
 

@@ -1255,12 +1255,12 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // Allow two attempts with the change and one without it, even in serial fallback.
+        // Allow two attempts with the change and two without it, even in serial fallback.
         let parallel = project.as_ref().and_then(|(_, _, seconds)| *seconds);
-        let proof_ms = parallel.map_or(0, |seconds| 3000 * seconds + PROOF_SETUP_MS);
+        let proof_ms = parallel.map_or(0, |seconds| 4000 * seconds + PROOF_SETUP_MS);
         mission.timeout_ms = mission
             .timeout_ms
-            .saturating_mul(3)
+            .saturating_mul(4)
             .max(proof_ms)
             .min(3_600_000);
         // Only the loop supplies optional history. A news job needs its whole note.
