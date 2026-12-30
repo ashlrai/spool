@@ -568,6 +568,10 @@ Nothing below belongs in git.
 | `SPOOL_CLOUD_URL` | CLI and standby; default `https://spoolsf.com` |
 | `SENTRY_DSN` | optional error tracking |
 
+If sign-in says that it is unavailable, the log of that function names why the database
+did not answer: `28P01` is a wrong password, `SELF_SIGNED_CERT_IN_CHAIN` a missing
+`DATABASE_CA`, `ENOTFOUND` a wrong address, and `time` no answer within 8 seconds.
+
 Also needed, outside env vars: a GitHub OAuth app with callback
 `https://spoolsf.com/api/auth/callback`, a GitHub App for repository access
 the person installs, a Stripe account with webhook
