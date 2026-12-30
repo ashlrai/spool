@@ -48,10 +48,11 @@ function item(list, name, button) {
 }
 
 /** Without an answer it did not work either. */
-const send = (path, csrf, body) => api(path, {
+const ask = (path, options) => api(path, options).catch(() => ({ response: { ok: false }, body: {} }))
+const send = (path, csrf, body) => ask(path, {
   method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
   body: JSON.stringify({ ...body, csrf }),
-}).catch(() => ({ response: { ok: false }, body: {} }))
+})
 
 /** Do it, and show what is there then. */
 async function end(path, csrf, body, done) {
@@ -88,7 +89,7 @@ const METERS = { hosted_factory_hour: ['Hosted factory', 'hours'], agent_run: ['
 async function month({ plan, plans }) {
   show('account-month', false)
   if (!plans.find(({ id }) => id === plan.id)?.hosted_factory) return
-  const { response, body } = await api('/api/billing/usage?spend_cap=1')
+  const { response, body } = await ask('/api/billing/usage?spend_cap=1')
   if (!response.ok) return
   const rows = Object.entries(METERS).map(([meter, [name, unit]]) => {
     const { used, included, overage_cents } = body.meters[meter]
@@ -108,7 +109,7 @@ async function month({ plan, plans }) {
 
 /** The computers and plans that somebody connected. Without an answer the rest of the page stays as it is. */
 async function connections(csrf) {
-  const { response, body } = await api('/api/cloud/resources').catch(() => ({ response: { ok: false } }))
+  const { response, body } = await ask('/api/cloud/resources')
   const all = response.ok && body.resources || []
   show('account-connected', all.length > 0)
   const list = $('account-connections')
