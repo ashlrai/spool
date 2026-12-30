@@ -952,6 +952,20 @@ class UpdateTests(unittest.TestCase):
             self.app().run("install", self.tag)
         self.assertFalse(self.app().destination.exists())
 
+    def test_install_checks_the_final_digest_before_running_the_cli(self):
+        app = self.app()
+        app.run("stage", self.tag)
+        digest = updater.digest
+
+        def changed(path):
+            return "0" * 64 if path == app.destination else digest(path)
+
+        with patch.object(updater, "digest", side_effect=changed):
+            with self.assertRaisesRegex(updater.Stop, "recovery_conflict"):
+                app.run("install", self.tag)
+        self.assertNotIn((app.destination, "--version"), self.calls)
+        self.assertTrue(self.app().run("status", None)["pending"])
+
     def test_the_new_sidecar_can_finish_an_older_managed_cli(self):
         self.install("v1.0.0")
         self.release("v1.1.0")

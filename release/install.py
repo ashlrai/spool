@@ -1262,8 +1262,7 @@ class Installer:
             else:
                 os.link(candidate, path)
             sync_dir(path.parent)
-            if replacement:
-                require(measure(path) == payload, "destination_changed")
+            require(measure(path) == payload, "destination_changed")
             self.probe(path, row["tag"], development=local)
             if replacement:
                 replacement()
