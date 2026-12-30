@@ -1820,7 +1820,7 @@ def common(event):
 
 
 def looks_like_json(line):
-    return line.lstrip().startswith(b"{")
+    return line.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
 
 
 def speaks_in_events(output):
@@ -1877,7 +1877,7 @@ def stream_reply(provider, output, reading=None):
             continue
         if reading is not None:
             reading.stage = "stream_decode"
-        value = decode(line.decode())
+        value = decode(line)
         if reading is not None:
             reading.stage = "event_shape"
         for event in common(value):
@@ -1905,7 +1905,7 @@ def stream_reply(provider, output, reading=None):
         if wrong.get("quota"):
             raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
         output.seek(0)
-        error, until, model = claude_error(decode(line.decode()) for line in output if looks_like_json(line))
+        error, until, model = claude_error(decode(line) for line in output if looks_like_json(line))
         if error == "rate_limit":
             raise QuotaPaused(until, model)
     require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")

@@ -506,7 +506,16 @@ print(json.dumps(dict(type="assistant", error="rate_limit", message=dict(content
 print(json.dumps(dict(type="result", subtype="error_during_execution", is_error=True)))
 sys.exit(1)
 """
-        self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+        for prefix in ("", "sys.stdout.write(chr(0xfeff))"):
+            with self.subTest(prefix):
+                self.assertEqual(self.work(prefix + do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+
+    def test_a_byte_order_mark_does_not_hide_the_first_event(self):
+        do = "sys.stdout.write(chr(0xfeff)); pathlib.Path('new.py').write_text('x')"
+        for agent in ("claude", "codex"):
+            with self.subTest(agent):
+                code, reply = self.work(do, agent)
+                self.assertEqual((code, reply), (0, dict(brief="Fixed the sum. Ran the tests.", edits={"new.py": "x"}, tokens=7)))
 
     def test_a_json_notice_without_a_type_does_not_hide_a_finished_turn(self):
         do = "print(json.dumps(dict(notice='ready'))); pathlib.Path('new.py').write_text('x')"
