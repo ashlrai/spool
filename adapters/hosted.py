@@ -448,7 +448,9 @@ def answer(args):
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     if not act:
-        return dict(state="unknown" if args.action == "look" else "by_hand")
+        if args.action == "look":
+            return dict(state="unknown")
+        return dict(state="by_hand", why=f"Spool cannot stop this session. Open {PAGES[args.maker]} and stop it there.")
     try:
         said = act(args, job)
         return said if args.action == "look" else dict(state="stopped")
