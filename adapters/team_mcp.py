@@ -367,8 +367,13 @@ class Native:
                     raise Slow()
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
-            if output == [None] and self.proposal and fields and child.returncode > 0:
-                raise Told("Refused, and the same edits will be again. The first answer counts. Read the request.")
+            if output == [None] and child.returncode > 0:
+                if self.proposal and fields:
+                    raise Told("Refused, and the same edits will be again. The first answer counts. Read the request.")
+                if "page" in fields:
+                    raise Told("There is no such page. Leave out `page` to list them all.")
+                if "version" in fields:
+                    raise Told("There is no such version. Leave out `version` to read the changelog.")
             require(output[0])
             if public:
                 return output[0].decode("utf8")
@@ -456,10 +461,6 @@ class Server:
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
                     message = "Nothing read or changed. " + (
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
-                if "page" in fields and not isinstance(problem, (Slow, OSError)):
-                    message = "There is no such page. Leave out `page` to list them all."
-                if "version" in fields and not isinstance(problem, (Slow, OSError)):
-                    message = "There is no such version. Leave out `version` to read the changelog."
                 if isinstance(problem, Told):
                     message = str(problem)
                 if "revision" in fields:
