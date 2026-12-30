@@ -192,11 +192,14 @@ def sender_key(packet, user):
     return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode("utf8")).hexdigest()
 
 
-def pending_sender(packet, token, labels=None):
+def pending_sender(packet, token, labels=None, expected=None):
     key = packet.get("sender_sha256")
     check(isinstance(key, str) and re.fullmatch(SCOPE, key), "sender_unbound")
+    if expected is not None:
+        check(sender_key(packet, expected) == key, "different_sender")
     user = connected(token, packet["workspace"], packet["target"], labels)
-    check(sender_key(packet, user) == key, "different_sender")
+    check(user == expected if expected is not None else sender_key(packet, user) == key,
+          "different_sender")
     return user
 
 
@@ -342,7 +345,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
     if floor is None:
         floor = packet["submitted"]
     check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
-    user = pending_sender(packet, token)
+    user = pending_sender(packet, token, expected=sender)
     check(user == sender, "different_sender")
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}

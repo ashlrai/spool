@@ -684,6 +684,21 @@ class SlackTests(unittest.TestCase):
                     bus.reconcile(local, TOKEN, "issue", packet["expect"], f"{seconds}.999999", USER)
             self.assertEqual(api.call_count, 0)
 
+    def test_reconcile_holds_mismatched_senders_before_calling_slack(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=1700000005, thread=None,
+                      sender_sha256=bus.sender_key(
+                          dict(ROUTE, pool_sha256="0" * 64, id="issue"), USER))
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        responses = {"auth.test": {"team_id": ROUTE["workspace"], "user_id": USER},
+                     "conversations.info": {"channel": channel}}
+        with patch.object(bus, "api", side_effect=lambda token, method, params: responses[method]) as api:
+            for n in range(1, 11):
+                with self.assertRaisesRegex(bus.Hold, "different_sender"):
+                    bus.reconcile(local, TOKEN, "issue", packet["expect"], "1700000006.000000", f"U{n:010d}")
+            self.assertEqual(api.call_count, 0)
+
     def test_malformed_sender_holds_before_calling_slack(self):
         stamp = "1700000001.000000"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
