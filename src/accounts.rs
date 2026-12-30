@@ -350,6 +350,10 @@ impl<'a> Whose<'a> {
     /// The account that was added for the owner. None only if none was. Whatever is unclear
     /// is an error, because the program would act as whoever signed in last.
     pub fn account(self) -> Result<Option<String>> {
+        // Without a home folder, as in a check, nobody can have added one.
+        if home().is_err() {
+            return Ok(None);
+        }
         let all = load()?;
         if all.accounts.is_empty() {
             return Ok(None);
