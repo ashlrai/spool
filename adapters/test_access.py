@@ -683,7 +683,10 @@ class Readiness(unittest.TestCase):
             return r"\\server\share" if path == r"C:\link" else path
 
         with patch.object(access, "WINDOWS", True), patch.object(os.path, "realpath", resolve):
-            for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
+            with patch.object(Path, "home", return_value=PureWindowsPath(r"C:\link")), \
+                    patch.dict(os.environ, clear=True), self.assertRaises(access.Unavailable):
+                access.environment(self.root, True)
+            for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"): 
                 for bad in ("relative", r"\\server\share", "C:relative", r"C:\link"): 
                     with patch.dict(os.environ, {key: bad}):
                         with self.assertRaises(access.Unavailable):
