@@ -169,11 +169,13 @@ _TABLE = r"""
     const table = tables[0];
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+    const bodies = Array.from(table.tBodies);
+    if (bodies.reduce((n, body) => n + body.rows.length, 0) > 32) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
         document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
-    for (const body of Array.from(table.tBodies)) {
+    for (const body of bodies) {
         for (const tr of Array.from(body.rows)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
@@ -181,7 +183,6 @@ _TABLE = r"""
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
             rows.push(cells.map(text));
-            if (rows.length > 32) return '';
         }
     }
     const total = table.getAttribute('aria-rowcount');

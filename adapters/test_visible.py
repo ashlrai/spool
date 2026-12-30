@@ -788,8 +788,10 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
 const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
 const row = () => ({cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
     getAttribute:()=>null, querySelector:()=>null});
+let checks;
 function project(change) {
-    const visible = item => !item.hidden;
+    checks = 0;
+    const visible = item => { checks++; return !item.hidden; };
     const text = item => item.value;
     const rows=[], accounts=[], first=row(), second=row();
     const grantTable={
@@ -814,6 +816,10 @@ for (const bad of [
   (_,r,c)=>{ c.value="Next page"; c.closest=s=>s.includes("form"); },
   (_,r,c)=>{ c.value=""; c.getAttribute=()=>" Next\n  page "; },
 ]) if (project(bad)!=="") process.exit(2);
+const more = count => t => t.tBodies.push({rows:Array.from({length:count}, row)});
+if (project(more(30)).length !== 32) process.exit(3);
+// Only the four headers and the table itself need visibility checks.
+if (project(more(31)) !== "" || checks !== 5) process.exit(4);
 """
         self.node(harness, body)
 
