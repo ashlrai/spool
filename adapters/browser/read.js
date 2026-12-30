@@ -263,7 +263,7 @@ function readDashboard(source, account, labels, offers) {
     const table = tables[0];
     const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
     if (table.closest('[aria-busy="true"]') ||
-        table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
+        table.querySelector([unsafe, busy, dialog, "dialog", '[role="alertdialog"]', '[role="progressbar"]'].join(",")) ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
           rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el))) ||
         tableButtons.some(([owner, b]) => owner === table && rendered(b) && turnsPage(b))) return null;

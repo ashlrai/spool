@@ -189,6 +189,22 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
 });
 
+test("keep dialog text out of Anthropic grant names", () => {
+  for (const detail of [
+    element("dialog", { open: "" }),
+    element("div", { role: "dialog" }),
+    element("div", { role: "alertdialog" }),
+  ]) {
+    const t = table([promo], true);
+    const name = t.tBodies[0].rows[0].cells[0];
+    detail.parentElement = name;
+    name.children.push(detail);
+    detail.innerText = "private note";
+    name.innerText += "\n" + detail.innerText;
+    assert.equal(run("anthropic", [button(), t]), null);
+  }
+});
+
 test("reject grant scopes outside the fixed API names", () => {
   for (const scope of ["API, private note", "private note", "API access"]) {
     const row = [promo[0], promo[1], scope, promo[3], promo[4]];
