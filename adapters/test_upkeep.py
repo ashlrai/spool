@@ -858,6 +858,17 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual((row["state"], row["detail"]), ("blocked", "manager_version_mismatch"))
         restart.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_inventory_refuses_a_linked_contents_folder_before_reading_metadata(self):
+        outside = self.bundle(self.root / "other.app", "claude-duet", "1.261220")
+        app = u.MAC_APPS / "Claude Duet.app"
+        app.mkdir(parents=True)
+        (app / "Contents").symlink_to(outside / "Contents")
+        with patch.object(u, "bounded", wraps=u.bounded) as read:
+            row = self.cli("--tool", "claude-duet")["claude-duet"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
+        read.assert_not_called()
+
     def test_missing_or_malformed_bundle_metadata_is_named(self):
         app = u.MAC_APPS / "Claude Duet.app"
         folder = app / "Contents"

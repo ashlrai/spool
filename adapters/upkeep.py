@@ -297,7 +297,9 @@ def brew_version(tool, raw):
 
 def bundle_info(path, tool):
     try:
-        info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+        contents = path / "Contents"
+        require(not contents.is_symlink())
+        info = plistlib.loads(bounded(contents / "Info.plist"))
     except Exception as exc:
         raise Refusal("invalid_metadata") from exc
     require(isinstance(info, dict), "invalid_metadata")
