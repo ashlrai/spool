@@ -20,9 +20,15 @@ export async function bodyOf(request) {
   }
 }
 
-async function bearer(request, store) {
+/** The token of a computer, as the store knows it, or null. */
+export function tokenHash(request) {
   const token = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')?.[1]
-  const row = token ? await store.installationByToken(sha256(token)) : null
+  return token ? sha256(token) : null
+}
+
+async function bearer(request, store) {
+  const hash = tokenHash(request)
+  const row = hash ? await store.installationByToken(hash) : null
   return row ? store.userById(row.user_id) : null
 }
 
