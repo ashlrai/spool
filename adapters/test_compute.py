@@ -1779,6 +1779,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
 
+    def test_label_drops_api_key_assignments(self):
+        for text in ("API Key: private", "ApiKey=private", "Model X (api-key = private)", "OPENAI_API_KEY=private"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("API Keyboard"), "API Keyboard")
+
     def test_label_drops_email_addresses(self):
         for text in ("alex@example.org", "Model X (Alex+work@lab.example.COM)"):
             self.assertIsNone(m.label(text), text)
