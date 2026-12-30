@@ -462,6 +462,9 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
                 # The page shows a credit in dollars, such as "$3.48 / $15 USD used".
                 money = re.fullmatch(f"{_DOLLARS} / {_DOLLARS} USD used", row[1])
                 require(money or match and Fraction(match[1] + (match[2] or "")) <= 100)
+            elif not row[2 if source == "openai" else 1].strip():
+                raise _Problem("A grant balance is blank. Wait for the usage dashboard "
+                               "to finish loading and retry.")
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows

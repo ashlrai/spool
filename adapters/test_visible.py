@@ -1594,6 +1594,19 @@ class VisibleTests(unittest.TestCase):
             self.assertEqual("tBodies" in program, source != "claude")
         self.assertNotIn(visible._PROFILES["claude"][0], visible.PAGES)
 
+    def test_blank_balance_rejects_the_whole_grant_table(self):
+        for source, rows in (
+            ("openai", [["Jan 1, 2031", "Active", "$4 / $10", "Feb 1, 2031"],
+                        ["Jan 2, 2031", "Active", "", "Feb 2, 2031"]]),
+            ("anthropic", [["Sample", "   ", "Test", "Jan 1, 2032", "Jan 1, 2031"]]),
+        ):
+            self.read.return_value = (json.dumps(rows) + "\n").encode()
+            with self.assertRaises(ValueError) as caught:
+                visible.capture_dashboard("safari", source)
+            self.assertEqual(str(caught.exception),
+                             "A grant balance is blank. Wait for the usage dashboard "
+                             "to finish loading and retry.")
+
     def test_organization_is_data_and_never_part_of_the_program(self):
         rows = [["Jan 1, 2031", "Active", "$0.19", "Jan 1, 2032"]]
         self.read.return_value = (json.dumps(rows) + "\n").encode()
