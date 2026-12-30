@@ -343,7 +343,9 @@ printf '%s\n' '{"Require":null}'
     };
     let single = run(&["example.org/missing", "GO-2026-1234", "v1.0.1"]);
     assert!(!single.status.success());
-    assert!(String::from_utf8_lossy(&single.stderr).contains("selected direct module in go.mod"));
+    assert!(
+        String::from_utf8_lossy(&single.stderr).contains("no such module from a public source")
+    );
     let batch = run(&["--all"]);
     assert!(
         batch.status.success(),
