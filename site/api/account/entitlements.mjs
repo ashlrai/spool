@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fail, json } from '../../lib/cloud.mjs'
 import { currentSession, readEntitlement } from '../../lib/account.mjs'
-import { planById } from '../../lib/pricing.mjs'
+import { loadPricing, planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import defaultPricing from '../../pricing.json' with { type: 'json' }
 
@@ -21,7 +21,7 @@ function monthBefore(end) {
 }
 
 function proratedCents(usd, remaining, duration) {
-  const value = usd * 100 * remaining / duration
+  const value = cents(usd) * remaining / duration
   // Round half cents to even, as in adapters/plan_change_quote.py.
   const whole = Math.floor(value)
   return value - whole === 0.5 ? whole + whole % 2 : Math.round(value)
@@ -125,6 +125,10 @@ export function handler(options = {}) {
     const current = await currentSession(request, ctx.store, now, ctx.env.SESSION_SECRET)
     if (!current) return fail('Sign in required', 401)
     if (quote && compare) return fail('Invalid request', 400)
+    // The account loader stops on invalid inline pricing. Quotes can still use the file or bundle.
+    if (quote && !ctx.pricing && env.SPOOL_PRICING) {
+      ctx.pricing = loadPricing({ env: { ...env, SPOOL_PRICING: '' }, read })
+    }
     const userId = current.user.user_id
     // Use the same stored period and plan for the quote and the public entitlement.
     const row = await ctx.store.entitlement(userId)

@@ -92,3 +92,41 @@ test('a trial ending on March 31 starts on the last day of February at the same 
   assert.equal(quote.credit_cents, 2900)
   assert.equal(quote.charge_cents, 7800)
 })
+
+test('quotes prefer injected pricing, then inline, file and bundled prices', async () => {
+  const { store, options, get } = await signedIn()
+  await store.saveEntitlement(pro)
+  const pricing = price => ({ plans: [
+    { id: 'pro', name: 'Pro', monthly_usd: 29 },
+    { id: 'team', name: 'Team', checkout: true, per_seat: true, min_seats: 3, monthly_usd: price },
+  ] })
+  const charge = async () => (await get('?quote=team')).quote.charge_cents
+  options.pricing = pricing(10)
+  options.env.SPOOL_PRICING = JSON.stringify(pricing(20))
+  options.env.SPOOL_PRICING_FILE = 'prices.json'
+  options.read = file => {
+    assert.equal(file, 'prices.json')
+    return JSON.stringify(pricing(30))
+  }
+  assert.equal(await charge(), 1500)
+  delete options.pricing
+  assert.equal(await charge(), 3000)
+  options.env.SPOOL_PRICING = '{'
+  assert.equal(await charge(), 4500)
+  options.read = () => { throw new Error('No pricing file') }
+  assert.equal(await charge(), 3900)
+})
+
+test('a cheaper plan yields a credit after rounding each half cent to even', async () => {
+  const { store, options, get, request } = await signedIn()
+  await store.saveEntitlement(pro)
+  options.pricing = { plans: [
+    { id: 'pro', monthly_usd: 19.99 },
+    { id: 'basic', monthly_usd: 1.09, checkout: true },
+  ] }
+  assert.equal((await request('?quote=pro')).status, 400)
+  const { quote } = await get('?quote=basic')
+  assert.equal(quote.credit_cents, 1000)
+  assert.equal(quote.charge_cents, 54)
+  assert.equal(quote.due_cents, -946)
+})
