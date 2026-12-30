@@ -426,7 +426,8 @@ if __name__ == "__main__":
             sys.stdout.close()
         raise SystemExit(1)
 
-    helping = sys.argv[1:] in (["-h"], ["--help"])
+    help_flags = ("-h", "--help")
+    helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
@@ -439,9 +440,13 @@ if __name__ == "__main__":
                 closed_pipe("usage")
             raise SystemExit(0)
         with suppress(BrokenPipeError):
-            print(f"No programs were checked because argument {invalid} is not a valid program name. "
-                  "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",
-                  file=sys.stderr)
+            if sys.argv[invalid] in help_flags:
+                print(f"No programs were checked because argument {invalid} is a help flag. "
+                      "Use -h or --help alone, or remove the flag to check programs.", file=sys.stderr)
+            else:
+                print(f"No programs were checked because argument {invalid} is not a valid program name. "
+                      "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",
+                      file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
     try:

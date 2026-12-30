@@ -1222,6 +1222,17 @@ class Readiness(unittest.TestCase):
         self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
+    def test_help_with_a_program_name_explains_how_to_run_them_separately(self):
+        for args in (("-h", "codex"), ("codex", "--help")):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, *args],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"No programs were checked", proc.stderr)
+            self.assertIn(b"Use -h or --help alone", proc.stderr)
+            self.assertIn(b"remove the flag to check programs", proc.stderr)
+            self.assertNotIn(b"not a valid program name", proc.stderr)
+
     def test_help_flag_prints_usage_and_exits_cleanly(self):
         for flag in ("-h", "--help"):
             proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, flag],
