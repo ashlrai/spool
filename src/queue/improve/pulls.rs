@@ -100,17 +100,24 @@ struct Closes {
 }
 
 impl Listed {
+    /// The issues of this project that GitHub closes when it merges this. The same
+    /// number in another project is another issue.
+    fn closes(&self) -> impl Iterator<Item = u64> {
+        let project = self.url.rsplit_once("/pull/").map(|(project, _)| project);
+        let ours = move |i: &&Closes| {
+            project.is_some_and(|project| i.url == format!("{project}/issues/{}", i.number))
+        };
+        let closes = self.closing_issues_references.iter().filter(ours);
+        closes.map(|i| i.number)
+    }
+
     /// The job it answers: one that it closes, the one its branch is named for,
     /// or the one whose session says so.
     fn job(&self, jobs: &BTreeMap<u64, Offer>) -> Option<u64> {
-        let (project, _) = self.url.rsplit_once("/pull/")?;
-        let closes = self.closing_issues_references.iter();
-        // The same number in another project is another issue.
-        let closes = closes.filter(|i| i.url == format!("{project}/issues/{}", i.number));
         let named = branch(&self.head_ref_name).map(|(number, _)| number);
         let mine = |o: &Offer| o.session.as_ref().and_then(|s| s.pull.as_ref()) == Some(&self.url);
         let told = jobs.iter().filter(|(_, o)| mine(o)).map(|(n, _)| *n);
-        let mut all = closes.map(|i| i.number).chain(named).chain(told);
+        let mut all = self.closes().chain(named).chain(told);
         all.find(|number| jobs.contains_key(number))
     }
 }
@@ -187,12 +194,22 @@ pub fn look(p: &mut Round, proof: &mut Option<Proof>, hub: &Hub, held: bool) -> 
         }
     }
     let heard = heard(&p.tree.dir, &ids, &numbers)?;
+    let mut merging = BTreeMap::new();
+    for (number, open) in &answers {
+        for (id, there) in open {
+            let pull = jobs[number].pulls.get(id);
+            if pull.is_some_and(|pull| pull.status == MERGES && pull.head == there.head_ref_oid) {
+                merging.extend(there.closes().chain([*number]).map(|n| (n, *id)));
+            }
+        }
+    }
     let mut desk = Desk {
         p,
         hub,
         proof,
         held,
         heard,
+        merging,
     };
     // What goes wrong with one job holds up no other.
     let mut all = Ok(());
@@ -272,6 +289,9 @@ struct Desk<'r, 'a> {
     proof: &'r mut Option<Proof>,
     held: bool,
     heard: Value,
+    /// The jobs for which GitHub has a request to merge, and which one. Until that is
+    /// over, no other one is merged for them.
+    merging: BTreeMap<u64, u64>,
 }
 
 impl Desk<'_, '_> {
@@ -304,6 +324,9 @@ impl Desk<'_, '_> {
             offer.pulls.remove(&id);
         }
         for (id, there) in open {
+            if self.merging.get(&number).is_some_and(|other| other != id) {
+                continue;
+            }
             let mut pull = offer.pulls.remove(id).unwrap_or_default();
             // The longer nothing comes, the less often it is looked at. So many
             // of them do not use up what GitHub answers in an hour.
@@ -353,12 +376,12 @@ impl Desk<'_, '_> {
             } else {
                 self.handle(number, offer, *id, &mut pull, there);
             }
-            let merges = pull.status == MERGES;
-            offer.pulls.insert(*id, pull);
-            // The next look tells whether it did. Until then no other one is.
-            if merges {
-                break;
+            // The next look tells whether it did.
+            if pull.status == MERGES {
+                let jobs = there.closes().chain([number]);
+                self.merging.extend(jobs.map(|n| (n, *id)));
             }
+            offer.pulls.insert(*id, pull);
         }
         Ok(())
     }
@@ -450,7 +473,7 @@ impl Desk<'_, '_> {
         let said = json!({
             "state": fresh["state"].as_str().unwrap_or(&there.state),
             "headRefOid": head,
-            "statusCheckRollup": there.status_check_rollup,
+            "statusCheckRollup": self.checks(id, there)?,
         });
         // It was merged since the list was made.
         if said["state"] == "MERGED" {
@@ -526,8 +549,23 @@ impl Desk<'_, '_> {
             .as_array()
             .or(job["labels"].as_array())
             .context("missing labels")?;
-        let label = self.p.program.issues.as_deref();
-        Ok(job["state"] == "OPEN" && labels.iter().any(|l| l["name"].as_str() == label))
+        let label = self.p.program.issues.as_deref().unwrap_or_default();
+        // GitHub takes upper and lower case in a label for the same.
+        let mut names = labels.iter().filter_map(|l| l["name"].as_str());
+        Ok(job["state"] == "OPEN" && names.any(|name| name.eq_ignore_ascii_case(label)))
+    }
+
+    /// All checks of a request. In a list `gh` leaves out what comes after the first 100.
+    fn checks(&self, id: u64, there: &Listed) -> Result<Value> {
+        let listed = &there.status_check_rollup;
+        if listed.as_array().is_none_or(|all| all.len() < 100) {
+            return Ok(listed.clone());
+        }
+        let argv = ["gh", "pr", "view", &id.to_string(), "--json"];
+        let mut said = self
+            .hub
+            .hub(&[&argv[..], &["statusCheckRollup"]].concat(), &[])?;
+        Ok(said["statusCheckRollup"].take())
     }
 
     /// Try to merge it, in no branch and in no folder, and see what changes.

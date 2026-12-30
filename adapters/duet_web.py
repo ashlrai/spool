@@ -28,8 +28,9 @@ def file_desk(path, action, text):
     if action == "talk":
         state.setdefault("log", []).append(text)
         state.setdefault("texts", []).append(text)
-        reply = state.get("reply") or "On it."
-        state["texts"].append(reply)
+        reply = state.get("reply", "On it.")
+        if reply:
+            state["texts"].append(reply)
         path.write_text(json.dumps(state))
         return {"ok": True, "reply": reply, "text": "\n".join(state["texts"])}
     body = "\n".join(state.get("texts") or [])
@@ -119,7 +120,8 @@ def cdp(sock, n, method, params=None):
 SCRIPT_READ = """
 (() => {
   const text = (document.body && document.body.innerText) || "";
-  return text.slice(0, 4000);
+  // What was said last stands at the end.
+  return text.slice(-4000);
 })()
 """
 

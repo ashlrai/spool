@@ -21,7 +21,8 @@ that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
 app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
 password. On Windows, its setup program runs without questions and puts it in the Start
 menu. From then on Spool [keeps itself up to date](#keep-spool-up-to-date). You can still
-run the line again, for the app after you quit it. It always selects the newest release
+run the line again, for the app after you quit it. A Mac app that Spool has updated itself
+is left to it, unless you turned that off. The line always selects the newest release
 on GitHub and does not replace a newer version. To go back to a previous release that
 Spool kept, use [rollback](#go-back) rather than deleting your current installation.
 
@@ -184,7 +185,8 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   run `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
 - **While agents work** nothing is replaced, because a shift starts its program again for
   every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
-  rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
+  rounds. A shift of more than four hours makes one when an update waits. The calls that run
+  end first, and a job that needs another one gets it afterwards. Then the shift goes on as
   the new version, with the time it had left. `queue stop` still counts during the pause,
   and if you start another shift then, the first one ends. If a new program is put in place
   during a round, each kept command finishes the step it began and starts again on that
@@ -239,6 +241,8 @@ spool upkeep self rollback
 If Spool's updater kept a previous version, this brings it back while the program is idle.
 Spool then waits for a release newer than the one you left. With `--kind desktop` it is
 about the app, which you quit first. Pools, limits and waiting jobs stay as they are.
+On Windows this cannot replace the command line, because the program that you run is the one
+in use.
 It does not select any older release by version number. If no previous version is recorded,
 see [how to choose a download](#choose-a-download) and [verify it](#check-a-download-before-you-run-it).
 For a Homebrew-managed installation, use Homebrew rather than Spool's rollback.

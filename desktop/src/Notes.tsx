@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Check, Clock3, MessageSquareText } from 'lucide-react'
+import { ArrowUp, Check, Clock3, MessageSquareText, X } from 'lucide-react'
 import { absolute, elapsed, formatNum, jobTitle, revisionId } from './model'
-import { Empty, Spin, WorkerLabel } from './ui'
+import { Empty, IconButton, Spin, WorkerLabel } from './ui'
+import { placeName, type Place } from './Diff'
 import './notes.css'
 import type { App } from './useSpool'
-import type { Job, Note, Notes } from './types'
+import type { Job, LineNote, Note, Notes } from './types'
 
 // A finished job can still have notes to read, but only these can take one.
 const OPEN=['queued','blocked','running','paused','uncertain','interrupted','held']
@@ -55,16 +56,20 @@ export function NoteList({app,job:j,notes,failure}:{app:App;job:Job;notes?:Notes
   </li>)}</ol></>
 }
 
-/** `send` says what to tell once the engine took the text. */
-function Composer({app,label,placeholder,action,caption,full=false,send}:{app:App;label:string;placeholder:string;action:string;caption:string;full?:boolean;send:(text:string)=>Promise<string>}){
+/** `send` says what to tell once the engine took the text, or nothing if it stays
+    here. `more` is what goes along, so the text can be empty. `about` takes the focus. */
+function Composer({app,label,placeholder,action,caption,full=false,more=false,about,send}:{app:App;label:string;placeholder:string;action:string;caption:string;full?:boolean;more?:boolean;about?:string;send:(text:string)=>Promise<string>}){
   const [text,setText]=useState('')
   const box=useRef<HTMLTextAreaElement>(null)
   const bytes=new TextEncoder().encode(text.trim()).length
-  const ready=!!text.trim()&&bytes<=MAX&&!full&&!app.pendingOp
+  useEffect(()=>{if(about)box.current?.focus()},[about])
+  const ready=(!!text.trim()||more)&&bytes<=MAX&&!full&&!app.pendingOp
   const submit=()=>{if(ready)void app.perform(async()=>{
     const told=await send(text)
-    // Keep the draft when the engine refuses it.
-    setText('');app.tell(told)
+    // Keep the draft when the engine refuses it, and what was typed meanwhile.
+    setText(now=>now===text?'':now)
+    if(!told)return
+    app.tell(told)
     await app.pull();box.current?.focus()
   })}
   return <div className="noteBar">
@@ -94,14 +99,22 @@ export function NoteBar({app,job:j,notes,sent}:{app:App;job:Job;notes?:Notes;sen
     }}/>
 }
 
-/** Below a verified patch. */
-export function ReviseBar({app,job:j}:{app:App;job:Job}){
-  return <Composer app={app} label="Comment on this patch" action="Send back" placeholder="What should change in this patch?"
-    caption="A new job makes the whole change again with your comment. This job and its patch stay as they are."
-    send={async text=>{
-      const newId=revisionId(j.id,app.snapshot!.queue.jobs)
-      await app.call({op:'revise',id:j.id,newId,text})
-      app.close()
-      return 'Sent back as '+jobTitle(newId)+'. It waits in the queue.'
-    }}/>
+/** Below a verified patch, for all of it and for the line that was pressed. */
+export function ReviseBar({app,job:j,notes,setNotes,place,add}:{app:App;job:Job;notes:LineNote[];setNotes:(n:LineNote[])=>void;place?:Place;add:(n:LineNote)=>void}){
+  return <>
+    {notes.length>0&&<ul className="lineNotes" aria-label="Notes on lines">{notes.map((n,i)=><li key={i} title={placeName(n)+'\n'+n.text}>
+      <b>{placeName(n)}</b><span>{n.text}</span>
+      <IconButton icon={X} text={'Take out the note on '+placeName(n)} run={()=>setNotes(notes.filter((_,k)=>k!==i))}/>
+    </li>)}</ul>}
+    {place&&<Composer app={app} label={'Note on '+placeName(place)} about={placeName(place)} action="Add note" placeholder="What should change here?"
+      caption={'On '+placeName(place)+'. Press the line again to leave it.'} send={async text=>{add({...place,text:text.trim()});return ''}}/>}
+    <Composer app={app} label="Comment on this patch" action="Send back" placeholder="What should change in this patch?" more={notes.length>0}
+      caption="Press a line to write about it. A new job makes the whole change again with your comments, and this one stays as it is."
+      send={async text=>{
+        const newId=revisionId(j.id,app.snapshot!.queue.jobs)
+        await app.call({op:'revise',id:j.id,newId,text,...(notes.length&&{notes})})
+        app.close()
+        return 'Sent back as '+jobTitle(newId)+'. It waits in the queue.'
+      }}/>
+  </>
 }

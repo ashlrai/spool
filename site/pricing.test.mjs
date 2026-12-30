@@ -29,6 +29,8 @@ test('the pricing page lists every plan id from site/pricing.json', () => {
     assert.doesNotMatch(html(config), /price_[A-Za-z0-9]/)
     assert.doesNotMatch(markdown(config), /price_[A-Za-z0-9]/)
     assert.match(page, /STRIPE_PRICE_PRO_MONTHLY/)
+    const payg = config.plans.find(plan => plan.id === 'payg')
+    assert.equal(payg.checkout, false)
   } finally {
     rmSync(out, { recursive: true, force: true })
   }

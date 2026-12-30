@@ -166,6 +166,7 @@ places of an account are its `slots`. A place that stands idle has one reason:
 | `too_many_jobs` | As many jobs ran as `--jobs` allows, or so many waited for their checks that more answers would not help |
 | `limit`, `unreadable`, `off`, `unreachable`, `full_disk` | A job waited, and this account could not take it: its allowance is used up or cannot be read, it is turned off, does not answer, or its disk is full |
 | `starts`, `lost` | A job held the place without a call: before its first one, or after one that nobody heard from again |
+| `new_version`, `shift_ends` | A job waited, but the shift gave out no more and let its calls end: a new version of Spool takes over, or the shift was over |
 | `paused`, `other` | The queue was paused, or Spool knows no reason |
 
 One waiting job is missing at one place only, however many could have taken it.
@@ -192,8 +193,8 @@ estimated cost at public prices, not a provider bill. The app shows it in
 | Part | What it holds |
 | --- | --- |
 | **Accounts**, **Models**, **Jobs** | A row for each account, for each model with its effort and fast mode, and for each kind of job, which is the `family` of a mission |
-| **Outcomes** | What went into calls that passed the check, failed it, gave no usable answer or none at all |
-| **Per finished change** | For each kind of job, all it cost divided by the changes that passed, so failed tries count too. With the lines that such a change adds and removes |
+| **Outcomes** | What went into calls that passed the check, failed it, gave no usable answer or none at all, or ended with a question to you |
+| **Per finished change** | For each kind of job, all it cost divided by the changes that passed, so failed tries count too, also those from before the days of the report. With the lines that such a change adds and removes |
 | **Per landed change** | The same for the newest 400 changes of a [project that improves itself](improve.md), with their reviews and all that did not land |
 | **Unpriced** | Calls without a price, and why |
 | **Days** | A row for each day, in UTC. Only with `--all` |

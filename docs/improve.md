@@ -29,14 +29,17 @@ landed changes added or removed.
 What failed, was refused or taken back goes into the next request with the reason, so that
 the same idea does not come back. A job that touches lines another landed job wrote in
 the last three days sees that job's title and reason. If it decides otherwise, it says
-why. Without that reason the change is not written. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
+why. Without that reason the change is not written. A repair needs none for the change that it repairs. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file. A path the project
-deleted is dropped from the area. If the listed tests are gone, the loop uses a test
-file the area's command already runs, or the usual test beside the remaining source.
+deleted is dropped from the area. If the listed tests are gone, or the area's command
+names another test, the loop uses the one that the command names, or the usual test
+beside the remaining source.
 An area left with no files is left out. Before a writer is asked, the area's test
-command runs on the base. If it fails, that area waits and `failing` in
-`spool improve status` says so. The result is kept until those files change.
+command runs on the base. If it fails, no change can prove itself there, so the area waits
+and `failing` in `spool improve status` says so. It is tried again on every new commit,
+because the repair can be in another file, and after you change the command. An issue called
+"Repair main" does not wait, and neither does an idea of yours that names the failing test.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
@@ -368,7 +371,8 @@ paused queue, plans that are used up or a GitHub standstill, the next hour count
 instead. A commit that Spool went back from is not tried again.
 
 `spool improve status` shows which commit runs, when the shift and loop changed,
-and the landed changes, calls and failed calls in the hours before and after.
+and the landed changes, calls and failed calls in the hours before and after. It
+also names the latest 20 commits that Spool went back from, with when and why.
 Going back also appears in `spool status` and becomes an idea for the loop.
 
 Only this factory changes programs. It does not replace an installed Spool or

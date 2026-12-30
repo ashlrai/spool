@@ -11,4 +11,11 @@
 .noteTo{display:grid;gap:8px;list-style:none;padding:0;margin:0;font-size:12px;color:var(--soft);min-width:0}
 .noteTo li{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
 .noteCount{display:inline-flex;align-items:center;gap:4px;margin-left:8px;font-size:12px;color:var(--brand);vertical-align:1px}
-@media(max-width:600px){.noteBar{padding-inline:16px}}
+.lineNotes{flex-shrink:0;list-style:none;margin:0;padding:8px 24px;max-height:120px;overflow-y:auto;border-top:1px solid var(--rule);background:var(--paper);font-size:12px}
+.lineNotes li{display:flex;align-items:center;gap:8px;height:28px}
+.lineNotes b{flex-shrink:0;max-width:50%}
+.lineNotes span{flex:1;color:var(--soft)}
+.lineNotes b,.lineNotes span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.diff [role=option]{cursor:pointer}
+.diff [role=option]:hover,.diff .marked,.diff:focus-visible .at{box-shadow:inset 3px 0 var(--brand)}
+@media(max-width:600px){.noteBar,.lineNotes{padding-inline:16px}}

@@ -1366,7 +1366,10 @@ fn the_leader_answers_a_persistent_agent_and_a_person_hears_only_what_is_theirs(
     );
     let id = entries[0]["id"].as_str().unwrap();
     asks.0.run(&["inbox", "answer", id, "1"]).unwrap();
-    assert!(asks.file("scripts").contains("The answer: Keep it"));
+    let told = asks.file("scripts");
+    let read = told.find("The operator read: “May the dot drop Windows?”");
+    let answer = told.find("The answer: Keep it").unwrap();
+    assert!(read.unwrap() < answer, "{told}");
 
     // Whoever goes on by itself needs no answer any more.
     asks.put("leads", &json!({}));
@@ -1375,6 +1378,27 @@ fn the_leader_answers_a_persistent_agent_and_a_person_hears_only_what_is_theirs(
     asks.says("Taking this.", 0);
     asks.work();
     assert_eq!((asks.sent(), asks.entries()), (3, vec![]));
+}
+
+#[test]
+fn an_agent_gets_the_same_answer_again_after_undo() {
+    let asks = Asks::new();
+    asks.put("leads", &json!({"text":"Take quiet."}));
+    asks.says(
+        "Waiting for the name of the option, quiet or silent?",
+        5 * MINUTE,
+    );
+    asks.work();
+    let decided = asks.0.run(&["inbox"]).unwrap()["decided"][0].take();
+    let (turn, n) = decided["id"].as_str().unwrap().rsplit_once('.').unwrap();
+    asks.0.run(&["lead", "--id", turn, "--undo", n]).unwrap();
+    let id = asks.entries()[0]["id"].as_str().unwrap().to_owned();
+    asks.0
+        .run(&["inbox", "answer", &id, "Take quiet."])
+        .unwrap();
+    let sent = asks.file("scripts");
+    let last = sent.rfind("The answer: Take quiet.").unwrap();
+    assert!(last > sent.find("no longer holds").unwrap(), "{sent}");
 }
 
 #[test]
@@ -1750,6 +1774,140 @@ fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
 }
 
 #[test]
+fn the_same_words_go_out_through_the_app_again_on_another_day() {
+    let app = "Apps/Chat.app";
+    let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "app":"Chat","worker":"one"}}));
+    let root = place.root().canonicalize().unwrap();
+    fs::create_dir_all(root.join(app)).unwrap();
+    place.pool["resources"]["one"]["apps"] = json!([root.join(app)]);
+    fs::write(root.join("pool.json"), place.pool.to_string()).unwrap();
+    fs::write(root.join("input"), r#"{"text":"Go on."}"#).unwrap();
+    let desk = root.join("desk.json");
+    for times in 1..3 {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["teammates", "--write", "duet"])
+            .current_dir(&root)
+            .env("HOME", &root)
+            .env("SPOOL_HANDS_DESK", &desk)
+            .env_remove("SPOOL_WORKER")
+            .stdin(fs::File::open(root.join("input")).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let app: Value = serde_json::from_slice(&fs::read(&desk).unwrap()).unwrap();
+        let log = app["log"].as_array().unwrap().iter();
+        let sent = log.filter(|did| *did == "Press Send").count();
+        assert_eq!(sent, times, "{app}");
+        // A day later.
+        let path = root.join(".spool/talks.json");
+        let mut talks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        talks["duet"][0]["at"] = json!(talks["duet"][0]["at"].as_u64().unwrap() - 90_000);
+        fs::write(&path, talks.to_string()).unwrap();
+    }
+}
+
+/// One on the web with work, and a page that is a file.
+fn on_the_web(page: &Value) -> Place {
+    let place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "web":true,"answers":true,"unlimited":true,"channel":"web","work":"agent ready","idle":60}}));
+    let put = |name: &str, what: &Value| fs::write(place.root().join(name), what.to_string());
+    let none = json!({"nodes":[]});
+    put("web.json", page).unwrap();
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}),
+    )
+    .unwrap();
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    place
+}
+
+#[test]
+fn a_page_that_stays_as_it_is_gives_no_sign_of_life() {
+    let place = on_the_web(&json!({"reply":"","texts":["Ready.","Seen 2 minutes ago"]}));
+    let page = place.root().join("web.json");
+    let steps = |place: &Place| {
+        let talk = place.run(&["teammates", "--talk", "duet"]).unwrap();
+        let lines = talk["lines"].as_array().unwrap().iter();
+        let own = lines.filter(|l| l["by"] == "spool");
+        own.map(|l| l["step"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // All that Spool keeps is a while ago, and it looks again.
+    let later = |seconds: i64| {
+        for (name, list) in [("talks.json", true), ("teammates.json", false)] {
+            let path = place.root().join(".spool").join(name);
+            let mut all: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let rows = match list {
+                true => all["duet"].as_array_mut().unwrap().iter_mut().collect(),
+                false => vec![&mut all["duet"]["last"]],
+            };
+            for row in rows {
+                row["at"] = json!(row["at"].as_i64().unwrap() - seconds);
+            }
+            fs::write(&path, all.to_string()).unwrap();
+        }
+        place.run(&["teammates", "--go-on"]).unwrap();
+    };
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(steps(&place), ["hand"]);
+
+    // It says something, so it has the time again.
+    later(50);
+    let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+    web["texts"].as_array_mut().unwrap().push(json!("On it."));
+    fs::write(&page, web.to_string()).unwrap();
+    later(50);
+    later(50);
+    assert_eq!(steps(&place), ["hand"]);
+
+    // Only the clock on the page goes on.
+    let clock = |minutes: u8| {
+        let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        web["texts"][1] = json!(format!("Seen {minutes} minutes ago"));
+        fs::write(&page, web.to_string()).unwrap();
+    };
+    clock(3);
+    later(70);
+    assert_eq!(steps(&place), ["hand", "again"]);
+    clock(14);
+    later(70);
+    assert_eq!(steps(&place), ["hand", "again", "back"]);
+}
+
+#[test]
+fn a_question_that_still_stands_on_the_page_is_answered_once() {
+    let place = on_the_web(&json!({"reply":"","texts":["Ready."]}));
+    let page = place.root().join("web.json");
+    let asks = || {
+        let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        let texts = web["texts"].as_array_mut().unwrap();
+        texts.push(json!("Waiting for your confirmation"));
+        fs::write(&page, web.to_string()).unwrap();
+    };
+    let answers = || {
+        for _ in 0..3 {
+            place.run(&["teammates", "--go-on"]).unwrap();
+        }
+        let web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        let log = web["log"].as_array().unwrap().iter();
+        log.filter(|l| l.as_str().unwrap().contains("You may take the work"))
+            .count()
+    };
+    assert_eq!(answers(), 0);
+    asks();
+    assert_eq!(answers(), 1);
+    asks();
+    assert_eq!(answers(), 2);
+}
+
+#[test]
 fn a_write_from_a_pipe_does_not_wait_for_a_terminal() {
     let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
         "messages":"+15550100000"}}));
@@ -1816,4 +1974,45 @@ fn a_confirmation_request_is_answered_without_waiting_for_a_person() {
     place.run(&["teammates", "--go-on"]).unwrap();
     let scripts = fs::read_to_string(place.root().join("scripts")).unwrap_or_default();
     assert!(scripts.contains("You may take the work"), "{scripts}");
+}
+
+#[test]
+fn what_an_agent_wants_beyond_its_issue_waits_for_a_person() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","answers":true,"work":"agent ready"}}));
+    let none = json!({"nodes":[]});
+    let ready = json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    for (name, what) in [("ready", ready), ("answer", quiet)] {
+        fs::write(place.root().join(name), what.to_string()).unwrap();
+    }
+    fs::write(place.root().join("state"), "open").unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    // It was handed over an hour ago.
+    let path = place.root().join(".spool/talks.json");
+    let mut talks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = talks["dot"][0]["at"].as_u64().unwrap();
+    talks["dot"][0]["at"] = json!(at - 3600);
+    fs::write(&path, talks.to_string()).unwrap();
+
+    let look = |lines: &[(&str, &str, i64)]| {
+        messages(&place, lines);
+        place.run(&["teammates", "--refresh"]).unwrap();
+        place.run(&["teammates", "--go-on"]).unwrap();
+        let sent = fs::read_to_string(place.root().join("scripts")).unwrap();
+        let said = sent.matches("You may take the work").count();
+        let inbox = place.run(&["inbox"]).unwrap()["entries"].take();
+        let mates = inbox.as_array().unwrap().iter();
+        let asks = mates.filter(|entry| entry["kind"] == "mate");
+        let asks: Vec<_> = asks.map(|entry| entry["why"].to_string()).collect();
+        (said, asks.join(" "))
+    };
+    let dot = "+15550100000";
+    let buy = "I would buy shop.example for 480 dollars a year with your card.";
+    let (said, asks) = look(&[(dot, &format!("{buy} Please confirm that I may."), 600)]);
+    assert_eq!(said, 0);
+    assert!(asks.contains("480 dollars"), "{asks}");
+    // Also if it says so in two messages.
+    let (said, _) = look(&[(dot, buy, 500), (dot, "Waiting for your confirmation", 499)]);
+    assert_eq!(said, 0);
 }

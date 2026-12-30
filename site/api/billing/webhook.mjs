@@ -1,10 +1,38 @@
 import { fail, hostOk, json, readRaw } from '../../lib/cloud.mjs'
-import { pricingOf } from '../../lib/account.mjs'
+import { pricingOf, subscribed } from '../../lib/account.mjs'
 import { runtime } from '../../lib/runtime.mjs'
+import { planByPrice } from '../../lib/pricing.mjs'
 import { verifyStripe } from '../../lib/stripe.mjs'
 
 function planFrom(pricing, priceId, fallback) {
-  return pricing?.plans.find(plan => plan.stripePriceId === priceId)?.id || fallback || pricing?.defaultPlan || null
+  return planByPrice(pricing, priceId)?.id || fallback || pricing?.defaultPlan || null
+}
+
+function checkoutActivatesPlan(type, session) {
+  if (session.mode === 'payment') return false // Credit packs leave the subscription alone.
+  if (type === 'checkout.session.async_payment_succeeded') return true
+  if (type !== 'checkout.session.completed') return false
+  // Older checkout events omit the payment status.
+  const status = session.payment_status
+  return status === undefined || status === 'paid' || status === 'no_payment_required'
+}
+
+function untilOf(object, fallback = 0) {
+  const end = object?.items?.data?.[0]?.current_period_end ?? object?.current_period_end
+  return Number(end) || fallback || 0
+}
+
+/** When what is paid for ends. After a payment that failed it is the moment of that, because Stripe
+ * begins the next period before it asks for the money. A second try that fails begins no new grace. */
+function untilNow(object, row, failed) {
+  if (object.status !== 'past_due') return untilOf(object, row?.until_at)
+  return row?.status === 'past_due' && row.until_at > 0 && row.until_at <= failed ? Number(row.until_at) : failed
+}
+
+/** The price first. What the purchase named stays with a subscription also after its price changed. */
+function intervalOf(object, fallback) {
+  const given = [object?.items?.data?.[0]?.price?.recurring?.interval, object?.metadata?.interval, fallback]
+  return given.find(interval => interval === 'year' || interval === 'month') ?? ''
 }
 
 export function handler(options = {}) {
@@ -13,7 +41,7 @@ export function handler(options = {}) {
     if (request.method !== 'POST') return fail('Method not allowed', 405, { Allow: 'POST' })
     if (!hostOk(request, '/api/billing/webhook')) return fail('Not found', 404)
     if (!ctx.store || !ctx.env.STRIPE_WEBHOOK_SECRET) return fail('Webhook is unavailable', 503)
-    await ctx.store.ready()
+    try { await ctx.store.ready() } catch { return fail('Webhook is unavailable', 503) }
     const raw = await readRaw(request)
     if (raw.error) return fail('Invalid request', raw.error)
     if (!verifyStripe(raw.value, request.headers.get('stripe-signature'), ctx.env.STRIPE_WEBHOOK_SECRET, ctx.now())) {
@@ -22,41 +50,57 @@ export function handler(options = {}) {
     let event
     try { event = JSON.parse(raw.value) } catch { return fail('Invalid request', 400) }
     if (!event || typeof event.id !== 'string' || typeof event.type !== 'string') return fail('Invalid request', 400)
-    if (!await ctx.store.takeEvent(event.id)) return json({ received: true, duplicate: true })
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
     const object = event.data?.object ?? {}
+    // Stripe promises no order, and sends an event again for days if it could not be saved.
+    const at = Number.isInteger(event.created) ? event.created : undefined
     try {
-      if (event.type === 'checkout.session.completed') {
+      if (await ctx.store.hasEvent(event.id)) return json({ received: true, duplicate: true })
+      if (checkoutActivatesPlan(event.type, object)) {
         const userId = object.client_reference_id || object.metadata?.user_id
         if (typeof userId === 'string' && await ctx.store.userById(userId)) {
           const planId = object.metadata?.plan_id || pricing?.defaultPlan
           if (planId) {
+            const row = await ctx.store.entitlement(userId)
             await ctx.store.saveEntitlement({
-              user_id: userId, plan: planId, status: 'active',
+              user_id: userId, plan: planId, status: 'active', at,
+              interval: intervalOf(object, row?.interval),
+              until_at: untilOf(object, row?.until_at),
+              seats: row?.seats,
               stripe_customer_id: typeof object.customer === 'string' ? object.customer : null,
               stripe_subscription_id: typeof object.subscription === 'string' ? object.subscription : null,
             })
           }
         }
       }
-      if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
+      // A new one says more than its checkout, as how many seats it has. One that waits for its first
+      // payment says nothing yet: it could come after the word that the payment is there.
+      const begun = event.type === 'customer.subscription.created' && ['active', 'trialing'].includes(object.status)
+      if (begun || event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
         const customer = typeof object.customer === 'string' ? object.customer : null
         const row = customer ? await ctx.store.entitlementByCustomer(customer) : null
         const userId = row?.user_id || object.metadata?.user_id
-        if (typeof userId === 'string' && await ctx.store.userById(userId)) {
+        // The end of an earlier subscription says nothing about the one that came after it.
+        const other = subscribed(row?.stripe_subscription_id, row?.status) && row.stripe_subscription_id !== object.id
+        if (!other && typeof userId === 'string' && await ctx.store.userById(userId)) {
           const priceId = object.items?.data?.[0]?.price?.id
           const planId = event.type === 'customer.subscription.deleted'
             ? pricing?.defaultPlan
             : planFrom(pricing, priceId, object.metadata?.plan_id || row?.plan)
           if (planId) {
             await ctx.store.saveEntitlement({
-              user_id: userId, plan: planId,
+              user_id: userId, plan: planId, at,
               status: event.type === 'customer.subscription.deleted' ? 'canceled' : (object.status || 'active'),
+              interval: event.type === 'customer.subscription.deleted' ? '' : intervalOf(object, row?.interval),
+              until_at: event.type === 'customer.subscription.deleted' ? 0 : untilNow(object, row, at ?? Math.floor(ctx.now() / 1000)),
+              seats: event.type === 'customer.subscription.deleted' ? 0 : object.items?.data?.[0]?.quantity ?? row?.seats,
               stripe_customer_id: customer, stripe_subscription_id: typeof object.id === 'string' ? object.id : row?.stripe_subscription_id ?? null,
             })
           }
         }
       }
+      // Only now, so that Stripe sends again what could not be saved. To save it twice changes nothing.
+      await ctx.store.takeEvent(event.id)
     } catch { return fail('Webhook is unavailable', 503) }
     return json({ received: true })
   }

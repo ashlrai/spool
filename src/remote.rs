@@ -581,6 +581,8 @@ struct Question {
     id: String,
     message: String,
     at: u64,
+    /// It has its answer.
+    over: bool,
 }
 
 struct Server {
@@ -592,11 +594,12 @@ struct Server {
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
     /// Whoever starts one now.
     shift: Mutex<()>,
+    /// The last message to the leader that came from away.
     asking: Mutex<Option<Question>>,
     /// The chat services that are connected now.
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
-    numbers: Mutex<BTreeMap<String, Vec<Value>>>,
+    numbers: Mutex<chat::Numbers>,
     open: AtomicUsize,
 }
 
@@ -652,7 +655,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         shift: Mutex::new(()),
         asking: Mutex::new(None),
         lines: Default::default(),
-        numbers: Default::default(),
+        numbers: Mutex::new(chat::numbers(state)),
         open: AtomicUsize::new(0),
     });
     println!(
@@ -1310,13 +1313,16 @@ impl Server {
             !self.options.leader.is_empty(),
             "Messaging the leader from away is turned off on your computer"
         );
-        let asking = self
-            .asking
-            .lock()
-            .expect("remote leader")
-            .as_ref()
-            .map(|q| json!({"id":q.id, "message":q.message, "at":q.at}));
-        Ok(json!({"turns":self.turns()?, "asking":asking}))
+        let last = |over: bool| {
+            let last = self.asking.lock().expect("remote leader");
+            let last = last.as_ref().filter(|q| q.over == over);
+            last.map(|q| json!({"id":q.id, "message":q.message, "at":q.at}))
+        };
+        let asking = last(false);
+        let turns = self.turns()?;
+        // A turn has the names as the project writes them. A phone whose line broke
+        // finds its message by the words that it sent.
+        Ok(json!({"turns":turns, "asking":asking, "asked":last(true)}))
     }
 
     fn ask(&self, message: String, device: &Device) -> Result<String> {
@@ -1332,42 +1338,30 @@ impl Server {
         let id = format!("lead-{}", &secret()?[..24]);
         {
             let mut asking = self.asking.lock().expect("remote leader");
-            ensure!(asking.is_none(), "The leader is still answering");
+            let free = asking.as_ref().is_none_or(|q| q.over);
+            ensure!(free, "The leader is still answering");
             *asking = Some(Question {
                 id: id.clone(),
                 message: message.clone(),
                 at: now(),
+                over: false,
             });
         }
         self.log(&device.id, "leader", None);
         let result = self.answer(&id, &message, &earlier);
-        *self.asking.lock().expect("remote leader") = None;
+        let mut asking = self.asking.lock().expect("remote leader");
+        // One that failed is not there. It comes back to who wrote it.
+        *asking = asking.take().filter(|_| result.is_ok());
+        if let Some(asking) = &mut *asking {
+            asking.over = true;
+        }
+        drop(asking);
         result?;
         Ok(id)
     }
 
     fn answer(&self, id: &str, message: &str, earlier: &Value) -> Result<()> {
-        // The last few checked answers give a follow-up its meaning.
-        let mut history = Vec::new();
-        let mut size = 0;
-        for turn in earlier.as_array().into_iter().flatten() {
-            let (Some(asked), Some(answer)) = (turn["message"].as_str(), turn["answer"].as_str())
-            else {
-                continue;
-            };
-            // A focused answer may quote a message meant only for that turn.
-            if turn["status"] != "verified" || !turn["focus"].is_null() {
-                continue;
-            }
-            size += asked.len() + answer.len();
-            if history.len() == 8 || size > 40_000 {
-                break;
-            }
-            history.push(json!({"role":"assistant", "text":answer}));
-            history.push(json!({"role":"user", "text":asked}));
-        }
-        history.reverse();
-        let input = json!({"version":1, "message":message, "history":history}).to_string();
+        let input = json!({"version":1, "message":message, "history":follows(earlier)}).to_string();
         let workers = self.options.leader.join(",");
         let mut command = self.spool(&["lead", "--id", id, "--resource", &workers])?;
         self.permit(&mut command);
@@ -1376,6 +1370,32 @@ impl Server {
         ensure!(out.success, "The leader could not answer");
         Ok(())
     }
+}
+
+/// The last few checked answers, which give a follow-up its meaning.
+fn follows(earlier: &Value) -> Vec<Value> {
+    let mut history = Vec::new();
+    let mut size = 0;
+    for turn in earlier.as_array().into_iter().flatten() {
+        let (Some(asked), Some(answer)) = (turn["message"].as_str(), turn["answer"].as_str())
+        else {
+            continue;
+        };
+        // A focused answer may quote a message meant only for that turn. And nobody asked
+        // for what the leader said by itself.
+        if turn["status"] != "verified" || !turn["focus"].is_null() || asked.is_empty() {
+            continue;
+        }
+        size += asked.len() + answer.len();
+        if history.len() == 8 || size > 40_000 {
+            break;
+        }
+        // What was made from the words of others is no reason for a step, later neither.
+        history.push(json!({"role":"assistant", "text":answer, "quoted":turn["quoted"] == true}));
+        history.push(json!({"role":"user", "text":asked}));
+    }
+    history.reverse();
+    history
 }
 
 /// How long a finished job stays on the companion, in seconds.
@@ -1573,5 +1593,37 @@ mod view {
             serde_json::json!([job("job", "verified", 1_005)]),
         ));
         assert_eq!(gone["threads"], serde_json::json!([]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_follow_up_from_away_knows_only_what_somebody_asked_and_who_wrote_it() {
+        let turn = |message: &str, answer: &str, quoted: bool| {
+            let mut turn =
+                json!({"message":message,"answer":answer,"status":"verified","focus":null});
+            if quoted {
+                turn["quoted"] = json!(true);
+            }
+            turn
+        };
+        // The newest comes first. The leader said one of them by itself.
+        let earlier = json!([
+            turn("", "The loop ended.", false),
+            turn("What is new?", "A changelog says so.", true),
+            turn("What is next?", "Two jobs.", false),
+        ]);
+        assert_eq!(
+            json!(follows(&earlier)),
+            json!([
+                {"role":"user","text":"What is next?"},
+                {"role":"assistant","text":"Two jobs.","quoted":false},
+                {"role":"user","text":"What is new?"},
+                {"role":"assistant","text":"A changelog says so.","quoted":true},
+            ])
+        );
     }
 }

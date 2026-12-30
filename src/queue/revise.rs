@@ -6,6 +6,34 @@
 //! like a note. It stays in a file beside the mission, because the phone shows
 //! a job's goal and notes.
 use super::*;
+use crate::{spec::digest, transport};
+use std::io::Read;
+
+/// Reads a pull request and says what it still asks for.
+const SCRIPT: &str = include_str!("../../adapters/pr_review_repairs.py");
+
+/// Drafts a repair from the checks already read and the owner's hints.
+const CHECKS: &str = include_str!("../../adapters/pr_check_repairs.py");
+
+/// Finds the lines of a change that notes are on, and says so to the agent.
+const LINES: &str = include_str!("../../adapters/diff_notes.py");
+
+/// What the operator says on standard input.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Said {
+    #[serde(default)]
+    text: String,
+    /// Notes on lines of the change, as `LINES` reads them.
+    #[serde(default)]
+    notes: Vec<Value>,
+}
+
+/// The words for the next agent, and what the operator hears about them.
+pub(super) struct Asked {
+    pub(super) text: String,
+    pub(super) told: Value,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +136,206 @@ fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
 }
 
 impl Queue<'_> {
+    /// The operator's words, and after them what a pull request asks for.
+    pub(super) fn asked(
+        &self,
+        job: &str,
+        number: u64,
+        repo: Option<&str>,
+        words: &str,
+    ) -> Result<Asked> {
+        let snapshot = self.frozen(&self.get(job)?)?;
+        let root = &snapshot.root;
+        // The job can be about a folder of the repository. GitHub names files from its top.
+        let top = transport::project_command(root, &["rev-parse", "--show-prefix"])?;
+        let top = transport::run(top, &[], 10_000, 1 << 16)?;
+        ensure!(
+            top.success || repo.is_some(),
+            "the project of {job} is not in a Git repository. `--repo OWNER/NAME` names one"
+        );
+        let prefix = String::from_utf8(top.stdout)?;
+        let words = words.trim();
+        let gap = if words.is_empty() { "" } else { "\n\n" };
+        let room = notes::MAX_BYTES.saturating_sub(words.len() + gap.len());
+        ensure!(
+            room > 0,
+            "your words leave no room for those of the pull request"
+        );
+        let (digits, room) = (number.to_string(), room.to_string());
+        let mut argv = vec![transport::PYTHON, "-I", "-S", "-B", "-X", "utf8", "-c"];
+        argv.extend([SCRIPT, job, "--fetch", "--pr", &digits, "--limit", &room]);
+        argv.extend(repo.iter().flat_map(|name| ["--repo", name]));
+        argv.extend(["--prefix", prefix.trim_end_matches(['\r', '\n'])]);
+        let writable = snapshot.mission.writable.iter();
+        argv.extend(writable.flat_map(|path| ["--writable", path]));
+        let out = improve::Hub::call(root, &argv, b"")?;
+        let mut said: Value =
+            transport::object(&out.stdout).context("Python 3.9 or later is required")?;
+        if let Some(why) = said["why"].as_str() {
+            let why = match why {
+                "gh_missing" => "`gh`, GitHub's command line, is not installed",
+                "gh_did_not_answer" | "gh_refused" => {
+                    "GitHub does not show it. `gh auth status` says whether you are signed in, \
+                     and `--repo OWNER/NAME` names another repository"
+                }
+                "no_threads" | "no_head" | "threads_not_json" => "there is no such pull request",
+                other => other,
+            };
+            bail!("pull request {number} cannot be read: {why}");
+        }
+        let draft = said["draft"].take();
+        let draft = draft.as_str().unwrap_or_default();
+        let count = |what: &str| said[what].as_array().map_or(0, Vec::len);
+        let [strangers, outside, long] = ["strangers", "outside", "left_over"].map(count);
+        ensure!(
+            !draft.is_empty(),
+            "pull request {number} asks for nothing that this job can do. No check failed, and no \
+             comment is open from the people of the project on a file of this job. Left out: \
+             {strangers} from others, {outside} on other files, {long} too long"
+        );
+        let mut asked = Asked {
+            text: format!("{words}{gap}{draft}"),
+            told: json!({"number":number, "commit":said["head"], "failed_checks":said["failed"],
+                "comments":count("kept"), "left_out":{"from_others":strangers, "on_other_files":outside, "too_long":long}}),
+        };
+        if let Some(hints) = self
+            .check_hints(job, number, &said, &snapshot.mission)
+            .context("cannot read check hints")?
+        {
+            if asked.text.len() + 2 + hints.len() <= notes::MAX_BYTES {
+                asked.text.push_str("\n\n");
+                asked.text.push_str(&hints);
+            } else {
+                asked.told["hints_left_out"] = json!(true);
+            }
+        }
+        Ok(asked)
+    }
+
+    fn check_hints(
+        &self,
+        job: &str,
+        number: u64,
+        pull: &Value,
+        mission: &Mission,
+    ) -> Result<Option<String>> {
+        let file = match open_receipt(&self.dir.join("check-hints.json")) {
+            Ok(file) => file,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        // The adapter also drafts for null hints. Decide from the same copy it reads,
+        // keeping one byte past its file limit so it can refuse an oversized file.
+        let mut raw = Vec::new();
+        file.take((4 << 20) + 1).read_to_end(&mut raw)?;
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        fs::write(dir.join("check-hints.json"), &raw)?;
+        let head = &pull["head"];
+        let failed = pull["failed"].as_array().context("missing check names")?;
+        let checks: Vec<_> = failed
+            .iter()
+            .map(|name| json!({"name":name, "status":"completed", "conclusion":"failure", "head_sha":head}))
+            .collect();
+        save(
+            &dir.join("checks.json"),
+            &json!({"version":1, "number":number, "head_sha":head, "checks":checks}),
+        )?;
+        save(
+            &dir.join("mission.json"),
+            &json!({"version":1, "goal":mission.goal, "files":mission.files,
+                "writable":mission.writable, "verify":mission.verify}),
+        )?;
+        let argv = [
+            transport::PYTHON,
+            "-I",
+            "-S",
+            "-B",
+            "-X",
+            "utf8",
+            "-c",
+            CHECKS,
+            "--checks",
+            "checks.json",
+            "--job",
+            job,
+            "--mission",
+            "mission.json",
+            "--hints",
+            "check-hints.json",
+        ];
+        let out = improve::Hub::call(dir, &argv, b"")?;
+        let reply: Value = transport::object(&out.stdout).context("invalid repair draft")?;
+        ensure!(
+            out.success,
+            "{}",
+            reply["refused"]["action"]
+                .as_str()
+                .unwrap_or("repair adapter failed")
+        );
+        let Some(draft) = reply["draft"]["text"].as_str() else {
+            return Ok(None);
+        };
+        let hints: Value = serde_json::from_slice(&raw)?;
+        let matched = failed.iter().filter_map(Value::as_str).any(|name| {
+            hints["checks"][name]
+                .as_str()
+                .is_some_and(|hint| !hint.trim().is_empty())
+        });
+        Ok(matched.then(|| draft.to_owned()))
+    }
+
+    /// The operator's words from standard input, and after them the notes on lines.
+    pub(super) fn said(&self, job: &str) -> Result<String> {
+        // Beside its text a note has the name of a file and a few numbers.
+        let said: Said = notes::input(notes::MAX_BYTES * 32)?;
+        if said.notes.is_empty() {
+            return Ok(said.text);
+        }
+        let entry = self.get(job)?;
+        ensure!(
+            entry.status == Status::Verified,
+            "{job} has no verified change, so a note cannot be on a line of it"
+        );
+        let mission = self.path(job).join("mission.json");
+        let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
+        let diff = patch::diff(&before, &after)?;
+        let tmp = tempfile::tempdir()?;
+        let [change, lines] = ["change.diff", "notes.json"].map(|name| tmp.path().join(name));
+        // The ID of the job already says which change the notes are for.
+        let sha256 = digest(&diff);
+        std::fs::write(&change, diff)?;
+        save(
+            &lines,
+            &json!({"version":1, "sha256":sha256, "notes":said.notes}),
+        )?;
+        let words = said.text.trim();
+        let gap = if words.is_empty() { "" } else { "\n\n" };
+        let room = notes::MAX_BYTES.saturating_sub(words.len() + gap.len());
+        let out = std::process::Command::new(transport::PYTHON)
+            .args(["-I", "-S", "-B", "-X", "utf8", "-c", LINES, job])
+            .arg(lines)
+            .arg("--patch")
+            .arg(change)
+            .args(["--limit", &room.to_string()])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .context("Python 3.9 or later is required")?;
+        let why = String::from_utf8_lossy(&out.stderr);
+        ensure!(
+            out.status.success(),
+            "{}",
+            why.trim().trim_start_matches("refused: ")
+        );
+        Ok(format!("{words}{gap}{}", String::from_utf8(out.stdout)?))
+    }
+
     pub(super) fn revise(&self, job: &str, id: String, text: &str, pool: &Pool) -> Result<Value> {
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");

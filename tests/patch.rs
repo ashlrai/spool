@@ -167,14 +167,42 @@ fn rejects_changed_inputs_verifier_and_candidate_tree() {
         refused(root);
         fs::write(&path, original).unwrap();
     }
-    let extra = candidate.join("extra");
-    fs::write(&extra, "unexpected").unwrap();
-    refused(root);
-    fs::remove_file(&extra).unwrap();
     // Even identical bytes through a symlink must not qualify.
     fs::remove_file(candidate.join(NAME)).unwrap();
     symlink(root.join("expected"), candidate.join(NAME)).unwrap();
     refused(root);
+}
+
+#[test]
+fn a_change_can_be_taken_after_its_check_ran_in_its_folder() {
+    let tmp = project();
+    let root = tmp.path();
+    let patch = spool(root, "patch").stdout;
+    // As Python leaves it. It is no text.
+    let made = root.join(RUN).join("candidate/__pycache__");
+    fs::create_dir(&made).unwrap();
+    fs::write(made.join("code.pyc"), [0xff, 0]).unwrap();
+    let again = spool(root, "patch");
+    let error = String::from_utf8_lossy(&again.stderr);
+    assert!(again.status.success(), "{error}");
+    assert_eq!(again.stdout, patch);
+    let status = |code| {
+        let mut status = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = status.current_dir(root).args(["status", "repair"]);
+        let out = out.output().unwrap();
+        let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{text}");
+        text
+    };
+    assert!(status(0).contains("\"verified\""));
+    fs::write(root.join(RUN).join("candidate").join(NAME), "changed").unwrap();
+    refused(root);
+    let why = status(2);
+    assert!(why.contains("verified candidate has changed"), "{why}");
+    assert!(
+        why.contains(&format!("{NAME} is not what was checked")),
+        "{why}"
+    );
 }
 
 #[test]

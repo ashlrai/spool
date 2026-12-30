@@ -10,6 +10,8 @@ use std::io::Read;
 
 pub(crate) const MAX_BYTES: usize = 2000;
 pub(crate) const MAX_NOTES: usize = 8;
+/// So begins the note after an Undo of an answer.
+pub(crate) const TAKEN_BACK: &str = "The answer no longer holds.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,14 +36,16 @@ struct Input {
 
 pub(crate) fn stdin() -> Result<String> {
     // JSON can spend six bytes on one escaped character.
-    let limit = MAX_BYTES * 6 + 64;
+    Ok(input::<Input>(MAX_BYTES * 6 + 64)?.text)
+}
+
+pub(super) fn input<T: serde::de::DeserializeOwned>(limit: usize) -> Result<T> {
     let mut raw = vec![];
     std::io::stdin()
         .take(limit as u64 + 1)
         .read_to_end(&mut raw)?;
     ensure!(raw.len() <= limit, "the text can have {MAX_BYTES} bytes");
-    let input: Input = crate::transport::object(&raw).context("expected JSON text on stdin")?;
-    Ok(input.text)
+    crate::transport::object(&raw).context("expected JSON text on stdin")
 }
 
 pub(super) fn clean(text: &str) -> Result<String> {
@@ -117,6 +121,13 @@ fn reachable(entry: &Entry, record: Option<&Record>) -> bool {
     entry.open() && (entry.status != Status::Running || record.is_none_or(|rec| rec.open()))
 }
 
+/// Whether an agent of this job will still read a note.
+pub(crate) fn heard(state: &Path, id: &str) -> bool {
+    let queue = Queue::new(state);
+    let reads = |entry: Entry| reachable(&entry, queue.record(&entry).as_ref());
+    queue.get(id).is_ok_and(reads)
+}
+
 fn omitted(rec: &Record, id: u8) -> bool {
     rec.events.iter().any(|e| {
         e["event"] == "dispatch"
@@ -157,11 +168,27 @@ impl Queue<'_> {
         // Claims and completions hold this lock too, so a job cannot finish
         // between the status check and the write.
         let lock = self.edit()?;
+        let duplicate = self.put_note(id, text)?;
+        split::pass_on(self, id)?;
+        drop(lock);
+        let mut report = self.note_report(id)?;
+        report["duplicate"] = json!(duplicate);
+        Ok(report)
+    }
+
+    /// Whether it was there already. Somebody has to hold the edit lock.
+    pub(super) fn put_note(&self, id: &str, text: String) -> Result<bool> {
         let mut entry = self.get(id)?;
         let mut notes = self.notes(id)?;
         // A repeated click or retried command must not send the text twice. Its
         // first answer can be lost, so confirm it even after the job finished.
-        let duplicate = notes.iter().any(|note| note.text == text);
+        // Only an answer that was taken back since then is a new one.
+        let back = |text: &str| text.starts_with(TAKEN_BACK);
+        let since = match back(&text) {
+            true => notes.len().saturating_sub(1),
+            false => notes.iter().rposition(|note| back(&note.text)).unwrap_or(0),
+        };
+        let duplicate = notes[since..].iter().any(|note| note.text == text);
         ensure!(
             duplicate || reachable(&entry, self.record(&entry).as_ref()),
             "this job will not call another agent, so no agent would read a note"
@@ -190,10 +217,7 @@ impl Queue<'_> {
             entry.set(Status::Queued, None);
             save(&self.receipt(id), &entry)?;
         }
-        drop(lock);
-        let mut report = self.note_report(id)?;
-        report["duplicate"] = json!(duplicate);
-        Ok(report)
+        Ok(duplicate)
     }
 
     /// Private: contains the text. Queue status and exports never do.
@@ -205,14 +229,35 @@ impl Queue<'_> {
         let open = reachable(&entry, record.as_ref())
             && read::<Mission>(&self.path(id).join("mission.json"))
                 .is_ok_and(|mission| mission.family != "community-pace");
+        // The agents of a split job are those of its smaller ones.
+        let parts = split::known(self, id)?.into_iter().map(|part| {
+            let mut said = self.note_report(&part)?;
+            for note in said["notes"].as_array_mut().into_iter().flatten() {
+                for row in note["recipients"].as_array_mut().into_iter().flatten() {
+                    row["job"] = json!(part);
+                }
+            }
+            Ok(said)
+        });
+        let parts = parts.collect::<Result<Vec<_>>>()?;
+        let there = |text: &str| {
+            let notes = parts.iter().filter_map(|part| part["notes"].as_array());
+            let same = notes.flatten().filter(|note| note["text"] == text);
+            same.cloned().collect::<Vec<_>>()
+        };
         let notes: Vec<_> = self
             .notes(id)?
             .into_iter()
             .map(|note| {
-                let sent = record.as_ref().map_or(vec![], |r| recipients(r, note.id));
+                let mut sent = record.as_ref().map_or(vec![], |r| recipients(r, note.id));
+                let there = there(&note.text);
+                let own = |note: &Value| note["recipients"].as_array().cloned();
+                sent.extend(there.iter().filter_map(own).flatten());
                 let state = if !sent.is_empty() {
                     "sent"
-                } else if record.as_ref().is_some_and(|r| omitted(r, note.id)) {
+                } else if record.as_ref().is_some_and(|r| omitted(r, note.id))
+                    || there.iter().any(|note| note["state"] == "too_large")
+                {
                     "too_large"
                 } else if open {
                     "waiting"

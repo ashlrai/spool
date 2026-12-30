@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, blockedBy, count, duration, jobName, jobsOf, runJob, runName, time, usd, waits, workerName } from './model'
+import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, runJob, runName, running, time, usd, waits, workerName } from './model'
 import { useLasting } from './lasting'
 import { Slide } from './motion'
 import type { AtWork } from './inventory'
@@ -272,6 +272,7 @@ function AwakeChip({awake}:{awake?:Awake}){
 /** Same phrases as `src/flow/places.rs`, in sentence case. */
 const idleSays={
   no_job:'No job was waiting',
+  open_issue:'No job was waiting, but open issues with the loop\'s label were there',
   no_fitting_job:'No waiting job may go there',
   limit:'Its allowance is used up',
   off:'Turned off',
@@ -280,8 +281,14 @@ const idleSays={
   full_disk:'The disk where it works is full',
   too_many_jobs:'As many jobs ran as the queue may run at once',
   waits_for_quicker:'The job waited for a quicker agent',
+  new_version:'The shift let its calls end for a new version of Spool',
+  shift_ends:'The shift was over and only finished its jobs',
   paused:'The queue was paused',
   other:'For no reason that Spool knows',
+  // A shift writes the phrases above. These are true while there is none, or it ends.
+  nobody:'Nobody runs the queue',
+  elsewhere:'Another computer works on the queue',
+  no_more:'The queue starts no more jobs for now',
 } as const
 type IdleWhy=keyof typeof idleSays
 
@@ -297,28 +304,34 @@ function heldWhy(s:Snapshot,w:Worker):IdleWhy|null{
 function canTake(s:Snapshot,id:string){
   return Object.entries(s.actions).some(([name,a])=>(a.writer===id||a.readers.includes(id))&&Object.hasOwn(s.eligible_actions,name))
 }
-/** Why this place is idle, or nothing while it works. */
+/** Why this place is idle, or nothing while it works, also for another agent of the same account. */
 function idleWhy(s:Snapshot,id:string,w:Worker):string|null{
-  if(jobsOf(s,id).length)return null
+  if(s.idle_why){
+    const key=s.idle_why[id]
+    return key&&Object.hasOwn(idleSays,key)?idleSays[key as IdleWhy]:null
+  }
+  if(jobsOf(s,id).length||(!w.off&&w.funding.free_slots<1&&!w.funding.paused))return null
   if(s.queue.paused)return idleSays.paused
   const waiting=s.queue.jobs.some(j=>waits.includes(j.status))
   if(!waiting)return idleSays.no_job
   const held=heldWhy(s,w)
   if(held)return idleSays[held]
-  if(!canTake(s,id))return idleSays.no_fitting_job
-  if(w.funding.free_slots<1)return idleSays.too_many_jobs
-  return idleSays.other
+  if(elsewhere(s))return idleSays.elsewhere
+  if(!running(s)||failing(s))return idleSays.nobody
+  if(s.queue.stopping||s.queue.hold&&s.queue.hold.until>s.as_of)return idleSays.no_more
+  return canTake(s,id)?idleSays.other:idleSays.no_fitting_job
 }
 function IdlePlaces({app}:{app:App}){
   const s=app.snapshot
   if(!s)return null
-  const rows=[
+  const rows=(s.idle_why?Object.entries(s.idle_why).flatMap(([id,key])=>
+    Object.hasOwn(idleSays,key)?[{id,why:idleSays[key as IdleWhy]}]:[]):[
     ...Object.entries(s.workers).flatMap(([id,w])=>{
       const why=idleWhy(s,id,w)
       return why?[{id,why}]:[]
     }),
     ...Object.keys(s.disabled_workers).map(id=>({id,why:idleSays.off})),
-  ].sort((a,b)=>workerName(a.id).localeCompare(workerName(b.id)))
+  ]).sort((a,b)=>workerName(a.id).localeCompare(workerName(b.id)))
   if(!rows.length)return null
   return <section aria-label="Idle places"><div className="sectionHead"><h2>Idle places</h2></div>
     <ul className="idleList">{rows.map(({id,why})=><li key={id}><WorkerLabel id={id}/><span>Idle</span><span className="idleWhy">{why}</span></li>)}</ul></section>

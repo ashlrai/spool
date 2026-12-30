@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    env::var_os,
     fs::{self, File},
-    io::Write,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Instant, SystemTime},
@@ -148,6 +149,14 @@ pub struct Plan {
     groups: Vec<Group>,
 }
 
+#[derive(Clone, Copy, schemars::JsonSchema, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum System {
+    Linux,
+    Macos,
+    Windows,
+}
+
 #[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Group {
@@ -169,10 +178,9 @@ struct Group {
     /// Files the check can use. `*` matches inside a folder, `**` through
     /// folders, and a leading `!` leaves files out again.
     needs: Vec<String>,
-    /// Systems the group is for: `linux`, `macos` or `windows`. The default is
-    /// all of them.
+    /// Systems the group is for. The default is all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    on: Vec<String>,
+    on: Vec<System>,
     /// A build the whole group shares. It runs once, before the checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first: Vec<String>,
@@ -188,7 +196,9 @@ struct Group {
     /// and `needs` lists only the files that these checks read themselves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<String>,
-    /// Environment variables to pass on. Everything but the path is withheld.
+    /// Environment variables to pass on. Everything but the path is withheld. With
+    /// another value a pass is earned again, unless that is the path of something or a
+    /// proxy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     env: Vec<String>,
     /// Processor cores one of these checks keeps busy.
@@ -251,7 +261,12 @@ fn varying<'a>(each: &str, path: &'a str) -> Option<&'a str> {
 
 impl Group {
     fn here(&self) -> bool {
-        self.on.is_empty() || self.on.iter().any(|os| os == std::env::consts::OS)
+        let here = |on: &System| match on {
+            System::Linux => cfg!(target_os = "linux"),
+            System::Macos => cfg!(target_os = "macos"),
+            System::Windows => cfg!(windows),
+        };
+        self.on.is_empty() || self.on.iter().any(here)
     }
     /// Its checks share one folder that outlives them.
     fn built(&self) -> bool {
@@ -403,26 +418,65 @@ pub(crate) struct Source<'a> {
     memory: &'a Path,
 }
 
-fn objects(repo: &Path) -> Result<PathBuf> {
-    let cmd = transport::project_command(repo, &["rev-parse", "--git-common-dir"])?;
+/// Where Git keeps something of this worktree.
+fn place(repo: &Path, what: &[&str]) -> Result<PathBuf> {
+    let cmd = transport::project_command(repo, &[&["rev-parse"], what].concat())?;
     let out = transport::run(cmd, &[], 10_000, 1 << 16)?;
     ensure!(out.success, "not a Git repository");
-    let dir = String::from_utf8(out.stdout)?;
-    Ok(repo.join(dir.trim()).canonicalize()?.join("objects"))
+    Ok(repo.join(String::from_utf8(out.stdout)?.trim()))
+}
+
+fn objects(repo: &Path) -> Result<PathBuf> {
+    let dir = place(repo, &["--git-common-dir"])?;
+    Ok(dir.canonicalize()?.join("objects"))
+}
+
+/// The file with what this person ignores in every project. Only this one of their own
+/// settings has a say here: what they keep out of a commit can be a secret.
+fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
+    let ask = ["git", "config", "--type=path", "--get", "core.excludesFile"];
+    let mut cmd = transport::command(&ask.map(str::to_owned), &transport::for_git(repo), &[])?;
+    let own = [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+    ];
+    cmd.envs(own.iter().filter_map(|key| Some((key, var_os(key)?))));
+    let said = transport::run(cmd, &[], 10_000, 1 << 16)?;
+    if said.success {
+        let at = String::from_utf8(said.stdout)?;
+        return Ok(Some(at.trim_end_matches(['\r', '\n']).into()));
+    }
+    // Without a setting Git looks here.
+    let folder = |key| var_os(key).filter(|at| !at.is_empty()).map(PathBuf::from);
+    let home = || folder("HOME").or_else(|| folder("USERPROFILE"));
+    let config = folder("XDG_CONFIG_HOME").or_else(|| Some(home()?.join(".config")));
+    Ok(config.map(|at| at.join("git").join("ignore")))
 }
 
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
-        let mut cmd = transport::project_command(&self.repo, args)?;
-        cmd.env(
-            "GIT_INDEX_FILE",
-            transport::for_git(&self.memory.join("index")),
-        )
-        .env(
+        self.git_on(&self.memory.join("index"), &[], args, input, limit)
+    }
+
+    /// The same with another index and settings such as `-c`, `name=value`.
+    fn git_on(
+        &self,
+        index: &Path,
+        set: &[&str],
+        args: &[&str],
+        input: &[u8],
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        let mut cmd = transport::project_command(&self.repo, &[set, args].concat())?;
+        cmd.env("GIT_INDEX_FILE", transport::for_git(index)).env(
             "GIT_OBJECT_DIRECTORY",
             transport::for_git(&self.memory.join("objects")),
-        )
-        .env(
+        );
+        cmd.env(
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             transport::for_git(&self.objects),
         );
@@ -435,14 +489,44 @@ impl Source<'_> {
         if let Some(commit) = commit {
             return Ok(format!("{commit}^{{tree}}"));
         }
-        // The files as they are, ignored ones aside, without touching the
-        // operator's own index. Kept between runs, so only changes are read.
+        // The files as they are: those that the project tracks, whatever ignores them now,
+        // and new ones that nothing ignores. The operator's own index knows the first ones,
+        // also those that a sparse checkout left out, and which did not change. Each look
+        // has a copy to itself, so none waits for another or sees its files.
         fs::create_dir_all(self.memory.join("objects"))?;
-        // Agents in other worktrees of this project can begin at the same moment.
-        let _guard = wait(&self.memory.join("index-user"))?;
-        self.git(&["add", "--all", "--", ":/"], &[], 1 << 20)?;
-        let id = String::from_utf8(self.git(&["write-tree"], &[], 1 << 10)?)?;
-        Ok(id.trim().to_owned())
+        let dir = tempfile::tempdir()?;
+        let index = dir.path().join("index");
+        self.copy_index(&index)?;
+        let mut set = vec![
+            // Git would not add what lies where a sparse checkout has nothing.
+            "core.sparseCheckout=false".to_owned(),
+            // It would put half of the copy beside the operator's index.
+            "core.splitIndex=false".to_owned(),
+        ];
+        if let Some(at) = ignored(&self.repo)? {
+            let at = transport::for_git(&at);
+            let at = at.to_str().context("expected a UTF-8 path")?;
+            set.push(format!("core.excludesFile={at}"));
+        }
+        let set: Vec<_> = set.iter().flat_map(|one| ["-c", one]).collect();
+        let git = |args: &[&str]| self.git_on(&index, &set, args, &[], 1 << 20);
+        git(&["add", "--all", "--", ":/"])?;
+        Ok(String::from_utf8(git(&["write-tree"])?)?.trim().to_owned())
+    }
+
+    fn copy_index(&self, to: &Path) -> Result<()> {
+        let mut own = match File::open(place(&self.repo, &["--git-path", "index"])?) {
+            Ok(own) => own,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let written = own.metadata()?.modified()?;
+        let mut copy = File::create(to)?;
+        std::io::copy(&mut own, &mut copy)?;
+        // Git looks again at files as young as its index, because they can have changed
+        // since. With a younger copy it would miss that.
+        copy.set_modified(written)?;
+        Ok(())
     }
 
     pub(crate) fn files(&self, tree: &str) -> Result<Files> {
@@ -888,10 +972,12 @@ impl Room<'_> {
         } else {
             own
         };
-        match (check.build, &check.base) {
-            (Some(build), Some(base)) => hash(&(own, &build.first, base)),
-            _ => Ok(own),
-        }
+        let own = match (check.build, &check.base) {
+            (Some(build), Some(base)) => hash(&(own, &build.first, base))?,
+            _ => own,
+        };
+        let built = check.build.map_or(&[][..], |build| &build.env);
+        with_values(own, group.env.iter().chain(built))
     }
 
     /// Take away what a commit has just like this, and say how many that were.
@@ -934,6 +1020,23 @@ impl Room<'_> {
         self.memory.join("passed").join(key)
     }
 
+    /// It failed, so an earlier pass on the same files says nothing more, wherever it
+    /// was earned.
+    fn unlearn(&self, check: &Check, elsewhere: &[Vec<String>]) -> Result<()> {
+        for files in [Some(&check.files), check.all.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let there = elsewhere
+                .iter()
+                .map(|tools| self.key_of(tools, check, files));
+            for key in there.chain([self.key(check, files)]) {
+                let _ = fs::remove_file(self.pass(&key?));
+            }
+        }
+        Ok(())
+    }
+
     fn command(
         &self,
         id: &str,
@@ -957,7 +1060,8 @@ impl Room<'_> {
             command.env(key, value);
         }
         // Too slow counts as a failure of the check, not of Spool.
-        let out = transport::run_logged(command, limit * 1000, file);
+        let run = || transport::run_logged(command, limit * 1000, file);
+        let out = transport::ends_with_spool(run);
         transport::leave_if_interrupted();
         // For whoever watches. The report follows on stdout.
         let mark = if matches!(out, Ok(true)) {
@@ -989,10 +1093,23 @@ impl Room<'_> {
         // Whoever comes second waits here, and does not install the same again.
         let shelf = Shelf::open(self.memory, group, &made)?;
         if !shelf.as_ref().is_some_and(|shelf| shelf.fill(group, dir)) {
+            // It is about what was there before.
+            let _ = fs::remove_file(&note);
             if !self.build(group, dir, own)? {
                 return Ok(false);
             }
-            return self.hold(group, &made, dir, shelf).map(|()| true);
+            let mut loose = vec![];
+            unkept(dir, "", group, files, &mut loose)?;
+            if loose.is_empty() {
+                return self.hold(group, &made, dir, shelf).map(|()| true);
+            }
+            // These are gone before the next run, so it has to install again.
+            eprintln!(
+                "{}: it also makes {}. Add that to `keep` in {FILE}, or it runs each time",
+                first(group),
+                loose.join(", ")
+            );
+            return Ok(true);
         }
         fs::write(&note, &made)?;
         Ok(true)
@@ -1101,6 +1218,25 @@ impl Room<'_> {
     }
 }
 
+/// A name that also depends on the values of these variables. It is a digest, so none of
+/// them is written down. Where this computer has a tool, a cache or a home, and how it
+/// reaches the network, would make a pass worth nothing for anybody else, and rarely
+/// decides one.
+fn with_values<'a>(name: String, env: impl Iterator<Item = &'a String>) -> Result<String> {
+    let mut values = BTreeMap::new();
+    for key in env.filter(|key| !key.to_ascii_uppercase().ends_with("_PROXY")) {
+        if let Some(value) = std::env::var_os(key) {
+            let place = Path::new(&value).is_absolute();
+            let value = (!place).then(|| value.as_encoded_bytes().to_vec());
+            values.insert(key, value);
+        }
+    }
+    match values.is_empty() {
+        true => Ok(name),
+        false => hash(&(name, values)),
+    }
+}
+
 fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Option<String>> {
     let from = select(files, &group.first_needs);
     if from.is_empty() {
@@ -1118,7 +1254,8 @@ fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Opti
             .collect();
         return hash(&("first-package-v2", place, tools, how, from, env)).map(Some);
     }
-    hash(&("first-v1", place, tools, how, from)).map(Some)
+    let name = hash(&("first-v1", place, tools, how, from))?;
+    with_values(name, group.env.iter()).map(Some)
 }
 
 fn package_setting(group: &Group, key: &std::ffi::OsStr) -> bool {
@@ -1334,6 +1471,25 @@ fn replicate(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     // Last, because nobody can write into some of them.
     fs::set_permissions(to, from.metadata()?.permissions())
+}
+
+/// Folders with packages that `first` made and `keep` does not name, such as that of a
+/// new member of a workspace.
+fn unkept(top: &Path, at: &str, group: &Group, files: &Files, out: &mut Vec<String>) -> Result<()> {
+    for item in fs::read_dir(top.join(at))? {
+        let item = item?;
+        let name = format!("{at}{}", item.file_name().to_string_lossy());
+        if !item.file_type()?.is_dir() || group.keep.contains(&name) {
+            continue;
+        }
+        let inside = format!("{name}/");
+        if item.file_name() != PACKAGES {
+            unkept(top, &inside, group, files, out)?;
+        } else if !files.keys().any(|path| path.starts_with(&inside)) {
+            out.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// Bytes of all files in a folder and below.
@@ -1553,6 +1709,12 @@ fn plan_checks<'a>(
         // Tests of the same kind need each other only where one names another.
         let shared = group.common(files);
         let Some(each) = &group.each else {
+            // What looks at nothing would pass.
+            ensure!(
+                !shared.is_empty() || base.as_ref().is_some_and(|base| !base.is_empty()),
+                "no file matches `needs` in {}",
+                group.id
+            );
             add(group.id.clone(), group.run.clone(), shared, None)?;
             continue;
         };
@@ -1625,7 +1787,16 @@ impl Task<'_, '_> {
 
 /// What a tool says about its version, if it works here.
 fn version(tool: &[String], at: &Path) -> Option<String> {
-    let out = transport::invoke(tool, at, &[], 30_000, 1 << 16, &[]).ok()?;
+    let mut out = transport::invoke(tool, at, &[], 30_000, 1 << 16, &[]).ok()?;
+    if out.success && out.stdout.trim_ascii().is_empty() {
+        // Java, for one, says it where others put their errors. From those it does not
+        // count, because a warning can be new each time.
+        let mut log = tempfile::tempfile().ok()?;
+        let command = transport::command(tool, at, &[]).ok()?;
+        out.success = transport::run_logged(command, 30_000, log.try_clone().ok()?).ok()?;
+        log.rewind().ok()?;
+        log.take(1 << 16).read_to_end(&mut out.stdout).ok()?;
+    }
     (out.success).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -1844,6 +2015,10 @@ fn run_on(
             check.known |= room.pass(&key).exists();
         }
     }
+    let elsewhere: Vec<_> = peers
+        .iter()
+        .filter_map(|p| Some(p.tools()?.to_vec()))
+        .collect();
     if choice.confirm {
         // Two names can share a key. Only the check that earned the pass counts.
         checks.retain(|c| {
@@ -1932,6 +2107,9 @@ fn run_on(
             wide = passed;
         }
         let seconds = began.elapsed().as_secs_f64();
+        if !passed && !(light && late) {
+            room.unlearn(check, &elsewhere)?;
+        }
         if passed {
             // A half-written pass must not count on the next run.
             let pass = room.pass(&key);
@@ -2204,9 +2382,10 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
         // Without what the check keeps, it would build everything first. It waits
-        // for no turn, because more waits for it.
-        let kept = Kept::take(memory, &g.id, &g.keep)?;
-        let lent = g.keep.iter().filter(|name| !repo.join(name).exists());
+        // for no turn, because more waits for it. Of groups that share a build, one has it.
+        let build = plan.builder(g).unwrap_or(g);
+        let kept = Kept::take(memory, &build.id, &build.keep)?;
+        let lent = build.keep.iter().filter(|name| !repo.join(name).exists());
         let lent: Vec<_> = lent
             .map(|name| (kept.dir.join(name), repo.join(name)))
             .collect();
@@ -2231,6 +2410,20 @@ pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
     let groups = Plan::parse(&plan)?.groups.into_iter();
     let can = groups.filter(|g| !g.fix.is_empty() && ids.contains(&g.id));
     Ok(can.map(|g| g.id).collect())
+}
+
+/// Which of these `spool check` can run there. GitHub has checks of its own.
+pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
+    let plan = fs::read(repo.join(FILE)).ok();
+    let plan = plan.and_then(|plan| Plan::parse(&plan).ok());
+    let groups = plan.map_or_else(Vec::new, |plan| plan.groups);
+    let has = |id: &&String| {
+        groups.iter().any(|g| match id.split_once('/') {
+            Some((group, _)) => g.id == group && g.each.is_some(),
+            None => g.id == **id,
+        })
+    };
+    ids.iter().filter(has).cloned().collect()
 }
 
 /// Let these checks repair what they find.

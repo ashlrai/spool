@@ -10,8 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const BLIP: u64 = 15;
-const OFFLINE: u64 = 25;
+/// Who is quiet for this long is gone, and the other computer may take over.
+pub(crate) const OFFLINE: u64 = 25;
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -22,14 +22,16 @@ pub struct Options {
     at: Option<u64>,
 }
 
-#[derive(clap::Subcommand)]
+/// Each one is also what the lease in the cloud is asked.
+#[derive(clap::Subcommand, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
 enum Action {
     /// Record that this host is still here.
     Beat {
         #[arg(long)]
         host: String,
     },
-    /// Let the standby take the lease when the holder has been quiet long enough.
+    /// Take the lease when its holder has been quiet long enough.
     Claim {
         #[arg(long)]
         host: String,
@@ -96,15 +98,24 @@ impl Book {
     }
 }
 
+/// The computer that comes first, and the one that goes on while that one is away.
+pub(crate) const HOSTS: [&str; 2] = ["laptop", "standby"];
+
 fn host_ok(host: &str) -> Result<()> {
-    ensure!(
-        host == "laptop" || host == "standby",
-        "host is laptop or standby"
-    );
+    ensure!(HOSTS.contains(&host), "host is laptop or standby");
     Ok(())
 }
 
 pub fn run(state: &Path, options: Options) -> Result<Value> {
+    // Two computers share the lease in the cloud, so it alone decides. What this computer
+    // remembers is not asked, and not changed. It goes by its own clock.
+    let mut asked = json!(options.action);
+    if let Some(at) = options.at {
+        asked["at"] = json!(at);
+    }
+    if let Some(book) = crate::cloud::post_lease(state, asked)? {
+        return Ok(book);
+    }
     let at = options.at.unwrap_or_else(now);
     if matches!(options.action, Action::Status) {
         return Ok(Book::load(state)?.view());
@@ -119,23 +130,22 @@ pub fn run(state: &Path, options: Options) -> Result<Value> {
         Action::Beat { host } => {
             host_ok(&host)?;
             // A beat from the holder keeps the lease. The other host only says it is here.
-            if book.holder == host || book.last_beat == 0 {
-                book.holder = host;
-                book.last_beat = at;
+            if book.holder != host && book.last_beat != 0 {
+                return Ok(book.view());
             }
+            book.holder = host;
+            book.last_beat = at;
         }
         Action::Claim { host } => {
             host_ok(&host)?;
-            ensure!(host == "standby", "only the standby claims a quiet lease");
-            let quiet = book.quiet(at);
-            ensure!(quiet >= OFFLINE, "the holder is not offline");
-            ensure!(quiet >= BLIP, "a blip does not move the lease");
-            if book.holder != "standby" {
+            if book.holder != host {
+                ensure!(book.quiet(at) >= OFFLINE, "the holder is not offline");
                 book.epoch += 1;
-                book.holder = "standby".into();
-                book.checkpoint = false;
+                book.holder = host;
                 book.started.clear();
             }
+            // Whoever takes it or has it works from now on, so its last word is out of date.
+            book.checkpoint = false;
             book.last_beat = at;
         }
         Action::Dispatch { host, epoch, job } => {
@@ -155,6 +165,9 @@ pub fn run(state: &Path, options: Options) -> Result<Value> {
                 book.holder == "standby",
                 "only the standby confirms a checkpoint"
             );
+            if book.checkpoint {
+                return Ok(book.view());
+            }
             book.checkpoint = true;
         }
         Action::Handback { host } => {

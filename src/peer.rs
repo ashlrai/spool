@@ -1,6 +1,7 @@
 //! Provision one fixed, public adapter over an existing trusted SSH route.
 //! The peer never receives pool data, provider settings or sign-in material.
-mod checkpoint;
+pub(crate) mod checkpoint;
+mod common;
 
 use crate::{
     fleet,
@@ -129,7 +130,7 @@ pub struct Options {
     /// Parse a checkpoint file and reject unknown versions or fields.
     #[arg(long, requires = "checkpoint", conflicts_with = "restore")]
     read_checkpoint: Option<PathBuf>,
-    /// Go on with the jobs of a checkpoint file here. This factory must have none.
+    /// Go on with the jobs of a checkpoint file here, or take back what another computer did.
     #[arg(long, requires = "checkpoint", value_name = "FILE")]
     restore: Option<PathBuf>,
 }

@@ -1380,6 +1380,14 @@ class DeepWikiTests(unittest.TestCase):
         self.assertEqual(self.sent[-1][0]["params"], {
             "name": "ask_question", "arguments": {"repository": "acme/app", "question": "How does it start?"}})
 
+    def test_wiki_explains_how_to_send_a_question_when_json_is_not_an_object(self):
+        for raw in ("[]", '"question"', "null"):
+            with self.subTest(raw), patch("sys.stdin", io.StringIO(raw)), patch("sys.stdout", io.StringIO()) as out:
+                self.assertEqual(news.main(["--wiki"]), 0)
+                error = json.loads(out.getvalue())["error"]
+                self.assertIn("JSON object", error)
+                self.assertIn('{"repository": "OWNER/REPO", "question": "..."} on stdin', error)
+
     def test_what_is_no_public_repository_never_leaves_the_computer(self):
         for repository in ("app", "acme/app/x", "acme/..", "https://github.com/acme/app", "acme/a b", "", None):
             with self.subTest(repository=repository), self.assertRaisesRegex(ValueError, "OWNER/REPO"):

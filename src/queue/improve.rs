@@ -569,9 +569,12 @@ struct Track {
     /// The test command fails without a change, so no writer is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failing: Option<String>,
-    /// Source whose tests were last run without a change.
+    /// The source and the test command that were last run without a change.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     checked: String,
+    /// The commit they last failed on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    failed_on: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -594,6 +597,15 @@ struct Idea {
     /// The part of the way that it is to make shorter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     part: Option<String>,
+}
+
+impl Idea {
+    /// Whether it can be about tests that fail without any change: something urgent, or
+    /// what a person says about one of them.
+    fn mends(&self, area: &Area) -> bool {
+        let named = |test: &String| tree::mentions(&self.text, test);
+        self.urgent || !self.judge && area.tests.iter().any(named)
+    }
 }
 
 /// One request about to be made: an idea, or an angle on an area.
@@ -702,6 +714,13 @@ impl Change {
         }
         self.state = state;
         self.at = now();
+    }
+
+    /// Whether this took the change of that job back.
+    fn takes_back(&self, job: &str) -> bool {
+        self.angle == look::UNDO
+            && self.state == State::Landed
+            && self.repairs.as_deref() == Some(job)
     }
 
     /// Write down how long each part of its way took. `sent` is the request that
@@ -880,20 +899,33 @@ impl Round<'_> {
         hash(&files).map(Ok)
     }
 
-    /// Run the area's tests on the base before a writer is asked. Kept until the source changes.
-    fn base_ok(&mut self, id: &str, command: &[String], source: &str) -> Result<bool> {
-        let track = self.progress.areas.entry(id.to_owned()).or_default();
-        if track.checked == source {
-            return Ok(track.failing.is_none());
+    /// Whether the area's tests pass on the base. Without that no change can prove itself.
+    /// What passed counts until its files or its command change. What failed can be
+    /// repaired in any file, so a new commit is a reason to look again. `look` is taken
+    /// back once such a look was in vain, so that a red project does not hold up a round
+    /// for as long as all its areas take.
+    fn base_ok(&mut self, area: &Area, source: &str, look: &mut bool) -> Result<bool> {
+        let own = hash(&(source, &area.test))?;
+        let track = self.progress.areas.entry(area.id.clone()).or_default();
+        let known = track.checked == own;
+        if known && track.failing.is_none() {
+            return Ok(true);
         }
-        let ok = crate::prove::on_base(command, &self.tree.dir, self.program.timeout_ms)?;
-        let track = self.progress.areas.entry(id.to_owned()).or_default();
+        let head = self.tree.head()?;
+        if known && (track.failed_on == head || !*look) {
+            return Ok(false);
+        }
+        let most = self.program.timeout_ms;
+        let ok = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
+        *look &= ok || !known;
         let failing = (!ok).then(|| "The test command fails without a change.".to_owned());
         if failing.is_some() && track.failing != failing {
+            let id = &area.id;
             eprintln!("area {id} waits: its tests fail without a change");
         }
         track.failing = failing;
-        track.checked = source.to_owned();
+        track.checked = own;
+        track.failed_on = if ok { String::new() } else { head };
         Ok(ok)
     }
 
@@ -1052,6 +1084,45 @@ impl Round<'_> {
         files
     }
 
+    /// What people noted since the last round goes first, in the order of their notes. A plan
+    /// shows it and leaves it for the loop.
+    fn take_ideas(&mut self, plan: bool) -> Result<()> {
+        let inbox = self.dir.join("ideas");
+        if !inbox.try_exists()? {
+            return Ok(());
+        }
+        let mut notes: Vec<_> = fs::read_dir(inbox)?.filter_map(|e| e.ok()).collect();
+        notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        for note in notes {
+            let (area, text): (String, String) = match read(&note.path()) {
+                Ok(idea) => idea,
+                Err(err) => {
+                    eprintln!(
+                        "skipping an unreadable idea in {}; fix or delete it: {err}",
+                        note.path().display()
+                    );
+                    continue;
+                }
+            };
+            if self.program.area(&area).is_some() {
+                let ideas = &mut self.progress.areas.entry(area).or_default().ideas;
+                let idea = Idea {
+                    text,
+                    at: Some(now()),
+                    ..Idea::default()
+                };
+                ideas.insert(0, idea);
+            } else if !plan {
+                eprintln!("dropping an idea for an area that the program does not have: {area:?}");
+            }
+            if !plan {
+                self.save()?;
+                fs::remove_file(note.path())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The next area to ask about: urgent ideas first, then all others, then
     /// whoever waited longest.
     /// Areas being worked on are left alone, and so are any sharing a file. For
@@ -1061,6 +1132,7 @@ impl Round<'_> {
         let others = away.is_some();
         let busy = self.busy(away.unwrap_or_default());
         let mut best: Option<(u8, u64, usize)> = None;
+        let mut look = true;
         for index in 0..self.program.areas.len() {
             let area = self.program.areas[index].clone();
             if area
@@ -1082,11 +1154,16 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
-            let (id, command) = (area.id.clone(), area.test.clone());
-            if !self.base_ok(&id, &command, &source)? {
-                continue;
-            }
+            let ok = self.base_ok(&area, &source, &mut look)?;
             let track = self.progress.areas.entry(area.id.clone()).or_default();
+            if !ok {
+                // Only what can repair that goes on, and before all that waits.
+                let Some(at) = track.ideas.iter().position(|idea| idea.mends(&area)) else {
+                    continue;
+                };
+                let idea = track.ideas.remove(at);
+                track.ideas.insert(0, idea);
+            }
             if track.source != source {
                 track.source = source;
                 track.tried = 0;
@@ -1160,6 +1237,10 @@ impl Round<'_> {
             )),
             Some(i) => goal.push_str(&i.text),
             None => goal.push_str(next.text),
+        }
+        let track = self.progress.areas.get(&area.id);
+        if track.is_some_and(|track| track.failing.is_some()) {
+            goal.push_str("\n\nThe tests of this part fail as the project is now, without any change. They have to pass with yours.");
         }
         let tests = area.tests.join(" or ");
         goal.push_str("\n\nWrite in the style of the file and with the helpers it already has. No new dependencies, options, renames or reformatting. ");
@@ -1301,6 +1382,7 @@ impl Round<'_> {
             limits: Map::new(),
             revision: None,
             source: Source::default(),
+            programs: Default::default(),
         };
         (mission, tests)
     }
@@ -1439,7 +1521,8 @@ impl Round<'_> {
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
         let (before, after, brief) = self.q.verified(entry)?;
         let writer = entry.writer.clone().context("missing writer")?;
-        let held = look::held(&self.tree, &before, &after, &brief);
+        let repairs = self.progress.log[index].repairs.clone();
+        let held = look::held(&self.tree, &before, &after, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &before, &after);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
@@ -1552,6 +1635,7 @@ impl Round<'_> {
             revision: None,
             // Its files are the judge's own folder, but they come from the project.
             source: Source::of(&self.tree.dir),
+            programs: Default::default(),
         };
         self.progress.granted += 2;
         self.save()?;
@@ -1737,7 +1821,7 @@ impl Round<'_> {
                 }
                 let size = |files| crate::prove::size(files).0 as i64;
                 let lines = size(&after) - size(&before);
-                (patch::diff(&before, &after)?, lines)
+                (self.tree.change(&before, &after)?, lines)
             };
             said.push_str(&format!("\n\nSpool-Job: {}\n", change.job));
             if let Some(writer) = &change.by {
@@ -2295,10 +2379,13 @@ fn load(dir: &Path) -> Result<Progress> {
 pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let folders = fs::read_dir(state.join("improve"));
     let row = |folder: fs::DirEntry| {
-        let (name, p) = (folder.file_name(), load(&folder.path()).ok()?);
-        Some(
-            json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "longest":p.longest.needs()}),
-        )
+        let (name, dir) = (folder.file_name(), folder.path());
+        let p = load(&dir).ok()?;
+        Some(json!({
+            "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery,
+            "repeats":p.delivery.repeats(&dir.join("tree")),
+            "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
+        }))
     };
     let folders = folders.into_iter().flatten().flatten();
     folders.filter_map(row).collect()
@@ -2351,6 +2438,8 @@ pub(crate) struct Landed {
     /// The commit that it repairs.
     pub repairs: Option<String>,
     pub undo: bool,
+    /// The loop of its project, for a request of somebody else.
+    of: String,
 }
 
 /// What landed in the project of each loop, the newest first: also what its log has
@@ -2358,8 +2447,13 @@ pub(crate) struct Landed {
 /// older ones exist. This starts Git, so only a question that needs it does this.
 pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
     let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
-    let (mut all, mut back_to) = (vec![], None);
-    for dir in dirs.flatten() {
+    let mut dirs: Vec<_> = dirs.flatten().collect();
+    // Two projects can have a request of the same number. Then which one goes by its
+    // number alone does not change from one look to the next.
+    dirs.sort_by_key(|dir| dir.file_name());
+    let (mut all, mut back_to) = (Vec::<Landed>::new(), None);
+    let mut loops = BTreeSet::new();
+    for dir in dirs {
         let tree = Tree {
             dir: dir.path().join("tree"),
             branch: String::new(),
@@ -2393,7 +2487,23 @@ pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
             if count == PAST {
                 back_to = back_to.max(Some(at));
             }
-            all.extend(landed(&id, &own, sha, at, said));
+            let Some(mut one) = landed(&id, &own, sha, at, said) else {
+                continue;
+            };
+            if !one.facts["pull"].is_null() {
+                let same = all.iter().find(|other| other.name == one.name);
+                if same.is_some_and(|other| other.facts["commit"] != one.facts["commit"]) {
+                    one.name = format!("{}-{id}", one.name);
+                }
+                one.of = id.clone();
+                loops.insert(id.clone());
+            }
+            all.push(one);
+        }
+    }
+    if loops.len() > 1 {
+        for one in all.iter_mut().filter(|one| !one.of.is_empty()) {
+            one.facts["from"] = json!(format!("the Git history of the project of {}", one.of));
         }
     }
     (all, back_to)
@@ -2407,21 +2517,27 @@ fn landed(id: &str, own: &str, sha: &str, at: u64, said: &str) -> Option<Landed>
         said.lines().rev().find_map(own)
     };
     let from = "the project's Git history";
+    let pull = |number: u64, title: &str| Landed {
+        name: format!("pull-{number}"),
+        facts: json!({"state":State::Landed,"at":at,"commit":sha,"pull":number,
+            "title":line(title, 160),"from":from}),
+        repairs: None,
+        undo: false,
+        of: String::new(),
+    };
     if let Some(rest) = first.strip_prefix("Merge pull request #") {
         let (number, from_branch) = rest.split_once(" from ")?;
         let number = number.parse::<u64>().ok()?;
         // Its changes have commits of their own.
         let branch = from_branch.split_once('/')?.1;
         let title = lines.find(|line| !line.trim().is_empty()).unwrap_or("");
-        return (branch != own).then(|| Landed {
-            name: format!("pull-{number}"),
-            facts: json!({"state":State::Landed,"at":at,"commit":sha,"pull":number,
-                "title":line(title, 160),"from":from}),
-            repairs: None,
-            undo: false,
-        });
+        return (branch != own).then(|| pull(number, title));
     }
-    let job = last("Spool-Job: ")?;
+    let Some(job) = last("Spool-Job: ") else {
+        // GitHub puts the number behind the title of one that lands as a single commit.
+        let (title, number) = first.trim_end().strip_suffix(')')?.rsplit_once(" (#")?;
+        return Some(pull(number.parse().ok()?, title));
+    };
     let undo = job.starts_with("undo-");
     let area = area_of(&job, id, undo)?;
     let judged = last("Reviewed by ");
@@ -2436,6 +2552,7 @@ fn landed(id: &str, own: &str, sha: &str, at: u64, said: &str) -> Option<Landed>
         facts,
         repairs,
         undo,
+        of: String::new(),
     })
 }
 
@@ -2592,6 +2709,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             p.tree.elsewhere || p.tree.text(&["cat-file", "-e", "HEAD:checks.json"]).is_ok(),
             "this repository has no checks.json. Write one with `spool check --write`, then commit it"
         );
+        p.take_ideas(true)?;
         let mut next = vec![];
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();
@@ -2623,6 +2741,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut looker = crate::still::Looker::new(state);
     let mut context_receipts = BTreeMap::new();
     let mut context_noted = BTreeSet::new();
+    // Until which commit this run has read what merges left out.
+    let mut merges: Option<String> = None;
     let status = loop {
         crate::again::alive();
         // A shift looks at both.
@@ -2682,40 +2802,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             });
             continue;
         }
-        for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
-            if item.file_name() != "ideas" {
-                continue;
-            }
-            let mut notes: Vec<_> = fs::read_dir(item.path())?.filter_map(|e| e.ok()).collect();
-            notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
-            for note in notes {
-                let (area, text): (String, String) = match read(&note.path()) {
-                    Ok(idea) => idea,
-                    Err(err) => {
-                        eprintln!(
-                            "skipping an unreadable idea in {}; fix or delete it: {err}",
-                            note.path().display()
-                        );
-                        continue;
-                    }
-                };
-                if p.program.area(&area).is_some() {
-                    let ideas = &mut p.progress.areas.entry(area).or_default().ideas;
-                    let idea = Idea {
-                        text,
-                        at: Some(now()),
-                        ..Idea::default()
-                    };
-                    ideas.insert(0, idea);
-                    p.save()?;
-                } else {
-                    eprintln!(
-                        "dropping an idea for an area that the program does not have: {area:?}"
-                    );
-                }
-                fs::remove_file(note.path())?;
-            }
-        }
+        p.take_ideas(false)?;
         // What Spool noticed about itself goes first to the area with that file.
         crate::rehearsal::hand_over(p.q.state, |file, text| {
             let has = |area: &&Area| area.files.iter().any(|name| name == file);
@@ -2814,13 +2901,18 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 p.tree.elsewhere = ship::checked(&p.program, &p.progress);
             }
         }
-        // What the latest merges left out has not landed after all.
-        let left = p.tree.left_out("-9")?;
-        let landed = p.progress.log.iter_mut();
-        for change in landed.filter(|c| c.state == State::Landed) {
-            if change.commit.as_ref().is_some_and(|c| left.contains(c)) {
-                change.state = State::Overtaken;
+        // What merges left out has not landed after all. Many can come at once.
+        let head = p.tree.head()?;
+        if merges.as_ref() != Some(&head) {
+            let since = merges.map_or("-1000".into(), |last| format!("{last}..{head}"));
+            let left = p.tree.left_out(&since)?;
+            let landed = p.progress.log.iter_mut();
+            for change in landed.filter(|c| c.state == State::Landed) {
+                if change.commit.as_ref().is_some_and(|c| left.contains(c)) {
+                    change.state = State::Overtaken;
+                }
             }
+            merges = Some(head);
         }
         // A change that broke the project or had to be repaired was no good
         // result. A judge's word alone says as much about who judges.

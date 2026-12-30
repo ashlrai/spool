@@ -11,7 +11,8 @@
     "devin-pro-week": "Devin Pro · weekly", "devin-max-week": "Devin Max · weekly",
     "glm-short": "GLM · 5 hours", "glm-week": "GLM · weekly", "duet-day": "Claude Duet · daily",
     "duet-week": "Claude Duet · weekly", "fable": "Claude Fable", "codex-primary": "Codex",
-    "codex-secondary": "Codex · weekly", "grok-week": "Grok · weekly", "openai-grant": "OpenAI · credits",
+    "codex-secondary": "Codex · weekly", "codex-short": "Codex · 5 hours", "codex-week": "Codex · weekly",
+    "grok-week": "Grok · weekly", "openai-grant": "OpenAI · credits",
     "anthropic-grant": "Anthropic · credits"
   }
 }

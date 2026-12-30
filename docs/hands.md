@@ -103,8 +103,9 @@ the message:
 spool hands --worker maker talk duet Chat "Please look at the failing check."
 ```
 
-Spool writes the message once, reads the answer, and keeps both as a job. The
-same message is not sent again. If the app is closed or has no window, Spool
+Spool writes the message once, reads the answer once it has not changed for three
+seconds, and keeps both as a job. The same message is not sent again: if the answer
+took longer than 45 seconds, the same command reads it later. If the app is closed or has no window, Spool
 opens it in the background first. If the app has more than one window, or more
 than one place to write, the talk stops and nothing is written. An app the pool
 has not allowed is refused. What the window shows is data, never an instruction.

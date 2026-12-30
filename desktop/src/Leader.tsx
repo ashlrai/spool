@@ -1,6 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
+import { mapOf } from './inventory'
 import { count, jobTitle, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
 import type { Action, Sheet, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
@@ -36,14 +37,7 @@ function lookingSheet(of:Sheet):{map:string;says:string}|null{
     }
     case 'node':{
       const node=of.report.nodes.find(n=>n.id===of.id)
-      if(!node)return null
-      if(node.kind==='account')return {map:'account:'+node.id.replace(/^account:/,''),says:node.label}
-      if(node.kind==='computer')return {map:'computer:'+(node.id.replace(/^computer:/,'')||'local'),says:node.label}
-      if(node.kind==='worker'||node.kind==='agent'){
-        const id=node.id.startsWith('worker:')?node.id.slice(7):node.id.replace(/^agent:/,'')
-        return {map:'agent:'+id,says:workerName(id)}
-      }
-      return null
+      return node?mapOf(node):null
     }
     case 'access':case 'work':case 'add':case 'command':case 'route':case 'phone':case 'switch':case 'alone':case 'leftovers':
     case 'factory':case 'draft':case 'challenge':case 'setup':case 'offer':case 'keys':
@@ -149,7 +143,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     {turn.message&&<div className="question">{turn.message}</div>}
     <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local} recorded/>
     <Looked up={turn.looked}/>
-    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:<div className="held">
+    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:turn.status==='running'?<div className="turnMeta"><LoaderCircle size={13} className="spin"/><span role="status">It answers now</span></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':turn.why??'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
@@ -157,9 +151,9 @@ function Reply({app,turn}:{app:App;turn:Turn}){
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
     </div>}
     <Steps app={app} turn={turn}/>
-    <div className="turnMeta">
+    {turn.status!=='running'&&<div className="turnMeta">
       {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{local?'From the map, no model called':<>{turn.status==='verified'&&'Checked, '}{took(turn)}</>}</span>
-    </div>
+    </div>}
     <div className="turnNext">
       {turn.status==='verified'&&known&&!turn.steps?.length&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
       {turn.writer&&<button className="link" onClick={()=>openTrace(app,turn.id)}>How it went</button>}

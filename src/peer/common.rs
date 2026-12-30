@@ -1,0 +1,217 @@
+//! What two factories have in common. After one took a checkpoint of the other, both go on.
+//! When they come together again, this tells what changed on which side since.
+use super::checkpoint::{CAMPAIGNS, Checkpoint, Job};
+use crate::{
+    queue::{Entry, Status},
+    quota::Usage,
+    spec::hash,
+    store::Ledger,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// The marks of a checkpoint that was taken, by what they are of, such as `jobs/ID`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Common {
+    /// By the clock of the computer that wrote it.
+    pub made_at: u64,
+    pub marks: BTreeMap<String, String>,
+    /// What each account had spent.
+    pub spent: BTreeMap<String, u64>,
+    /// What was used of each limit.
+    #[serde(default, skip_serializing_if = "Usage::is_empty")]
+    pub usage: Usage,
+}
+
+impl Common {
+    pub fn of(checkpoint: &Checkpoint) -> Result<Self> {
+        let mut marks = BTreeMap::new();
+        for job in &checkpoint.jobs {
+            // The files it works on never change.
+            let own = job.files.iter().filter(|(name, _)| !name.contains('/'));
+            let own: BTreeMap<_, _> = own.collect();
+            marks.insert(format!("jobs/{}", job.id), hash(&own)?);
+        }
+        for (folder, named) in checkpoint.named() {
+            for one in named {
+                marks.insert(format!("{folder}/{}", one.id), hash(&one.body)?);
+            }
+        }
+        let ledger = checkpoint.capacity.clone();
+        let ledger: Ledger = ledger
+            .map_or_else(|| Ok(<_>::default()), serde_json::from_value)
+            .context("invalid checkpoint")?;
+        Ok(Self {
+            made_at: checkpoint.made_at,
+            marks,
+            spent: ledger.spent,
+            usage: ledger.usage,
+        })
+    }
+}
+
+/// What comes from a checkpoint into a factory that goes on itself.
+pub struct Choice {
+    pub taken: BTreeSet<String>,
+    /// Jobs that both have done something for.
+    pub both: Vec<String>,
+    /// What both had spent when they last had the same.
+    pub spent: BTreeMap<String, u64>,
+    /// What both had used of each limit then.
+    pub usage: Usage,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MARK_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `known` are the marks that both once had. What changed on one side only is taken from there.
+pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Result<Choice> {
+    let (here, there) = (Common::of(ours)?, Common::of(theirs)?);
+    let mut marks = HashSet::new();
+    for pair in known.iter().flat_map(|c| &c.marks) {
+        #[cfg(test)]
+        MARK_CHECKS.set(MARK_CHECKS.get() + 1);
+        marks.insert(pair);
+    }
+    let old = |key: &String, mark: &String| {
+        #[cfg(test)]
+        MARK_CHECKS.set(MARK_CHECKS.get() + 1);
+        marks.contains(&(key, mark))
+    };
+    let mut jobs = None;
+    let mut taken = BTreeSet::new();
+    let mut both = Vec::new();
+    for (key, new) in &there.marks {
+        let better = match here.marks.get(key) {
+            None => true,
+            Some(own) if own == new => false,
+            // Its jobs were approved for what it says, on either side.
+            Some(_) if key.starts_with(CAMPAIGNS) => bail!("{key} is another campaign here"),
+            Some(own) if old(key, own) => true,
+            Some(_) => match key.strip_prefix("jobs/") {
+                // Only a job can be better there after it changed here.
+                Some(id) if !old(key, new) => {
+                    both.push(id.to_owned());
+                    let (ours, theirs) =
+                        jobs.get_or_insert_with(|| (by_id(&ours.jobs), by_id(&theirs.jobs)));
+                    further(id, ours, theirs)?
+                }
+                _ => false,
+            },
+        };
+        if better {
+            taken.insert(key.clone());
+        }
+    }
+    let mut spent = BTreeMap::new();
+    for (group, units) in known.iter().flat_map(|c| &c.spent) {
+        let most: &mut u64 = spent.entry(group.clone()).or_default();
+        *most = (*most).max(*units);
+    }
+    // Of what they had in common more than once the last one counts, and that has the most calls.
+    let calls = |c: &&&Common| c.spent.values().sum::<u64>();
+    let usage = known.iter().max_by_key(calls);
+    let usage = usage.map_or_else(Usage::default, |c| c.usage.clone());
+    Ok(Choice {
+        taken,
+        both,
+        spent,
+        usage,
+    })
+}
+
+pub fn receipt(job: &Job) -> Result<Entry> {
+    let text = job.files.get("receipt.json").context("missing receipt")?;
+    serde_json::from_str(text).context("invalid receipt")
+}
+
+type Jobs<'a> = HashMap<&'a str, &'a Job>;
+
+fn by_id(jobs: &[Job]) -> Jobs<'_> {
+    let mut index = Jobs::with_capacity(jobs.len());
+    for job in jobs {
+        // A search by name would find the first job.
+        index.entry(&job.id).or_insert(job);
+    }
+    index
+}
+
+/// Whether a job that both worked on has the better end there.
+fn further(id: &str, ours: &Jobs<'_>, theirs: &Jobs<'_>) -> Result<bool> {
+    let job = |from: &Jobs<'_>| receipt(from.get(id).context("missing job")?);
+    let (own, new) = (job(ours)?, job(theirs)?);
+    ensure!(
+        own.identity.input_sha256 == new.identity.input_sha256,
+        "both have a job called {id}, and they are not the same. Restore this checkpoint into a \
+         new factory"
+    );
+    let end = |job: &Entry| match job.status {
+        Status::Verified | Status::AlreadyPassing => 2,
+        status if status.finished() => 1,
+        _ => 0,
+    };
+    Ok(end(&new) > end(&own))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reconciles_many_changed_plans_with_one_index() -> Result<()> {
+        let checkpoint = |step: fn(usize) -> u8| -> serde_json::Result<Checkpoint> {
+            let plans: Vec<_> = (0..200)
+                .map(|id| json!({"id": id.to_string(), "body": {"step": step(id)}}))
+                .collect();
+            serde_json::from_value(json!({
+                "version": 1, "paused": false, "jobs": [], "active": [],
+                "plans": plans, "registered": [], "runs": []
+            }))
+        };
+        let ours = checkpoint(|_| 1)?;
+        let theirs = checkpoint(|_| 2)?;
+        let earlier = Common::of(&checkpoint(|id| if id < 100 { 1 } else { 2 })?)?;
+        // Each earlier checkpoint remembers a different plan.
+        let history: Vec<_> = earlier
+            .marks
+            .into_iter()
+            .map(|pair| Common {
+                marks: BTreeMap::from([pair]),
+                ..Common::default()
+            })
+            .collect();
+        let known: Vec<_> = history.iter().collect();
+
+        MARK_CHECKS.set(0);
+        let choice = choose(&ours, &theirs, &known)?;
+        let expected = (0..100).map(|id| format!("plans/{id}")).collect();
+        assert_eq!(choice.taken, expected);
+        let checks = MARK_CHECKS.get();
+        let limit = known.len() + theirs.plans.len();
+        assert!(
+            (1..=limit).contains(&checks),
+            "{checks} mark checks, limit {limit}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conflicts_check_the_first_job_here_before_the_one_there() -> Result<()> {
+        let jobs: Vec<Job> = serde_json::from_value(json!([
+            {"id": "same", "files": {}},
+            {"id": "same", "files": {"receipt.json": "invalid"}}
+        ]))?;
+        let ours = by_id(&jobs);
+        let theirs = by_id(&jobs[1..]);
+        let error = |id, here, there| further(id, here, there).unwrap_err().to_string();
+        assert_eq!(error("same", &ours, &theirs), "missing receipt");
+        assert_eq!(error("same", &theirs, &ours), "invalid receipt");
+        assert_eq!(error("absent", &ours, &theirs), "missing job");
+        Ok(())
+    }
+}

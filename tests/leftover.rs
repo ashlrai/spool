@@ -4,6 +4,7 @@ use std::{
     fs,
     io::Write,
     process::{Command, Stdio},
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -38,6 +39,11 @@ elif sys.argv[1] == "beside":
         print(json.dumps({"version": 1, "status": "quota_paused"}))
         sys.exit(75)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "slow-check":
+    (here / "checking").touch()
+    end = time.monotonic() + 20
+    while (here / "hold").exists() and time.monotonic() < end: time.sleep(0.02)
+    sys.exit(Path("code").read_text() != "fixed")
 elif sys.argv[1] == "stop":
     print(json.dumps({"version": 1, "status": "worker_stopped"}))
     sys.exit(68)
@@ -192,10 +198,17 @@ fn an_early_reset_is_known_before_a_second_reading_agrees() {
     assert_eq!(week["past"][0]["early"], true);
     let text = week["summary"].as_str().unwrap();
     // The five days before it tell the pace.
-    let start = "At this pace 23% of Claude's week is left in 7 days. It started over early, ";
+    let start = "At this pace 23% of Claude's week is left in 7 days. \
+                 One reading says that it started over early, ";
     assert!(text.starts_with(start), "{text}");
     let end = " with 45% left. Spool goes on with the new time once another reading says the same.";
     assert!(text.ends_with(end), "{text}");
+    // Until then the jobs go by the one before.
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    let table = table.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says = "Early reset reported for claude-week. \
+                Until a second reading confirms it, the one that leaves less counts. Run";
+    assert!(table.contains(says), "{table}");
 }
 
 #[test]
@@ -291,6 +304,8 @@ type Week = (u64, u64, u64);
 
 const LASTS: Week = (5000, 50, 2);
 const GONE: Week = (3000, 200, 2);
+/// Its week begins with the first request. Until then its page names an end that is near.
+const UNTOUCHED: Week = (10_000, 0, 0);
 
 /// Opus with this week and grok, whose week maybe nobody knows.
 fn two_plans(claude: Week, grok: Option<Week>) -> Plan {
@@ -312,13 +327,17 @@ fn two_plans(claude: Week, grok: Option<Week>) -> Plan {
     let (mut lines, mut windows) = (String::new(), json!({}));
     let grok = grok.map(|grok| ("grok-week", grok));
     for (id, (left, per_hour, days)) in [("claude-week", claude)].into_iter().chain(grok) {
-        let end = now() + days * DAY;
+        let end = |at: u64| match days {
+            0 => at + 300,
+            days => now() + days * DAY,
+        };
         for ago in (1..=24).rev() {
-            let level = json!({"window":id,"at":now() - ago * HOUR,
-                "left_bps":left + ago * per_hour,"ends_at":end});
+            let at = now() - ago * HOUR;
+            let level = json!({"window":id,"at":at,
+                "left_bps":left + ago * per_hour,"ends_at":end(at)});
             lines += &format!("{level}\n");
         }
-        windows[id] = json!({"remaining_bps":left,"reset_at":end});
+        windows[id] = json!({"remaining_bps":left,"reset_at":end(now())});
     }
     plan.write(".spool/usage.jsonl", &lines);
     let sample = json!({"version":1,"observed_at":now(),"windows":windows});
@@ -357,11 +376,50 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
         why,
         "grok goes first because the plan of opus is used up before its reset anyway."
     );
+    // Nothing is lost of a week that has not begun, however near its page says that it ends.
+    assert_eq!(first(LASTS, Some(UNTOUCHED)).0, "opus");
+    assert_eq!(first(GONE, Some(UNTOUCHED)).0, "grok");
     // Nobody has a number for the other one. It still spares what runs out.
     assert_eq!(first(GONE, None).0, "grok");
     assert_eq!(first(LASTS, None).0, "opus");
     // If both are used up, the next reset decides again. This computer comes last.
     assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
+}
+
+/// Two hours from now the clocks go forward, or back, in a place that is made up.
+#[cfg(unix)]
+#[test]
+fn a_time_of_day_is_right_in_the_night_when_the_clocks_change() {
+    let plan = two_plans(LASTS, None);
+    let now = now();
+    // The day of the year, from 0 on, and the time.
+    let moment = |at: u64| {
+        let (time, mut there) = (at as libc::time_t, unsafe {
+            std::mem::zeroed::<libc::tm>()
+        });
+        assert!(unsafe { !libc::gmtime_r(&time, &mut there).is_null() });
+        format!(
+            "{}/{}:{}:{}",
+            there.tm_yday, there.tm_hour, there.tm_min, there.tm_sec
+        )
+    };
+    let (soon, other) = (now + 2 * HOUR, now + 100 * 24 * HOUR);
+    let forward = format!("AAA0BBB-1,{},{}", moment(soon), moment(other));
+    let back = format!("AAA0BBB-1,{},{}", moment(other), moment(soon + HOUR));
+    // What the clock shows five hours from now.
+    for (zone, ahead) in [("UTC0", 0), (&forward, HOUR), (&back, 0)] {
+        let there = now + 5 * HOUR + ahead;
+        let clock = format!("{:02}:{:02}", there / HOUR % 24, there / 60 % 60);
+        plan.text(
+            &["pool", "--use", "leftover", "--until", &clock],
+            zone,
+            true,
+        );
+        let ledger = fs::read(plan.0.path().join(".spool/capacity.json")).unwrap();
+        let ledger: Value = serde_json::from_slice(&ledger).unwrap();
+        let until = ledger["uses"][""]["until"].as_u64().unwrap();
+        assert_eq!(until, (now + 5 * HOUR) / 60 * 60, "{clock} in {zone}");
+    }
 }
 
 #[test]
@@ -642,19 +700,91 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     assert_eq!(job("other")["writer"], "local");
 }
 
+/// Its agent can be gone again before it asks for the first time.
+#[test]
+fn a_job_that_changes_its_agent_at_the_start_leaves_that_tenth_too() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    plan.day(200, 900, end);
+    plan.read(900, end, true);
+    let at = |name: &str| plan.0.path().join(name);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(at("mission.json")).unwrap()).unwrap();
+    mission["verify"][4] = json!("slow-check");
+    plan.write("mission.json", &mission.to_string());
+    plan.write("hold", "");
+    let work = |id: &str| {
+        let work = ["queue", "work", "--all-in"];
+        thread::scope(|scope| {
+            let work = scope.spawn(|| plan.cli(&work));
+            let start = Instant::now();
+            while !at("checking").exists() && start.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            // It has its agent, and looks at what is there before it asks.
+            plan.cli(&["pool", "--off", "local"]);
+            let _ = fs::remove_file(at("hold"));
+            work.join().unwrap();
+        });
+        plan.cli(&["queue", "status", id])
+    };
+    plan.cli(&["queue", "add", "mission.json", "--id", "any"]);
+    let any = work("any");
+    assert_eq!(
+        (&any["status"], &any["units"]),
+        (&json!("paused"), &json!(0)),
+        "{any}"
+    );
+    // It goes on as soon as somebody else can take it.
+    plan.cli(&["pool", "--on", "local"]);
+    plan.cli(&["queue", "work", "--all-in"]);
+    let any = plan.cli(&["queue", "status", "any"]);
+    assert_eq!(
+        (&any["status"], &any["writer"]),
+        (&json!("verified"), &json!("local")),
+        "{any}"
+    );
+
+    // What a person puts first takes what there is.
+    for name in ["hold", "checking"] {
+        let _ = fs::remove_file(at(name));
+    }
+    plan.write("hold", "");
+    let first = [
+        "queue",
+        "add",
+        "mission.json",
+        "--id",
+        "first",
+        "--priority",
+        "1",
+    ];
+    plan.cli(&first);
+    let first = work("first");
+    assert_eq!(
+        (&first["status"], &first["writer"]),
+        (&json!("verified"), &json!("opus")),
+        "{first}"
+    );
+}
+
 #[test]
 fn a_plan_says_what_is_likely_left_and_how_many_usual_jobs_that_is() {
     // What an hour took of the week, or none for a week that has only just begun.
-    let ask = |per_hour: Option<u64>| {
+    let ask = |per_hour: Option<u64>, older: bool| {
         let plan = Plan::new();
         let end = now() + 2 * DAY;
         if let Some(per_hour) = per_hour {
             plan.day(per_hour, 5000, end);
             plan.read(5000, end, true);
-            // For twenty hours one job after the other, each for nearly half an hour.
+            // For twenty hours one job after the other, each for nearly half an hour. All of
+            // their checks end only now, or an older Spool wrote down no other time.
             let job = |n: u64| {
-                let job = json!({"job":format!("job-{n}"),"family":"fix","way":"opus",
-                    "at":now() - n * HOUR / 2,"ms":29 * 60_000,"passed":true});
+                let mut job = json!({"job":format!("job-{n}"),"family":"fix","way":"opus",
+                    "at":now(),"ended":now() - n * HOUR / 2,"ms":29 * 60_000,"passed":true});
+                if older {
+                    job["at"] = job.as_object_mut().unwrap().remove("ended").unwrap();
+                }
                 format!("{job}\n")
             };
             fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
@@ -679,18 +809,18 @@ fn a_plan_says_what_is_likely_left_and_how_many_usual_jobs_that_is() {
     let number = |row: &Value, key: &str| row[key].as_u64().unwrap_or_else(|| panic!("{row}"));
 
     // 90 an hour takes 4320 of the 5000 in the two days, and a job about 45.
-    let fast = ask(Some(90));
+    let fast = ask(Some(90), false);
     assert!((670..=690).contains(&number(&fast, "left_bps")), "{fast}");
     assert!((44..=46).contains(&number(&fast, "bps_per_job")), "{fast}");
     assert!((14..=16).contains(&number(&fast, "jobs_left")), "{fast}");
 
     // 20 an hour takes 960, and a job about 10.
-    let slow = ask(Some(20));
+    let slow = ask(Some(20), true);
     assert!((4030..=4050).contains(&number(&slow, "left_bps")), "{slow}");
     assert!((9..=11).contains(&number(&slow, "bps_per_job")), "{slow}");
     assert!((380..=440).contains(&number(&slow, "jobs_left")), "{slow}");
 
-    let unknown = ask(None);
+    let unknown = ask(None, false);
     for key in ["left_bps", "sure", "bps_per_job", "jobs_left"] {
         assert!(unknown[key].is_null(), "{key}: {unknown}");
     }

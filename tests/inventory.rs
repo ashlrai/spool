@@ -63,6 +63,10 @@ mod store {
         Ok(tempfile::tempfile()?)
     }
 
+    pub fn held(_: &Path) -> bool {
+        false
+    }
+
     pub fn save<T>(_: &Path, _: &T) -> Result<()> {
         Ok(())
     }
@@ -1533,6 +1537,47 @@ fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
         p.ok(&["upkeep", "status", "--host", PEER])["machines"][PEER],
         installed
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_that_is_held_back_keeps_no_other_from_its_update() {
+    let p = Pool::new();
+    let ready = &software(p.now)["tools"]["codex"];
+    let told = |tools: Value| {
+        let mut said = software(p.now);
+        said["tools"] = tools;
+        said.to_string()
+    };
+    let (mut lost, mut done) = (ready.clone(), ready.clone());
+    lost["state"] = json!("failed");
+    (done["state"], done["current"]) = (json!("updated"), json!("1.1.0"));
+    // The update of codex ends in nobody knows what. The one of gemini would work.
+    let ssh = p.root().join("bin/ssh");
+    write(
+        &ssh,
+        format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\nprintf '%s\\n' \"$*\" >> \"$HOME/calls\"\n\
+            case \"$*\" in\n*--apply*codex) echo '{}';;\n*--apply*gemini) echo '{}';;\n*) echo '{}';;\nesac\n",
+            told(json!({"codex":lost})),
+            told(json!({"gemini":done})),
+            told(json!({"codex":ready,"gemini":ready})),
+        ),
+    );
+    private(&ssh, 0o700);
+    let tools = ["--tool", "codex", "--tool", "gemini"];
+    p.ok(&[&["upkeep", "configure", "--host", PEER][..], &tools].concat());
+    let pass = || {
+        let last = p.ok(&["upkeep", "maintain"])["last"].clone();
+        let actions = last["updates"][PEER]["actions"].as_array().unwrap().clone();
+        let said = |row: &Value| format!("{} {}", row["tool"], row["status"]).replace('"', "");
+        actions.iter().map(said).collect::<Vec<_>>()
+    };
+    // What just went wrong can go wrong for the next one too.
+    assert_eq!(pass(), ["codex failed"]);
+    assert_eq!(pass(), ["codex held", "gemini updated"]);
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert_eq!(calls.matches("--apply").count(), 2, "{calls}");
 }
 
 #[cfg(unix)]

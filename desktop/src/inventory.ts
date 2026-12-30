@@ -98,6 +98,7 @@ const reasons:[RegExp,string,string?][]=[
   [/model_missing/,'Its model was not found','Load it, or name another one in the pool file.'],
   [/settings_missing/,'Its settings are missing'],
   [/workspace_invalid/,'Its folder cannot be used'],
+  [/project_invalid/,'Its project cannot be used','It has to be the top folder of a Git repository with a commit.'],
   [/placeholder/,'It is not set up yet','Fill in its command in the pool file.'],
   [/worker_unavailable/,'It did not answer'],
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],
@@ -184,6 +185,15 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
       detail:kind==='api'?node.label:kind==='sdk'?(node.evidence[0]?.startsWith('python')?'Python':'Node.js'):mark==='chatgpt-dot'?'Model chosen by OpenAI':channel?nameOf(channel):null,
       words:[node.label,provider,...node.evidence]}]
   })
+}
+
+/** What the engine's own map calls this thing, with a name for people. Null for what that map does not have. */
+export function mapOf({id,kind,label}:Pick<TopologyNode,'id'|'kind'|'label'>):{map:string;says:string}|null{
+  const name=id.slice(id.indexOf(':')+1)
+  return kind==='account'?{map:id,says:label}:
+    // A `computer` of this list is a hosted one or an app, and the map knows neither.
+    kind==='host'?{map:'computer:'+name,says:hostName(label)}:
+    kind==='worker'||kind==='agent'?{map:'agent:'+name,says:workerName(name)}:null
 }
 
 function computers(s:Snapshot,report:TopologyReport|null):Row[]{

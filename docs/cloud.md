@@ -249,7 +249,8 @@ Three meters, all counted on the server:
 
 A plan spends included units first. Extra units bill at the overage rate
 through Stripe Billing Meters and the metered prices named in the config.
-Pay as you go has no included units; every unit is metered. Prepaid credit
+Pay as you go has no included units; every unit is metered. Checkout does
+not sell Pay as you go, because that plan has no subscription price. Prepaid credit
 packs of $20, $50 and $100 sit on the customer and draw down before a card
 is charged for metered use. Checkout can sell a pack without changing the
 plan.
@@ -314,7 +315,8 @@ change may turn on a hybrid: keep the plan fee, add a success fee from
 the only charge: idle always-on time still costs a machine.
 
 The outcome meter reads the queue ledger and GitHub merge state. It never
-trusts an agent's word that a job succeeded.
+trusts an agent's word that a job succeeded. A pull request of the loop can
+hold several changes, and it is reverted once each of them was taken back.
 
 ### Checkout and webhooks
 
@@ -345,7 +347,9 @@ never printed again.
 2. The person signs in on the website if needed and confirms `user_code`.
 3. The CLI polls until the API returns a `device_token` or the code expires.
 4. Linking a factory sends the token, a factory id the CLI creates, and the
-   pool hash. The API records the link. It does not receive the vault.
+   pool hash. The API records the link. It does not receive the vault. The
+   factory stays with the account that linked it first, and the API answers
+   `taken` to every other one.
 5. Status reports the user, the entitlement, whether this factory is linked,
    who holds the lease, and the last heartbeat.
 
@@ -363,6 +367,7 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `GET` | `/api/cloud/status` | device token | user, entitlement, link, lease |
 | `POST` | `/api/cloud/heartbeat` | device token | refresh this host's beat |
 | `POST` | `/api/cloud/lease` | device token | claim or renew the writer lease |
+| `POST` | `/api/cloud/writer` | device token | pass a beat or checkpoint to the cloud lease |
 | `POST` | `/api/cloud/checkpoint` | device token | store an allowlisted checkpoint |
 | `GET` | `/api/billing/usage` | session cookie | live meters, cap, projection |
 | `POST` | `/api/billing/checkout` | session cookie | Checkout URL for a plan or pack |
@@ -387,19 +392,23 @@ Timing, all in seconds, overridable only in tests:
 | Name | Default | Meaning |
 | --- | --- | --- |
 | Beat | 5 | How often the primary posts a heartbeat |
-| Blip | 15 | Missed beats still treated as a closed lid's network hiccup |
-| Offline | 25 | Primary is gone; standby may claim |
+| Trust | 20 | Without an answer for this long, the holder starts nothing new |
+| Offline | 25 | The holder is gone; the other one may claim |
 | Failover budget | 30 | Issue 563's number, from last laptop beat to standby dispatch |
+| Last words | 60 | What the holder that left had under way counts as over, and is asked for again |
+| Back | 30 | A laptop that is there for this long gets its work back |
 
 A brief blip does not move the lease. After `Offline`, the standby claims
-`epoch + 1`, loads the last confirmed checkpoint, and dispatches. Jobs that
+`epoch + 1`, loads the last checkpoint, and dispatches. A laptop whose work
+a person stopped is not replaced. Jobs that
 were running on the laptop either finished, left a confirmed checkpoint, or
 resume as a new attempt of the same job id. The ledger records the attempt.
 The same job id is not started twice for the same epoch.
 
 When the laptop returns it sends heartbeats again, waits until the standby
-confirms a checkpoint, then claims `epoch + 1`. The standby becomes idle
-within 30 seconds. Neither host dispatches without the lease.
+confirms a checkpoint, then claims `epoch + 1`. The standby starts nothing
+more once it hears of the laptop, and confirms when the calls it had open
+are over. Neither host dispatches without the lease.
 
 The checkpoint is the allowlisted export already used for a standby: queue
 jobs, receipts, run records, plans. Pairing books, vault files, auth, config,
@@ -431,16 +440,30 @@ container first, then grants the epoch.
 The lease itself is the Worker in `cloudflare/`. `cloudflare/wrangler.toml`
 binds one Durable Object per factory. Deploy reads `CLOUDFLARE_ACCOUNT_ID`
 and `CLOUDFLARE_API_TOKEN` from the environment, and the Worker refuses a
-request that does not carry `SPOOL_LEASE_TOKEN`. The hosted brain in
-`adapters/cloud_brain.py` pulls queued jobs from a checkpoint and starts
-each job only while the standby holds that lease. A laptop that is still
-beating keeps the lease. If the laptop stays quiet for 25 seconds, the
-Durable Object alarm claims the lease for the standby and keeps beating.
-`adapters/cloud_brain_loop.py` is one turn of that brain. It loads the
-checkpoint from `SPOOL_CHECKPOINT` or from the Durable Object, starts each
-queued job once, and runs it. The Durable Object keeps that checkpoint and
-refuses a vault. Containers need the Workers Paid plan; the lease Worker
-does not.
+request that does not carry `SPOOL_LEASE_TOKEN`:
+
+```sh
+cd cloudflare
+npx wrangler secret put SPOOL_LEASE_TOKEN
+npx wrangler deploy
+```
+
+The brain is `spool service`, the same program on both sides. `spool cloud
+standby URL` gives the factory a name and keeps the address and the token in
+the Spool home, because a service that starts with the system has no
+variables. With `--for NAME` a second computer joins as the standby. Each side
+then beats every 5 seconds, and [takes turns](three-macs.md#let-that-happen-by-itself)
+with the commands that work on the queue. Without that, a computer that
+is signed in with `spool cloud login` is the laptop of its factory. It asks the
+site, which passes each question to the lease, so it needs no token of the lease.
+`SPOOL_LEASE_URL` and `SPOOL_LEASE_TOKEN` talk to the Worker directly for one
+run. The `spool lease` commands ask the same lease, and only that lease
+decides then, by its own clock. While it does not answer, they start nothing.
+
+The lease keeps the checkpoint of its holder in parts, one for each job, run and
+plan, so only what changed is sent. It takes no other part, such as a vault, and
+none from a computer that does not hold the lease. Containers need the Workers
+Paid plan; the lease Worker does not.
 
 Provider keys the person allowed are stored as ciphertext. The laptop vault
 is not uploaded. The person adds a cloud grant for each key the standby may

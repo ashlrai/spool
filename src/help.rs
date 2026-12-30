@@ -321,9 +321,19 @@ pub fn make() -> String {
                 spool init factory --model qwen3:4b"
             .into();
     }
+    start_with(&agents)
+}
+
+fn start_with(agents: &[&str]) -> String {
     let connect = agents.join(",");
-    // Only tracking the plan of claude is called something else.
-    let track = connect.replace("claude", "claude-cli");
+    // These two say themselves what is left. Without it, an agent gets no work until
+    // Chrome shows a page. Grok shows it in a terminal, which Windows has no way to read.
+    let own = |name: &&str| match *name {
+        "claude" => "claude-cli".into(),
+        "grok" if cfg!(unix) => "grok-cli".into(),
+        name => name.to_owned(),
+    };
+    let track = agents.iter().map(own).collect::<Vec<_>>().join(",");
     format!(
         "Make a factory with the agents you have:\n  \
          spool init factory --all-in --track {track} --connect {connect}"
@@ -388,6 +398,7 @@ spool init factory --all-in --track claude-cli,codex --connect claude,codex
 spool init factory --all-in --connect claude --limit claude=12/5h
 spool init factory --model qwen3:4b
 spool init factory --connect opencode --project /absolute/path/to/repository
+spool init factory --pack ../pack
 spool docs
 spool docs queue
 spool docs --find "use two accounts"
@@ -396,6 +407,8 @@ spool access --refresh --fleet
 spool doctor --all-in
 spool doctor --all-in --live
 spool queue add mission.json --id first
+spool queue add mission.json --id first --workspace ../try
+spool queue add --group change.json
 spool queue work --all-in --live
 spool queue status
 spool queue status first
@@ -408,6 +421,8 @@ spool queue work --all-in --live --for-seconds 28800
 spool queue inspect mission.json
 spool queue advance plan.json --id bounds --enqueue
 spool queue discover profile.json --id checks --plan
+spool queue schedule schedules.json
+spool queue schedule schedules.json --for-seconds 28800
 spool queue repair --write app.py --pin test.py --resource codex --goal "Fix it" --budget 2 --failure-line FAILED -- python3 test.py
 spool queue describe first
 spool queue pause
@@ -482,6 +497,7 @@ spool team recover
 spool team brief --agent codex --query "offline tests"
 echo '{"text":"Run the tests offline."}' | spool team remember --agent operator --id tests
 spool team forget --id tests --expect DIGEST
+spool team prune --days 30
 spool team read --kind memory --id tests
 spool team project ../app
 spool team import members.json
@@ -529,6 +545,8 @@ spool offers
 spool offers --refresh
 spool cloud login
 spool cloud link
+spool cloud standby https://spool-cloud-lease.YOU.workers.dev
+spool cloud standby --off
 spool cloud status
 spool lease status
 spool lease beat --host laptop
@@ -664,6 +682,15 @@ spool bus --expect-pool=DIGEST slack --id=ask reconcile --sender SENDER --expect
 mod tests {
     use super::*;
     use clap::{ArgAction, Parser};
+
+    #[test]
+    fn the_first_command_connects_what_can_work_at_once() {
+        let says = start_with(&["claude", "agy", "grok"]);
+        // On Windows nobody can read what Grok shows in a terminal.
+        let grok = if cfg!(unix) { "grok-cli" } else { "grok" };
+        let track = format!("--track claude-cli,agy,{grok} --connect claude,agy,grok");
+        assert!(says.ends_with(&track), "{says}");
+    }
 
     #[test]
     fn every_command_has_a_group_a_short_description_and_an_example() {

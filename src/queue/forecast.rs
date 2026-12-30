@@ -10,6 +10,8 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 const LOOKBACK: usize = 128;
+/// Finished jobs to examine while collecting up to LOOKBACK of one family.
+const EXAMINE: usize = 1024;
 const MIN_VERIFIED: usize = 3;
 
 // Deserialize only metadata. No prior worker replies, source, hints, or
@@ -174,7 +176,7 @@ fn plans(engine: &Engine<'_>, ledger: &Ledger, at: u64) -> Value {
     }
     let rows = workers.into_iter().map(|(window, ids)| {
         let (jobs, since) = history.of(&ids, at);
-        let times: Vec<_> = jobs.iter().map(|job| (job.at, job.ms)).collect();
+        let times: Vec<_> = jobs.iter().map(|job| job.worked()).collect();
         let size = levels.get(window).and_then(|levels| {
             let (bps, seen) = leftover::took(levels, since, &times);
             (seen >= cost::ENOUGH && bps > 0.0).then_some(bps / seen)
@@ -222,21 +224,18 @@ pub(crate) fn forecast(
     let mut damaged = Vec::new();
     // Inputs whose family has already been read from mission.json.
     let mut families: BTreeMap<&str, bool> = BTreeMap::new();
-    for e in entries.iter().take(LOOKBACK) {
-        let Some(group) = e.action.as_ref().and_then(|id| samples.get_mut(id)) else {
-            continue;
-        };
-        // An older repeat adds nothing once its input is timed, nor does an
-        // older failure once its input is counted, nor any repeat from another
-        // family. Do not read their files.
+    // A job counts toward the lookback once its family is known to match,
+    // before the repeat, pending and damage skips below, just as the fixed
+    // window counted every job it reached. A burst of another family then
+    // cannot hide the newest jobs of this one, however recently they ran.
+    let mut selected = 0;
+    for e in entries.iter().take(EXAMINE) {
+        if selected == LOOKBACK {
+            break;
+        }
         let input = &e.identity.input_sha256;
         let family_match = families.get(input.as_str()).copied();
-        if family_match == Some(false)
-            || group
-                .inputs
-                .get(input)
-                .is_some_and(|timed| *timed || e.status != Status::Verified)
-        {
+        if family_match == Some(false) {
             continue;
         }
         if family_match.is_none() {
@@ -254,6 +253,19 @@ pub(crate) fn forecast(
             if !matched {
                 continue;
             }
+        }
+        selected += 1;
+        let Some(group) = e.action.as_ref().and_then(|id| samples.get_mut(id)) else {
+            continue;
+        };
+        // An older repeat adds nothing once its input is timed, nor does an
+        // older failure once its input is counted. Do not read their files.
+        if group
+            .inputs
+            .get(input)
+            .is_some_and(|timed| *timed || e.status != Status::Verified)
+        {
+            continue;
         }
         if ledger.pending.contains_key(&e.run) {
             continue;

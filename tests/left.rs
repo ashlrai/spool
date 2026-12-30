@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -197,9 +197,15 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// The number of the group, and when it began.
+fn group(note: &Path) -> (i32, String) {
+    let note = fs::read_to_string(note).unwrap();
+    let (id, began) = note.split_once(' ').unwrap();
+    (id.parse().unwrap(), began.into())
+}
+
 fn group_alive(note: &Path) -> bool {
-    let id: i32 = fs::read_to_string(note).unwrap().trim().parse().unwrap();
-    unsafe { libc::killpg(id, 0) == 0 }
+    unsafe { libc::killpg(group(note).0, 0) == 0 }
 }
 
 fn kill_shift(shift: &mut Child) {
@@ -250,10 +256,14 @@ fn a_call_over_ssh_whose_shift_is_gone_frees_its_place_after_a_minute() {
     place.ends(now() + 1);
     let mut last = place.work();
     let start = Instant::now();
-    while place.status()["pending"] == true {
+    // If that second is over as soon as this shift begins, the job goes on at once and
+    // takes the place again.
+    let taken = |job: Value| job["pending"] == true && job["units"] == 1;
+    while taken(place.status()) {
         assert!(
             start.elapsed() < Duration::from_secs(15),
-            "the place stayed taken"
+            "the place stayed taken: {}",
+            place.status()
         );
         thread::sleep(Duration::from_millis(50));
     }
@@ -275,4 +285,35 @@ fn a_worker_that_did_not_say_ends_keeps_its_until() {
     assert_eq!(place.until(), before);
     assert!(place.left() > 90, "{}", place.left());
     kill_shift(&mut next);
+}
+
+/// The numbers of programs begin again when a computer starts, so the one that Spool noted
+/// for a connection can be that of any other program by then.
+#[test]
+fn a_program_that_got_the_number_of_an_old_connection_goes_on() {
+    let place = Place::new(true);
+    let mut shift = place.work();
+    place.wait_started();
+    kill_shift(&mut shift);
+    let link = place.link();
+    let (id, began) = group(&link);
+    assert_eq!(unsafe { libc::killpg(id, libc::SIGKILL) }, 0);
+    let mut other = Command::new("sleep");
+    let mut other = other.arg("60").process_group(0).spawn().unwrap();
+    fs::write(&link, format!("{} {began}", other.id())).unwrap();
+
+    let mut next = place.work();
+    let start = Instant::now();
+    while place.left() > 60 {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{}",
+            place.left()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    kill_shift(&mut next);
+    assert!(other.try_wait().unwrap().is_none(), "Spool ended it");
+    other.kill().unwrap();
+    other.wait().unwrap();
 }

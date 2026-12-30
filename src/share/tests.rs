@@ -143,6 +143,22 @@ fn what_nobody_can_count_is_not_used_up_to_a_share() {
         why,
         "nobody knows what is left of grok, so 20% of it cannot be kept"
     );
+    // The same for a limit whose reading of this week did not come. It is no full one.
+    let mut guessed = pool.clone();
+    let limit = json!({"kind":"observed","limit":10,"max_age_seconds":300,"estimate":true});
+    let limit = serde_json::from_value(limit).unwrap();
+    guessed.windows.insert("codex-week".into(), limit);
+    let mut read = ledger(&guessed, &[("codex-week", 60)]);
+    chosen(&guessed, &mut read, "80", None);
+    assert_eq!(calls(&guessed, &read, "codex", NOW + HOUR).0, 4);
+    let (none, why) = calls(&guessed, &read, "codex", RESET + 1);
+    assert_eq!(none, 0);
+    assert!(
+        why.starts_with("nobody knows what is left of codex"),
+        "{why}"
+    );
+    chosen(&guessed, &mut read, "all", None);
+    assert!(calls(&guessed, &read, "codex", RESET + 1).0 > 0);
     // A key has no whole, and a computer of one's own has more tomorrow.
     assert_eq!(calls(&pool, &l, "api", NOW).0, 50);
     assert_eq!(calls(&pool, &l, "own", NOW).0, 50);

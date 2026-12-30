@@ -492,6 +492,8 @@ pub enum Request {
         id: String,
         new_id: String,
         text: String,
+        #[serde(default)]
+        notes: Vec<Value>,
     },
     TeamSend {
         id: String,
@@ -505,6 +507,9 @@ pub enum Request {
     },
     TeamAck {
         id: String,
+        /// Mail to the leader, which has no hands of its own to put it away.
+        #[serde(default)]
+        leader: bool,
     },
     TeamRespond {
         id: String,

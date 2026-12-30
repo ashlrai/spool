@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fs;
+use std::{collections::BTreeMap, fs};
 
 const PATCH: &str = "repair.diff";
 const TITLE: &str = "Repair delivery checks";
@@ -80,14 +80,40 @@ impl Request {
         let mut files = Map::from([(PATCH.into(), String::new())]);
         let range = format!("{}...{}", self.base, self.head);
         let cap = limit.min(256 << 10);
-        let mut logs = String::new();
+        // Compare complete logs before dividing the budget. Keep the first
+        // copy for display, including its original spacing and timings.
+        let mut groups: Vec<(Vec<&str>, String)> = Vec::new();
+        let mut seen = BTreeMap::new();
         for check in &self.checks {
+            let name = super::named(check);
             let mut log = check_lines(&hub.log(check)).join("\n");
-            if log.is_empty() {
+            if let Some(key) = failure_key(name, &log) {
+                let index = *seen.entry(key).or_insert(groups.len());
+                if let Some((names, _)) = groups.get_mut(index) {
+                    names.push(name);
+                    continue;
+                }
+            }
+            if log.trim().is_empty() {
                 log = "No log was available.".into();
             }
-            bound(&mut log, cap / self.checks.len().max(1));
-            logs.push_str(&format!("\n## {}\n\n{log}\n", super::named(check)));
+            groups.push((vec![name], log));
+        }
+        // Give unused space to longer logs without changing the display order.
+        let mut by_length: Vec<_> = groups.iter_mut().map(|(_, log)| log).collect();
+        by_length.sort_by_key(|log| log.len());
+        let count = by_length.len();
+        let mut remaining = cap;
+        for (i, log) in by_length.into_iter().enumerate() {
+            let room = log.len().min(remaining / (count - i));
+            remaining -= room;
+            if log.len() > room {
+                bound(log, room);
+            }
+        }
+        let mut logs = String::new();
+        for (names, log) in groups {
+            logs.push_str(&format!("\n## {}\n\n{log}\n", names.join(", ")));
         }
         let mut diff = delivery_diff(hub.tree, &range, &logs, cap)?;
         bound(&mut diff, cap);
@@ -109,6 +135,49 @@ impl Request {
         files.insert("checks.txt".into(), logs);
         Ok(Some(files))
     }
+}
+
+fn failure_key<'a>(name: &'a str, log: &str) -> Option<(&'a str, String)> {
+    let (base, matrix) = name.strip_suffix(')')?.rsplit_once(" (")?;
+    if base.is_empty() || matrix.trim().is_empty() || matrix.contains(['(', ')']) {
+        return None;
+    }
+    let mut key = String::new();
+    for line in log.lines() {
+        let clean = without_durations(line);
+        let clean = clean.trim();
+        if !clean.is_empty() {
+            key.push_str(clean);
+            key.push('\n');
+        }
+    }
+    (!key.is_empty()).then_some((base, key))
+}
+
+// Match adapters/ci_failure_grouping.py. A duration can be next to
+// punctuation, but must never consume part of a name such as file1.2s.
+fn without_durations(line: &str) -> String {
+    let digit = |c: char| c.is_ascii_digit();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut clean = String::new();
+    let mut from = 0;
+    for (at, _) in line.match_indices(digit) {
+        if line[..at].ends_with(|c| word(c) || c == '.') {
+            continue;
+        }
+        let mut unit = line[at..].trim_start_matches(digit);
+        if let Some(fraction) = unit.strip_prefix('.').filter(|s| s.starts_with(digit)) {
+            unit = fraction.trim_start_matches(digit);
+        }
+        if let Some(rest) = unit.strip_prefix("ms").or_else(|| unit.strip_prefix('s'))
+            && !rest.starts_with(word)
+        {
+            clean.push_str(&line[from..at]);
+            from = line.len() - rest.trim_start().len();
+        }
+    }
+    clean.push_str(&line[from..]);
+    clean
 }
 
 /// When the whole diff cannot fit in the command transport, its file statistics
@@ -416,6 +485,7 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let snapshot = Snapshot::frozen(mission, &p.dir, p.pool)?;
     let submission = Submission {
@@ -497,11 +567,9 @@ fn adopt(
 mod tests {
     use super::*;
 
-    #[test]
-    fn oversized_delivery_diff_keeps_bounded_diagnostic_evidence() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+    fn fixture_tree(dir: &std::path::Path) -> Result<Tree> {
         let tree = Tree {
-            dir: dir.path().into(),
+            dir: dir.into(),
             branch: "fixture".into(),
             strict: true,
             elsewhere: false,
@@ -509,6 +577,151 @@ mod tests {
         };
         tree.text(&["init", "-q"])?;
         tree.text(&["commit", "--allow-empty", "-qm", "base"])?;
+        Ok(tree)
+    }
+
+    #[test]
+    fn repair_evidence_groups_only_matching_matrix_diagnostics() {
+        let log = "missing file\nfailed (timeout)";
+        let key = failure_key("test (a)", log);
+        assert!(key.is_some());
+        assert_eq!(
+            key,
+            failure_key(
+                "test (b)",
+                "  missing 12ms file \n\n  failed (3.5s timeout)  "
+            )
+        );
+        assert_ne!(key, failure_key("build (a)", log));
+        assert_ne!(
+            key,
+            failure_key("test (b)", "missing file failed (timeout)")
+        );
+        assert_ne!(
+            key,
+            failure_key("test (b)", "missing  file\nfailed (timeout)")
+        );
+        assert!(failure_key("test", log).is_none());
+        assert!(failure_key("test (a) extra", log).is_none());
+        assert!(failure_key("test (a)", "\n 12ms 3s\n").is_none());
+        let names = "file12ms file1.2s 3s_extra 10msLater";
+        assert_eq!(without_durations(names), names);
+    }
+
+    #[cfg(unix)]
+    fn with_repair_logs(
+        test: &str,
+        run: impl FnOnce(&std::path::Path, &Hub<'_>) -> Result<()>,
+    ) -> Result<()> {
+        use std::{env, os::unix::fs::PermissionsExt, process::Command};
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        // Give only this test a local gh, without changing PATH for other tests.
+        let key = "SPOOL_REPAIR_LOG_FIXTURE";
+        if env::var_os(key).is_none() {
+            let gh = root.join("gh");
+            fs::write(&gh, "#!/bin/sh\necho \"$4\" >> reads\ncat \"$4\"\n")?;
+            fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))?;
+            let path = env::var_os("PATH").unwrap_or_default();
+            let dirs = std::iter::once(root.to_owned()).chain(env::split_paths(&path));
+            let out = Command::new(env::current_exe()?)
+                .args([test, "--nocapture"])
+                .env_clear()
+                .env(key, "1")
+                .env("PATH", env::join_paths(dirs)?)
+                .env("HOME", root)
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return Ok(());
+        }
+
+        let tree = fixture_tree(root)?;
+        let ship = super::super::Ship::repair_prs("main");
+        let hub = Hub::new(&ship, &tree, root);
+        tree.text(&["update-ref", &hub.there(), "HEAD"])?;
+        run(root, &hub)
+    }
+
+    #[cfg(unix)]
+    fn check(name: &str, job: u8) -> Value {
+        json!({"name":name,"detailsUrl":format!("/job/{job}")})
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_evidence_combines_identical_matrix_failures() -> Result<()> {
+        let test = "repair_evidence_combines_identical_matrix_failures";
+        with_repair_logs(test, |root, hub| {
+            fs::write(root.join("1"), "  missing file 12ms\n")?;
+            // The tail fits in a quarter of the budget, but not a fifth.
+            fs::write(
+                root.join("2"),
+                format!("{}\nother failure", "x".repeat(900)),
+            )?;
+            fs::write(root.join("3"), "missing file 3.5s\n")?;
+            let bad = [
+                &check("test (macOS)", 1),
+                &check("test (Windows)", 2),
+                &check("test (Linux)", 3),
+                &check("lint (a)", 4),
+                &check("lint (b)", 5),
+            ];
+            let request = Request::new(hub, "HEAD", "HEAD", &bad)?;
+            let files = request.evidence(hub, 4096, "repair", "", 1000)?.unwrap();
+            let logs = &files["checks.txt"];
+            assert_eq!(fs::read_to_string(root.join("reads"))?, "1\n2\n3\n4\n5\n");
+            assert_eq!(logs.matches("missing file").count(), 1);
+            assert!(logs.starts_with("\n## test (macOS), test (Linux)\n\n  missing file 12ms\n"));
+            assert!(logs.contains("## test (Windows)") && logs.contains("other failure"));
+            assert!(logs.contains("## lint (a)\n\nNo log was available."));
+            assert!(logs.contains("## lint (b)\n\nNo log was available."));
+            Ok(())
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_evidence_reuses_space_from_short_logs() -> Result<()> {
+        let test = "repair_evidence_reuses_space_from_short_logs";
+        with_repair_logs(test, |root, hub| {
+            let bad = [&check("lint", 1), &check("test", 2), &check("build", 3)];
+            let request = Request::new(hub, "HEAD", "HEAD", &bad)?;
+            let lint = "l".repeat(4000);
+            let test = "t".repeat(4000);
+            let build = "b".repeat(4000);
+            fs::write(root.join("1"), &lint[..20])?;
+            fs::write(root.join("2"), &test)?;
+            fs::write(root.join("3"), &build[..20])?;
+            let files = request.evidence(hub, 6000, "repair", "", 1000)?.unwrap();
+            let logs = &files["checks.txt"];
+            assert!(logs.contains(&test));
+            assert!(logs.starts_with(&format!("\n## lint\n\n{}\n", &lint[..20])));
+            assert!(logs.ends_with(&format!("\n## build\n\n{}\n", &build[..20])));
+
+            fs::write(root.join("1"), &lint)?;
+            fs::write(root.join("3"), &build)?;
+            let files = request.evidence(hub, 6000, "repair", "", 1000)?.unwrap();
+            let logs = &files["checks.txt"];
+            for log in [&lint, &test, &build] {
+                assert!(logs.contains(&log[..1000]));
+                assert!(!logs.contains(log));
+            }
+            assert_eq!(logs.matches("[Output truncated.]").count(), 3);
+            assert!(pack::request_bytes("repair", &files, &[PATCH.into()], "", 1000)? <= 6000);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn oversized_delivery_diff_keeps_bounded_diagnostic_evidence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = fixture_tree(dir.path())?;
         let base = tree.text(&["rev-parse", "HEAD"])?;
         fs::write(dir.path().join("small.txt"), "small change\n")?;
         tree.text(&["add", "small.txt"])?;

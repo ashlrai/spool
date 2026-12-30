@@ -31,7 +31,7 @@ const KEPT: usize = 12;
 pub(crate) struct Credit {
     /// In millionths of a dollar, without what calls cost since somebody said it.
     left: u64,
-    of: u64,
+    pub(crate) of: u64,
     /// Nobody knows it if nothing is left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ends_at: Option<u64>,
@@ -83,8 +83,10 @@ fn most(r: &Resource, at: u64) -> Result<u64> {
     let input = Some(r.input_limit() as u64 + INSTRUCTIONS + (calls - 1) * answer);
     // Claude Code keeps what it sends in the cache, which costs more.
     let kept = input.filter(|_| calls > 1);
+    // One that a person picked for this call takes the place of the usual one.
+    let picked = r.pick.as_ref().and_then(|pick| pick.exact.model.clone());
     let used = Used {
-        model: r.argument(|a| a == "--model").map(str::to_owned),
+        model: picked.or_else(|| r.argument(|a| a == "--model").map(str::to_owned)),
         input: input.filter(|_| kept.is_none()),
         written: kept,
         written_long: kept,
@@ -151,6 +153,40 @@ impl Credit {
         self.left = (self.left + taken).saturating_sub(cost.unwrap_or(taken));
         self.used = self.used.map(|used| used + cost.unwrap_or(most));
         self.counted = true;
+    }
+
+    /// Whether both go back to the same word about what is left.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        (self.said_at, self.of, self.ends_at) == (other.said_at, other.of, other.ends_at)
+    }
+
+    /// Whether somebody said this one later.
+    pub(crate) fn newer(&self, other: &Self) -> bool {
+        self.said_at > other.said_at
+    }
+
+    /// Takes off what calls on another computer took since `before`, which both had.
+    /// Without that only the lower number is sure.
+    pub(crate) fn join(&mut self, there: &Self, before: Option<&Self>) {
+        match before.filter(|b| b.same(there)) {
+            Some(before) => {
+                let sum = |a: u64, b: u64, both: u64| (a + b).saturating_sub(both);
+                self.left = sum(self.left, there.left, before.left);
+                self.held = sum(self.held, there.held, before.held);
+                let used = self.used.zip(there.used).zip(before.used);
+                self.used = used.map(|((a, b), both)| sum(a, b, both));
+            }
+            None => {
+                self.left = self.left.min(there.left);
+                self.held = self.held.max(there.held);
+                self.used = self.used.max(there.used);
+            }
+        }
+        self.counted |= there.counted;
+        let until = |c: &Self| c.blocked.as_ref().map(|(until, _)| *until);
+        if until(there) > until(self) {
+            self.blocked = there.blocked.clone();
+        }
     }
 
     fn over(&self, at: u64) -> bool {
@@ -338,6 +374,10 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
     } else {
         (left.context("--left is missing")?, of, ends, monthly)
     };
+    ensure!(
+        of.is_some() || left > 0,
+        "--of is missing. Nothing is left, so say how much there was"
+    );
     let of = of.unwrap_or(left);
     ensure!(of > 0 && left <= of, "--left cannot be more than --of");
     ensure!(ends.is_some() || left == 0, "--ends is missing");
@@ -446,6 +486,12 @@ mod tests {
         cli.command.splice(2..5, words.map(str::to_owned));
         let one = (8192 + INSTRUCTIONS + 3 * 1000) * 4 + 1000 * 10;
         assert_eq!(super::most(&cli, at).unwrap(), 4 * one);
+        // A person picked a dearer one for this call.
+        let exact = json!({"model":"claude-opus-5-6"});
+        cli.pick = serde_json::from_value(json!({"uses":exact,"exact":exact})).unwrap();
+        let dearer = (8192 + INSTRUCTIONS + 3 * 1000) * 8 + 1000 * 20;
+        assert_eq!(super::most(&cli, at).unwrap(), 4 * dearer);
+        cli.pick = None;
         cli.command.truncate(3);
         let why = credit.take("it", &cli, at).unwrap_err().to_string();
         assert!(why.starts_with("nothing bounds"), "{why}");
@@ -476,5 +522,30 @@ mod tests {
         ] {
             assert!(moment(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn what_calls_took_on_two_computers_comes_off_together() {
+        let credit = |left, held, used| -> Credit {
+            serde_json::from_value(json!({"left":left,"of":100,"ends_at":900,"said_at":10,
+                "held":held,"used":used}))
+            .unwrap()
+        };
+        let said = |c: &Credit| (c.left, c.held, c.used);
+        // A call held 20 when they last met. It ended there and took 5, and here two others did 7.
+        let before = credit(70, 20, 10);
+        let there = credit(85, 0, 15);
+        let mut here = credit(63, 20, 17);
+        here.join(&there, Some(&before));
+        assert_eq!(said(&here), (78, 0, Some(22)));
+        // Nobody knows what both had in common.
+        let mut here = credit(63, 20, 17);
+        here.join(&there, None);
+        assert_eq!(said(&here), (63, 20, Some(17)));
+        // Its provider refuses for as long as it told either of them.
+        let mut there = there;
+        there.blocked = Some((500, "used up".into()));
+        here.join(&there, Some(&before));
+        assert_eq!(here.blocked_until(400), Some(500));
     }
 }

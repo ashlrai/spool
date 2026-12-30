@@ -1,7 +1,15 @@
-import { fail, json, origin, readJson } from '../../lib/cloud.mjs'
-import { currentSession, pricingOf, readEntitlement, requireCsrf } from '../../lib/account.mjs'
+import { fail, json, origin, readJson, sha256 } from '../../lib/cloud.mjs'
+import { currentSession, pricingOf, readEntitlement, requireCsrf, subscribed } from '../../lib/account.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import { stripeForm } from '../../lib/stripe.mjs'
+
+const mostSeats = 1000
+
+function acceptsSeats(plan, seats) {
+  return plan.perSeat
+    ? Number.isInteger(seats) && seats >= plan.minSeats && seats <= mostSeats
+    : seats === 1
+}
 
 export function handler(options = {}) {
   return async function POST(request) {
@@ -14,11 +22,38 @@ export function handler(options = {}) {
     if (!current) return fail('Sign in required', 401)
     const csrf = requireCsrf(request, current.session, body.value)
     if (csrf) return csrf
+    const requestId = body.value.client_request_id
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId))) {
+      return fail('Invalid request', 400)
+    }
+    const headers = requestId === undefined ? undefined
+      // A retry of one request reuses one Checkout session: the key names user and request, not what is bought.
+      : { 'Idempotency-Key': 'checkout-' + sha256(JSON.stringify([current.user.user_id, requestId])) }
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
     const planId = typeof body.value.plan === 'string' ? body.value.plan : ''
     const plan = pricing?.plans.find(item => item.id === planId)
-    if (!plan?.stripePriceId || !ctx.env.STRIPE_SECRET_KEY) return fail('Checkout is unavailable', 503)
+    const { interval = 'month', seats = plan?.minSeats } = body.value
+    if (plan?.checkout === false || !['month', 'year'].includes(interval)) return fail('Invalid request', 400)
+    if (plan && !acceptsSeats(plan, seats)) {
+      return fail(plan.perSeat ? `${plan.name} has at least ${plan.minSeats} seats.` : `${plan.name} is for one person.`, 400)
+    }
+    const price = plan?.prices[interval]
+    if (!price || !ctx.env.STRIPE_SECRET_KEY) return fail('Checkout is unavailable', 503)
     const entitlement = await readEntitlement(ctx.store, current.user.user_id, pricing)
+    // A second subscription would bill for both.
+    if (subscribed(entitlement.stripeSubscriptionId, entitlement.status)) {
+      return json({ error: 'You have a plan already. Change it under Manage billing.', manage: true }, 409)
+    }
+    // What is linked stays and counts, so a plan must have room for all of it before Stripe is asked.
+    const linked = (await ctx.store.factories(current.user.user_id)).length
+    const limit = plan.quotas?.factories
+    if (Number.isInteger(limit) && linked > limit) {
+      const fits = item => item.checkout !== false
+        && item.prices[interval]
+        && (!Number.isInteger(item.quotas?.factories) || item.quotas.factories >= linked)
+        && (body.value.seats === undefined || acceptsSeats(item, seats))
+      return json({ error: 'plan_factory_limit', limit, linked, suggestion: pricing.plans.find(fits)?.id ?? null }, 409)
+    }
     try {
       const session = await stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/checkout/sessions', {
         mode: 'subscription',
@@ -26,15 +61,21 @@ export function handler(options = {}) {
         cancel_url: origin + '/account?checkout=cancel',
         client_reference_id: current.user.user_id,
         customer: entitlement.stripeCustomerId || undefined,
-        line_items: [{ price: plan.stripePriceId, quantity: 1 }],
-        metadata: { user_id: current.user.user_id, plan_id: plan.id },
-        subscription_data: { metadata: { user_id: current.user.user_id, plan_id: plan.id } },
-      })
+        line_items: [{
+          price, quantity: seats,
+          adjustable_quantity: plan.perSeat ? { enabled: true, minimum: plan.minSeats, maximum: mostSeats } : undefined,
+        }],
+        metadata: { user_id: current.user.user_id, plan_id: plan.id, interval },
+        subscription_data: { metadata: { user_id: current.user.user_id, plan_id: plan.id, interval } },
+      }, headers)
       if (typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) {
         return fail('Checkout is unavailable', 503)
       }
       return json({ url: session.url })
-    } catch { return fail('Checkout is unavailable', 503) }
+    } catch (error) {
+      if (error?.code === 'idempotency_conflict') return fail('checkout_request_conflict', 409)
+      return fail('Checkout is unavailable', 503)
+    }
   }
 }
 export const POST = handler()

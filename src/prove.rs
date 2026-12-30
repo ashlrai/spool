@@ -142,9 +142,23 @@ pub(crate) fn size<T: AsRef<[u8]>>(files: &BTreeMap<String, T>) -> (usize, usize
 
 /// Written afresh rather than copied. A copy can keep an older modification
 /// time, and a build tool would then test what it built a moment ago. It would
-/// also replace the mode of a script the project marks as executable.
+/// also replace the mode of a script the project marks as executable. Only a file
+/// that was not there yet takes that mark with it.
 fn place(from: &Path, to: &Path) -> Result<()> {
-    Ok(fs::write(to, fs::read(from)?)?)
+    let new = !to.exists();
+    fs::write(to, fs::read(from)?)?;
+    #[cfg(unix)]
+    if new {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path| fs::metadata(path).map(|m| m.permissions().mode());
+        let runs = mode(from)? & 0o111;
+        if runs != 0 {
+            fs::set_permissions(to, fs::Permissions::from_mode(mode(to)? | runs))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = new;
+    Ok(())
 }
 
 fn copy(from: &Path, to: &Path) -> Result<()> {
@@ -577,14 +591,19 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     Ok((also == Some(true)).then_some("test-proves-nothing"))
 }
 
-/// Whether the command passes on these files, with one retry. A red base must
-/// not spend a writer call.
-pub(crate) fn on_base(command: &[String], dir: &Path, timeout_ms: u64) -> Result<bool> {
+/// Whether the command passes on these files, if wanted at the second try. A red base
+/// must not spend a writer call.
+pub(crate) fn on_base(
+    command: &[String],
+    dir: &Path,
+    timeout_ms: u64,
+    twice: bool,
+) -> Result<bool> {
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
     let seconds = Some((timeout_ms / 1000).clamp(1, 3600));
     let mut passed = passes(seconds, command, dir, None, None)?;
-    if passed == Some(false) {
+    if twice && passed == Some(false) {
         passed = passes(seconds, command, dir, None, None)?;
     }
     Ok(passed == Some(true))

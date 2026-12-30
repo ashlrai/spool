@@ -84,11 +84,14 @@ spool usage --refresh
 ```
 
 ```text
-Window             Used      Left  Units left   Reset/end  Reading
-claude-week      42.00%    58.00%        5800      3d 14h  0s ago
-codex-primary    31.00%    69.00%        6900      4d 14h  0s ago
+Window            Used      Left  Units left   Reset/end  Reading
+claude-short    12.00%    88.00%        8800       3h 0m  0s ago
+claude-week     42.00%    58.00%        5800      3d 14h  0s ago
+codex-week      31.00%    69.00%        6900      4d 14h  0s ago
 Percentages come from providers. Units include local reservations.
 ```
+
+`short` is a limit for five hours. You see the limits that your plans have.
 
 Does a row say `unavailable`? Then that reading failed, and the lines below the
 table say why and what to do. After correcting the cause, try
@@ -237,6 +240,8 @@ until you update.
 - **Link this factory to Spool Cloud.** `spool cloud login` prints a short code.
   Then `spool cloud link` and `spool cloud status`. The token stays in the Spool
   home and is not printed again.
+- **Go on while the laptop is closed.** A second computer
+  [takes over by itself](three-macs.md#let-that-happen-by-itself) and gives the work back.
 
 To undo everything, run `spool service stop` in `spool-home` if you keep something
 running. Then delete the three folders, `~/.local/bin/spool`, `~/.local/share/spool`,

@@ -49,13 +49,19 @@ fn tests(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
         .filter(|name| dir.join(name).is_file())
         .cloned()
         .collect();
-    let named = named(&area.test, dir);
-    // The command runs other files than the ones listed. Those are the tests
-    // a change has to extend, or every attempt ends with no new test.
-    if !named.is_empty() && exist.iter().all(|name| !named.contains(name)) {
-        return named;
-    }
+    let (mut named, guessed) = named(&area.test, dir);
     if !exist.is_empty() {
+        // The command runs other tests than the ones listed. Those are the ones
+        // a change has to extend, or every attempt ends with no new test. What
+        // only runs them, or only has a name in common, is none of them.
+        let kind = |name: &String| Path::new(name).extension().map(ToOwned::to_owned);
+        let other = |name: &String| exist.iter().all(|had| kind(had) != kind(name));
+        if !named.is_empty()
+            && !named.iter().any(other)
+            && exist.iter().all(|name| !named.contains(name))
+        {
+            return named;
+        }
         let mut tests = exist;
         for name in &area.tests {
             if !dir.join(name).is_file() && !gone.contains(name) && !tests.contains(name) {
@@ -64,6 +70,7 @@ fn tests(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
         }
         return tests;
     }
+    named.extend(guessed);
     if !named.is_empty() {
         return named;
     }
@@ -74,9 +81,10 @@ fn tests(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
     keep(&area.tests, dir, gone)
 }
 
-/// Test files the command already names, if they exist.
-fn named(command: &[String], dir: &Path) -> Vec<String> {
-    let mut out = Vec::new();
+/// Tests that the command names, if they exist, and other files that it could
+/// mean: a script among the tests, or a test with the name of an argument.
+fn named(command: &[String], dir: &Path) -> (Vec<String>, Vec<String>) {
+    let (mut out, mut guessed) = (Vec::new(), Vec::new());
     let mut args = command.iter();
     while let Some(arg) = args.next() {
         if arg == "--test" {
@@ -88,14 +96,16 @@ fn named(command: &[String], dir: &Path) -> Vec<String> {
         if arg.starts_with('-') {
             continue;
         }
-        push_file(&mut out, dir, arg);
-        let module = arg.replace('.', "/");
-        push_file(&mut out, dir, &format!("{module}.py"));
+        for name in [arg.clone(), format!("{}.py", arg.replace('.', "/"))] {
+            let sure = called_test(&name);
+            push_file(if sure { &mut out } else { &mut guessed }, dir, &name);
+        }
         if let Some(stem) = Path::new(arg).file_stem().and_then(|s| s.to_str()) {
-            push_file(&mut out, dir, &format!("tests/{stem}.rs"));
+            push_file(&mut guessed, dir, &format!("tests/{stem}.rs"));
         }
     }
-    out
+    guessed.retain(|name| !out.contains(name));
+    (out, guessed)
 }
 
 fn beside(files: &[String], dir: &Path) -> Vec<String> {
@@ -131,14 +141,16 @@ fn push_file(out: &mut Vec<String>, dir: &Path, name: &str) {
 }
 
 fn test_path(name: &str) -> bool {
+    name.starts_with("tests/") || called_test(name)
+}
+
+/// Whether the file is a test by its own name, wherever it is.
+fn called_test(name: &str) -> bool {
     let file = Path::new(name)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(name);
-    name.starts_with("tests/")
-        || file.starts_with("test_")
-        || file.ends_with("_test.py")
-        || file.starts_with("check")
+    file.starts_with("test_") || file.ends_with("_test.py") || file.starts_with("check")
 }
 
 fn deleted(tree: &Tree) -> Result<BTreeSet<String>> {

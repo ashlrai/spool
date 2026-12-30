@@ -93,8 +93,14 @@ pub fn end(text: &str, at: u64) -> Result<u64> {
         let (hour, minute): (u64, u64) = (hour.parse().context(help)?, minute.parse()?);
         ensure!(hour < 24 && minute < 60, help);
         let (day, there) = (24 * 3600, leftover::wall(at));
-        let ahead = (hour * 3600 + minute * 60 + day - there % day) % day;
-        return Ok(at + if ahead == 0 { day } else { ahead });
+        let time = hour * 3600 + minute * 60;
+        let ahead = (time + day - there % day) % day;
+        let then = at + if ahead == 0 { day } else { ahead };
+        // In the night when the clocks change it is an hour more or less until then.
+        let right = (then + there + (then - at)).checked_sub(leftover::wall(then));
+        // A time that the clock leaves out that night stays the one an hour later.
+        let shows = |at: &u64| leftover::wall(*at) % day == time;
+        return Ok(right.filter(shows).unwrap_or(then));
     }
     let unit = match text.chars().last() {
         Some('m') => 60,
@@ -216,8 +222,10 @@ impl Ledger {
         if let Way::Share { percent } = choice.way
             && pool.groups[&r.group].billing != "api"
         {
+            let mut limits = pool.limits(r).peekable();
             ensure!(
-                pool.limits(r).next().is_some(),
+                limits.peek().is_some()
+                    && limits.all(|id| self.usage.read_since_reset(pool, id, at)),
                 "nobody knows what is left of {}, so {}% of it cannot be kept",
                 r.group,
                 100 - percent

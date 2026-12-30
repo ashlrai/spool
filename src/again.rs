@@ -296,9 +296,46 @@ fn gone(state: &Path) -> Map<Run> {
     gone.collect()
 }
 
+/// A clock that moved back leaves a try or an update pause in the future.
+fn clock(state: &Path) {
+    let stops = Queue::new(state).stop_generation().unwrap_or(0);
+    let at = now();
+    let files = fs::read_dir(folder(state)).into_iter().flatten().flatten();
+    for path in files.map(|file| file.path()) {
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_none()
+        {
+            continue;
+        }
+        let Ok(mut run) = read::<Run>(&path) else {
+            continue;
+        };
+        // Somebody stopped it, or its time is up.
+        if run.stops != stops || run.ends <= at {
+            continue;
+        }
+        let mut saved = false;
+        if run.tried > at {
+            run.tried = at;
+            saved = true;
+        }
+        if run.back > at + PAUSE {
+            run.back = 0;
+            saved = true;
+        }
+        if saved {
+            let _ = save(&path, &run);
+        }
+    }
+}
+
 /// Every ten seconds, in a shift and in a loop.
 pub(crate) fn look(state: &Path) {
     alive();
+    clock(state);
     for (name, run) in gone(state) {
         if !kept(state, &run) && run.next() <= now() {
             let state = state.to_owned();

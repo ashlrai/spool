@@ -8,6 +8,9 @@ import tempfile
 import unittest
 
 HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE))
+
+import duet_web  # noqa: E402
 
 
 class DuetWeb(unittest.TestCase):
@@ -36,6 +39,14 @@ class DuetWeb(unittest.TestCase):
         self.assertEqual(again["log"], ["Please take issue 12."])
         read = self.run_web("read")
         self.assertIn("On it.", read["text"])
+
+    def test_a_long_page_is_read_from_its_end(self):
+        page = "globalThis.document = {body: {innerText: 'Old. '.repeat(2000) + 'The last answer.'}};"
+        script = f"{page} console.log(JSON.stringify({duet_web.SCRIPT_READ.strip()}))"
+        out = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+        text = json.loads(out.stdout)
+        self.assertEqual(len(text), 4000)
+        self.assertTrue(text.endswith("Old. The last answer."))
 
     def test_needs_input_is_visible_when_reading(self):
         state = json.loads(self.path.read_text())

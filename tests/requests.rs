@@ -109,6 +109,30 @@ impl Factory {
 }
 
 #[test]
+fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
+    let factory = Factory::new();
+    factory.look();
+    let folder = factory.root().join(".spool/requests");
+    let settings = || fs::read_to_string(folder.join(".github-o-r.json")).unwrap();
+    let before = settings();
+    fs::copy(
+        factory.root().join("project/fix.json"),
+        factory.root().join("project/other.json"),
+    )
+    .unwrap();
+
+    let other = "project/other.json";
+    let ask = ["requests", "github", "o/r", "--mention", other];
+    let goes_on = fs::File::open(folder.join(".github-o-r.lock")).unwrap();
+    goes_on.lock().unwrap();
+    assert!(factory.why(&ask).contains("busy"));
+    assert_eq!(settings(), before);
+    drop(goes_on);
+    factory.json(&ask);
+    assert!(settings().contains("other.json"));
+}
+
+#[test]
 fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
     let f = Factory::new();
     f.events(&[(1, "MEMBER", "spool do what was there before")]);
@@ -148,8 +172,11 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
     let jobs = |f: &Factory| f.json(&["queue", "status"])["jobs"].clone();
     assert_eq!(jobs(&f), json!([]));
 
-    f.json(&["inbox", "answer", "request-mention-7-4", "yes"]);
-    f.json(&["inbox", "answer", "request-mention-7-2", "go"]);
+    // What comes of an answer stands under it, also in a terminal.
+    let said = f.json(&["inbox", "answer", "request-mention-7-4", "yes"]);
+    assert_eq!(said["says"], "An agent does it once one has room.");
+    let said = f.json(&["inbox", "answer", "request-mention-7-2", "go"]);
+    assert_eq!(said["says"], "You left it.");
     assert_eq!(f.asked(), Vec::<Value>::new());
     let all = jobs(&f);
     assert_eq!(all.as_array().unwrap().len(), 1, "{all}");

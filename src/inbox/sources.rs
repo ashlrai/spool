@@ -77,7 +77,7 @@ pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 /// Its beginning, in at most so many characters.
-fn excerpt(text: &str, most: usize) -> String {
+pub(super) fn excerpt(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
         None => text.into(),
@@ -146,7 +146,8 @@ impl<'a> See<'a> {
         for row in &self.jobs {
             let (id, status, reason) = (said(row, "id"), said(row, "status"), said(row, "reason"));
             // The loop takes care of its own jobs and tries something else.
-            if improve::origin(&self.loops, id).is_some() {
+            let whole = row["piece"]["of"].as_str();
+            if improve::origin(&self.loops, whole.unwrap_or(id)).is_some() {
                 continue;
             }
             let entry = |kind, answers: Vec<Answer>| Entry {
@@ -185,6 +186,8 @@ impl<'a> See<'a> {
                     ],
                 ),
                 ("failed" | "verified", _) if self.over(row) => continue,
+                // The whole job says what came of it.
+                ("failed" | "verified", _) if whole.is_some() => continue,
                 ("failed", _) => {
                     let text = self.again(row, "");
                     let again = Answer {
@@ -270,10 +273,19 @@ impl<'a> See<'a> {
         }
         let mut entry = self.question(id, q)?;
         entry.kind = DECISION;
-        entry.case = DECISION;
         entry.ask = passed.ask.clone();
-        entry.why = passed.why.clone();
         entry.from = Some(crate::lead::LEADER.into());
+        if entry.case == "question.ended" {
+            // No choice of the leader begins a whole job again. The person's own words can.
+            entry.why = format!("{} {}", passed.why, entry.why);
+            entry.answers.drain(..entry.answers.len() - 1);
+            return Some(entry);
+        }
+        entry.why = passed.why.clone();
+        // What waits for it says so. All else goes on meanwhile.
+        if entry.waiting > 0 {
+            entry.case = DECISION;
+        }
         let field = entry.text.clone().unwrap_or(Field {
             label: "Say something else",
             then: "",
@@ -287,7 +299,7 @@ impl<'a> See<'a> {
         let choice = |(at, label): (usize, &String)| Answer {
             run: field.run.clone(),
             says: Some(label.clone()),
-            ..Answer::new(&(at + 1).to_string(), label, &[])
+            ..Answer::new(&format!("choice-{}", at + 1), label, &[])
         };
         entry.answers = passed
             .choices
@@ -647,24 +659,26 @@ impl<'a> See<'a> {
         for id in sign_ins::needed(self.pool, &ledger) {
             // Those that are off need no sign-in.
             if self.data["workers"][&id]["off"] == false
-                && let Some(place) = sign_ins::place(self.pool, &id)
+                && let Some((host, kept)) = sign_ins::kept(self.pool, &id)
+                && let Some((_, tool)) = sign_ins::place(self.pool, &id)
             {
-                out.entry(place).or_default().push(id);
+                out.entry((host, tool, kept)).or_default().push(id);
             }
         }
-        let entry = |((host, tool), ids): ((&str, &str), Vec<String>)| {
+        let entry = |((host, tool, kept), ids): ((&str, &str, String), Vec<String>)| {
             let waits = self.stuck().iter().filter(|(_, mission)| {
                 let mut ids = ids.iter();
                 ids.any(|id| mission.permits(id, &self.pool.resources[id]))
             });
-            let ended = ledger.signed_out[host][tool];
+            let ended = ledger.signed_out[host][&kept];
             let check = ["access", "--refresh", "--host", host];
             let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
-            let (name, place) = (
-                key.map_or(topology::title(tool), |(_, maker)| maker),
-                on(host),
-            );
-            let replacement = sign_ins::vault_key(self.pool, host, tool)
+            let name = key.map_or(topology::title(tool), |(_, maker)| maker);
+            let (name, place) = match kept.split_once(':') {
+                Some((_, own)) => (format!("{name} ({own})"), on(host)),
+                None => (name.to_owned(), on(host)),
+            };
+            let replacement = sign_ins::vault_key(self.pool, host, &kept)
                 .filter(|name| keys.iter().any(|kept| kept == name));
             let account = replacement.and_then(|_| {
                 self.data["accounts"]
@@ -730,10 +744,16 @@ impl<'a> See<'a> {
                     .and_then(|row| row["id"].as_str())
                     .map(str::to_owned),
                 key: replacement.map(str::to_owned),
-                ..Entry::new("signin", &format!("{tool}-{host}"), ask, why)
+                ..Entry::new(
+                    "signin",
+                    &format!("{}-{host}", kept.replace(':', "-")),
+                    ask,
+                    why,
+                )
             }
         };
-        let soon = self.sign_ins_that_end(&out);
+        let ended = out.keys().map(|(host, tool, _)| (*host, *tool)).collect();
+        let soon = self.sign_ins_that_end(&ended);
         out.into_iter().map(entry).chain(soon).collect()
     }
 
@@ -787,13 +807,13 @@ impl<'a> See<'a> {
     }
 
     /// Those that nobody has to renew yet, once, and early enough that no job waits.
-    fn sign_ins_that_end(&self, ended: &BTreeMap<(&str, &str), Vec<String>>) -> Vec<Entry> {
+    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, &str)>) -> Vec<Entry> {
         let ids = self.pool.resources.keys();
         let used = ids.filter(|id| self.data["workers"][id]["off"] == false);
         let places = used.filter_map(|id| sign_ins::place(self.pool, id));
         let entry = |(host, tool)| {
             let ends = access::ends_at(self.pool, self.state, host, tool)?;
-            if ended.contains_key(&(host, tool)) || ends > self.at + WEEK {
+            if ended.contains(&(host, tool)) || ends > self.at + WEEK {
                 return None;
             }
             let (name, place) = (topology::title(tool), on(host));
@@ -1248,41 +1268,43 @@ impl<'a> See<'a> {
                     )
                 });
             }
-            // The loop writes `red` while GitHub checks fail, with the time it began.
+            // The loop writes `red` while the checks of its own request fail, with the time it
+            // began. That says nothing about the branch that the request goes to.
             if let Some(since) = d["red"]["since"].as_u64()
                 && self.at.saturating_sub(since) >= 30 * 60
             {
-                let listed = |key: &str| {
-                    d["red"][key]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .filter(|name| !name.is_empty())
-                        .collect::<Vec<_>>()
+                let listed = |list: &Value, between: &str| {
+                    let names = list.as_array().into_iter().flatten();
+                    let names = names.filter_map(Value::as_str).collect::<Vec<_>>();
+                    Some(names.join(between)).filter(|names| !names.is_empty())
                 };
-                let names = listed("names");
-                let ids = listed("ids");
-                let checks = if names.is_empty() { &ids } else { &names };
-                let checks = if checks.is_empty() {
-                    "a check".into()
-                } else {
-                    checks.join(", ")
+                let request = match d["number"].as_u64() {
+                    Some(number) => format!("pull request {number}"),
+                    None => "the open pull request".into(),
                 };
-                let only = if ids.is_empty() { &names } else { &ids };
-                let command = if only.is_empty() {
-                    "spool check".into()
-                } else {
-                    format!("spool check --only {}", only.join(","))
-                };
+                let checks = listed(&d["red"]["names"], ", ");
+                let checks = checks.or_else(|| listed(&d["red"]["ids"], ", "));
+                let checks = checks.unwrap_or_else(|| "A check".into());
+                let mut why = format!(
+                    "{checks} failed on GitHub. The loop {name} merges nothing before that is repaired."
+                );
+                if let Some(ids) = listed(&row["repeats"], ",") {
+                    write!(why, " Repeat it here with `spool check --only {ids}`.")
+                        .expect("a string");
+                }
                 out.push(Entry {
                     since: Some(since),
+                    case: if row["works"] == true {
+                        "red"
+                    } else {
+                        "red.stopped"
+                    },
                     answers: look("See why"),
                     ..Entry::new(
                         "red",
                         &format!("{name}-{since}"),
-                        format!("Repair {name}: {checks} failed."),
-                        format!("It has been red for half an hour. Repeat it with `{command}`."),
+                        format!("Look at why {request} fails."),
+                        why,
                     )
                 });
             }

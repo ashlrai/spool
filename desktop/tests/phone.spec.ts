@@ -1191,6 +1191,24 @@ test('what somebody typed is kept until it has arrived',async({browser,native})=
   await soon(page,expect=>expect(page.locator('.reply')).toContainText('The local worker can take the next job.'))
   await expect(page.locator('.mine')).toHaveText('What is next?')
   await expect(ask).toHaveValue('')
+  // The leader gets a name as the project writes it, and it is still the same message,
+  // whether its answer arrives or the line breaks just then.
+  await page.unroute(talk)
+  native.cli('words','add','Postgres','--heard','post gress')
+  for(const breaks of [false,true]){
+    if(breaks)await page.route(talk,async route=>{
+      if(!asks(route))return route.continue()
+      await route.fetch()
+      await route.abort()
+    })
+    await ask.fill('Is post gress ready?')
+    await send.click()
+    await expect(page.locator('.mine')).toHaveText(['What is next?','Is Postgres ready?',...breaks?['Is Postgres ready?']:[]])
+    await expect(page.locator('.thinking')).toHaveCount(0)
+    await expect(ask).toHaveValue('')
+    await expect(page.locator('.toasts .bad')).toHaveCount(0)
+  }
+  await page.unroute(talk)
 
   // Nothing of it stays on a phone that is removed.
   await ask.fill('And then?')
