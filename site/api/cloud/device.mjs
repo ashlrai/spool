@@ -11,7 +11,7 @@ export function json(body, status = 200) {
   })
 }
 
-async function bodyOf(request) {
+export async function bodyOf(request) {
   try {
     const body = request.method === 'GET' ? {} : await request.json()
     return body !== null && typeof body === 'object' ? body : {}
@@ -20,11 +20,26 @@ async function bodyOf(request) {
   }
 }
 
-async function bearer(request, store) {
+/** The token of a computer, as the store knows it, or null. */
+export function tokenHash(request) {
   const token = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')?.[1]
-  const row = token ? await store.installationByToken(sha256(token)) : null
+  return token ? sha256(token) : null
+}
+
+async function bearer(request, store) {
+  const hash = tokenHash(request)
+  const row = hash ? await store.installationByToken(hash) : null
   return row ? store.userById(row.user_id) : null
 }
+
+/** The person who asks in a browser, on a page of this site. */
+export async function person(request, store) {
+  if (!originOk(request)) return null
+  return (await currentSession(request, store, Date.now(), process.env.SESSION_SECRET ?? ''))?.user ?? null
+}
+
+/** That person, or whose computer asks. */
+export const whoever = async (request, store) => await bearer(request, store) ?? person(request, store)
 
 /** A database that does not answer must not look as if somebody were signed out. */
 export async function answered(work) {

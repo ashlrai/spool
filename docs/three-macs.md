@@ -68,7 +68,7 @@ spool upkeep status
 ```
 
 This has a line for each computer, and so does the page **Updates**. Only a release does
-this, not a build of your own. In the app it takes a factory that you trust, with all-in
+this, also one that Homebrew brought, and not a build of your own. In the app it takes a factory that you trust, with all-in
 access.
 
 - A file that you changed stays, and no computer gets a worker that had none.
@@ -217,6 +217,8 @@ spool service start queue work --all-in --live
   queue back. Until then the laptop starts no job.
 - `spool service status` and the app say who works now, and why this computer waits.
 - End the work on the laptop with `spool service stop`, and the other computer leaves it alone too.
+  If that one works at the moment, it finishes what it began. Whichever you end, the lease still
+  gets what was done last.
 - A computer that cannot reach the lease starts nothing new after 20 seconds, because the other
   one may work by then. That holds from the day on which both were there once.
 - Jobs, results and the code they work on go to the lease, in parts as they change. Keys and

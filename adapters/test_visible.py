@@ -185,13 +185,16 @@ if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rg
 if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
 if (capture({color:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
 if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
+for (const webkitTextSecurity of ["circle", "disc", "square"])
+    if (capture({webkitTextSecurity}) !== "[]") process.exit(8);
+if (capture({webkitTextSecurity:"none"}) !== read) process.exit(9);
 """
         self.node(harness, body)
 
     def test_opaque_child_under_transparent_ancestor_is_read(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
-function capture(order) {
+function capture(order, filter = "none") {
     let next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
@@ -203,7 +206,8 @@ function capture(order) {
     ];
     const nodes = order ? items : items.slice().reverse();
     const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
-    const getComputedStyle = el => ({visibility:"visible", opacity:"1", color:el.color});
+    const getComputedStyle = el => ({visibility:"visible", opacity:"1", color:el.color,
+        filter:el === root ? filter : "none"});
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
@@ -214,6 +218,8 @@ function capture(order) {
 const read = '[["Promotional credits","$5"]]';
 if (capture(true) !== read) process.exit(1);
 if (capture(false) !== read) process.exit(2);
+if (capture(false, "opacity(0)") !== "[]") process.exit(3);
+if (capture(true, "opacity(0.5)") !== read) process.exit(4);
 """
         self.node(harness, body)
 
@@ -460,6 +466,8 @@ const usage = [["Usage: 0% used", true]];
 const busy = capture(usage, '[aria-busy="true"]');
 if (busy.result !== "[]" || busy.reads !== 0) process.exit(5);
 if (capture(usage, '[aria-busy="false"]').result !== '[["Usage","0% used"]]') process.exit(6);
+const offer = capture([["Credits: $50", true]], '[role="button"]');
+if (offer.result !== "[]" || offer.reads !== 0) process.exit(7);
 """
         self.node(harness, body)
 
@@ -636,6 +644,9 @@ if (capture({}) !== row) process.exit(1);
 if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
 if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "") process.exit(4);
+if (capture({filter:"grayscale(1) opacity(0%)"}) !== "") process.exit(5);
+if (capture({webkitTextSecurity:"disc"}) !== "") process.exit(6);
+if (capture({webkitTextSecurity:"none"}) !== row) process.exit(7);
 """
         self.node(harness, body)
 
@@ -813,6 +824,14 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+const withColumns = value => t => {
+    t.getAttribute = name => name === "aria-colcount" ? value : null;
+};
+if (project(withColumns("4")).length !== 2) process.exit(10);
+for (const value of ["3", "5", "-1"])
+    if (project(withColumns(value)) !== "") process.exit(11);
+for (const selector of ["progress", '[role="progressbar"]'])
+    if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
 const link = rel => (_,r,c) => {
     c.tagName = "A";
     c.getAttribute = name => name === "rel" ? rel : null;
@@ -855,7 +874,8 @@ function project() {
     let checks = 0;
     const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
     const makeTable = headers => ({
-        tHead:{rows:[{cells:headers.map(cell)}]},
+        reads:0, head:{rows:[{cells:headers.map(cell)}]},
+        get tHead() { this.reads++; return this.head; },
         tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
             getAttribute:()=>null, querySelector:()=>null}]}],
         closest:()=>null, querySelector:()=>null, getAttribute:()=>null
@@ -864,9 +884,11 @@ function project() {
     const text = item => item.value;
     const rows = [], accounts = [], list = [];
     for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
+    for (let i = 0; i < 40; i++) list.push(makeTable(["Received", "State", "Balance", "Notes"]));
     list.push(makeTable(["Received", "State", "Balance", "Expires"]));
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
+    if (list.some(table => table.reads !== 1)) process.exit(3);
     return {checks, count:rows.length};
 }
 const {checks, count} = project();
@@ -973,13 +995,19 @@ const node = (text, ...kids) => {
     for (const kid of kids) kid.parentElement = self;
     return self;
 };
-const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+const meter = () => Object.assign(node(""), {meter:true,
+    getAttribute(name) {
+        if (name !== "aria-valuetext") return null;
+        reads++;
+        return "38% used";
+    }});
 const card = (name, reset) => node("", node(name), meter(), node(reset));
-let panel, loading = false, scans;
+let panel, loading = false, scans, reads;
 function project(...cards) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
     const group = node("", ...cards), scan = group.querySelectorAll;
     scans = 0;
+    reads = 0;
     group.querySelectorAll = s => { scans++; return scan(s); };
     panel = node("", group);
     node("", panel).busy = loading;
@@ -996,6 +1024,7 @@ if (project(card("Extra usage", ""), week()) !== read) process.exit(2);
 const incomplete = Array.from({length:20}, () => card("Extra usage", ""));
 if (project(...incomplete, week()) !== read) process.exit(6);
 if (scans !== 1) process.exit(7);
+if (reads !== 1) process.exit(9);
 // A reset beside another meter says nothing about a card that is still loading.
 if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "[]") process.exit(3);
 // A native meter or a non-div ARIA meter also makes the reset ambiguous.
@@ -1321,6 +1350,15 @@ class VisibleTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, str(caught.exception))
         self.assertNotIn(PRIVATE, repr(caught.exception))
         self.assertEqual(caught.exception.timeout, 5)
+        self.assertIsNone(caught.exception.__context__)
+
+    def test_read_visible_decode_error_keeps_browser_output_private(self):
+        self.read.return_value = PRIVATE.encode() + b"\xff\n"
+        with self.assertRaises(ValueError) as caught:
+            visible.read_visible("chrome", URL, LABEL)
+        self.assertNotIn(PRIVATE, str(caught.exception))
+        self.assertNotIn(PRIVATE, repr(caught.exception))
+        self.assertIsNone(caught.exception.__context__)
 
     def test_read_visible_explains_invalid_arguments(self):
         cases = (
@@ -1343,17 +1381,33 @@ class VisibleTests(unittest.TestCase):
             self.observe(error=INVALID_OPTIONS)
         self.spawn.assert_not_called()
 
+    def test_limit_cents_range_is_explained_before_automation(self):
+        for limit in ("-1", "0", str(10**14 + 1)):
+            self.observe(["--limit-cents", limit], error=(
+                "Invalid --limit-cents. Use the original grant amount in whole cents "
+                "(1 to 100000000000000) and retry.\n"))
+        self.spawn.assert_not_called()
+        self.read.return_value = b"$0\n"
+        for limit in ("1", str(10**14)):
+            self.observe(["--limit-cents", limit], expected=0)
+
     def test_reject_bad_options_before_automation(self):
-        for mode in ([], AMOUNT + ["--percent-used"], ["--limit-cents", "0"],
+        for mode in ([], AMOUNT + ["--percent-used"],
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
-        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)"),
-                             (7, "../private")):
+        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)")):
             previous = self.args[index]
             self.args[index] = value
             self.observe(error=INVALID_OPTIONS)
             self.args[index] = previous
+        self.spawn.assert_not_called()
+
+    def test_invalid_window_explains_the_name_format(self):
+        for name in ("", "This week", "../private", "café", "a" * 97):
+            self.args[7] = name
+            self.observe(error=("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
+                                "underscores and retry.\n"))
         self.spawn.assert_not_called()
 
     def test_grant_and_percentage_rounding(self):
@@ -1539,6 +1593,14 @@ class VisibleTests(unittest.TestCase):
                 visible.capture_dashboard(browser, source, account)
         self.spawn.assert_not_called()
 
+    def test_truncated_dashboard_json_keeps_the_reply_private(self):
+        self.read.return_value = f'[["{PRIVATE}"\n'.encode()
+        with self.assertRaises(ValueError) as caught:
+            visible.capture_dashboard("safari", "claude")
+        self.assertEqual(str(caught.exception),
+                         "The browser returned invalid JSON. Reload the usage dashboard and retry.")
+        self.assertIsNone(caught.exception.__context__)
+
     def test_dashboard_missing_or_malformed_data_is_private(self):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',
                     b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',
@@ -1547,7 +1609,10 @@ class VisibleTests(unittest.TestCase):
                     b'[["This week","PRIVATE_BROWSER_DATA","Resets later"]]\n',
                     b'[["This week","101% used","Resets later"]]\n',
                     b'[["This week","100.5%","Resets later"]]\n',
-                    b'[["This week","05% used","Resets later"]]\n'):
+                    b'[["This week","05% used","Resets later"]]\n',
+                    b'[["Fable","$3.48 USD used","Resets later"]]\n',
+                    b'[["Fable","$3.4 / $15 USD used","Resets later"]]\n',
+                    b'[["Fable","$3.48 / $15 EUR used","Resets later"]]\n'):
             self.read.return_value = raw
             with self.assertRaisesRegex(
                     ValueError,
@@ -1555,6 +1620,13 @@ class VisibleTests(unittest.TestCase):
                     "in the front tab, check the account, wait for it to finish loading, "
                     "and retry\\.$"):
                 visible.capture_dashboard("safari", "claude")
+
+    def test_a_credit_in_dollars_is_read_beside_the_week(self):
+        rows = [["This week", "41% used", "Resets Fri 6:00 PM"],
+                ["Claude Duet credit", "$3.48 / $15 USD used", "Resets Fri 6:00 PM"],
+                ["24-hour limit", "$0 / $1,000 USD used", "Resets at 9:08 AM"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "claude"), rows)
 
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],

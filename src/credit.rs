@@ -244,13 +244,14 @@ impl Credit {
     }
 }
 
+/// Whether nobody took a call, by the event that says how it ended. Then it cost nothing.
+pub(crate) fn refused(event: &str, stage: Option<&str>) -> bool {
+    matches!(event, "quota_paused" | "dispatch_declined") || stage == Some("signed_out")
+}
+
 /// What a call cost, from the event that says how it ended.
 pub(crate) fn spent(event: &Value) -> Option<u64> {
-    if matches!(
-        event["event"].as_str(),
-        Some("quota_paused" | "dispatch_declined")
-    ) || event["detail"]["stage"] == "signed_out"
-    {
+    if refused(event["event"].as_str()?, event["detail"]["stage"].as_str()) {
         return Some(0);
     }
     let used: Vec<Used> = serde_json::from_value(event["detail"]["used"].clone()).ok()?;

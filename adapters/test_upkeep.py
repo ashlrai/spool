@@ -165,6 +165,12 @@ class UpkeepTests(unittest.TestCase):
         for args, problem in (
             (["--tool", "PRIVATE"], "The --tool value is not one of the supported tool names."),
             (["--app"], "An option or positional value is not part of this command."),
+            (["--check=true"], "The --check option takes no value."),
+            (["--now=PRIVATE"], "The --now option takes no value."),
+            (
+                ["--apply=false", "--tool", "codex"],
+                "The --apply option takes no value. Include it for true or omit it for false.",
+            ),
             (
                 ["--claude-channel", "beta"],
                 "The --claude-channel value is neither latest nor stable.",
@@ -214,6 +220,8 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("Use --check without --apply to preview updates.", text)
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
+        self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
+        self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
@@ -319,6 +327,19 @@ class UpkeepTests(unittest.TestCase):
             self.assertRaisesRegex(u.Refusal, "invalid_version"),
         ):
             u.probed("claude", self.claude.path, self.root)
+
+    def test_metadata_skips_a_body_known_to_exceed_the_limit(self):
+        class Response(io.BytesIO):
+            @property
+            def length(self):
+                return self.getbuffer().nbytes - self.tell()
+
+        data = b"x" * u.LIMIT
+        self.assertEqual(u.read_metadata(Response(data)), data)
+        response = Response(data + b"x")
+        with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+            u.read_metadata(response)
+        self.assertEqual(response.tell(), 0)
 
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
@@ -440,6 +461,13 @@ class UpkeepTests(unittest.TestCase):
         with patch.object(u, "signed"), patch.object(u, "probed", return_value="1.0.116"):
             found = u.discover("grok", self.root)
         self.assertEqual((found.current, found.manager), ("1.0.116", "native"))
+        with (
+            patch.object(u, "process_images", return_value=[binary.name]),
+            self.assertRaisesRegex(u.Refusal, "process_running"),
+        ):
+            u.ensure_stopped(found, self.root)
+        with patch.object(u, "process_images", return_value=[str(self.root / binary.name)]):
+            u.ensure_stopped(found, self.root)
 
     @unittest.skipIf(os.name == "nt", "POSIX native binaries")
     def test_lms_commit_only_version_says_how_to_update(self):
@@ -692,6 +720,21 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual({tool: row["state"] for tool, row in rows.items()}, states)
             self.assertEqual(scan.call_count, 1)
 
+    def test_stopped_app_with_a_download_checks_the_process_list_once(self):
+        self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        images = [f"/usr/bin/worker-{i}" for i in range(50)]
+        with (
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
+            patch.object(u, "release", return_value="1.15.0"),
+            patch.object(u, "process_images", return_value=images),
+            patch.object(u, "ensure_stopped", wraps=u.ensure_stopped) as check,
+            patch.object(u, "mac_policy"),
+            patch.object(u, "verify"),
+        ):
+            row = self.cli("--check", "--tool", "grok-bot")["grok-bot"]
+        self.assertEqual((row["state"], row["detail"]), ("available", "newer_release"))
+        check.assert_called_once()
+
     def test_shared_process_scan_converts_each_process_image_once(self):
         def lookup(tool, _):
             return u.Install(tool, "1.0.0", "homebrew-cask", self.brew / "bin" / tool, self.brew)
@@ -732,6 +775,15 @@ class UpkeepTests(unittest.TestCase):
             keys = u.process_keys(self.root)
         self.assertEqual(len(keys), 1)
         self.assertEqual(calls, ["/usr/bin/python3"])
+
+    def test_a_process_row_without_a_name_blocks_the_update(self):
+        with (
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "command", return_value=b"1 /sbin/launchd\n22") as launch,
+        ):
+            receipt = u.apply(self.claude, "2.1.354")
+        self.assertEqual((receipt["state"], receipt["detail"]), ("blocked", "process_state_unavailable"))
+        launch.assert_called_once()
 
     def test_process_starting_during_preflight_blocks_the_update(self):
         with (
@@ -851,6 +903,23 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaises(u.Refusal):
             u.validate_pair(receipt, "1.261220")
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_mac_app_refuses_linked_cask_directories_before_listing_receipts(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        (cask / "1.261214,123").mkdir(parents=True)
+        for folder in (cask, cask.parent, self.brew):
+            outside = folder.rename(self.root / "outside")
+            folder.symlink_to(outside)
+            with (
+                self.subTest(folder=folder),
+                patch.object(Path, "iterdir", side_effect=AssertionError("outside directory was listed")),
+                self.assertRaisesRegex(u.Refusal, "manager_version_mismatch"),
+            ):
+                u.mac_app("claude-duet")
+            folder.unlink()
+            outside.rename(folder)
+
     def test_a_cask_managed_app_never_uses_a_downloaded_self_update(self):
         app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         (self.brew / "Caskroom/claude-duet/1.261214,123").mkdir(parents=True)
@@ -957,6 +1026,21 @@ class UpkeepTests(unittest.TestCase):
     def test_rss_without_a_release_has_no_app_version(self):
         with self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
             u.feed_version("devin-desktop", b'<rss version="2.0"><channel/></rss>')
+
+    def test_unreadable_xml_feed_encodings_are_invalid_metadata(self):
+        for encoding in ("PRIVATE", "utf-32"):
+            raw = f'<?xml version="1.0" encoding="{encoding}"?><rss><item version="1.2.0"/></rss>'
+            with self.subTest(encoding=encoding), self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
+                u.feed_version("devin-desktop", raw.encode())
+
+    def test_feed_version_accepts_a_utf8_byte_order_mark(self):
+        for raw in (
+            b'<rss><item version="1.2.0"/></rss>',
+            b'{"productVersion":"1.2.0"}',
+            b"version: 1.2.0\n",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(u.feed_version("cursor", b"\xef\xbb\xbf" + raw), "1.2.0")
 
     def test_feed_version_checks_each_distinct_label_once(self):
         item = b'<item shortVersionString="1.10.0" version="bad"><version> 1.10.0 </version></item>'
@@ -1126,6 +1210,26 @@ class UpkeepTests(unittest.TestCase):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_downloaded_skips_linked_cache_roots_before_reading(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        install = u.mac_app("grok-bot")
+        caches = self.home / "Library/Caches"
+        order = caches / "com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}))
+        sparkle = caches / "com.anysphere.sand/org.sparkle-project.Sparkle/Installation"
+        self.bundle(sparkle / "a/b/Grok Bot.app", "grok-bot", "1.16.0")
+        outside = sparkle.rename(self.root / "outside")
+        sparkle.symlink_to(outside)
+        self.assertEqual(u.downloaded(install)[0], "1.15.0")
+        outside = order.parent.rename(self.root / "other")
+        order.parent.symlink_to(outside)
+        with patch.object(Path, "glob") as scan, patch.object(u, "bounded") as read:
+            self.assertIsNone(u.downloaded(install))
+        scan.assert_not_called()
+        read.assert_not_called()
+
     def test_downloaded_resolves_a_shared_cache_root_once(self):
         self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
@@ -1283,6 +1387,10 @@ class UpkeepTests(unittest.TestCase):
                 self.assertEqual(go(), ("available", why))
                 self.assertEqual(calls, [], "nobody may end it")
             self.assertEqual(go("--now"), ("available", "asked_from_inside"))
+            for table in ([], [rests[-1]]):
+                for mode in ((), ("--now",)):
+                    self.assertEqual(go(*mode), ("available", "process_state_unavailable"))
+                    self.assertEqual(calls, [])
             table = rests
             for said in (
                 "person_at_work",
@@ -1332,7 +1440,7 @@ class UpkeepTests(unittest.TestCase):
         def command(argv, cwd, **rest):
             name = Path(argv[0]).name
             if name == "ps":
-                return b""
+                return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
                 (bot / "Contents/Info.plist").write_bytes(b"<plist")
                 return b"10"
@@ -1367,7 +1475,7 @@ class UpkeepTests(unittest.TestCase):
         def command(argv, cwd, **rest):
             name = Path(argv[0]).name
             if name == "ps":
-                return b""
+                return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
                 return b"10"
             if name in {"codesign", "open"}:
@@ -1875,6 +1983,24 @@ time.sleep(60)"""
                 finally:
                     child.communicate()
 
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    @patch.object(u, "PLATFORM", "linux")
+    def test_linux_stops_reading_node_arguments_after_the_script(self):
+        # The script path crosses a read boundary.
+        prefix = b"node\0-r\0" + b"x" * 4080 + b"\0/nowhere/bin/gemini\0"
+        args = io.BytesIO(prefix.ljust(128 * 1024 - 1, b"x") + b"\0")
+        with (
+            patch.object(Path, "exists", return_value=True),
+            patch.object(Path, "glob", return_value=[Path("/proc/100/exe")]),
+            patch.object(os, "readlink", return_value="/usr/bin/node"),
+            patch.object(Path, "open", return_value=contextlib.nullcontext(args)),
+            patch.object(os.path, "realpath", return_value="/nowhere/gemini.js") as resolve,
+        ):
+            images = u.process_images(self.root)
+        resolve.assert_called_once_with("/nowhere/bin/gemini")
+        self.assertEqual(images, ["/usr/bin/node", "/nowhere/gemini.js"])
+        self.assertEqual(args.tell(), 8192)
+
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):
             self.assertEqual(u.node_script([flag, "/PRIVATE/"]), [], flag)
@@ -1891,6 +2017,19 @@ time.sleep(60)"""
                     images = u.process_images(self.root)
                 resolve.assert_called_once_with("/nowhere/bin/gemini")
                 self.assertIn(target, images)
+
+    def test_a_failed_node_scan_is_ignored_only_if_all_nodes_exited(self):
+        gemini = u.Install("gemini", "0.74.0", "npm", self.brew / "bin/gemini", self.brew)
+        rows = b"22 node\n33 /usr/bin/node"
+        live = {33}
+        with (
+            patch.object(u, "command", side_effect=[rows, u.Refusal("command_failed")] * 2),
+            patch.object(u, "alive", side_effect=lambda pid: pid in live),
+        ):
+            with self.assertRaisesRegex(u.Refusal, "process_state_unavailable"):
+                u.ensure_stopped(gemini, self.root)
+            live.clear()
+            u.ensure_stopped(gemini, self.root)
 
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {

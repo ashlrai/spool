@@ -172,6 +172,10 @@ The account page (owned with sign-in) shows live usage, the projected bill,
 prepaid credit left, and the spend cap. Those numbers come from
 `GET /api/billing/usage`, not from the browser guessing.
 
+It also ends what the person gave: a connection, a linked factory, or with
+**Sign out everywhere** each browser and computer of the account at once.
+`POST /api/auth/signout` with `{ "everywhere": true }` does the last.
+
 ## Plans, usage and billing
 
 The site, Checkout and the entitlement writer read one file:
@@ -364,6 +368,8 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `POST` | `/api/cloud/device/token` | anyone, with `device_code` | `authorization_pending`, `expired`, or a token |
 | `POST` | `/api/cloud/device/confirm` | session cookie | bind `user_code` to the signed-in user |
 | `POST` | `/api/cloud/link` | device token | link `factory_id` to the user |
+| `POST` | `/api/cloud/unlink` | device token or session cookie | drop one factory, its lease, beat and checkpoint. Its meters stay for the bill |
+| `POST` | `/api/cloud/logout` | device token | end this token |
 | `GET` | `/api/cloud/status` | device token | user, entitlement, link, lease |
 | `POST` | `/api/cloud/heartbeat` | device token | refresh this host's beat |
 | `POST` | `/api/cloud/lease` | device token | claim or renew the writer lease |

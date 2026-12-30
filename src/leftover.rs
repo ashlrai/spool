@@ -26,6 +26,9 @@ const DAY: u64 = 24 * HOUR;
 const FULL: u64 = 10_000;
 /// With less than this a limit counts as used up. One request can take more.
 const LITTLE: u64 = 100;
+/// So many seconds an end that stays can differ between two readings, because its provider
+/// rounds it.
+const WOBBLE: u64 = 10;
 /// Readings go up and down a little by themselves. This much was given back.
 const GIVEN: u64 = 500;
 /// Some pools give a limit that never ends an enormous end. No sum with one before this
@@ -58,6 +61,9 @@ pub(crate) struct Level {
     /// Of a credit, how much all of it is. A person says that and can correct it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     of: Option<u64>,
+    /// Of a limit of your own, how much it allows. A person can change that as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u64>,
 }
 
 impl Level {
@@ -69,12 +75,41 @@ impl Level {
             ended_at: None,
             next_at: None,
             of: None,
+            limit: None,
         }
     }
 
     pub(crate) fn of(self, of: u64) -> Self {
         let of = Some(of);
         Self { of, ..self }
+    }
+
+    pub(crate) fn limit(self, limit: u64) -> Self {
+        let limit = Some(limit);
+        Self { limit, ..self }
+    }
+
+    /// What this reading would have been with the limit or credit of `new`. A credit keeps
+    /// what was left of it, and a limit of your own what was used. None if both are the same.
+    fn anew(&self, new: &Self) -> Option<Self> {
+        let changed = |was: Option<u64>, is: Option<u64>| {
+            was.zip(is).filter(|(was, is)| was != is && *is > 0)
+        };
+        let part = |bps: u64, (was, is): (u64, u64)| {
+            (u128::from(bps) * u128::from(was) / u128::from(is)).min(FULL.into()) as u64
+        };
+        let left_bps = if let Some(sizes) = changed(self.of, new.of) {
+            part(self.left_bps, sizes)
+        } else {
+            let sizes = changed(self.limit, new.limit)?;
+            FULL - part(FULL.saturating_sub(self.left_bps), sizes)
+        };
+        Some(Self {
+            left_bps,
+            of: new.of,
+            limit: new.limit,
+            ..self.clone()
+        })
     }
 
     fn makes_sense(&self) -> bool {
@@ -156,20 +191,25 @@ pub(crate) fn keep(state: &Path, ledger: &Ledger) -> Result<()> {
 /// Whether the time of a limit has begun. That of an untouched one can begin with its
 /// first use. Until then its end moves along, or its reader names one that is near.
 fn begun(levels: &[Level]) -> bool {
-    match levels {
-        [.., a, b] if a.left_bps == FULL && a.same(b) => a.ends_at.abs_diff(b.ends_at) < MINUTE,
-        [.., b] => b.left_bps < FULL || b.ends_at > b.at + HOUR,
-        [] => false,
+    let Some((last, before)) = levels.split_last() else {
+        return false;
+    };
+    let same = before.iter().rev().take_while(|l| l.same(last));
+    // Two looks right after each other tell no more than one.
+    let apart = |l: &&Level| last.at >= l.at + 2 * WOBBLE;
+    match same.filter(apart).find(|l| l.left_bps == FULL) {
+        Some(first) => {
+            let moved = first.ends_at.abs_diff(last.ends_at);
+            moved < MINUTE && moved + WOBBLE < last.at - first.at
+        }
+        None => last.left_bps < FULL || last.ends_at > last.at + HOUR,
     }
 }
 
-/// Somebody says that the same credit was larger or smaller from the start. What was left of
-/// it before is then another part of it, and nothing was used or given back.
+/// Somebody says that the same credit or limit was larger or smaller from the start. So
+/// nothing was used or given back.
 fn corrected(levels: &mut [Level], new: &Level) {
-    let Some((last, of)) = levels.last().zip(new.of) else {
-        return;
-    };
-    let Some(was) = last.of.filter(|was| *was != of && of > 0) else {
+    let Some(last) = levels.last() else {
         return;
     };
     let other = last.ends_at.abs_diff(new.ends_at) > 10 * MINUTE;
@@ -177,10 +217,10 @@ fn corrected(levels: &mut [Level], new: &Level) {
         return;
     }
     let now = levels.iter_mut().rev().take_while(|l| l.ended_at.is_none());
-    for level in now.filter(|l| l.of == Some(was)) {
-        let left = u128::from(level.left_bps) * u128::from(was) / u128::from(of);
-        level.left_bps = left.min(FULL.into()) as u64;
-        level.of = Some(of);
+    for level in now {
+        if let Some(anew) = level.anew(new) {
+            *level = anew;
+        }
     }
 }
 
@@ -392,11 +432,13 @@ impl Forecast<'_> {
 }
 
 /// None after too short a time. `length` is how long the limit runs, if that is known,
-/// and `held` how much another one lets through at most.
+/// `held` how much another one lets through at most, and `opens` until when that lets
+/// nothing through.
 fn forecast<'a>(
     levels: &[Level],
     length: Option<u64>,
     held: Option<(f64, &'a str)>,
+    opens: Option<u64>,
 ) -> Option<Forecast<'a>> {
     let (first, now) = (levels.first()?, levels.last()?);
     let left = now.left_bps as f64;
@@ -426,7 +468,9 @@ fn forecast<'a>(
     }
     let hours = (span / 8.0 / AN_HOUR).round().max(1.0);
     let most = held.map_or(left, |(most, _)| most.min(left));
-    let at_end = |(much, time): (f64, f64)| left - (much / time * ahead).min(most);
+    let begins = opens.map_or(now.at, |at| at.clamp(now.at, now.ends_at));
+    let open = (now.ends_at - begins) as f64;
+    let at_end = |(much, time): (f64, f64)| left - (much / time * open).min(most);
     let pace = much / time;
     let end = at_end((much, time));
     let lately = used(levels, length, hours * AN_HOUR);
@@ -436,10 +480,10 @@ fn forecast<'a>(
         left: end,
         lately: seen.then(|| at_end(lately)),
         hours: hours as u64,
-        used_up_at: (end <= 0.0).then(|| now.at + (left / pace) as u64),
+        used_up_at: (end <= 0.0).then(|| begins + (left / pace) as u64),
         per_hour: pace * AN_HOUR,
         through: held
-            .filter(|_| most < left.min(pace * ahead))
+            .filter(|_| most < left.min(pace * open))
             .map(|(_, by)| by),
     })
 }
@@ -578,7 +622,7 @@ fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
         _ if !row["error"].is_null() => return None,
         _ => {
             let (left, all) = (u128::from(number("remaining")?), window.limit());
-            Level::new(at, (left * 10_000 / u128::from(all)) as u64, ends_at)
+            Level::new(at, (left * 10_000 / u128::from(all)) as u64, ends_at).limit(all)
         }
     };
     level.makes_sense().then_some(level)
@@ -592,6 +636,7 @@ fn account(id: &str) -> &str {
 
 struct View<'a> {
     pool: &'a Pool,
+    at: u64,
     all: History,
     /// The windows with a reading from the last hour. A forecast is for hours or days,
     /// so it does not go away with one poll that fails.
@@ -650,6 +695,7 @@ impl<'a> View<'a> {
         }));
         Self {
             pool,
+            at,
             all,
             now,
             users,
@@ -703,7 +749,15 @@ impl<'a> View<'a> {
             Some((most((levels, length), (other, self.length(by)))?, by))
         });
         let held = held.min_by(|a, b| a.0.total_cmp(&b.0));
-        forecast(levels, length, held)
+        // While another one that all this work needs is used up, nobody can use this one.
+        // The pauses of one that runs for hours are in the pace of the last day already.
+        let gone = |by: &&str| {
+            let last = self.all[*by].last().filter(|l| l.left_bps < LITTLE);
+            last.filter(|_| *by != id && self.now.contains(*by) && self.length(by) > DAY)
+        };
+        let needs = self.needs(id);
+        let opens = needs.iter().filter_map(gone).map(|l| l.ends_at).max();
+        forecast(levels, length, held, opens)
     }
 
     fn early(&self) -> BTreeSet<String> {
@@ -719,7 +773,8 @@ impl<'a> View<'a> {
     fn given(&self) -> BTreeSet<String> {
         let gave = |id: &String| {
             let levels = &self.all[id];
-            let last = levels.last().filter(|l| l.ends_at > l.at);
+            // One that has ended has no share for today, and none tomorrow.
+            let last = levels.last().filter(|l| l.ends_at > self.at.max(l.at));
             last.is_some_and(|l| {
                 let days = (l.ends_at - l.at) as f64 / DAY as f64;
                 used(levels, None, DAY as f64).0 >= l.left_bps as f64 / days

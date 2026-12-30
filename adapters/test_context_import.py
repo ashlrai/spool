@@ -127,6 +127,18 @@ class Import(unittest.TestCase):
             with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
                 converter.chatgpt(b"", args)
 
+    def test_missing_conversation_says_to_check_id_and_file(self):
+        other = self.root / "conversations-002.json"
+        row = conversation()
+        row["id"] = row["conversation_id"] = "PRIVATE_OTHER"
+        other.write_bytes(converter.encode([row]))
+        args = self.args("chatgpt", other, *SCOPE)
+        reason = "conversation_not_found_check_id_and_file"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
@@ -163,10 +175,30 @@ class Import(unittest.TestCase):
         bundle.write_bytes(archive([("history/conversations-001.json", self.chat.read_bytes()),
                                     ("index.html", "<script>PRIVATE_HTML</script>"),
                                     ("conversations-002.json", b"PRIVATE_OTHER")]))
+        args = self.args("chatgpt", bundle, *SCOPE, "--member", "conversations-001.json")
+        reason = "member_not_found_check_full_path_in_zip"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
         note = self.write(self.args("chatgpt", bundle, *SCOPE, "--member", "history/conversations-001.json"))
         self.assertEqual(note["text"], ANS)
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
+
+    def test_large_archive_directory_reuses_the_tail(self):
+        marker = b"PK\x01\x02"
+        member = zipfile.ZipInfo("summary.md")
+        member.comment = b"x" * 65535
+        raw = archive([(member, ANS)])
+        stream = io.BytesIO(raw)
+        with mock.patch.object(stream, "read", wraps=stream.read) as read:
+            self.assertEqual(converter.archive_entries(stream), 1)
+        requested = sum(call.args[0] for call in read.call_args_list)
+        self.assertEqual(requested, len(raw) - raw.index(marker))
+
+        member.comment = (marker * 4096).ljust(65535, b"x")
+        with self.assertRaisesRegex(converter.Refused, "archive_size"):
+            converter.archive_entries(io.BytesIO(archive([(member, ANS)])))
 
     def test_archive_member_read_skips_unselected_file_data(self):
         class Counted:
@@ -244,6 +276,18 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
+    def test_nonzero_archive_disk_numbers_report_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        raw = archive([("summary.md", ANS)])
+        end = raw.rfind(b"PK\x05\x06")
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        for offset in (end + 4, end + 6):
+            bundle.write_bytes(raw[:offset] + b"\x01" + raw[offset + 1:])
+            with self.subTest(offset=offset):
+                with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
     def test_archive_directory_count_mismatch_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
@@ -333,6 +377,13 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_horizontal_rule_after_a_blockquote_keeps_the_selected_section(self):
+        for quote in (">Quoted text", ">>Nested quote", ">"):
+            chosen = ["## Summary", ANS, quote, "---", "More"]
+            lines = chosen + ["## Other", "PRIVATE_BODY"]
+            with self.subTest(quote=quote):
+                self.assertEqual(converter.section(lines, "Summary"), chosen)
+
     def test_underlined_heading_does_not_cross_a_horizontal_rule(self):
         for rule in ("***", "___", "** *", "_ _ _", "-- -"):
             chosen = ["## Summary", ANS, rule]
@@ -371,12 +422,30 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen, lines[-2:])
         self.assertEqual(sub.call_count, 1)
 
+    def test_heading_scan_skips_unrelated_sections(self):
+        other = ["# Other", "Earlier topic", "---"] * 50
+        chosen = ["   # Summary ##", ANS, "## Details", "More", "---"]
+        lines = other + chosen + ["# Next", "~~~", "# Summary", "~~~"] + other
+        with mock.patch.object(converter.re, "fullmatch", wraps=converter.re.fullmatch) as fullmatch:
+            self.assertEqual(converter.section(lines, "Summary"), chosen)
+        self.assertEqual(fullmatch.call_count, 4)
+        with self.assertRaisesRegex(converter.Refused, "duplicate_heading_use_lines"):
+            converter.section(lines + ["# Summary"], "Summary")
+
     def test_heading_scan_skips_underline_regex_on_list_items(self):
         chosen = ["## Summary", ANS] + [f"- item {i}" for i in range(200)]
         lines = chosen + ["Next section", "--- \t", "PRIVATE_BODY"]
         with mock.patch.object(converter.re, "fullmatch", wraps=converter.re.fullmatch) as fullmatch:
             self.assertEqual(converter.section(lines, "Summary"), chosen)
         self.assertEqual(fullmatch.call_count, 2)
+
+    def test_heading_scan_skips_mismatched_fence_markers(self):
+        examples = ["```sh", "# Example", "```", "~~~~", "## Other", "~~~~"] * 50
+        chosen = ["## Summary", "````markdown", *examples, "  `````"]
+        lines = chosen + ["## Other", "PRIVATE_BODY"]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
+            self.assertEqual(converter.section(lines, "Summary"), chosen)
+        self.assertEqual(match.call_count, 2)
 
     def test_heading_scan_skips_indented_code(self):
         chosen = ["   ## Summary", ""] + ["    # comment", "    ---", "    ```"] * 100
@@ -484,6 +553,31 @@ class Import(unittest.TestCase):
         with mock.patch.object(converter.unicodedata, "normalize", wraps=normalize) as scan:
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
+
+    def test_mixed_note_skips_printable_ascii_in_character_loop(self):
+        # Count characters passed to the loop directly or in matched runs.
+        class Text(str):
+            steps = 0
+
+            def __iter__(self):
+                for c in str.__iter__(self):
+                    Text.steps += 1
+                    yield c
+
+        finditer = converter.re.finditer
+
+        def counted(pattern, text):
+            for match in finditer(pattern, text):
+                Text.steps += len(match[0])
+                yield match
+
+        note = Text("Ship now.\n" * 200 + "Café 東京")
+        with mock.patch.object(converter.re, "finditer", side_effect=counted):
+            converter.safe_text(note)
+        self.assertEqual(Text.steps, 3)
+        for c in ("\x00", "\x7f", "\u202e"):
+            with self.subTest(c=c), self.assertRaisesRegex(converter.Refused, "control_characters"):
+                converter.safe_text(note + c)
 
     def test_repeated_characters_lookup_their_category_once(self):
         category = converter.unicodedata.category
@@ -724,6 +818,16 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.write([*args, "--lines", "4-4"])["text"], ANS)
 
+    def test_speaker_headings_with_closing_marks_require_one_answer(self):
+        args = self.args("markdown", self.note)
+        answer = "### Assistant #\n" + ANS
+        self.note.write_text("### **User** ###\nPRIVATE_QUESTION\n" + answer, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--heading", "Assistant"])["text"], answer)
+        self.assertIsNone(converter.SPEAKER.search("User #\n### Assistant#"))
+
     def test_underscored_transcript_requires_a_single_selected_answer(self):
         self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)
         args = self.args("markdown", self.note)
@@ -731,6 +835,16 @@ class Import(unittest.TestCase):
             self.convert(*args)
         chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))
         self.assertEqual(chosen["memories"][0]["bytes"], len(ANS.encode()))
+
+    def test_coding_agent_transcripts_require_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        for agent in ("Claude Code", "Codex", "Devin"):
+            answer = agent + ": " + ANS
+            self.note.write_text("User: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(agent=agent), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
     def test_copied_chat_page_requires_a_single_selected_answer(self):
         for mark in ("", "##### "):
@@ -835,6 +949,16 @@ class Import(unittest.TestCase):
         self.note.write_text("GitLab CI job tokens use the glcbt- prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_telegram_bot_token_in_base_url_is_refused(self):
+        args = self.args("markdown", self.note)
+        url = "https://example.invalid/bot123456789"
+        self.note.write_text(url + ":PRIVATEABC0123456789abcdefghijABCDE", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text(url, encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_telegram_bot_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Bot 123456789:ABCDEFGHIJ0123456789abcdefghijABCDE", encoding="utf-8")
@@ -873,6 +997,16 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
         self.note.write_text("Hugging Face tokens use the hf_ prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
+    def test_scheme_relative_url_password_is_refused(self):
+        args = self.args("markdown", self.note)
+        for user in ("user", ""):
+            self.note.write_text(f"[Cache](//{user}:PRIVATE@example.invalid:6379/0)", encoding="utf-8")
+            with self.subTest(user=user), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("[Cache](//example.invalid:6379/0)", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
     def test_url_password_without_username_is_refused(self):

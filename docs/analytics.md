@@ -22,7 +22,7 @@ charts, in **Insights → Analytics**.
 | **Workers**, **Groups**, **Models** | A row for each |
 | **Trend** | A row for each day, in UTC. Only with `--all` |
 | **Current**, **Previous** | The same calls, split into those with the pool as it is now and those with an earlier version of it |
-| **Lead** | Questions to the [leader](lead.md), which are in no other row |
+| **Lead** | Questions to the [leader](lead.md) and the turns it takes by itself, which are in no other row |
 | **Way**, **Places** | [What a change waits for](#see-what-a-change-waits-for), and what the agents do meanwhile |
 | **Spend** | [What all of it cost](#see-what-it-costs), in tokens and dollars |
 | **Coverage** | What could not be read or was left out |
@@ -181,7 +181,8 @@ Both begin with the version that writes them down, in `queue/arrived.jsonl` and
 
 **Spend** adds up the tokens of all calls, also those of the leader and of tests, and their
 estimated cost at public prices, not a provider bill. The app shows it in
-**Insights → Spend**. Different kinds of money are never one sum:
+**Insights → Spend**. An answer of the leader is no finished change, and a call that nobody
+took cost nothing. Different kinds of money are never one sum:
 
 - **Included** is an estimate. Your plans include this work, and with an API key it would
   have cost about that much. With it you can compare models, and see what a plan is worth.

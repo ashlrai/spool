@@ -40,7 +40,7 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PWD)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
 HERE = Path(__file__).resolve()
 
@@ -299,8 +299,10 @@ WITHIN = "cached_input_tokens cached_tokens cachedReadTokens cache_write_input_t
 def counts(usage, **about):
     """What a tool says it used, in the words of docs/protocol.md. A count that it
     leaves out stays unknown. If one makes no sense, none is taken."""
+    if not usage:
+        return {}
     told = {}
-    for name, value in (usage or {}).items():
+    for name, value in usage.items():
         told.update(value if isinstance(value, dict) else {name: value})
     with suppress(KeyError, TypeError):  # At xAI only the total has the thinking.
         told["completion_tokens"] = told["total_tokens"] - told["prompt_tokens"]
@@ -318,7 +320,7 @@ def at_the_end(event):
     """What the last event of a call says was used. Claude Code has a row for each
     model there, with all its helpers. Its `usage` leaves those out."""
     models = event.get("modelUsage") or {}
-    rows = [counts(usage, model=name) for name, usage in models.items()]
+    rows = [counts(usage, model=name) for name, usage in models.items() if isinstance(usage, dict)]
     return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 
@@ -358,7 +360,7 @@ class Steps:
             self.changed.append(step)
 
     def record(self, key, row):
-        if self.spent.get(key) != row:
+        if row and self.spent.get(key) != row:
             self.spent[key] = row
             self.recount = True
 
@@ -366,15 +368,16 @@ class Steps:
         """Keep what the agent says it used. Each of its answers counts for itself,
         until the end of the call counts all of them again. A stopped call has no end."""
         change = event.get("step_update") or event.get("params", {}).get("update") or {}
-        if event.get("type") in ("result", "turn.completed") or event.get("event") == "result":
+        if event.get("type") in ("result", "turn.completed", "turn.failed") or event.get("event") == "result":
             rows = at_the_end(event if "type" in event else event["result"])
+            if not rows:
+                return
             fast = {row.get("model") for row in self.spent.values() if row.get("fast")}
             for row in rows:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
-            if rows:
-                self.spent = dict(enumerate(rows))
-                self.recount = True
+            self.spent = dict(enumerate(rows))
+            self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
             row = counts(message.get("usage"), model=message.get("model"))
@@ -396,8 +399,12 @@ class Steps:
     def flush(self):
         if self.on and self.recount and (used := self.used()) != self.said:
             self.said = used
-            while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
-                used = used[:-1]
+            size = 0
+            for at, row in enumerate(used):
+                size += len(json.dumps(row)) + 2  # The brackets for the first row, comma and space thereafter.
+                if size > 1000:  # The engine drops a longer line.
+                    used = used[:at]
+                    break
             self.write({"used": used})
         self.recount = False
         changed, self.changed = self.changed, []
@@ -469,7 +476,8 @@ class Steps:
         target = short_path(path, self.room) if path else name[:40]
         old, new = (next((v for k, v in given.items() if k.startswith(side)), None) for side in ("old", "new"))
         undone = old is not None and hash((target, new, old)) in self.edits
-        self.edits.add(hash((target, old, new)))
+        if new is not None:  # A later edit must name it as the old text.
+            self.edits.add(hash((target, old, new)))
         apart = digest(json.dumps(given, sort_keys=True)) if kind == "reading" and not path else None
         self.begin(key, kind, target, undone=undone, digest=apart)
 
@@ -1810,10 +1818,33 @@ def speaks_in_events(output):
     return first is not None and events >= words
 
 
+def messages_reply(output):
+    """The last thing the agent said, from a list of all messages, which some print at
+    their end in place of events. None when it is something else."""
+    first = output.read(1)
+    output.seek(0)
+    if first != b"[":
+        return None
+    with suppress(ValueError):
+        messages = json.loads(output.read())
+        output.seek(0)
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "assistant":
+                content = message.get("content")
+                if not isinstance(content, str):
+                    content = "".join(part["text"] for part in content or () if part.get("type") == "text")
+                if content.strip():
+                    return content
+    output.seek(0)
+    return None
+
+
 def stream_reply(provider, output, reading=None):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    said = None
+    said = messages_reply(output)
+    if said is not None:
+        return said, None
     finished, wrong, steps = False, {}, Steps()
     if not speaks_in_events(output):
         return None
@@ -1873,8 +1904,7 @@ def read_json(path):
 def bare_model(model):
     if not isinstance(model, str):
         return ""
-    model = model.rsplit("/", 1)[-1]
-    return model[:-4] if model.endswith("[1m]") else model
+    return model.rsplit("/", 1)[-1].removesuffix("[1m]")
 
 
 def same_model(saved, asked):
@@ -1884,7 +1914,7 @@ def same_model(saved, asked):
         return False
     if saved == asked or saved.startswith(asked + "-") or asked.startswith(saved + "-"):
         return True
-    family = saved[7:] if saved.startswith("claude-") else saved
+    family = saved.removeprefix("claude-")
     return asked in ("opus", "sonnet", "haiku", "fable") and family.startswith(asked)
 
 
@@ -2175,7 +2205,7 @@ def project_copy(args, request, room, agent_env):
     return changed
 
 
-HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need, run the project's own tools and tests, and edit files in place. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
+HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need and run the project's own tools and tests. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
 """
 
 
@@ -2199,7 +2229,7 @@ def hands_prompt(request, args, apps):
     parts = [request["goal"].strip(), HANDS, *([apps] if apps else []), *([SHELL] if args.shell else [])]
     if request["role"] == "writer":
         names = "\n".join(f"- {name}" for name in request["writable"])
-        parts.append(f"Only changes to these files are kept:\n{names}")
+        parts.append(f"Edit files in place. Only changes to these files are kept:\n{names}")
         end = "Finish with a few plain sentences: what you changed, why, and how you know it works."
     else:
         end = "Change nothing. Finish with what you found, naming files and lines."
@@ -2207,7 +2237,7 @@ def hands_prompt(request, args, apps):
         parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
     if request["feedback"]:
         said = model_feedback(request)
-        first = isinstance(said, dict) and said["stage"] == "baseline" and "proposal_rejections" not in said
+        first = isinstance(said, dict) and said["stage"] == "baseline" and not said.get("proposal_rejections")
         what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
         parts.append(f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()
@@ -2297,7 +2327,7 @@ def hands_request(args, request, tmp):
     scratch.mkdir()
     # What the operator's pool passed on, except SSH details and keys. A key
     # could turn a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k != "SSLKEYLOGFILE"}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
@@ -2319,7 +2349,10 @@ def hands_request(args, request, tmp):
             continue
         require(not path.is_symlink() and path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
         require(path.stat().st_size <= LIMIT, "changed file too large")
-        after = path.read_bytes().decode()
+        try:
+            after = path.read_bytes().decode()
+        except UnicodeDecodeError:
+            raise Refusal("changed file is not valid UTF-8") from None
         if after != request["files"][name]:
             edits[name] = after
     # The check judges its work. Only without any its words are all there is.
@@ -2371,12 +2404,18 @@ def fenced(args, *folders):
     home = Path(key("HOME")).resolve()
     kept = [(home / Path(name).expanduser()).resolve() for name in args.keep]
     require(not {home, *home.parents} & {*kept}, "--keep takes a settings folder, not the home folder or one above it")
+    # People empty these two to get room, and the agent fills them again.
+    caches = {(home / name).resolve() for name in (".cache", "Library/Caches")}
+    for name, folder in zip(args.keep, kept):
+        if caches & {*folder.parents}:
+            folder.mkdir(parents=True, exist_ok=True)
+        require(folder.is_dir(), f"{name} is not there. Start the agent once by hand, so that it has its settings again")
     fence = [sys.executable, "-I", str(HERE.with_name("fence.py"))]
     fence += [word for folder in (*folders, *kept) for word in ("--write", str(folder))]
     fence += ["--local"] if args.shell else []
     # Only a program that ran gives this code.
     done = subprocess.run([*fence, "--", "sh", "-c", "exit 7"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    require(done.returncode == 7, "the fence does not start. It needs fence.py beside this file, bubblewrap on Linux, and every --keep folder")
+    require(done.returncode == 7, "the fence does not start. It needs fence.py beside this file and bubblewrap on Linux")
     return fence
 
 
@@ -2700,7 +2739,8 @@ def options():
     if args.project:
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
-        require(not (args.replace or args.quota_events), "--project returns whole files")
+        require(not args.replace, "--project returns whole files. Omit --replace")
+        require(not args.quota_events, "choose either --project or --quota-events")
         require(args.project.is_absolute(), "--project needs an absolute path")
         require(not args.at.startswith("-"), "--at needs a commit or branch without a leading dash")
     require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
@@ -2812,19 +2852,18 @@ def local_inventory(args):
     return "unavailable", "model_missing"
 
 
+def sign_in_output(argv, env):
+    return subprocess.run(
+        argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    ).stdout[:LIMIT]
+
+
 def grok_signed_out(args):
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
     none. A call would then end without an answer. Listing models asks
     none and says so. Only that exact sentence counts."""
-    result = subprocess.run(
-        cli_argv(["grok", "models"]),
-        env=cli_env("grok"),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    said = result.stdout[:LIMIT].decode("utf-8", "replace")
+    result = sign_in_output(cli_argv(["grok", "models"]), cli_env("grok"))
+    said = result.decode("utf-8", "replace")
     rows = re.findall(r"(?m)^[ \t]*[*-][ \t]+(grok-[a-z0-9.-]{1,80})[ \t]*(\(default\))?[ \t]*$", said)
     args.models = {name: {"model": name, "place": place} for place, (name, _) in enumerate(rows)}
     args.models.update({"default": args.models[name] for name, first in rows if first})
@@ -2833,15 +2872,11 @@ def grok_signed_out(args):
 
 def console_signed_out(args):
     """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
-    result = subprocess.run(
+    result = sign_in_output(
         cli_argv(["claude", "auth", "status"]),
         env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
     )
-    said = json.loads(result.stdout[:LIMIT])
+    said = json.loads(result)
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"
 
 

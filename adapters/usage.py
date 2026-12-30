@@ -18,7 +18,6 @@ from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
-from io import BytesIO
 import json
 import os
 from os import pathsep
@@ -54,16 +53,18 @@ class Arguments(ValueError):
 def emit(text, code=1):
     """Write the one line of output. A reader that stopped waiting, as Spool
     may after a late CLI, gets neither shutdown noise nor another exit code."""
-    try:
-        print(text, flush=True)
-    except OSError:
+    if sys.stdout is not None:
+        with suppress(OSError):
+            print(text, flush=True)
+            return
         with suppress(OSError):
             devnull = os.open(os.devnull, os.O_WRONLY)
             os.dup2(devnull, sys.stdout.fileno())
             os.close(devnull)
+    if sys.stderr is not None:
         with suppress(OSError):
             print("No observation. Writing to standard output failed.", file=sys.stderr, flush=True)
-        sys.exit(code)
+    sys.exit(code)
 
 
 def refuse(reason, code=1):
@@ -223,19 +224,14 @@ def codex_inventory(data, now):
     # Starter profiles always select this exact bucket. No account fields or
     # top-level windows are emitted, so this report cannot authorize work.
     limits, alias = codex_limits(data, "codex")
-    sources = codex_sources(limits, alias)
-    report = {
-        "version": 1,
-        "source": "codex",
-        "observed_at": now,
-    }
-    for source in sources:
+    report = {}
+    for source in codex_sources(limits, alias):
         remaining, reset, duration = codex_reading(limits, alias, source, now)
         report[source] = {"remaining_bps": remaining, "reset_at": reset}
         if duration is not None:
             report[source]["duration_minutes"] = duration
-    require_codex_reason(data, (limits, alias), [report[source] for source in sources])
-    return report
+    require_codex_reason(data, (limits, alias), report.values())
+    return {"version": 1, "source": "codex", "observed_at": now, **report}
 
 
 def agy_groups(data, wanted=None):
@@ -246,6 +242,8 @@ def agy_groups(data, wanted=None):
     require("error" not in command["data"])
     groups = command["data"]["groups"]
     require(isinstance(groups, list))
+    if wanted is None:  # Only inventory has a group limit.
+        require(1 <= len(groups) <= 32)
     # Select by exact name only after ruling out ambiguous labels.
     names = set()
     selected = None
@@ -266,7 +264,11 @@ def agy_limits(data, group):
     if selected is None:
         raise Reason("The configured agy group is not in the usage report. List the exact "
                      "group names with --inventory.")
-    require(selected.get("disabled", False) is False)
+    disabled = selected.get("disabled", False)
+    require("error" not in selected and type(disabled) is bool)
+    if disabled:
+        raise Reason("The configured agy group is disabled. Use --inventory instead of "
+                     "--group and --map to find an enabled group.")
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
     return unique([(item["window"], item) for item in buckets])
@@ -303,7 +305,6 @@ _GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}")
 
 def agy_inventory(data, now):
     groups = agy_groups(data)
-    require(1 <= len(groups) <= 32)
     rows = []
     for group in groups:
         name = group["name"]
@@ -316,6 +317,8 @@ def agy_inventory(data, now):
         selected = unique(
             [(b["window"], b) for b in buckets if b.get("window") in ("5h", "weekly")]
         )
+        if "error" in group:
+            selected = {}
         row = {"name": name}
         for period in ("5h", "weekly"):
             row[period] = agy_reading(selected.get(period, {}), disabled, now)
@@ -378,7 +381,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         require(0 < observed <= now)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
-    require(isinstance(limits, dict))
+        require(isinstance(limits, dict) and "error" not in limits)
 
     windows = {}
     disabled = []
@@ -464,6 +467,7 @@ def read_codex(child, *, want_models=True):
         # limits count without it.
         with suppress(Exception):
             found = {}
+            names = set()
             # Spool's worker always goes to OpenAI, whatever the settings name.
             for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 require(len(found) < 800)
@@ -472,10 +476,13 @@ def read_codex(child, *, want_models=True):
                 default = row.get("isDefault", False)
                 require(type(default) is bool)
                 require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
+                require(model not in names)
+                names.add(model)
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours. A new model with only those is left out,
                 # and the others are as good as before.
-                if effort in ("ultra", "persistent"):
+                skip = ("ultra", "persistent")
+                if effort in skip:
                     levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
                     if "max" not in levels:
                         require(not default)  # Skipping it could hide a second default.
@@ -485,11 +492,9 @@ def read_codex(child, *, want_models=True):
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
-                seen = set()
+                seen = set(skip)
                 for item in row.get("supportedReasoningEfforts") or ():
                     level = item["reasoningEffort"]
-                    if level in ("ultra", "persistent"):
-                        continue
                     require(isinstance(level, str))
                     if level not in seen:
                         seen.add(level)
@@ -498,7 +503,6 @@ def read_codex(child, *, want_models=True):
                             require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
-                require(model not in found)
                 found[model] = uses
                 if default:
                     require("default" not in found)
@@ -520,7 +524,7 @@ def spawn(command, cwd, env, *, pipe=False):
     )
 
 
-_AGY_MODEL = re.compile(r"[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+_AGY_MODEL = re.compile(rb"^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+", re.MULTILINE)
 _MODEL_ROWS = 2000
 
 
@@ -547,11 +551,16 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.join()
         stop(child)
     models = {}
-    for line in BytesIO(said):
-        match = _AGY_MODEL.match(line.decode(errors="replace"))
-        if match is None:
+    for match in _AGY_MODEL.finditer(said):
+        # The first character of the label takes at most four UTF-8 bytes.
+        start = match.end()
+        if start == len(said):
             continue
-        name = match.group(1)
+        first = said[start]
+        label = chr(first) if first < 128 else said[start:start + 4].decode(errors="replace")[0]
+        if label.isspace():
+            continue
+        name = match.group(1).decode()
         if "orchestrator" in name or name in models:
             continue
         models[name] = {"model": name, "place": len(models)}
@@ -668,9 +677,6 @@ def fetch(provider, timeout, *, want_models=True):
                     with suppress(Exception):  # The limits count without it.
                         with tempfile.TemporaryDirectory(prefix="spool-usage-") as model_cwd:
                             models = agy_models(command[0], model_cwd, env, min(10, remaining))
-                    # Its timer can end the list at the deadline before the alarm fires.
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError()
             return result, models
         except (Reason, TimeoutError):
             raise
@@ -684,9 +690,10 @@ def fetch(provider, timeout, *, want_models=True):
                 timer.join()
             else:
                 signal.alarm(0)
+            # The timer may fire late, or a model list may swallow its error.
+            late = time.monotonic() >= deadline
             stop(child)
-            # A model list may swallow the deadline's error. Late is still late.
-            if expired:
+            if expired or late:
                 raise TimeoutError()
 
 
@@ -700,7 +707,9 @@ def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy", "muse"))
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append")
+    mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append",
+                      help="map a provider limit to a Spool window. To map both Codex "
+                           "limits, use --map primary=short --map secondary=week")
     mode.add_argument("--inventory", action="store_true", help="show Codex profile or agy group quotas")
     parser.add_argument("--limit-id", action="append", help="select a Codex rate limit bucket")
     parser.add_argument("--require-complete", action="store_true",
@@ -741,7 +750,8 @@ def main():
     else:
         result = normalize(data, args.provider, mappings, selected, group, now,
                            require_complete=args.require_complete)
-        if models:
+        # At 41 bytes or more per entry, a full agy list cannot fit in 64 KiB.
+        if models and (args.provider != "agy" or len(models) < _MODEL_ROWS):
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
     if len(wire) + 1 > 65536 and "models" in result:

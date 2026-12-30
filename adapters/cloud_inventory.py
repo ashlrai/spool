@@ -30,6 +30,7 @@ DEADLINE = 18
 CLEANUP = 3  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
+WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
 IDENTITIES = {
     "codex": rf"codex-cli {VERSION}",
@@ -65,7 +66,10 @@ def folder_entries(folder, windows):
         return frozenset()
     except OSError:
         return None
-    return frozenset(name.casefold() if windows else name for name in names)
+    if windows:
+        return frozenset(name for name in map(str.casefold, names)
+                         if name.endswith(WINDOWS_SUFFIXES))
+    return frozenset(names)
 
 
 @lru_cache(maxsize=1)
@@ -100,12 +104,15 @@ def executable(name):
 
 @lru_cache(maxsize=16)
 def executable_in(name, entries, windows):
-    suffixes = (".exe", ".cmd") if windows else ("",)
+    suffixes = WINDOWS_SUFFIXES if windows else ("",)
+    filenames = []
+    for suffix in suffixes:
+        filename = name + suffix
+        key = filename.casefold() if windows else filename
+        filenames.append((filename, key))
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
-        for suffix in suffixes:
-            filename = name + suffix
-            key = filename.casefold() if windows else filename
+        for filename, key in filenames:
             if names is not None and key not in names:
                 continue
             try:
@@ -137,7 +144,7 @@ def computer_use():
             home = user_home()
             if local_path(home):
                 roots.append(home / "Applications")
-        except (RuntimeError, KeyError):
+        except (OSError, RuntimeError, KeyError):
             pass
 
         def installed(name):
@@ -192,7 +199,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         require(args == ["agents", "--json", "--setting-sources", ""])
         profile = Path(profile)
         require(local_path(profile))
-        profile = profile.resolve()
+        profile = profile.resolve(strict=True)
+        require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
@@ -202,6 +210,10 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
             options = ["-D", "PROFILE=" + str(profile)]
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
+    elif MAC:
+        require(profile is None)
+    if until <= time.monotonic():
+        raise TimeoutError()
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
@@ -227,7 +239,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=2, check=False,
+                                       stderr=subprocess.DEVNULL, env=environment(cwd),
+                                       timeout=2, check=False,
                                        creationflags=subprocess.CREATE_NO_WINDOW)
                     finally:
                         child.kill()
@@ -260,14 +273,16 @@ def help_fields(text, usage):
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
-        if not line.strip():
+        if not line or line.isspace():
             section = False
-        if line and not line[0].isspace():
-            # Cobra and the like qualify the table, e.g. "Available Commands:".
+        elif not line[0].isspace():
+            # A list of "Unsupported Commands:" must never trigger a probe.
             heading = line.strip().lower()
-            section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
+            section = (heading in ("commands:", "subcommands:",
+                                   "available commands:", "available subcommands:",
+                                   "additional commands:", "additional subcommands:")
                        or (usage == "devin" and heading == "sessions:"))
-        if section:
+        elif section and not line[:5].isspace():
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
@@ -284,13 +299,12 @@ def active_count(body):
                 and isinstance(row.get("cwd"), str) and row["cwd"]
                 and not any(key in row for key in ("cloud", "remote", "cloudSessionId")))
         if row.get("kind") == "interactive":
-            require(type(row.get("pid")) is int and row["pid"] > 0
-                    and row.get("status") in ("busy", "waiting", "idle"))
-            key = row["pid"]
+            key = row.get("pid")
+            require(type(key) is int and key > 0 and row.get("status") in ("busy", "waiting", "idle"))
         else:
+            key = row.get("id")
             require(row.get("kind") == "background" and row.get("state") in ("working", "blocked")
-                    and isinstance(row.get("id"), str) and row["id"])
-            key = row["id"]
+                    and isinstance(key, str) and key)
         require(key not in seen)
         seen.add(key)
     return len(rows)
@@ -315,18 +329,14 @@ def inspect(tool, exe, folder, deadline):
 
     flags, commands = help_for()
 
-    answered = set()
-
     def optional(*path):
         # Never request nested help for a command the top-level help omits.
         try:
             if path[0] in commands:
-                result = help_for(*path)
-                answered.add(path)
-                return result
+                return (*help_for(*path), True)
         except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
-        return set(), set()
+        return set(), set(), False
 
     evidence = []
     active = None
@@ -337,8 +347,8 @@ def inspect(tool, exe, folder, deadline):
         return found
 
     if tool == "codex":
-        command_flags, _ = optional("exec")
-        local = record(("exec",) in answered, "codex_exec")
+        command_flags, _, answered = optional("exec")
+        local = record(answered, "codex_exec")
         cloud = record("cloud" in command_flags, "codex_exec_cloud")
         record(cloud and "env" in command_flags, "codex_env")
         record("json" in command_flags, "codex_json")
@@ -350,7 +360,7 @@ def inspect(tool, exe, folder, deadline):
         cloud = record("cloud" in flags, "claude_cloud")
         record("environment" in flags, "claude_environment")
         record("remote-control" in flags | commands, "claude_remote_control")
-        agent_flags, _ = optional("agents")
+        agent_flags = optional("agents")[0]
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = user_home() / ".claude"
@@ -413,19 +423,28 @@ def report():
 
 
 def write_report(data):
+    message = "cloud inventory could not write its report; run it again with an open stdout"
+    if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
+        sys.exit(message)
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except OSError as error:
+        if error.errno == errno.ENOSPC:
+            message = ("cloud inventory could not write its report because the disk is full. "
+                       "Free space or redirect stdout to another disk and run it again.")
+        elif error.errno == errno.EFBIG:
+            message = ("cloud inventory could not write its report because the file size limit "
+                       "was reached. Raise the limit or redirect stdout to a new file and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
-        if (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+        elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         if devnull != sys.stdout.fileno():
             os.close(devnull)
-        sys.exit("cloud inventory could not write its report; run it again with an open stdout")
+        sys.exit(message)
 
 
 if __name__ == "__main__":

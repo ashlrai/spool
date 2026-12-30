@@ -191,6 +191,12 @@ impl Try {
     pub(crate) fn worked(&self) -> (u64, u64) {
         (self.ended.unwrap_or(self.at), self.ms)
     }
+
+    /// When its week began.
+    fn week(&self) -> u64 {
+        const WEEK: u64 = 7 * 86_400;
+        self.at / WEEK * WEEK
+    }
 }
 
 /// Whom each action asks, by worker, model and effort. What is known about them
@@ -333,6 +339,11 @@ pub(crate) fn lost(state: &Path, job: &str) -> Result<()> {
 #[derive(Default)]
 pub(crate) struct History {
     tries: BTreeMap<(String, String), Vec<Try>>,
+    /// How many were tried in each week and how many passed. `tries` has only the latest,
+    /// and a week that is over keeps its numbers. A line takes no room here.
+    weeks: BTreeMap<(String, String), BTreeMap<u64, (u64, u64)>>,
+    /// A long file is not read from its beginning, so of this week some may be missing.
+    cut: Option<u64>,
     read: u64,
     file: Option<HistoryFile>,
 }
@@ -464,18 +475,30 @@ impl History {
             Line::Try(t) if t.ms > WEEKS * 1000 => {}
             Line::Try(t) => {
                 let key = (t.family.clone(), t.way.clone());
+                let weeks = self.weeks.entry(key.clone()).or_default();
                 let tries = self.tries.entry(key).or_default();
                 // A crash can have a job counted twice.
-                tries.retain(|old| old.job != t.job);
+                for old in tries.extract_if(.., |old| old.job == t.job) {
+                    if let Some(sum) = weeks.get_mut(&old.week()) {
+                        *sum = (sum.0 - 1, sum.1 - u64::from(old.passed));
+                    }
+                }
+                let sum = weeks.entry(t.week()).or_default();
+                *sum = (sum.0 + 1, sum.1 + u64::from(t.passed));
                 if tries.len() == LATEST {
                     tries.remove(0);
                 }
                 tries.push(t);
             }
             Line::Lost { lost } => {
-                let tries = self.tries.values_mut().flatten();
-                for t in tries.filter(|t| t.job == lost) {
-                    t.passed = false;
+                for (key, tries) in &mut self.tries {
+                    for t in tries.iter_mut().filter(|t| t.passed && t.job == lost) {
+                        t.passed = false;
+                        let weeks = self.weeks.get_mut(key);
+                        if let Some(sum) = weeks.and_then(|weeks| weeks.get_mut(&t.week())) {
+                            sum.1 -= 1;
+                        }
+                    }
                 }
             }
         }
@@ -498,6 +521,7 @@ impl History {
             *self = Self::default();
         }
         let from = self.read.max(stamp.len.saturating_sub(MOST));
+        let mut cut = from > self.read;
         file.seek(SeekFrom::Start(from))?;
         let mut raw = vec![];
         file.take(stamp.len - from).read_to_end(&mut raw)?;
@@ -508,6 +532,11 @@ impl History {
         // A damaged line costs only what it said.
         for line in raw[..whole].split(|b| *b == b'\n') {
             if let Ok(line) = serde_json::from_slice(line) {
+                if let Line::Try(t) = &line
+                    && std::mem::take(&mut cut)
+                {
+                    self.cut = Some(t.week());
+                }
                 self.take(line);
             }
         }
@@ -774,19 +803,19 @@ impl History {
     /// For each week, worker and kind of job: how many passed and how many were tried.
     /// A week without jobs is left out. This changes no choice.
     pub(crate) fn weeks(&self) -> Vec<Value> {
-        const WEEK: u64 = 7 * 86_400;
         let mut sums: BTreeMap<(u64, &str, &str), (u64, u64)> = BTreeMap::new();
-        for ((kind, way), tries) in &self.tries {
+        for ((kind, way), weeks) in &self.weeks {
             // Two that did a job together say nothing about one of them.
             if way.contains(", ") {
                 continue;
             }
             let worker = way.split(' ').next().unwrap_or(way);
-            for t in tries {
-                let week = t.at / WEEK * WEEK;
-                let sum = sums.entry((week, worker, kind)).or_default();
-                sum.0 += 1;
-                sum.1 += u64::from(t.passed);
+            let whole = |week| self.cut.is_none_or(|cut| week > cut);
+            for (week, (tried, passed)) in weeks {
+                if *tried > 0 && whole(*week) {
+                    let sum = sums.entry((*week, worker, kind)).or_default();
+                    *sum = (sum.0 + tried, sum.1 + passed);
+                }
             }
         }
         sums.into_iter()
@@ -1593,6 +1622,56 @@ mod tests {
         let _ = history.weeks();
         let after = history.picked(&pool, &open, &ledger, FAMILY, (AT, true));
         assert_eq!(ways(&before, &ledger), ways(&after, &ledger));
+    }
+
+    #[test]
+    fn a_week_that_is_over_keeps_its_numbers() -> Result<()> {
+        const WEEK: u64 = 7 * 86_400;
+        let line = |job: String, at: u64, passed: bool| {
+            let way = "fast gpt-6.2-sol low";
+            json!({"job":job, "family":"fix", "way":way, "at":at, "ms":1, "passed":passed})
+        };
+        let told = |lines: &[Value]| -> Result<_> {
+            let temp = tempfile::tempdir()?;
+            fs::create_dir(temp.path().join("queue"))?;
+            let lines: Vec<_> = lines.iter().map(|line| format!("{line}\n")).collect();
+            fs::write(temp.path().join(FILE), lines.concat())?;
+            let mut history = History::default();
+            history.refresh(temp.path())?;
+            let weeks = history.weeks();
+            let sums = weeks.iter().map(|row| {
+                let n = |key| row[key].as_u64().unwrap();
+                (n("week") / WEEK, n("tried"), n("passed"))
+            });
+            Ok(sums.collect::<Vec<_>>())
+        };
+        // More than an agent is judged by, in each of three weeks.
+        let mut lines = vec![];
+        for (week, jobs) in [(10, 180), (11, 250), (12, 220)] {
+            let job = |n| line(format!("{week}-{n}"), week * WEEK + n, n > 0);
+            lines.extend((0..jobs).map(job));
+        }
+        assert_eq!(
+            told(&lines)?,
+            [(10, 180, 179), (11, 250, 249), (12, 220, 219)]
+        );
+        // A crash had one counted twice, and a change was taken back.
+        lines.push(line("12-219".into(), 12 * WEEK + 300, true));
+        lines.push(json!({"lost":"12-218"}));
+        assert_eq!(
+            told(&lines)?,
+            [(10, 180, 179), (11, 250, 249), (12, 220, 218)]
+        );
+        // The beginning of a long file is not read, so nobody knows all of that week.
+        let long = |n: u64| {
+            let job = format!("{n}{}", "x".repeat(MOST as usize / 40));
+            line(job, (10 + n / 25) * WEEK, true)
+        };
+        assert_eq!(
+            told(&(0..50).map(long).collect::<Vec<_>>())?,
+            [(11, 25, 25)]
+        );
+        Ok(())
     }
 
     #[test]

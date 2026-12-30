@@ -61,6 +61,15 @@ linux_app() {
     stop "The system did not install the app. If it could not ask for your password, use a terminal."
 }
 
+# Without Apple's developer tools, the python3 of a Mac opens a window that offers them.
+python() {
+  found=$(command -v python3) || return 1
+  if [ "$found" = /usr/bin/python3 ] && [ "$(uname -s)" = Darwin ]; then
+    xcode-select --print-path >/dev/null 2>&1 || return 1
+  fi
+  "$found" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 9))'
+}
+
 main() {
   from=${SPOOL_RELEASES:-https://github.com/ashlrai/spool/releases}
   build='Build it from source instead: https://github.com/ashlrai/spool#install'
@@ -91,11 +100,17 @@ main() {
   to=${SPOOL_INSTALL_DIR:-$HOME/.local/bin}
   mkdir -p "$to"
   to=$(cd "$to" && pwd)
+  [ ! -d "$to/spool" ] || stop "$to/spool is a folder, so Spool cannot go there. Name another folder in SPOOL_INSTALL_DIR."
+  new=
   room=$(mktemp -d)
-  trap 'rm -rf "$room"' EXIT
+  trap 'rm -rf "$room" ${new:+"$new"}' EXIT
+  # At Ctrl-C, the sh of Debian and Ubuntu does the line above only if it ends by itself.
+  trap 'exit 1' HUP INT TERM
   cd "$room"
   curl -fsSL --retry 3 -o SHA256SUMS "$from/latest/download/SHA256SUMS" ||
     stop "Cannot read the newest release. Try again later, or see $from"
+  grep -q '^[0-9a-f]\{64\} ' SHA256SUMS ||
+    stop "Cannot read the newest release. Something else answered, such as the sign-in page of this network. See $from"
   name=$(sed -n "s/^[0-9a-f]* [ *]\(spool-v[0-9.]*-$system\)\$/\1/p" SHA256SUMS)
   [ -n "$name" ] || stop "The newest release has no file for $system. $build"
   tag=${name#spool-}
@@ -123,12 +138,13 @@ main() {
       [ "$($sum <"$name")" = "$(sed -n "s/ [ *]$name\$//p" SHA256SUMS)  -" ] ||
         stop "The unpacked download does not match its checksum. It was not installed."
     fi
-    chmod +x "$name"
-    "./$name" --version >/dev/null 2>&1 || stop "This system cannot run the download. $build"
-
-    # Moved into place in one step, so a Spool that runs is never half replaced.
-    cp "$name" "$to/.spool-new"
-    mv -f "$to/.spool-new" "$to/spool"
+    # Tried beside its place, as some systems run nothing from the folder for temporary files.
+    # Moved there in one step, so a Spool that runs is never half replaced.
+    new=$to/.spool-new-$$
+    cp "$name" "$new" || stop "Cannot write to $to. It was not installed."
+    chmod +x "$new"
+    "$new" --version >/dev/null 2>&1 || stop "This system cannot run the download. $build"
+    mv -f "$new" "$to/spool"
     echo "It is here: $to/spool"
   fi
   first=$(command -v spool || true)
@@ -154,12 +170,14 @@ main() {
     esac
     has=${has#spool }
     has=${has% installed}
+    # One that came along from a Mac with another chip still names that chip, and is not updated.
+    updates=$HOME/.local/share/spool/updates/desktop/state.json
     if [ "$has" = "$version" ] || newer "$has"; then
       echo "The app $has is already here: $place"
-    elif pgrep -x spool-desktop >/dev/null 2>&1; then
+    elif pgrep -u "$(id -u)" -x spool-desktop >/dev/null 2>&1; then
       stop "The app is running. Quit Spool, then run this line again."
     elif [ -e "$place" ] && ! [ -e "$HOME/.local/share/spool/updates/off" ] && [ "${DISABLE_UPDATES:-}" != 1 ] &&
-      grep -qs '"installed":{' "$HOME/.local/share/spool/updates/desktop/state.json"; then
+      grep -qs '"installed":{' "$updates" && grep -qs "\"target\":\"$system\"" "$updates"; then
       stop "Spool keeps this app up to date itself. See https://spoolsf.com/docs/releases"
     else
       echo "Downloading the app $version"
@@ -173,7 +191,7 @@ main() {
       echo "Another one is at $other. This line does not update it, so delete it."
     fi
   fi
-  if command -v python3 >/dev/null && python3 -I -S -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+  if python; then
     echo "See it work, without an account: spool up spool-demo"
   else
     echo "Spool is installed. Install Python 3.9 or newer before running the demo or the adapters."

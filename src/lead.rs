@@ -451,17 +451,19 @@ pub fn check() -> Result<Value> {
 }
 
 /// How the operator pays for what runs on an account. Nothing works for nothing.
-fn paid(kind: &str) -> &'static str {
+fn paid(kind: &str, billing: &Value) -> &'static str {
     match kind {
         "Subscription" => {
             "a paid plan at a fixed price: a job adds nothing to the bill, and what is left when a limit starts over is lost"
         }
         "Persistent agent" => "a credit or a plan of its maker",
-        "API credit" => "money paid in advance, which each call spends",
-        "API key" => "money for each call",
-        _ => {
+        "Local model" | "Computer" => {
             "a computer of the operator: no bill, but it takes its memory, disk and power, and slows it down"
         }
+        "API key" => "money for each call",
+        _ if billing == "api" => "money for each call",
+        // Whatever comes new costs money, until somebody says here that it does not.
+        _ => "money paid in advance, which each call spends",
     }
 }
 
@@ -485,8 +487,10 @@ fn fleet(data: &Value) -> Value {
         });
         // A computer is called by its address.
         let own = matches!(kind, "Local model" | "Computer");
+        let group = a["groups"][0].as_str().unwrap_or_default();
+        let billing = &data["groups"][group]["billing"];
         accounts.push(json!({
-            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind),
+            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing),
             "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
             "limits":limits.collect::<Vec<_>>(),
         }));
@@ -1310,7 +1314,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
     let record = engine.execute(&id, Some(choice))?;
     let mut result = json!({
         "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
+        "units":record.counted()
     });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;
@@ -1787,7 +1791,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             && saved.replies.is_empty()
             && !Ledger::load(state)?.pending.contains_key(id)
         {
-            snapshot.refresh(pool, state, &opts, saved.units)?;
+            snapshot.refresh(pool, state, &opts, saved.counted())?;
         }
         Ok(())
     })?;
@@ -1859,7 +1863,7 @@ pub(crate) fn settled_answer(
             && r.live
             && r.status == "verified"
             && r.units > 0
-            && r.units <= s.budget.into()
+            && r.counted() <= s.budget.into()
             && r.batch_sha256 == Some(s.binding(id, r.all_in(), r.live)?)
             && r.route()
                 .0
