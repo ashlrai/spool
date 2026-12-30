@@ -361,6 +361,17 @@ class ComputeTests(unittest.TestCase):
         expected = [(m.GIB // 2, 1.0, "ollama serve"), (m.GIB, 2.0, "ollama serve")] * 10
         self.assertEqual(rows, expected + [(m.GIB, 4.0, "vllm serve")])
 
+    def test_running_scans_identical_ps_rows_once_and_counts_every_process(self):
+        text = b"524288 00:00:01 ollama serve\n" * 20
+        text += b"1024 00:00:03 worker\n" * 20
+        text += b"bad 00:00:04 ollama serve\n" * 10
+        text += b"1048576 00:00:02 ollama serve\n"
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "SERVER_BYTES", wraps=m.SERVER_BYTES) as server:
+            rows = m.model_servers(m.running())
+        self.assertEqual(server.search.call_count, 4)
+        self.assertEqual(rows, [dict(name="Ollama", memory_bytes=11 * m.GIB, cpu_ms=22000)])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"

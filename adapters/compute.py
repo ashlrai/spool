@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 from functools import cached_property
+from itertools import groupby
 from pathlib import Path
 import sys
 import threading
@@ -331,7 +332,7 @@ def running():
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
             timer = threading.Timer(5, ps.kill)
             timer.start()
-            for line in ps.stdout:
+            for line, copies in groupby(ps.stdout):
                 if not SERVER_BYTES.search(line):
                     continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
@@ -354,7 +355,8 @@ def running():
                     continue
                 if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
                     continue
-                yield memory_bytes, seconds, command
+                for _ in copies:
+                    yield memory_bytes, seconds, command
     finally:
         if timer is not None:
             timer.cancel()
