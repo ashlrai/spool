@@ -1954,7 +1954,7 @@ fn a_chat_hears_of_a_job_that_stopped_again_after_somebody_let_it_go_on() {
             thread::sleep(Duration::from_millis(3000));
             news().len() >= times
         });
-        let said = "Work has stopped. 0 verified changes, 1 need a look";
+        let said = "Work has stopped. 0 verified jobs, 1 need a look";
         assert_eq!(news()[times - 1], said);
     }
     // A shift that is over before anybody saw it at work is told as well.
