@@ -388,13 +388,13 @@ ${contactForm}<script type="module" src="${named('contact.js')}"></script>
 </main>`,
 })
 page('site/connect.md', '/connect', {
-  title: 'Connect a computer or a plan', words: 'Connect a computer or a plan',
+  title: 'Connect a computer or a plan - Spool', words: 'Connect a computer or a plan',
   about: 'Add a computer, a local model or a subscription. The token is never shown again.',
   nodes: crumbs(['Spool', '/'], ['Connect a computer or a plan', '/connect']),
   main: paper('site/connect.md', toHtml('site/connect.md')),
 })
 page('site/resources.md', '/resources', {
-  title: 'Connected computers and plans', words: 'Connected computers and plans',
+  title: 'Connected computers and plans - Spool', words: 'Connected computers and plans',
   about: 'See whether each connected computer or plan answered, what is left, and which job it holds.',
   nodes: crumbs(['Spool', '/'], ['Connected computers and plans', '/resources']),
   main: paper('site/resources.md', toHtml('site/resources.md')),
