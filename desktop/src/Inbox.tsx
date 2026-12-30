@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
-import { creditOf, helpFor } from './accounts'
+import { helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
@@ -57,7 +57,7 @@ function go(app:App,{job,account,key,provider,host}:Entry,to:string){
     }
     case 'credit':{
       const of=snapshot!.accounts?.find(a=>a.id===account)
-      return of&&creditOf(of)?open({type:'credit',account:of}):navigate('usage')
+      return of?.limits.length?open({type:'credit',account:of}):navigate('usage')
     }
     case 'key':{
       const of=snapshot!.accounts?.find(a=>a.id===account)
