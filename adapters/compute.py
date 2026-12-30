@@ -198,7 +198,7 @@ def label(text, limit=80):
     text = " ".join(text.split())
     if not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text):
         return None
-    if not text.isprintable():
+    if not text.isprintable() or "\ufffd" in text:
         return None
     return text
 

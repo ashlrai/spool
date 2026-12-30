@@ -489,6 +489,13 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "run", return_value=failed):
             self.assertEqual(mac.identity(), {"model": "Mac16,5", "processor": None})
 
+    def test_mac_identity_falls_back_to_sysctl_for_invalid_utf8_in_the_chip_name(self):
+        mac = m.Mac.__new__(m.Mac)
+        mac.sysctl_text = {"machdep.cpu.brand_string": "Apple M5 Max"}.get
+        profile = b"Model Name: MacBook Pro\nChip: Apple M5 Ma\xff\n"
+        with patch.object(m, "ask", return_value=profile):
+            self.assertEqual(mac.identity(), {"model": "MacBook Pro, M5 Max", "processor": "M5 Max"})
+
     def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
         calls = []
 
