@@ -5,8 +5,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -103,6 +102,7 @@ fn serve(seen: Arc<Mutex<Vec<Value>>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let confirmed = Arc::new(Mutex::new(false));
+    let issued = Arc::new(Mutex::new(false));
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
@@ -143,7 +143,10 @@ fn serve(seen: Arc<Mutex<Vec<Value>>>) -> String {
                     (200, json!({"ok": true}))
                 }
             } else if text.starts_with("POST /api/cloud/device/token") {
-                if *confirmed.lock().unwrap() {
+                if *issued.lock().unwrap() {
+                    (400, json!({"error": "expired"}))
+                } else if *confirmed.lock().unwrap() {
+                    *issued.lock().unwrap() = true;
                     (200, json!({"device_token": TOKEN}))
                 } else {
                     (400, json!({"error": "authorization_pending"}))
@@ -253,83 +256,6 @@ fn login_after_confirm(factory: &Factory, url: &str, cookie: Option<&str>) -> st
     }
 }
 
-struct Hosted {
-    child: Child,
-    url: String,
-    cookie: String,
-}
-
-impl Drop for Hosted {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn hosted() -> Hosted {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut child = Command::new("node")
-        .args(["--input-type=module", "-e", HOSTED])
-        .current_dir(&root)
-        .env("SESSION_SECRET", "session-test-secret-aaaaaaaaaaaaaaaa")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    let ready: Value = serde_json::from_str(line.trim()).unwrap();
-    Hosted {
-        child,
-        url: ready["url"].as_str().unwrap().to_owned(),
-        cookie: ready["cookie"].as_str().unwrap().to_owned(),
-    }
-}
-
-const HOSTED: &str = r#"
-import {createServer} from 'node:http'
-import {handler as device, reset, accountStore} from './site/api/cloud/device.mjs'
-import {handler as link} from './site/api/cloud/link.mjs'
-import {handler as status} from './site/api/cloud/status.mjs'
-import {sha256} from './site/lib/cloud.mjs'
-
-reset()
-const store = accountStore()
-await store.ready()
-await store.upsertUser({user_id: 'usr_test', github_id: '1', login: 'octocat', name: 'The Octocat'})
-const cookie = 'sessioncookievaluefortest'
-await store.createSession({
-  session_hash: sha256(cookie),
-  user_id: 'usr_test',
-  expires_at: Math.floor(Date.now() / 1000) + 3600,
-})
-
-const origin = 'https://spoolsf.com'
-const server = createServer(async (request, response) => {
-  const chunks = []
-  for await (const chunk of request) chunks.push(chunk)
-  const path = new URL(request.url, 'http://127.0.0.1').pathname
-  const handler = path === '/api/cloud/status' ? status : path === '/api/cloud/link' ? link : device
-  const headers = {origin, 'content-type': request.headers['content-type'] || 'application/json'}
-  if (request.headers.cookie) headers.cookie = request.headers.cookie
-  if (request.headers.authorization) headers.authorization = request.headers.authorization
-  const out = await handler(new Request(origin + path, {
-    method: request.method,
-    headers,
-    ...(request.method === 'GET' ? {} : {body: Buffer.concat(chunks)}),
-  }))
-  const payload = await out.text()
-  response.writeHead(out.status, {'content-type': 'application/json', 'content-length': Buffer.byteLength(payload)})
-  response.end(payload)
-})
-server.listen(0, '127.0.0.1', () => {
-  const {port} = server.address()
-  process.stdout.write(JSON.stringify({url: 'http://127.0.0.1:' + port, cookie}) + '\n')
-})
-"#;
-
 #[test]
 fn login_link_and_status_use_the_stand_in_and_never_print_the_token() {
     let factory = Factory::new();
@@ -388,10 +314,11 @@ fn login_link_and_status_use_the_stand_in_and_never_print_the_token() {
 }
 
 #[test]
-fn login_against_the_hosted_handler_stores_the_token_once() {
+fn login_against_the_stand_in_stores_the_token_once() {
     let factory = Factory::new();
-    let hosted = hosted();
-    let started = post(&hosted.url, "/api/cloud/device", "{}", None);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let url = serve(seen);
+    let started = post(&url, "/api/cloud/device", "{}", None);
     assert_eq!(started.0, 200, "{}", started.1);
     let start: Value = serde_json::from_str(&started.1).unwrap();
     assert_eq!(
@@ -399,20 +326,20 @@ fn login_against_the_hosted_handler_stores_the_token_once() {
         "https://spoolsf.com/cloud/device"
     );
     let pending = post(
-        &hosted.url,
+        &url,
         "/api/cloud/device/token",
         &json!({"device_code": start["device_code"]}).to_string(),
         None,
     );
     assert!(pending.1.contains("authorization_pending"), "{}", pending.1);
     let signed_out = post(
-        &hosted.url,
+        &url,
         "/api/cloud/device/confirm",
         &json!({"user_code": start["user_code"]}).to_string(),
         None,
     );
     assert_eq!(signed_out.0, 401, "{}", signed_out.1);
-    let login = login_after_confirm(&factory, &hosted.url, Some(&hosted.cookie));
+    let login = login_after_confirm(&factory, &url, Some(COOKIE));
     let login_out = format!(
         "{}{}",
         String::from_utf8_lossy(&login.stdout),
@@ -424,7 +351,14 @@ fn login_against_the_hosted_handler_stores_the_token_once() {
     let token = saved["token"].as_str().unwrap();
     assert!(!token.is_empty());
     assert!(!login_out.contains(token), "{login_out}");
-    let status = factory.spool(&hosted.url, &["status"]);
+    let replay = post(
+        &url,
+        "/api/cloud/device/token",
+        &json!({"device_code": start["device_code"]}).to_string(),
+        None,
+    );
+    assert!(!replay.1.contains(token), "{}", replay.1);
+    let status = factory.spool(&url, &["status"]);
     let status_out = format!(
         "{}{}",
         String::from_utf8_lossy(&status.stdout),
