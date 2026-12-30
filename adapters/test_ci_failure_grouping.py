@@ -78,6 +78,15 @@ class FailureGroupingTests(unittest.TestCase):
         ])
         self.assertEqual([r["failure_ids"] for r in plan["repairs"]], [["different"]])
 
+    def test_multiple_matches_choose_one_job_independent_of_input_order(self):
+        repair, = self.plan(failure("old"))["repairs"]
+        jobs = [dict(repair, id=ident, finished=False) for ident in ("j2", "j1")]
+        plan = self.plan(failure("new"), existing=jobs)
+        self.assertEqual(plan, self.plan(failure("new"), existing=jobs[::-1]))
+        self.assertEqual(plan, {"repairs": [], "attachments": [
+            {**SCOPE, "job_id": "j1", "failure_ids": ["new"]},
+        ]})
+
     def test_no_details_cannot_join_another_failure_or_its_repair(self):
         old, = self.plan(failure("old", error_lines=[]))["repairs"]
         plan = self.plan(
@@ -94,8 +103,10 @@ class FailureGroupingTests(unittest.TestCase):
             failure("d", error_lines=["missing", "file"]),
             failure("e", error_lines=["missing file12ms"]),
             failure("f", error_lines=["missing file12msExtra"]),
+            failure("g", error_lines=["missing file1.2s"]),
+            failure("h", error_lines=["missing file1.3s"]),
         )["repairs"]
-        self.assertEqual(len({r["fingerprint"] for r in repairs}), 6)
+        self.assertEqual(len({r["fingerprint"] for r in repairs}), 8)
 
     def test_empty_batch(self):
         self.assertEqual(self.plan(), {"repairs": [], "attachments": []})
@@ -104,8 +115,11 @@ class FailureGroupingTests(unittest.TestCase):
         good = failure("a")
         for raw in (
             b"{", b"[]", b"{}", b"\xff", b'{"failures":[],' + payload()[1:],
+            payload(good, good), payload(good, None),
+            payload(good, failure("b", run_at=-1)),
             payload(good, failure("b", run_at=float("nan"))),
             payload(good, failure("b", exit_code=True)),
+            payload(good, failure("b", error_lines="missing file")),
             payload(good, failure("b", error_lines=[None])),
             payload(good, failure("b", user_id=" ")),
             payload(good, ignore_prefixes=[42]),

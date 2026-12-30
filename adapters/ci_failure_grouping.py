@@ -14,19 +14,22 @@ IDs, repositories, check names, fingerprints and prefixes are nonblank strings.
 IDs in each list are unique per user and repository. run_at is a nonnegative
 whole Unix second, exit_code is an integer and finished is a boolean.
 
-Write one JSON object to standard output. Each new repair looks like
+Write one JSON object to standard output. For example, if f1 needs a new
+job and another failure f2 matches unfinished job j1, the plan looks like
 
-    {"user_id": "u1", "repository": "org/repo", "fingerprint": "digest",
-     "failure_ids": ["f1"]}
+    {"repairs": [{"user_id": "u1", "repository": "org/repo",
+                  "fingerprint": "digest", "failure_ids": ["f1"]}],
+     "attachments": [{"user_id": "u1", "repository": "org/repo",
+                      "job_id": "j1", "failure_ids": ["f2"]}]}
 
-The repairs array holds new jobs. The attachments array has the same fields
-with job_id in place of fingerprint for an unfinished job. The smallest job
-ID wins if several match. Both arrays and their failure_ids follow run time,
-breaking ties by user, repository and failure ID.
+The smallest job ID wins if several match. Both arrays and their failure_ids
+follow run time, breaking ties by user, repository and failure ID.
 
+Trim each string in error_lines, skip lines starting with an ignored prefix,
+remove durations in ms or s and keep the remaining nonblank lines in order.
 The fingerprint is the SHA-256 hex digest of compact ASCII JSON containing
-[check, exit_code, normalized error lines]. With no lines left, append the
-failure ID to that array so unrelated runs cannot share an empty diagnosis.
+[check, exit_code, normalized error lines]. When no lines remain, the failure
+ID is the fourth element so each such run gets its own repair.
 Malformed input prints an error to standard error, exits 2 and writes no plan.
 """
 
@@ -37,7 +40,8 @@ import re
 import sys
 
 
-DURATION = re.compile(r"\b\d+(?:\.\d+)?(?:ms|s)\b\s*")
+# A word boundary alone would remove the suffix of a name like file1.2s.
+DURATION = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?:ms|s)\b\s*")
 
 
 def unique_fields(pairs):
