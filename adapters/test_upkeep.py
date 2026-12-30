@@ -1817,7 +1817,14 @@ class UpkeepTests(unittest.TestCase):
         }
         args = (root, old["name"], old["version"], new["version"])
         u.validate_npm_plan(plan, *args)
+        resolve = Path.resolve
+
+        def checked(path, *args, **kwargs):
+            self.assertTrue(path.is_relative_to(root))
+            return resolve(path, *args, **kwargs)
+
         for overlay in (
+            {"add": [dict(nested, path=str(root.parent / "other"))]},
             {"removed": 1},
             {"changed": 0},
             {"change": []},
@@ -1827,7 +1834,7 @@ class UpkeepTests(unittest.TestCase):
             {"change": [{"from": old, "to": dict(new, name="another")}]},
             {"remove": [old], "removed": 1},
         ):
-            with self.assertRaises(u.Refusal):
+            with patch.object(Path, "resolve", checked), self.assertRaises(u.Refusal):
                 u.validate_npm_plan(dict(plan, **overlay), *args)
 
     @unittest.skipIf(os.name == "nt", "POSIX npm layout")
