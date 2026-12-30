@@ -1470,6 +1470,12 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(row["model"])
         self.assertIsNone(row["processor"])
 
+    def test_windows_identity_ignores_non_text_registry_values(self):
+        values = {"SystemProductName": "Surface Laptop 7", "SystemManufacturer": b"\x00private",
+                  "ProcessorNameString": ["private", "data"]}
+        said = m.windows_identity(lambda _path, name: values.get(name))
+        self.assertEqual(said, {"model": "Surface Laptop 7", "processor": None})
+
     def test_windows_identity_keeps_readable_values_when_a_registry_entry_is_missing(self):
         closed = []
 
