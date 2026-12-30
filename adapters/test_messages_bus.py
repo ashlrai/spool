@@ -228,6 +228,23 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(collected, [])
 
+    def test_non_ascii_category_check_does_not_translate_a_copy_of_the_body(self):
+        class Counted(str):
+            calls = []
+
+            def translate(self, *args):
+                self.calls.append(args)
+                return super().translate(*args)
+
+        text = Counted("a" * 4000 + "\u00a0" * 40)
+        row = dict(self.row, text=text)
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        Counted.calls = []
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus.json, "loads", return_value=row):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(Counted.calls, [])
+
     def test_oversized_utf8_body_skips_unicode_category_lookup(self):
         text = "a" + "\u00a0" * 2049
         data = json.dumps(dict(self.row, text=text)).encode()
