@@ -399,7 +399,8 @@ elif args[0] == "list":
     assert args == ["list", "--format", "json", *near] and pathlib.Path.cwd().name == "trusted"
     title = (home / "turns").read_text().split("\\n")[0][:80]
     mine = [dict(id="calm-river", title=title)] if {listed} else []
-    print(json.dumps([dict(id="loud-otter", title=None), dict(id="old-tree", title="Request 1"), *mine]))
+    print(json.dumps([dict(id="no-title"), dict(id="loud-otter", title=None),
+                      dict(id="old-tree", title="Request 1"), *mine, None]))
 else:
     value = lambda name: args[args.index(name) + 1]
     said = pathlib.Path(value("--prompt-file")).read_text()
