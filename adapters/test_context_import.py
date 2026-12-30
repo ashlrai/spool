@@ -1008,6 +1008,16 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
+    def test_inline_code_speaker_labels_require_one_answer(self):
+        args = self.args("markdown", self.note)
+        answer = "`Assistant`: " + ANS
+        for label in ("`User`:", "``User``:", "`User:`"):
+            self.note.write_text(label + " PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(label=label), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_speaker_headings_with_closing_marks_require_one_answer(self):
         args = self.args("markdown", self.note)
         answer = "### Assistant #\n" + ANS
