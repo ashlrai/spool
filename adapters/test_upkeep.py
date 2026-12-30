@@ -739,6 +739,15 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(len(keys), 1)
         self.assertEqual(calls, ["/usr/bin/python3"])
 
+    def test_a_process_row_without_a_name_blocks_the_update(self):
+        with (
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "command", return_value=b"1 /sbin/launchd\n22") as launch,
+        ):
+            receipt = u.apply(self.claude, "2.1.354")
+        self.assertEqual((receipt["state"], receipt["detail"]), ("blocked", "process_state_unavailable"))
+        launch.assert_called_once()
+
     def test_process_starting_during_preflight_blocks_the_update(self):
         with (
             patch.object(u, "process_images", side_effect=[["/usr/bin/python3"], ["claude"]]),

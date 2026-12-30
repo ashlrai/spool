@@ -1010,7 +1010,7 @@ def process_images(cwd):
         return images
     raw = command(["/bin/ps", "-ww", "-axo", "pid=,comm="], cwd)
     rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]
-    rows = [row for row in rows if len(row) == 2]
+    require(all(len(row) == 2 for row in rows), "process_state_unavailable")
     images = [image for _, image in rows]
     nodes = [pid for pid, image in rows if os.path.basename(image.strip()) == "node"]
     if nodes:
