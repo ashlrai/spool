@@ -342,6 +342,8 @@ if sys.argv[1:] == ["models"]:
     print(%r)
     sys.exit()
 assert sys.argv[1:] == ["usage", "--json"]
+# fake_cli checks for an empty working directory before each command.
+Path("from-usage").touch()
 print(json.dumps(%r))
 """ % ("\n".join(rows), agy()))
         args = (PRIVATE, *AGY, "--fetch")
