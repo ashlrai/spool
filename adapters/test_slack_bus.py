@@ -267,6 +267,36 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(dict(packet, thread=root), dict(shared, text=BODY))
 
+    def test_a_link_or_a_file_in_a_reply_does_not_stop_the_thread(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        reply = lambda n, text, **more: dict(ts=f"1700000000.00000{n}", thread_ts=root, text=text, **more)
+        link = "See <https://example.com/log>"
+        rows = [dict(ts=root, text=BODY),
+                # Slack adds the preview. The sender wrote nothing of it.
+                reply(2, link, attachments=[dict(title="PREVIEW", text="PREVIEW")]),
+                reply(3, "", files=[dict(name="PRIVATE.log")], subtype="file_share"),
+                reply(4, "The log.", files=[dict(name="PRIVATE.log")]),
+                reply(5, "go on")]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (4, rows[-1]["ts"]))
+        file = "(A file came with this. It is only in Slack.)"
+        self.assertEqual([row["text"] for row in pages[0]["rows"]],
+                         [link, file, f"The log.\n{file}", "go on"])
+        self.assertNotIn("PREVIEW", str(pages))
+        self.assertNotIn("PRIVATE", str(pages))
+
     def test_identity_and_external_shares_are_checked_before_release(self):
         with patch.object(bus, "api", return_value={"team_id": "T1111111111"}) as api:
             with self.assertRaisesRegex(bus.Hold, "different_workspace"):

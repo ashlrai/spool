@@ -39,6 +39,34 @@ function row(grant, now) {
   }
 }
 
+// The expiry-first rule of adapters/expiring_plan_allocation.py: spend what
+// resets soonest, and never pick what cannot answer, is busy or is spent.
+const kinds = {plan: 0, computer: 1}
+const kindOrder = kind => kinds[kind] ?? 2
+
+function choose(resources, now) {
+  const recommended = [], unavailable = []
+  for (const resource of resources) {
+    let reason = null
+    if (resource.state !== 'answered') reason = resource.state
+    else if (resource.job !== null) reason = 'busy'
+    else if (typeof resource.remaining === 'number' && resource.remaining <= 0) reason = 'exhausted'
+    if (reason) unavailable.push({id: resource.id, reason})
+    else recommended.push(resource)
+  }
+  const reset = row => Number.isFinite(row.reset_at) && row.reset_at > now ? row.reset_at : null
+  recommended.sort((a, b) => {
+    const ra = reset(a), rb = reset(b)
+    return before(ra === null ? 1 : 0, rb === null ? 1 : 0) || before(ra, rb) ||
+      before(kindOrder(a.kind), kindOrder(b.kind)) || before(a.kind, b.kind) ||
+      before(String(a.id), String(b.id))
+  })
+  return {
+    recommended: recommended.map(({id, kind, provider, reset_at}) => ({id, kind, provider, reset_at})),
+    unavailable,
+  }
+}
+
 // Full pricing, picked the way site/api/billing/usage.mjs picks it: a given value,
 // the SPOOL_PRICING text, the SPOOL_PRICING_FILE file, then the bundled config.
 function fullPricing({pricing, env = process.env, read = readFileSync} = {}) {
@@ -105,10 +133,13 @@ export function handler(options = {}) {
       .sort((a, b) => before(a.kind, b.kind) || before(a.name, b.name) || before(String(a.id), String(b.id)))
     const plan = planById(pricing, entitlement.planId)
     const linked = await Promise.all(factories.map(row => factory(store, user.user_id, row, plan, entitlement.status)))
-    if (new URL(request.url).searchParams.get('readiness') === '1') {
+    const params = new URL(request.url).searchParams
+    if (params.get('readiness') === '1') {
       linked.sort((a, b) => (a.failover.ready - b.failover.ready) || before(a.factory_id, b.factory_id))
     }
-    return json({resources, factories: linked}, 200)
+    const body = {resources, factories: linked}
+    if (params.get('choose') === '1') body.choice = choose(resources, now)
+    return json(body, 200)
   })
 }
 
