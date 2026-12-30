@@ -276,7 +276,10 @@ def help_fields(text, usage):
     plain = re.split(r"(?i)\nusage:", plain[match.start():], maxsplit=1)[0]
     flags = set()
     if "--" in plain:
-        flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
+        for block in re.split(r"(?m)\n(?=[ \t]*[A-Za-z][^:\n]*:[ \t]*$)", plain):
+            if "--" not in block or re.match(r"[ \t]*(unsupported|removed)[ \t]+", block, re.I):
+                continue
+            flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", block))
     commands, section = set(), False
     for line in plain.splitlines():
         if not line or line.isspace():
