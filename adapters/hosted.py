@@ -246,15 +246,15 @@ def api(host, name, method, path, body=None, headers=None):
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "Spool",
             **(headers or {})})
         reply = line.getresponse()
+        # 409 says that it knows this job, so a session may work on it.
+        if 400 <= reply.status < 500 and reply.status != 409:
+            raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
+                          "plan has left.")
+        if not 200 <= reply.status < 300:
+            raise OSError(reply.status)
         raw = reply.read(4 << 20)
     finally:
         line.close()
-    # 409 says that it knows this job, so a session may work on it.
-    if 400 <= reply.status < 500 and reply.status != 409:
-        raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
-                      "plan has left.")
-    if not 200 <= reply.status < 300:
-        raise OSError(reply.status)
     try:
         return json.loads(raw.strip() or b"{}")
     except (ValueError, TypeError):

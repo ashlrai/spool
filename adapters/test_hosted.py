@@ -642,7 +642,7 @@ class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""
 
     def setUp(self):
-        self.asked, self.replies = [], []
+        self.asked, self.replies, self.read = [], [], []
         self.job = dict(job="offer-main-tree-12", title="tree: Repair it", task="Repair it.", commit="dc" * 20,
                         remote="git@github.com:ashlrai/spool.git", id="devin-1")
         test = self
@@ -668,7 +668,9 @@ class ServiceTests(unittest.TestCase):
                 return self
 
             def read(self, most):
-                return self.body if isinstance(self.body, bytes) else json.dumps(self.body).encode()
+                data = self.body if isinstance(self.body, bytes) else json.dumps(self.body).encode()
+                test.read.append(len(data))
+                return data
 
             def close(self):
                 pass
@@ -987,6 +989,15 @@ class ServiceTests(unittest.TestCase):
     def test_stop_accepts_a_whitespace_only_reply(self):
         self.replies = [(204, b" \n")]
         self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="stopped"))
+
+    def test_non_ok_api_replies_read_no_body(self):
+        body = b"x" * (1 << 16)
+        for status, state in [(403, "refused"), (409, "unclear"), (502, "unclear"), (302, "unclear")]:
+            with self.subTest(status=status):
+                self.read.clear()
+                self.replies = [(status, body)]
+                self.assertEqual(self.say("grok", "start")["state"], state)
+                self.assertEqual(sum(self.read), 0)
 
 
 if __name__ == "__main__":
