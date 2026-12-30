@@ -1,7 +1,7 @@
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { type Locator, type Page } from '@playwright/test'
-import { expect } from './app'
+import { expect, visit } from './app'
 import { calm, demo } from './demo'
 import { answer, createFleet, neighbour, test } from './native'
 import type { Operation, Snapshot, Turn, Workspace } from '../src/types'
@@ -812,4 +812,51 @@ test('a question that was refused while the new version waits for permission is 
   await expect(message).toBeEditable()
   await expect(message).toHaveValue(written)
   expect(calls,'nothing was sent by itself').toHaveLength(1)
+})
+
+/** What the stand-in read for this leader turn. */
+function looked(root:string,id:string){
+  const body=JSON.parse(readFileSync(join(root,'.spool','runs',id,'lead.json'),'utf8')).request
+  return {map:body.map as string|undefined,message:body.message as string}
+}
+
+test('the leader is told which job is open, and not after the tag is removed',async({page,native})=>{
+  withModels(native.root)
+  native.cli('queue','add','mission.json','--id','held-job')
+  const {token}=await native.trust(true)
+  const sent:Extract<Operation,{op:'lead'}>[]=[]
+  await native.load(page,async(op,said)=>{
+    if(op.op==='lead')sent.push(op)
+    return said
+  })
+  await visit(page,'Queue')
+  await page.getByRole('button',{name:'Close leader'}).click()
+  await expect(panel(page)).toHaveCount(0)
+  await page.locator('table.jobs button',{hasText:'held-job'}).click()
+  await expect(page.getByRole('dialog',{name:'held-job'})).toBeVisible()
+  // The shortcut works while the job dialog is open, and takes that job along.
+  await page.keyboard.press('ControlOrMeta+l')
+  await expect(page.getByRole('dialog',{name:'held-job'})).toHaveCount(0)
+  await expect(box(page)).toBeFocused()
+  const tag=panel(page).locator('.looking')
+  await expect(tag).toContainText('held-job')
+  await box(page).fill('Why does this one wait?')
+  await panel(page).getByRole('button',{name:'Send message'}).click()
+  await answered(page,1)
+  expect(sent).toHaveLength(1)
+  expect(sent[0].message).toBe('Why does this one wait?')
+  expect(sent[0].map).toBe('job:held-job')
+  expect(looked(native.root,sent[0].id)).toEqual({map:'job:held-job',message:'Why does this one wait?'})
+  await tag.getByRole('button',{name:'Remove'}).click()
+  await expect(tag).toHaveCount(0)
+  await box(page).fill('Why does this one wait?')
+  await panel(page).getByRole('button',{name:'Send message'}).click()
+  await answered(page,2)
+  expect(sent).toHaveLength(2)
+  expect(sent[1].message).toBe('Why does this one wait?')
+  expect(sent[1].map).toBeUndefined()
+  expect(looked(native.root,sent[1].id)).toEqual({map:undefined,message:'Why does this one wait?'})
+  await expect(native.invoke({token,request:{op:'lead',id:'lead-bad',message:'Why does this one wait?',
+    resources:['local'],history:[],map:'held-job'}})).rejects.toThrow(/map ID|Invalid/)
+  expect(readdirSync(join(native.root,'.spool','runs')).filter(id=>id.startsWith('lead-'))).toHaveLength(2)
 })

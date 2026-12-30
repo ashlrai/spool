@@ -57,6 +57,32 @@ struct Current {
     draft: Option<Draft>,
     checked_case: Option<Value>,
 }
+
+/// A map ID is one kind and one name, such as `job:ID` or `account:ID`.
+fn map_id(id: &str) -> Result<&str> {
+    let Some((kind, own)) = id.split_once(':') else {
+        bail!("Invalid map ID");
+    };
+    ensure!(
+        matches!(
+            kind,
+            "job"
+                | "account"
+                | "agent"
+                | "computer"
+                | "change"
+                | "limit"
+                | "model"
+                | "tool"
+                | "maker"
+                | "decision"
+                | "fault"
+        ),
+        "Invalid map ID"
+    );
+    identifier(own)?;
+    Ok(id)
+}
 pub struct Bridge {
     pub engine: Engine,
     data: PathBuf,
@@ -1330,6 +1356,7 @@ impl Bridge {
                 resources,
                 pick,
                 focus,
+                map,
             } => {
                 ws.trusted()?;
                 let _lock = self
@@ -1363,6 +1390,9 @@ impl Bridge {
                     .map(|h| json!({"role":h.role,"text":h.text,"quoted":h.quoted}))
                     .collect();
                 let mut body = json!({"version":1,"message":message,"history":history});
+                if let Some(map) = map {
+                    body["map"] = json!(map_id(&map)?);
+                }
                 if let Some(item) = focus {
                     // The engine retrieves the single reviewed body, checks audience and
                     // revision, and keeps the private binding out of provider context.

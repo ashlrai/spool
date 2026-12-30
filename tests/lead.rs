@@ -248,6 +248,61 @@ fn the_leader_asks_a_person_and_knows_the_answer_in_its_next_turn() {
 }
 
 #[test]
+fn the_leader_is_told_what_the_person_looks_at_apart_from_the_question() {
+    let f = Fixture::new();
+    let asked = json!({"version":1,"message":"Why does this one wait?","map":"job:held-job"});
+    let result = f.cli(
+        &[
+            "lead",
+            "--id",
+            "look",
+            "--resource",
+            "primary,next",
+            "--all-in",
+            "--live",
+        ],
+        &asked.to_string(),
+        0,
+    );
+    assert_eq!(result["status"], "verified");
+    let request = f.read("primary.input");
+    let body: Value =
+        serde_json::from_str(request["files"]["request.json"].as_str().unwrap()).unwrap();
+    assert_eq!(body["map"], "job:held-job");
+    assert_eq!(body["message"], "Why does this one wait?");
+    assert!(!body["message"].as_str().unwrap().contains("held-job"));
+    assert!(
+        request["goal"]
+            .as_str()
+            .unwrap()
+            .contains("map ID of what the person looks at")
+    );
+    let snapshot = f.read(".spool/runs/look/lead.json");
+    assert_eq!(snapshot["request"]["map"], "job:held-job");
+    assert_eq!(snapshot["request"]["message"], "Why does this one wait?");
+
+    let without = json!({"version":1,"message":"Why does this one wait?"});
+    f.cli(
+        &[
+            "lead",
+            "--id",
+            "plain",
+            "--resource",
+            "primary,next",
+            "--all-in",
+            "--live",
+        ],
+        &without.to_string(),
+        0,
+    );
+    let request = f.read("primary.input");
+    let body: Value =
+        serde_json::from_str(request["files"]["request.json"].as_str().unwrap()).unwrap();
+    assert!(body.get("map").is_none());
+    assert_eq!(body["message"], "Why does this one wait?");
+}
+
+#[test]
 fn ordered_solo_writer_sees_frozen_fleet_and_private_conversation_only() {
     let f = Fixture::new();
     let result = f.cli(LEAD, TURN, 0);
@@ -1196,6 +1251,10 @@ fn malformed_inputs_and_team_only_resources_never_reach_collectors() {
         &json!({"version":1,"message":"a".repeat(8193)}).to_string(),
         &json!({"version":1,"message":"x","history":vec![json!({"role":"user","text":"x"});17]})
             .to_string(),
+        &json!({"version":1,"message":"PRIVATE_","map":"held-job"}).to_string(),
+        &json!({"version":1,"message":"PRIVATE_","map":"job:"}).to_string(),
+        &json!({"version":1,"message":"PRIVATE_","map":"job:../x"}).to_string(),
+        &json!({"version":1,"message":"PRIVATE_","map":"jobs:held-job"}).to_string(),
         &" ".repeat(65_537),
     ] {
         f.cli(LEAD, raw, 2);

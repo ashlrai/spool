@@ -439,7 +439,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     setCarried(next)
   }
   const leadFirst=(id:string)=>{saveRouting([id,...leaders.filter(x=>x!==id)].slice(0,16));tell(workerName(id)+' is asked first.')}
-  async function ask(message:string,context:boolean,{resume,review,of}:{resume?:string;review?:{id:string;focus:LeadFocus};of?:Asked}={}){
+  async function ask(message:string,context:boolean,{resume,review,of,map}:{resume?:string;review?:{id:string;focus:LeadFocus};of?:Asked;map?:string}={}){
     const focus=review?.focus
     if(!requireTrust()||asking.current)return false
     const resources=of?[of.worker]:leaders
@@ -455,7 +455,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     if(carried&&!focus)prior.unshift({role:'user',text:`I worked on this in ${carried.tool} until now. This is how things stand there:\n\n${carried.text}`})
     setError('');setPending({id,message,at:Date.now(),of,file:session?.file});setSending(true);asking.current=true
     try{
-      const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{})})
+      const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{}),...(map?{map}:{})})
       if(focus&&(turn.id!==id||turn.focus?.id!==focus.id||!turn.status))throw Error('Leader receipt could not be matched.')
       if(turn.status!=='verified'&&turn.status!=='map')tell('Leader turn '+turn.status+'. Review its receipt before continuing.')
       await pullHistory().catch(report)

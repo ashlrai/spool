@@ -1,8 +1,8 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
-import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
-import type { Action, Trace, TraceCall, Turn } from './types'
+import { count, jobTitle, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
+import type { Action, Sheet, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
 import { Corner, Head } from './LeaderPlace'
@@ -16,6 +16,44 @@ import { kinds, openTrace } from './Trace'
 import { Markdown } from './Reading'
 import { Inbox } from './Inbox'
 import { CarriedNote, Steering } from './Outside'
+
+/** What the person looks at, as a map ID. The question never holds it. */
+export function looking(app:App):{map:string;says:string}|null{
+  const of=app.sheet
+  if(!of)return null
+  return lookingSheet(of)
+}
+function lookingSheet(of:Sheet):{map:string;says:string}|null{
+  switch(of.type){
+    case 'job':return {map:'job:'+of.id,says:jobTitle(of.id)}
+    case 'agent':return {map:'agent:'+of.id,says:workerName(of.id)}
+    case 'credit':
+    case 'connect':return {map:'account:'+of.account.id,says:of.account.name}
+    case 'case':return of.job?{map:'job:'+of.job,says:jobTitle(of.job)}:null
+    case 'trace':{
+      const job=of.run.startsWith('q-')?of.run.slice(2):null
+      return job?{map:'job:'+job,says:jobTitle(job)}:null
+    }
+    case 'node':{
+      const node=of.report.nodes.find(n=>n.id===of.id)
+      if(!node)return null
+      if(node.kind==='account')return {map:'account:'+node.id.replace(/^account:/,''),says:node.label}
+      if(node.kind==='computer')return {map:'computer:'+(node.id.replace(/^computer:/,'')||'local'),says:node.label}
+      if(node.kind==='worker'||node.kind==='agent'){
+        const id=node.id.startsWith('worker:')?node.id.slice(7):node.id.replace(/^agent:/,'')
+        return {map:'agent:'+id,says:workerName(id)}
+      }
+      return null
+    }
+    case 'access':case 'work':case 'add':case 'command':case 'route':case 'phone':case 'switch':case 'alone':case 'leftovers':
+    case 'factory':case 'draft':case 'challenge':case 'setup':case 'offer':case 'keys':
+      return null
+    default:{
+      const never:never=of
+      return never
+    }
+  }
+}
 
 /** Opens the leader and gives this part of it, at once, so what is typed next goes there. */
 export function leaderPart(app:App,id:'leader-message'|'leader-model'){flushSync(()=>app.setPanel(true));return document.getElementById(id)}
@@ -129,7 +167,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   </div>
 }
 
-type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void}
+type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void;carry:{map:string;says:string}|null;drop:()=>void}
 /** Where somebody was in the message field, under which version of the pool file. */
 type Wrote={token:string;from:number;to:number}|null
 /** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
@@ -137,7 +175,7 @@ export function Leader(props:LeaderProps){
   const [input,setInput]=useLasting('leader.text',''),wrote=useRef<Wrote>(null),{token}=props.app.session!
   return props.app.panel||props.state.layout.orb?<LeaderPanel key={token} {...props} input={input} setInput={setInput} wrote={wrote}/>:null
 }
-function LeaderPanel({app,state,close,dock,input,setInput,wrote}:LeaderProps&{input:string;setInput:(text:string)=>void;wrote:RefObject<Wrote>}){
+function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:LeaderProps&{input:string;setInput:(text:string)=>void;wrote:RefObject<Wrote>}){
   const [includeContext,setContext]=useLasting('leader.context',false)
   const [all,setAll]=useLasting('leader.all',false)
   const {profile}=useContext(LeaderIdentity)
@@ -145,6 +183,9 @@ function LeaderPanel({app,state,close,dock,input,setInput,wrote}:LeaderProps&{in
   const aside=useRef<HTMLElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
+  const seen=looking(app)??carry,[dropped,setDropped]=useState<string|null>(null)
+  const tag=seen&&dropped!==seen.map?seen:null
+  useEffect(()=>{if(!seen)setDropped(null)},[seen?.map])
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
   // A new version of the pool file draws the panel again. Who was in the message field gets back to the same place there.
   const {token}=app.session!
@@ -181,7 +222,7 @@ function LeaderPanel({app,state,close,dock,input,setInput,wrote}:LeaderProps&{in
     box.current?.focus()
     setInput('')
     if(asked.gone)asked.choose(who)
-    const ok=await app.ask(message,includeContext,{of:who?.way})
+    const ok=await app.ask(message,includeContext,{of:who?.way,map:tag?.map})
     if(!ok)setInput(input)
     else setContext(true)
   }
@@ -212,6 +253,8 @@ function LeaderPanel({app,state,close,dock,input,setInput,wrote}:LeaderProps&{in
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={includeContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' is selected':'Spool picks'}.</p>}
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
+      {ready&&tag&&<div className="looking"><span title={tag.map}>{tag.says}</span>
+        <IconButton text="Remove" icon={X} run={()=>{setDropped(tag.map);drop()}}/></div>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
           readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{

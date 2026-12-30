@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
@@ -9,7 +9,7 @@ import { Wordmark } from './Spools'
 import { FleetView, UsageView } from './FleetView'
 import { Community, Home, Work } from './Overview'
 import { Resources, Routes, Together } from './Resources'
-import { Leader, leaderPart, whoAnswers } from './Leader'
+import { Leader, leaderPart, looking, whoAnswers } from './Leader'
 import { LeaderOrb } from './LeaderPlace'
 import { LeaderIdentity, useLeaderIdentity } from './LeaderProfile'
 import { Live } from './Live'
@@ -170,9 +170,17 @@ function Desktop(){
   const [sheet,leaves]=useLeaving(app.sheet)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
-  const showLeader=()=>(leaderPart(app,'leader-message')??document.querySelector<HTMLElement>('.leader'))?.focus()
+  const [carry,setCarry]=useState<{map:string;says:string}|null>(null)
+  const showLeader=()=>{
+    const item=looking(app)
+    if(item)setCarry(item)
+    // A modal dialog keeps the rest of the page from the keyboard, so it closes and the item stays.
+    if(app.sheet)flushSync(()=>app.close())
+    return (leaderPart(app,'leader-message')??document.querySelector<HTMLElement>('.leader'))?.focus()
+  }
   const focusOrb=()=>document.getElementById('leader-orb')?.focus()
   const hideLeader=()=>{
+    setCarry(null)
     if(orb){flushSync(()=>app.setPanel(false));focusOrb()}
     else{flushSync(()=>app.setPanel(false));document.querySelector<HTMLButtonElement>('.topbar button[aria-label="Show leader"]')?.focus()}
   }
@@ -191,14 +199,16 @@ function Desktop(){
     function keyboard(e:KeyboardEvent){
       const key=e.key.toLowerCase()
       if(e.key==='Escape'&&!e.defaultPrevented&&!app.sheet&&(orb||window.innerWidth<1140)&&app.panel)hideLeader()
-      if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
+      if(!(e.ctrlKey||e.metaKey)||e.altKey||!app.session)return
+      // The leader still opens from a dialog, and takes what that dialog shows.
+      if(key==='l'){e.preventDefault();showLeader();return}
+      if(app.sheet)return
       if(/^[-+=]$/.test(key)){
         e.preventDefault()
         const next=textSizes[textSizes.findIndex(([size])=>size===app.textSize)+(key==='-'?-1:1)]
         if(next)app.setTextSize(next[0])
       }
       else if(key==='k'){e.preventDefault();app.open({type:'command'})}
-      else if(key==='l'){e.preventDefault();showLeader()}
       else if(key==='j'){e.preventDefault();whoAnswers(app)}
       else if(key==='b'){e.preventDefault();state.toggleRail()}
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
@@ -206,7 +216,7 @@ function Desktop(){
       else if(key==='r'){e.preventDefault();void app.pull(true)}
       else if(numbered[Number(key)-1]){e.preventDefault();app.navigate(numbered[Number(key)-1])}
     }
-    window.addEventListener('keydown',keyboard);return()=>window.removeEventListener('keydown',keyboard)
+    window.addEventListener('keydown',keyboard,true);return()=>window.removeEventListener('keydown',keyboard,true)
   },[app,state])
   // A row of the item in the menu bar opens its place here.
   useEffect(()=>{
@@ -233,7 +243,7 @@ function Desktop(){
           <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
         {app.panel&&<button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/>}
-        <Leader key={app.session.file} app={app} state={state} close={hideLeader} dock={dockLeader}/>
+        <Leader key={app.session.file} app={app} state={state} close={hideLeader} dock={dockLeader} carry={carry} drop={()=>setCarry(null)}/>
         {orb&&!app.panel&&<LeaderOrb state={state} open={showLeader}/>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}
