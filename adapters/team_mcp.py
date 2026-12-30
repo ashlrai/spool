@@ -169,19 +169,17 @@ def source_map(files):
 
 
 def arguments(name, fields, actor, proposal=None):
+    op, _, required, optional = (TOOLS if proposal is None else PROPOSAL)[name]
+    require(set(required) <= fields.keys() <= set(required + optional))
     if proposal is not None:
-        op = PROPOSAL[name][0]
         argv = ["proposal", op, "--agent", actor, "--id", proposal]
         if op == "request":
-            require(not fields)
             return argv, b""
-        require(fields.keys() == {"request_sha256", "edits"} and matches(fields["request_sha256"], DIGEST))
+        require(matches(fields["request_sha256"], DIGEST))
         source_map(fields["edits"])
         body = encode(dict(version=1, **fields))
         require(len(body) <= FRAME_LIMIT)
         return argv + ["--mcp"], body
-    op, _, required, optional = TOOLS[name]
-    require(set(required) <= fields.keys() <= set(required + optional))
     for key, value in fields.items():
         if key in ("offset", "revision") and isinstance(value, float) and value.is_integer():
             # JSON Schema counts 16.0 as an integer. The CLI needs plain digits.
