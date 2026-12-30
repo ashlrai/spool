@@ -66,7 +66,7 @@ struct Line {
     options: Options,
 }
 
-fn seconds(text: &str) -> Result<u64, String> {
+pub(crate) fn seconds(text: &str) -> Result<u64, String> {
     let wrong = || "use a number with m, h, d or w, such as 6h".to_owned();
     let (at, unit) = text.char_indices().next_back().ok_or_else(wrong)?;
     let unit = match unit {
