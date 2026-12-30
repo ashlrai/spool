@@ -853,7 +853,7 @@ impl Engine<'_> {
         if self.permissions.all_in {
             let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
             (ledger.early, ledger.given) = (standing.early, standing.given);
-            ledger.last = standing.last;
+            (ledger.last, ledger.unbegun) = (standing.last, standing.unbegun);
         }
         Ok(ledger)
     }
