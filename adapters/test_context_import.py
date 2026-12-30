@@ -248,6 +248,16 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_unsupported_zip_version_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        member = zipfile.ZipInfo("summary.md")
+        member.extract_version = 99
+        bundle.write_bytes(archive([(member, ANS)]))
+        args = self.args("claude-memory", bundle, "--member", member.filename)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_archive_with_undecodable_member_name_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])

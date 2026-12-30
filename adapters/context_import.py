@@ -254,8 +254,8 @@ def read_source(args):
         return source_file(path, limit)
     try:
         return source_file(path, limit, args.member)
-    # zipfile raises ValueError, not BadZipFile, for a member name it cannot decode.
-    except (zipfile.BadZipFile, zlib.error, ValueError):
+    # zipfile raises ValueError for undecodable names and NotImplementedError for newer ZIP versions.
+    except (zipfile.BadZipFile, zlib.error, ValueError, NotImplementedError):
         raise Refused("unsupported_format")
 
 
