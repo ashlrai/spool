@@ -210,7 +210,7 @@ class Mission:
     def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
-        raw = pins.contents.get(path)
+        raw = pins.contents.pop(path, None)
         fd = os.open(self.path, open_flags())
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(fd)
@@ -431,7 +431,6 @@ def main():
     missions = [Mission(path, pins, seen) for path in app.mission]
     if len({m.path for m in missions}) != len(missions):
         cli.error("mission")
-    pins.contents.clear()
     while True:
         time.sleep(app.interval)
         pins.check()

@@ -1696,6 +1696,27 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertEqual(sum(reads), mission_size)
 
+    def test_startup_caches_only_one_mission_body_at_a_time(self):
+        raw = self.mission.read_bytes()
+        pins = watch.Pins()
+        seen = {}
+        pin = pins.pin
+        sizes = []
+
+        def count(path, kind="input"):
+            target = pin(path, kind)
+            if kind == "mission":
+                sizes.append(sum(len(body) for body in pins.contents.values()))
+            return target
+
+        with patch.object(pins, "pin", count):
+            for i in range(32):
+                path = self.root / f"mission-{i}.json"
+                path.write_bytes(raw)
+                watch.Mission(path, pins, seen)
+        self.assertEqual(sizes, [len(raw)] * 32)
+        self.assertFalse(pins.contents)
+
     def test_mission_already_pinned_as_verify_file_is_still_loaded(self):
         second = self.root / "second.json"
         second.write_bytes(self.mission.read_bytes())
