@@ -434,6 +434,19 @@ fn proposal(
         }
         row["delivery"] = hub.offer_repair(repo, name, &head, &on, &title, &body)?;
         row["delivery"]["branch"] = json!(head);
+        // The request has it now, so nobody needs what was made on an earlier commit.
+        let made = format!("refs/heads/spool/{name}-repairs/");
+        let form = "--format=%(refname) %(objectname) %(parent) %(if)%(worktreepath)%(then)used%(else)free%(end)";
+        for line in tree.text(&["for-each-ref", form, &made])?.lines() {
+            let [old, commit, from, "free"] = *line.split(' ').collect::<Vec<_>>() else {
+                continue;
+            };
+            // Its name is made from what it stands on. With more in it, it is somebody's own.
+            let own = format!("{made}{}", hash(&(from, package, version, fixed))?);
+            if old == own && old != reference {
+                tree.git(&["update-ref", "-d", old, commit], &[])?;
+            }
+        }
     }
     Ok(row)
 }
@@ -643,6 +656,9 @@ esac
         assert_eq!(git(&["ls-remote", "--heads", "origin", head])?, previous);
         assert_eq!(updated["proposals"][0]["delivery"]["status"], "retargeted");
         assert_eq!(updated["proposals"][0]["delivery"]["base"], "maintainer");
+        // What was made on the commit before is not needed any more.
+        let local = git(&["for-each-ref", "refs/heads/spool/npm-repairs/"])?;
+        assert_eq!(local.lines().count(), 2, "{local}");
         assert!(!root.join(format!("main.{id}.body")).exists());
 
         git(&["push", "-q", "origin", "HEAD:other"])?;

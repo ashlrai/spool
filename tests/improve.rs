@@ -1516,6 +1516,106 @@ fn a_judge_that_ends_at_once_refuses_nothing_before_the_landing_either() {
 }
 
 #[test]
+fn a_fault_outlives_a_new_name_of_its_area() {
+    let f = faulty();
+    let area = |name: &str, file: &str| json!([{"id":name,"files":[file],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]}]);
+    // Nobody who is left has its file, so it stays open and is no reason to undo anything.
+    f.program(json!({"areas":area("whole", "whole.py")}));
+    f.lands_first();
+    f.pass();
+    let done = f.pass();
+    assert_eq!(done["faults"]["open"], 1, "{done}");
+    let faults = done["open_faults"].to_string();
+    assert!(faults.contains("improve-main-mean-1"), "{faults}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+    // Another name for the same files gets it.
+    f.program(json!({"areas":area("average", "code_.py")}));
+    f.lands_first();
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    f.changes(
+        LISTED,
+        test,
+        "Take the mean of a generator. It had no length.",
+    );
+    let done = f.pass();
+    let open = done["open"].as_array().unwrap();
+    let repair = open.iter().find(|c| c["repairs"] == "improve-main-mean-1");
+    assert_eq!(repair.unwrap()["area"], "average", "{done}");
+    f.turns(2);
+    assert_eq!(f.pass()["faults"]["repaired"], 1);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), LISTED.trim());
+}
+
+#[test]
+fn what_was_changed_in_the_folder_of_one_job_stops_no_other() {
+    let f = four_parts("import a, b, c, d");
+    f.lands_first();
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let made = f
+        .root()
+        .join(".spool/runs/q-improve-main-a-1/candidate/a.py");
+    fs::write(made, "def value():\n    return 7\n").unwrap();
+    // One waits for its landing when that happens, too.
+    f.pass();
+    let done = f.pass();
+    assert_eq!(done["landed"], 3, "{done}");
+    let rows = done["recent"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["job"] == "improve-main-a-1");
+    assert_eq!(row.unwrap()["state"], "overtaken");
+    // Its area is free again.
+    f.json(&["queue", "work", "--live"]);
+    f.pass();
+    assert_eq!(f.pass()["landed"], 4);
+}
+
+#[test]
+fn a_judge_reads_a_change_without_the_files_around_it_or_not_at_all() {
+    // The change is small and its file is not.
+    let long = format!("{CODE}{}", "# A line of a longer file.\n".repeat(2500));
+    let f = Factory::new();
+    fs::write(f.root().join("app/code_.py"), &long).unwrap();
+    f.commit("Longer");
+    let fixed = long.replace(CODE, FIXED);
+    f.change(&fixed, "Return zero for an empty list. It divided by zero.");
+    let pool = f.root().join("pool.json");
+    edit(&pool, |pool| {
+        pool["resources"]["ann"]["context_bytes"] = json!(1 << 20);
+        pool["resources"]["bob"]["context_bytes"] = json!(1 << 16);
+    });
+    f.round();
+    let read = f.asked(true);
+    assert_eq!(read.len(), 1);
+    let files = read[0]["files"].as_object().unwrap();
+    assert!(files.contains_key("after/check.py") && !files.contains_key("after/code_.py"));
+    assert!(
+        files["change.diff"]
+            .as_str()
+            .unwrap()
+            .contains("if rows else 0")
+    );
+    assert_eq!(f.pass()["landed"], 1);
+
+    // Nobody lets a change land whose end they did not see.
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n".repeat(2000);
+    f.changes(
+        &long.replace(CODE, LISTED),
+        &test,
+        "Take the mean of a generator. It had no length.",
+    );
+    f.turns(1);
+    let done = f.pass();
+    let row = done["refusals"].as_array().unwrap().last().unwrap();
+    assert!(
+        row["why"]
+            .to_string()
+            .contains("larger than any of its judges"),
+        "{done}"
+    );
+    assert_eq!(f.asked(true).len(), 1);
+}
+
+#[test]
 fn an_area_can_have_its_changes_judged_before_they_land() {
     let f = four_parts("import a, b, c, d");
     let mut program: Value =
@@ -4118,6 +4218,41 @@ fn an_issue_without_an_area_is_sorted_once_by_a_worker() {
     assert_eq!(f.requests("area").len(), 1);
 }
 
+/// Only an agent can say that it fits nowhere.
+#[cfg(unix)]
+#[test]
+fn an_issue_that_nobody_looked_at_still_finds_its_area() {
+    let f = with_issues(&[issue(12, "An empty list fails", &[])]);
+    f.sorts("mean");
+    let sorting = || {
+        f.pass();
+        assert!(f.waits(12).contains("find its area"), "{}", f.waits(12));
+        let mut job = Value::Null;
+        f.remember(|old| job = old["tracker"]["issues"]["12"]["sorting"].clone());
+        job
+    };
+    let first = sorting();
+    f.json(&["queue", "cancel", first.as_str().unwrap()]);
+    let second = sorting();
+    assert_ne!(first, second);
+    // The line breaks, and the job waits for it. When that happened twice, it can pay for
+    // no other call, so another one asks.
+    let away = f.root().join("away");
+    fs::write(&away, "").unwrap();
+    f.json(&["queue", "work", "--live"]);
+    if f.requests("area").len() == 1 {
+        assert_eq!(sorting(), second);
+        f.json(&["queue", "retry", second.as_str().unwrap()]);
+        f.json(&["queue", "work", "--live"]);
+    }
+    assert_eq!(f.requests("area").len(), 2);
+    fs::remove_file(&away).unwrap();
+    assert_eq!(sorting(), second);
+    f.turns(4);
+    assert_eq!(f.requests("area").len(), 3);
+    assert_eq!(f.asked_for("An empty list fails"), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_issue_edited_back_to_a_sorted_text_is_not_sorted_again() {
@@ -4296,6 +4431,53 @@ fn an_issue_counts_only_while_its_label_can_be_seen() {
     f.turns(3);
     assert_eq!(f.asked_for("An empty list fails"), 0);
     assert!(!f.asked(false).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_approval_that_is_taken_back_stops_what_was_begun_for_it() {
+    let asked = [issue(12, "An empty list fails", &["mean"])];
+    // Before an agent has it, once it is written, and while a judge reads it.
+    for begun in 0..3 {
+        let f = with_issues(&asked);
+        f.pass();
+        if begun > 0 {
+            f.json(&["queue", "work", "--live"]);
+        }
+        if begun > 1 {
+            assert_eq!(f.pass()["open"][0]["state"], "judging");
+        }
+        // Nothing else begins meanwhile.
+        f.json(&["improve", "pause"]);
+        f.issues(&[]);
+        f.pass();
+        let done = f.pass();
+        let row = done["recent"].as_array().unwrap().last().unwrap();
+        assert_eq!(row["issue"], 12, "{done}");
+        assert_eq!(row["state"], "overtaken", "{begun}: {done}");
+        f.turns(3);
+        assert_eq!(f.pass()["landed"], 0, "{begun}");
+        assert_eq!(f.asked_for("An empty list fails"), usize::from(begun > 0));
+        assert!(!f.root().join("request").exists());
+        // The label comes back, and with it the approval of the same words.
+        f.json(&["improve", "continue"]);
+        f.issues(&asked);
+        f.round();
+        assert_eq!(f.waits(12), "Landed on the branch.");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_closes_no_issue_that_lost_its_label_before_the_merge() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.ci("");
+    f.round();
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.issues(&[]);
+    f.ci("SUCCESS");
+    f.until("merged", json!(1));
+    assert!(!f.request()["body"].to_string().contains("Closes"));
 }
 
 #[cfg(unix)]
@@ -5236,6 +5418,38 @@ fn several_failures_for_one_reason_wake_the_leader_with_spool_facts() {
     assert_eq!(family_of(&f, "repeats-"), "repeats");
 }
 
+#[test]
+fn the_leader_hears_of_one_reason_again_only_when_it_is_twice_as_many() {
+    let f = Factory::new();
+    // One agent costs two units, so a turn of the leader can cost four. After two changes
+    // the first budget does not have that left.
+    edit(&f.root().join("pool.json"), |pool| {
+        pool["resources"]["bob"]["units"] = json!(2);
+    });
+    let told = || {
+        let turns = f.requests("answer");
+        let facts = turns
+            .iter()
+            .map(|t| t["files"]["facts.json"].as_str().unwrap());
+        let facts = facts.map(|facts| serde_json::from_str::<Value>(facts).unwrap());
+        facts
+            .map(|facts| facts["how_many"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    f.fails("Nothing new.");
+    f.program(json!({"attempts":1, "budget":4}));
+    f.turns(2);
+    assert_eq!(f.pass()["granted_units"], 2);
+    assert_eq!(told(), [0; 0]);
+    f.program(json!({"attempts":1}));
+    f.turns(5);
+    let done = f.pass();
+    assert_eq!(told(), [2, 4]);
+    // One for each change, the open one too, and one for each turn of the leader.
+    let changes = f.asked(false).len() as u64 + 1;
+    assert_eq!(done["granted_units"], changes + 2);
+}
+
 fn family_of(f: &Factory, prefix: &str) -> String {
     let dir = fs::read_dir(f.root().join(".spool/runs"))
         .unwrap()
@@ -5455,6 +5669,22 @@ fn at_once_starts_that_many_disjoint_areas() {
         .filter(|name| name.starts_with("work-"))
         .collect();
     assert_eq!(trees.len(), 2, "{trees:?}");
+}
+
+#[test]
+fn a_loop_without_at_once_clears_the_folders_of_the_time_with_it() {
+    let f = four_parts("import a, b, c, d");
+    let file = f.root().join("improve.json");
+    let without: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    edit(&file, |program| program["at_once"] = json!(2));
+    f.pass();
+    fs::write(&file, without.to_string()).unwrap();
+    f.json(&["queue", "work", "--live"]);
+    f.pass();
+    let names = fs::read_dir(f.root().join(".spool/improve/main")).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let rooms: Vec<_> = names.filter(|name| name.starts_with("work-")).collect();
+    assert!(rooms.is_empty(), "{rooms:?}");
 }
 
 #[test]
