@@ -28,6 +28,7 @@ async function openAccount({ subscribed = false, checkout = () => Response.json(
         { id: 'team', name: 'Team', paid: true, checkout_available: { month: true, year: false } },
       ],
     })
+    if (path === '/api/cloud/resources') return Response.json({ resources: [] })
     assert.equal(path, '/api/billing/checkout')
     assert.equal(options.method, 'POST')
     assert.equal(options.headers['X-CSRF-Token'], 'c')
