@@ -16,6 +16,7 @@ from fractions import Fraction
 from functools import lru_cache
 import json
 import os
+from os import pathsep
 import re
 import shutil
 import signal
@@ -608,6 +609,10 @@ def fetch(provider, timeout, *, want_models=True):
     if not env["PATH"]:
         not_started(provider)
     # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.
+    env["PATH"] = pathsep.join(
+        entry for entry in env["PATH"].split(pathsep)
+        if os.path.isabs(entry) and (not WINDOWS or os.path.splitdrive(entry)[0])
+    )
     binary = shutil.which(command[0] + (".exe" if WINDOWS else ""), path=env["PATH"])
     if binary is None:
         not_started(provider)

@@ -4,6 +4,7 @@ import contextlib
 from datetime import datetime, timezone
 import io
 import json
+from os import pathsep
 from pathlib import Path
 import shlex
 import subprocess
@@ -497,6 +498,12 @@ print(json.dumps(%r))
                "on standard input without --fetch.")
         for args in (CLAUDE, GOOGLE):
             self.assertEqual(self.reject(PRIVATE, *args, "--fetch", why=why), 1)
+
+    def test_fetch_passes_only_absolute_path_entries_to_the_cli(self):
+        # The fake CLI checks that PATH contains only its own directory.
+        home = self.fake_cli("agy", f"print(json.dumps({agy()!r}))")
+        self.env["PATH"] = pathsep.join((str(home), "", ".", "bin"))
+        self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
     def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):
         env = dict(HOME="home", PATH=".")
