@@ -61,6 +61,112 @@ fn four_go_out(culprit: &str, log: &str) -> Factory {
 }
 
 #[cfg(unix)]
+impl Factory {
+    /// In front of git or gh stands a script, which can let the call through with `on`.
+    fn before(&self, tool: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.root().join("bin");
+        let (file, real) = (bin.join(tool), bin.join("real-gh"));
+        let on = if tool == "gh" {
+            if !real.exists() {
+                fs::rename(&file, &real).unwrap();
+            }
+            format!("exec {real:?} \"$@\"")
+        } else {
+            "PATH=${PATH#*:} exec git \"$@\"".into()
+        };
+        let text = format!("#!/bin/sh\non() {{ {on}; }}\n{script}\non \"$@\"\n");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_line_to_github_that_hangs_holds_up_no_change() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let hung = f.root().join("hung");
+    let hangs = format!("echo x >> {hung:?}; exec sleep 600");
+    let git = format!("for a; do case $a in ls-remote|fetch|push) {hangs};; esac; done");
+    f.before("git", &git);
+    f.before("gh", &hangs);
+    let start = Instant::now();
+    let mut run = f.spawn(&["improve", "run", "improve.json", "--for-seconds", "300"]);
+    let landed = |f: &Factory| f.json(&["improve", "status", "--all"])["landed"].clone();
+    while landed(&f).as_u64().unwrap_or(0) < 2 {
+        // One call that hangs may take two minutes.
+        assert!(start.elapsed().as_secs() < 110, "{}", landed(&f));
+        assert!(run.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(fs::read_to_string(hung).unwrap(), "x\n");
+    f.json(&["queue", "stop"]);
+    run.wait().unwrap();
+    let done = f.json(&["improve", "status", "--all"]);
+    assert_eq!(done["delivery"]["why"], "GitHub gives no answer.");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_does_not_go_out_says_why_and_since_when() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let start = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    let start = start.as_secs();
+    let refused = |verb: &str, said: &str| {
+        format!("for a; do [ \"$a\" = {verb} ] && {{ printf '%b\\n' {said:?} >&2; exit 128; }}; done")
+    };
+    let there = "https://op:hunter2@github.com/acme/app/";
+    let none = format!("fatal: unable to access '{there}': Could not resolve host: github.com");
+    let denied = "Warning: Permanently added a host.\nremote: Permission to acme/app.git denied.";
+    for (tool, script, says) in [
+        (
+            "git",
+            refused("ls-remote", &none),
+            "`git ls-remote` failed: fatal: unable to access 'https://github.com/acme/app/': \
+             Could not resolve host: github.com",
+        ),
+        (
+            "git",
+            refused("push", denied),
+            "`git push` failed: Permission to acme/app.git denied.",
+        ),
+        (
+            "gh",
+            "echo 'To use a token, set GH_TOKEN.' >&2; exit 4".into(),
+            "Nobody is signed in to GitHub here. Run `gh auth login`.",
+        ),
+        (
+            "gh",
+            "echo 'HTTP 401: Bad credentials for ghp_hunter2' >&2; exit 1".into(),
+            "`gh pr` failed: HTTP 401: Bad credentials for [a key]",
+        ),
+        (
+            "gh",
+            "echo '<html>Welcome to our network</html>'; exit".into(),
+            "`gh pr` got an answer that is not GitHub's. A network can want a sign-in of its own",
+        ),
+    ] {
+        f.before("git", "");
+        f.before("gh", "");
+        f.before(tool, &script);
+        let done = f.pass();
+        assert_eq!(done["delivery"]["why"], says);
+        let inbox = f.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().iter();
+        let entry = all.find(|e| e["ask"] == "Look at why nothing goes out to GitHub.");
+        let since = entry.unwrap_or_else(|| panic!("{inbox}"))["since"].as_u64();
+        assert!(since.is_some_and(|at| at >= start), "{inbox}");
+    }
+    f.before("git", "");
+    f.before("gh", "");
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["why"], Value::Null);
+    assert_eq!(done["delivery"]["stuck"], Value::Null);
+}
+
+#[cfg(unix)]
 #[test]
 fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
     // The log can name its file, as Windows does it. Then one try is enough,

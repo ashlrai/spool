@@ -379,6 +379,12 @@ owner. If it is not clear which one that is, it does nothing on GitHub and
 `spool improve status` says why. Spool gives the workers no sign-in for GitHub, but one
 that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
 
+If nothing can go out, changes go on landing here, and Spool tries again every five
+minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
+first line that `git` or `gh` said about it, without keys. After a call that gets no
+answer at all, for example because a VPN is down, nothing here asks GitHub for five
+minutes.
+
 ## Run the Spool that this loop improves
 
 For a loop that improves Spool itself, add `"newest": {}` beside `ship`, which it
