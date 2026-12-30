@@ -489,6 +489,30 @@ fn a_shift_that_hangs_itself_is_noticed_by_whoever_asks() {
 }
 
 #[test]
+fn a_shift_that_has_just_begun_is_not_blamed_for_the_night_before() {
+    let factory = Factory::new();
+    fs::create_dir_all(factory.state().join("queue")).unwrap();
+    let shift = File::create(factory.state().join("queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let row = json!({"kind":"landing","key":"main","since":now() - 1300 * MINUTE,"places":3,
+        "why":"a check fails","does":"Spool set it aside."});
+    let at = now() - 1200 * MINUTE;
+    let look = json!({"as_of":at,"began":at,"events":[row]});
+    fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+    // It runs all checks before its first look.
+    let begun = |minutes: u64| {
+        let file = File::create(factory.state().join("queue/worker.json")).unwrap();
+        let ago = Duration::from_secs(minutes * MINUTE);
+        file.set_modified(SystemTime::now() - ago).unwrap();
+        factory.status(&["queue", "status"])["still"].clone()
+    };
+    assert_eq!(begun(0), Value::Null);
+    let found = begun(12);
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert!(says(&found[0]).starts_with("The queue stood still for 12 minutes: "));
+}
+
+#[test]
 fn a_person_reads_it_before_everything_else() {
     let factory = Factory::new();
     fs::create_dir_all(factory.state().join("queue")).unwrap();

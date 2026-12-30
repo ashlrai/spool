@@ -1880,6 +1880,12 @@ fn a_change_that_arrived_says_what_it_waited_for() {
     let way: Value = serde_json::from_str(&line).unwrap();
     assert_eq!((&way["area"], &way["to"]), (&json!("mean"), &json!("main")));
     assert!(way["took"]["computer"].as_u64() >= Some(1), "{way}");
+    let request = json!("https://github.com/acme/app/pull/7");
+    assert_eq!(
+        (&way["request"], &way["passed"]),
+        (&request, &json!(true))
+    );
+    assert_eq!(f.json(&["outcome"])["verified_outcome"], 1);
     let said = f.json(&["analytics"]);
     assert_eq!(said["way"]["changes"], 1);
     let first = said["says"].as_str().unwrap();
@@ -1894,6 +1900,32 @@ fn a_change_that_arrived_says_what_it_waited_for() {
     assert!(ms("works") >= Some(1000), "{places:?}");
     assert!(ms("no_job") > ms("works"), "{places:?}");
     assert_eq!(said["places"]["accounts"].as_array().unwrap().len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_somebody_merged_before_its_checks_passed_is_no_verified_outcome() {
+    for (status, conclusion) in [("COMPLETED", "FAILURE"), ("IN_PROGRESS", "")] {
+        let f = on_github();
+        f.program(json!({"ship":{"every_minutes":0}}));
+        let mac = |status: &str, conclusion: &str| {
+            f.checks(json!([{"name":"Mac","status":status,"conclusion":conclusion}]));
+        };
+        mac("IN_PROGRESS", "");
+        f.round();
+        f.pass();
+        mac(status, conclusion);
+        let head = f.git(&["ls-remote", "origin", "spool/improve"]);
+        let head = head.split_whitespace().next().unwrap();
+        let merge = ["pr", "merge", "7", "--match-head-commit", head];
+        let gh = Command::new(f.root().join("bin/gh")).args(merge).status();
+        assert!(gh.unwrap().success());
+        assert_eq!(f.pass()["delivery"]["merged"], 1);
+
+        let line = fs::read_to_string(f.root().join(".spool/queue/arrived.jsonl")).unwrap();
+        assert!(line.contains("/pull/7"), "{line}");
+        assert_eq!(f.json(&["outcome"])["verified_outcome"], 0, "{line}");
+    }
 }
 
 #[cfg(unix)]

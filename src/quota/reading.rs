@@ -309,7 +309,10 @@ impl Usage {
                 };
                 let first = old.doubt.filter(|first| first.same(&new)).unwrap_or(new);
                 let doubt = (plan && (moved || more)).then_some(Doubt { used, ..first });
-                if doubt.is_some_and(|first| observed_at >= first.at + APART) {
+                if moved && at >= old.reset_at {
+                    // The period before ended while this was on its way, so it is
+                    // about the next one, and nothing before it counts any more.
+                } else if doubt.is_some_and(|first| observed_at >= first.at + APART) {
                     early = Some(old.reset_at);
                 } else {
                     if moved {
