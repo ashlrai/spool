@@ -45,6 +45,10 @@ pub struct Options {
     /// Check one commit instead of the files as they are now.
     #[arg(long)]
     commit: Option<String>,
+    /// Leave out each check that finds all of its files as they are in this commit, such as
+    /// the one a change begins at. Whoever checks that commit runs those.
+    #[arg(long, value_name = "COMMIT")]
+    since: Option<String>,
     /// Say what would run, and what is already known to pass.
     #[arg(long)]
     list: bool,
@@ -57,7 +61,7 @@ pub struct Options {
     /// Write a first `checks.json` from what the project runs as a check. Each
     /// one is run a few times to see which files it needs. With `--list`, say
     /// what that would run and run nothing.
-    #[arg(long, conflicts_with_all = ["commit", "all", "fix", "only", "except", "part"])]
+    #[arg(long, conflicts_with_all = ["commit", "since", "all", "fix", "only", "except", "part"])]
     write: bool,
     /// Only these groups, or checks such as `engine/vault`.
     #[arg(
@@ -103,6 +107,8 @@ fn share(text: &str) -> Result<(usize, usize), String> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Choice<'a> {
     pub(crate) again: bool,
+    /// Only what is not the same in this commit.
+    pub(crate) since: Option<&'a str>,
     /// Confirm a named check's own pass once, on the same files, without retries.
     pub(crate) confirm: bool,
     pub(crate) list: bool,
@@ -852,6 +858,42 @@ impl Room<'_> {
             (Some(build), Some(base)) => hash(&(own, &build.first, base)),
             _ => Ok(own),
         }
+    }
+
+    /// Take away what a commit has just like this, and say how many that were.
+    fn same(
+        &self,
+        plan: &Plan,
+        chosen: &[&Group],
+        checks: &mut Vec<Check>,
+        commit: &str,
+        habits: &Map<Habit>,
+    ) -> Result<usize> {
+        let files = self.source.files(&self.source.tree(Some(commit))?)?;
+        // A commit whose `checks.json` cannot be used checks nothing.
+        let Ok(Some(was)) = committed_plan(&self.source, &files) else {
+            return Ok(0);
+        };
+        if was.tools != plan.tools {
+            return Ok(0);
+        }
+        let groups = was.groups.iter();
+        let groups: Vec<_> = groups
+            .filter(|g| chosen.iter().any(|c| c.id == g.id))
+            .collect();
+        let Ok(before) = plan_checks(self, &was, &groups, &files, habits) else {
+            return Ok(0);
+        };
+        let before: BTreeMap<_, _> = before.iter().map(|c| (c.id.as_str(), c)).collect();
+        let all = checks.len();
+        checks.retain(|c| {
+            let same = before.get(c.id.as_str()).is_some_and(|was| {
+                // Nobody knows yet whether a new one also reads what it does not name.
+                was.key == c.key && (habits.contains_key(&c.id) || was.all == c.all)
+            });
+            !same
+        });
+        Ok(all - checks.len())
     }
 
     fn pass(&self, key: &str) -> PathBuf {
@@ -1740,6 +1782,10 @@ fn run_on(
         let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < c.limit as f64);
         checks.retain(short);
     }
+    let same = match choice.since {
+        Some(commit) => Some(room.same(&plan, &chosen, &mut checks, commit, &habits)?),
+        None => None,
+    };
     let peers = away::peers(memory, choice.hosts);
     for check in checks.iter_mut().filter(|c| !c.known) {
         for tools in peers.iter().filter_map(|p| p.tools()) {
@@ -1772,6 +1818,9 @@ fn run_on(
     let known = checks.iter().filter(|c| c.known).count();
     let mut todo: Vec<&Check> = checks.iter().filter(|c| !c.known).collect();
     let mut out = json!({"version":1,"checks":checks.len(),"known":known,"saved_seconds":saved.round() as u64});
+    if let Some(same) = same {
+        out["same"] = json!(same);
+    }
     if choice.list {
         out["status"] = json!("listed");
         out["run"] = json!(
@@ -2242,6 +2291,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         hosts: &hosts,
         away: opts.away,
         again: opts.all,
+        since: opts.since.as_deref(),
         list: opts.list,
         only: &opts.only,
         except: &opts.except,
