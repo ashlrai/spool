@@ -718,6 +718,16 @@ fn nothing_of_a_request_is_written_or_run_here() {
 }
 
 #[test]
+fn a_project_that_cannot_be_read_names_the_sign_in() {
+    let lab = Lab::new();
+    fs::write(lab.dir().join("gh"), "#!/bin/sh\nexit 4\n").unwrap();
+    let out = lab.spool(&["receive", "owner/project"]);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("gh auth status"), "{said}");
+}
+
+#[test]
 fn drafts_own_branches_and_others_are_left_alone() {
     let lab = Lab::new();
     lab.send(1, &[("docs/notes.md", &better())]);

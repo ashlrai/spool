@@ -175,7 +175,10 @@ impl<'a> GitHub<'a> {
 
     fn project(&self) -> Result<Project> {
         let path = format!("repos/{}", self.repo);
-        self.json(&["api", &path], "could not read the project")
+        self.json(
+            &["api", &path],
+            "could not read the project. Check its name, and that `gh auth status` says you are signed in",
+        )
     }
 
     /// Their own Git settings stay out of it. A filter there would change files.
