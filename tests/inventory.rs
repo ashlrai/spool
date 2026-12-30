@@ -863,6 +863,12 @@ fn a_connector_reading_from_the_future_never_replaces_the_saved_one() {
     let peer = &report["machines"][PEER];
     assert_eq!(peer["scan_failed"], true);
     assert_eq!(peer["connectors"], saved);
+    // It answered, so nobody has to look at the network.
+    let error = peer["scan_error"].as_str().unwrap();
+    assert!(
+        error.contains("clock") && !error.contains("online"),
+        "{error}"
+    );
     p.stub("ssh", &integrations(p.now + 10));
     let report = p.ok(&refresh);
     let peer = &report["machines"][PEER];
