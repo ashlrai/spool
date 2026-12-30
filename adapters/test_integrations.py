@@ -607,6 +607,16 @@ class Integrations(unittest.TestCase):
             self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
             self.safe(found)
 
+    def test_mcp_stops_reading_when_a_notification_exhausts_the_reply_budget(self):
+        child = wire(response(2, apps=[]), response(3, marketplaces=[]), {"method": "status"})
+        frames = child.stdout.getvalue()
+        child.stdout = io.BytesIO(frames + b"{")
+        found = {}
+        with patch("integrations.LIMIT", len(frames)), self.assertRaises(ValueError):
+            scan.server(child, found)
+        self.assertEqual(child.stdout.read(), b"{")
+        self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+
     def test_mcp_listing_stops_at_the_reply_byte_limit(self):
         child = wire(
             response(2, apps=[]),
