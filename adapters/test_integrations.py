@@ -547,6 +547,23 @@ class Integrations(unittest.TestCase):
             result["items"], [scan.item("google-drive", enabled=True, callable=False)]
         )
 
+    def test_merge_looks_up_each_label_once_per_record(self):
+        lookups = 0
+
+        class Label(str):
+            def __hash__(self):
+                nonlocal lookups
+                lookups += 1
+                return super().__hash__()
+
+        known = {}
+        key = Label("canva")
+        flags = [True, False] * 16
+        for enabled in flags:
+            scan.merge(known, scan.item(key, enabled=enabled))
+        self.assertEqual(lookups, len(flags))
+        self.assertEqual(known, {"canva": scan.item("canva")})
+
     def test_unknown_rows_do_not_allocate_placeholder_items(self):
         apps = [dict(APP, id=PRIVATE, runtimeName=PRIVATE) for _ in range(32)]
         servers = [dict(SERVER, name=PRIVATE) for _ in range(32)]

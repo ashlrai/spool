@@ -156,15 +156,13 @@ def source(state):
 def merge(known, record):
     if not record or not record["id"]:
         return 1
-    key = record["id"]
-    if key not in known:
-        known[key] = record
-    else:
+    current = known.setdefault(record["id"], record)
+    if current is not record:
         # Multiple scopes may disagree. Never mix positive evidence from
         # distinct installations to invent a single working connection.
         for field, value in record.items():
-            if known[key][field] != value:
-                known[key][field] = "unknown" if field == "auth" else None
+            if current[field] != value:
+                current[field] = "unknown" if field == "auth" else None
     return 0
 
 
