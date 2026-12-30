@@ -297,7 +297,7 @@ class Site(unittest.TestCase):
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", "/connect", "/resources", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():

@@ -166,3 +166,5 @@ export async function handler(request) {
   }
   return json({error: 'not_found'}, 404)
 }
+
+export const POST = handler
