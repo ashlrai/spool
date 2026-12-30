@@ -205,7 +205,8 @@ def limits(raw):
     except KeyError:
         require("success" in data or "error" in data)
     else:
-        require(type(code) is int)
+        if type(code) is not int:
+            raise QuotaError("The code field in the quota response must be an integer.")
         if code not in (0, 200):
             refuse(code)
     success = data.get("success", True)
@@ -275,7 +276,10 @@ def readings(rows, now, *, summary=False, mapped=False):
             )
         used = row.get("percentage")
         if type(used) is Real:
-            used = number(used.text)
+            try:
+                used = number(used.text)
+            except (ArithmeticError, ValueError):
+                used = None
         if type(used) not in (int, Decimal) or not (0 <= used <= 100):
             raise QuotaError(
                 "A model quota percentage is missing or invalid. "
@@ -413,11 +417,11 @@ def show(line, out, err):
         line += "\n"
         require(out.write(line) == len(line))
         out.flush()
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         try:
             if err is not None:  # print(file=None) would write to stdout.
                 print("Could not write the quota result to standard output.", file=err)
-        except (OSError, ValueError):
+        except (OSError, TypeError, ValueError):
             pass
         return False
     return True

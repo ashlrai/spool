@@ -1128,6 +1128,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_missing_stdout_skips_the_inventory(self):
+        err = io.StringIO()
+        with (
+            patch("integrations.inventory", return_value={}) as inventory,
+            redirect_stdout(None),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(scan.main(["--refresh"]), 1)
+        inventory.assert_not_called()
+        self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
+
     def test_inventory_output_errors_suggest_a_writable_destination(self):
         for method in ("write", "flush"):
             out, err = io.StringIO(), io.StringIO()
@@ -1635,14 +1646,15 @@ class Integrations(unittest.TestCase):
             find.assert_called_once_with("codex.exe", path=scan.search_path())
 
     def test_node_sdk_directory_check_rejects_windows_junctions(self):
-        tag = 0xA0000003
-        junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
-        with (
-            patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", tag, create=True),
-            patch("integrations.os.stat", return_value=junction) as check,
-        ):
-            self.assertFalse(scan.real_directory("node_modules"))
-        check.assert_called_once_with("node_modules", follow_symlinks=False)
+        mount, other = 0xA0000003, 0x9000001A
+        for tag in (mount, other):
+            junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
+            with (
+                patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", mount, create=True),
+                patch("integrations.os.stat", return_value=junction) as check,
+            ):
+                self.assertFalse(scan.real_directory("node_modules"))
+            check.assert_called_once_with("node_modules", follow_symlinks=False)
 
     def test_windows_node_sdks_resolve_the_executable_once(self):
         with tempfile.TemporaryDirectory() as temp:

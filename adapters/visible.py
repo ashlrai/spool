@@ -163,7 +163,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
-    const tables = Array.from(document.querySelectorAll('table')).filter(table => {
+    const matches = table => {
         const head = table.tHead, headerRows = head && head.rows;
         if (!headerRows || headerRows.length !== 1) return false;
         const headers = Array.from(headerRows[0].cells);
@@ -171,9 +171,14 @@ _TABLE = r"""
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
             headers.every(plain) && visible(table);
-    });
-    if (tables.length !== 1) return '';
-    const table = tables[0];
+    };
+    let table;
+    for (const candidate of document.querySelectorAll('table')) {
+        if (!matches(candidate)) continue;
+        if (table) return '';
+        table = candidate;
+    }
+    if (!table) return '';
     const columns = table.getAttribute('aria-colcount');
     if (columns !== null && columns !== String(expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
@@ -243,7 +248,7 @@ _METERS = r"""
                 shared.add(p);
                 break;
             }
-            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
+            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable],' + dialogSelector)) break;
             if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
@@ -262,9 +267,21 @@ _METERS = r"""
 # again after the read to reject a focus change, navigation or switched tab.
 _JXA = r"""
 ObjC.import('AppKit');
+ObjC.import('Foundation');
 function run(argv) {
     const scripts = FIXED_PROGRAMS;
-    const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
+    const chrome = argv[0] === 'chrome', urls = argv[1].split(' ');
+    let label;
+    if (argv[2] === 'stdin') {
+        const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+        const text = $.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding);
+        if (!text) return '';
+        try {
+            const extra = JSON.parse(ObjC.unwrap(text));
+            if (!Array.isArray(extra) || extra.length !== 1 || typeof extra[0] !== 'string') return '';
+            label = extra[0];
+        } catch (_) { return ''; }
+    }
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
         const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -370,14 +387,28 @@ def _valid_label(label):
             bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
 
 
-def _read(browser, script, url, limit, *extra):
+def _read(browser, script, url, limit, extra=None):
     if sys.platform != "darwin":
         raise _Problem("Reading the browser directly is only supported on macOS.")
     require(browser in ("chrome", "safari"))
-    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url, *extra]
+    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url]
+    payload = b""
+    if extra is not None:
+        argv.append("stdin")
+        payload = json.dumps([extra]).encode() + b"\n"
+    missing = False
     try:
-        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={"PATH": "/usr/bin:/bin"}) as process:
+            if payload:
+                try:
+                    process.stdin.write(payload)
+                    process.stdin.close()
+                except OSError:
+                    # Popen waits without a timeout on context exit.
+                    process.kill()
+                    raise
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
             data = b""
@@ -404,9 +435,12 @@ def _read(browser, script, url, limit, *extra):
             if expired is not None:
                 raise expired
             reader.join()
-    except OSError:
+    except OSError as error:
         # A failed kill can retain the original timeout and its command.
         status = None
+        missing = isinstance(error, FileNotFoundError) and error.filename == argv[0]
+    if missing:
+        raise _Problem(f"{argv[0]} was not found. Check your macOS installation and retry.")
     if status != 0 or data is None:
         raise _ReadFailed()
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
@@ -445,16 +479,13 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
-    extra = []
-    if account is not None:
-        name = " ".join(account.split()) if isinstance(account, str) else ""
-        if not (0 < len(name) <= 128 and account.isprintable()):
-            raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
-        extra.append(name)
+    name = " ".join(account.split()) if isinstance(account, str) else None
+    if account is not None and (not name or len(name) > 128 or not account.isprintable()):
+        raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
     try:
         url, width = _PROFILES[source]
         program = _PROGRAMS[source, account is not None]
-        rows = json.loads(_read(browser, program, url, 8192, *extra))
+        rows = json.loads(_read(browser, program, url, 8192, name))
         require(isinstance(rows, list) and 1 <= len(rows) <= 32)
         for row in rows:
             require(isinstance(row, list) and len(row) == width)

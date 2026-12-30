@@ -489,6 +489,13 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "run", return_value=failed):
             self.assertEqual(mac.identity(), {"model": "Mac16,5", "processor": None})
 
+    def test_mac_identity_falls_back_to_sysctl_for_invalid_utf8_in_the_chip_name(self):
+        mac = m.Mac.__new__(m.Mac)
+        mac.sysctl_text = {"machdep.cpu.brand_string": "Apple M5 Max"}.get
+        profile = b"Model Name: MacBook Pro\nChip: Apple M5 Ma\xff\n"
+        with patch.object(m, "ask", return_value=profile):
+            self.assertEqual(mac.identity(), {"model": "MacBook Pro, M5 Max", "processor": "M5 Max"})
+
     def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
         calls = []
 
@@ -864,6 +871,14 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
             self.assertEqual(len(read), 103)
 
+    def test_linux_snapshot_keeps_complete_swap_counters_at_the_proc_read_limit(self):
+        host = m.Linux.__new__(m.Linux)
+        host.selected, host.page = None, 4096
+        # The extra byte past the limit is only the first digit of 12.
+        raw = b"pswpin 4\npswpout ".ljust(1024 * 1024) + b"12\n"
+        with patch.object(m.Path, "open", side_effect=[io.BytesIO(b"cpu 1 2 3 4\n"), io.BytesIO(raw)]):
+            self.assertEqual(host.snapshot(), ((6, 4), 16384, None))
+
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
 
@@ -1145,6 +1160,7 @@ class ComputeTests(unittest.TestCase):
         paths = {pid: "C:\\Program Files\\Ollama\\ollama.exe" for pid in range(1, 11)}
         paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(11, 111)})
         buffers = []
+        arguments, closed = [], []
         real_buffer = c.create_unicode_buffer
 
         def counted_buffer(size):
@@ -1160,10 +1176,12 @@ class ComputeTests(unittest.TestCase):
 
             @staticmethod
             def OpenProcess(_rights, _inherit, pid):
+                arguments.extend((_rights, pid))
                 return pid.value
 
             @staticmethod
             def QueryFullProcessImageNameW(program, _flags, path, length):
+                arguments.extend((program, _flags))
                 if length._obj.value != 1024:
                     raise AssertionError("buffer length was not reset")
                 path.value = paths[program.value]
@@ -1182,7 +1200,7 @@ class ComputeTests(unittest.TestCase):
 
             @staticmethod
             def CloseHandle(_program):
-                pass
+                closed.append(_program.value)
 
         host = m.Windows.__new__(m.Windows)
         host.kernel = Kernel()
@@ -1191,6 +1209,9 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.model_servers(host.running()), [
                 dict(name="Ollama", memory_bytes=20 * m.GIB, cpu_ms=15000)])
         self.assertEqual(buffers, [1024])
+        self.assertEqual(closed, list(paths))
+        self.assertEqual(len(arguments), 4 * len(paths))
+        self.assertEqual(len({id(arg) for arg in arguments}), 4)  # Rights, PID, handle and flags.
         self.assertEqual(byref.call_count, 7)  # List size, path length, memory and four times.
 
     def test_windows_running_closes_process_handle_on_early_exit_or_error(self):
@@ -1470,6 +1491,18 @@ class ComputeTests(unittest.TestCase):
             collect.assert_not_called()
             out.write.assert_not_called()
             self.assertIn("Redirect stdout to a writable file or pipe and try again.", err.getvalue())
+
+    def test_output_failures_after_sampling_explain_how_to_retry(self):
+        for method, error in (("write", PermissionError("private path")), ("flush", ValueError("closed file"))):
+            out, err = Mock(closed=False), io.StringIO()
+            out.writable.return_value = True
+            getattr(out, method).side_effect = error
+            with patch.object(m, "collect", return_value={"disk_pressure": "normal"}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(["--disk-only"]), 1)
+            self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                             "because the output is not writable. "
+                                             "Redirect stdout to a writable file or pipe and try again.\n")
 
     def test_a_closed_pipe_is_explained_instead_of_crashing(self):
         class Closed:
@@ -1806,6 +1839,11 @@ class ComputeTests(unittest.TestCase):
         for text in (value, f"Model X ({value})", value.replace("-", "")):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
+
+    def test_label_drops_password_assignments(self):
+        for text in ("Password: private", "Model X (PASSWD = private)", "DB_PASSWORD=private"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Password Protected SSD"), "Password Protected SSD")
 
     def test_label_drops_api_key_assignments(self):
         for text in ("API Key: private", "ApiKey=private", "Model X (api-key = private)", "OPENAI_API_KEY=private"):

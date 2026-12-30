@@ -1293,6 +1293,20 @@ class Import(unittest.TestCase):
                         with self.assertRaisesRegex(converter.Refused, "source_changed"):
                             self.convert(*args)
 
+    def test_plain_source_read_requests_one_byte_past_checked_size(self):
+        requested = []
+
+        class Counted(io.FileIO):
+            def read(self, size=-1):
+                requested.append(size)
+                return super().read(size)
+
+        raw = ANS.encode()
+        self.note.write_bytes(raw)
+        with mock.patch.object(converter.os, "fdopen", Counted):
+            self.assertEqual(converter.source_file(self.note, converter.TEXT_LIMIT), raw)
+        self.assertEqual(requested, [len(raw) + 1])
+
     def test_source_change_with_restored_mtime_is_refused(self):
         real = converter.os.fstat
         for source, path, extra in (("markdown", self.note, []),
