@@ -119,6 +119,7 @@ class ProveTests(unittest.TestCase):
             "desktop/tests/engine.spec.ts": "ui/engine",
             "desktop/src/markdown.test.mjs": "markdown",
             "desktop/src/other.test.mjs": None,
+            "site/api/cloud/grants.test.mjs": "cloud",
             "bench/test_first_change.py": "bench",
             "examples/cycle-repair/test_cycle.py": "cycle",
             "action/test_run.py": "action",
@@ -145,6 +146,11 @@ class ProveTests(unittest.TestCase):
                 with self.subTest(text):
                     (Path(folder) / "t/look.spec.ts").write_text(text, encoding="utf-8")
                     self.assertEqual(ci_prove.check_of("t/look.spec.ts", groups, Path(folder)), check)
+
+    def test_some_check_runs_every_test_of_the_app_and_the_site(self):
+        tests = [path.relative_to(TESTS_DIR.parent).as_posix() for path in TESTS_DIR.parent.rglob("*.test.*") if "node_modules" not in path.parts]
+        self.assertGreater(len(tests), 15)
+        self.assertEqual([path for path in sorted(tests) if ci_prove.check_of(path, GROUPS) is None], [])
 
 
 if __name__ == "__main__":

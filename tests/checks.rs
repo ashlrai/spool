@@ -738,6 +738,43 @@ fn a_second_try_uses_the_build_that_is_there() {
 }
 
 #[test]
+fn a_failure_says_which_file_the_check_does_not_get() {
+    let build = json!([
+        "sh",
+        "-c",
+        "mkdir -p out && cat lib/there lib/new > out/built"
+    ]);
+    let repo = Repo::new(
+        json!([
+            {"id":"plain","run":["cat","lib/../lib/new"],"needs":["a"]},
+            {"id":"built","run":["true"],"needs":["a","lib/there"],"first":build,"keep":["out"]},
+            {"id":"own","run":["sh","-c","echo lib/there is wrong; exit 1"],"needs":["lib/there"]},
+            {"id":"gone","run":["cat","lib/gone"],"needs":["a"]}
+        ]),
+        &[("a", ""), ("lib/there", ""), ("lib/new", "")],
+    );
+    let (ok, out) = repo.check(&[]);
+    assert!(!ok);
+    let hint = "The project has lib/new, but this check does not get it. \
+        If it needs that, add it to `needs` in checks.json.";
+    let rows = out["failed"].as_array().unwrap().iter();
+    let mut last: Vec<_> = rows
+        .map(|row| {
+            let end = row["end"].as_str().unwrap().lines().last().unwrap();
+            (row["id"].as_str().unwrap(), end == hint)
+        })
+        .collect();
+    last.sort_unstable();
+    let expected = [
+        ("built: first", true),
+        ("gone", false),
+        ("own", false),
+        ("plain", true),
+    ];
+    assert_eq!(last, expected, "{out}");
+}
+
+#[test]
 fn a_build_reads_files_the_check_is_not_said_to_need() {
     let repo = Repo::new(
         json!([{"id":"b","run":["cmp","-s","lock","out/built"],"needs":["app"],

@@ -13,8 +13,7 @@ and message time it came from are in a file of the same name in the folder
 Messages from bots, edits, other people and other channels give nothing, an
 unknown template is reported, and reading a message again gives the same
 draft, never a second one. This adapter sends no Slack message and adds
-nothing to the queue: the owner reviews every draft and submits it, with
-`spool queue add DRAFT --id ID`.
+nothing to the queue: `spool requests slack` asks the owner about each draft.
 """
 import argparse
 import http.client
