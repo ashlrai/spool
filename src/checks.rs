@@ -1587,6 +1587,7 @@ fn stamp(at: &Path) -> Stamp {
 pub(crate) struct Kept {
     pub(crate) dir: PathBuf,
     list: PathBuf,
+    keep: Vec<String>,
     /// All that was laid out here the last time. Nothing if nobody knows.
     last: Option<BTreeSet<String>>,
     was: Files,
@@ -1657,8 +1658,7 @@ impl Kept {
             // So is a file that a check changed or took away since.
             was.retain(|path, _| {
                 let at = stamp(&dir.join(path));
-                keep.iter().any(|k| Path::new(path).starts_with(k))
-                    || at.is_some() && laid.get(path) == Some(&at)
+                at.is_some() && laid.get(path) == Some(&at)
             });
             Self::clear(&dir, Path::new(""), keep, &mut |name| {
                 was.contains_key(name)
@@ -1666,6 +1666,7 @@ impl Kept {
             return Ok(Self {
                 dir,
                 list,
+                keep: keep.to_vec(),
                 last,
                 was,
                 laid,
@@ -1741,6 +1742,12 @@ impl Kept {
     pub(crate) fn lay(&mut self, source: &Source, files: &Files) -> Result<()> {
         // Interrupted halfway, the folder is laid out again from nothing.
         let _ = fs::remove_file(&self.list);
+        let inside = |path| self.keep.iter().any(|k| Path::new(path).starts_with(k));
+        let mut new = files.iter().filter(|(p, id)| self.was.get(*p) != Some(id));
+        if new.any(|(path, _)| inside(path)) {
+            // `first` can have made that one too, so it has to do so again.
+            let _ = fs::remove_file(self.dir.join(&self.keep[0]).join(NOTE));
+        }
         source.lay(&self.dir, &self.was, files)?;
         let stamps = files.iter().map(|(path, id)| {
             // One that lay there already keeps its time, because `first` can have changed it.
@@ -1756,7 +1763,7 @@ impl Kept {
     }
 
     /// Take note of all that `first` made here, so that it can stay.
-    fn note(&mut self, keep: &[String]) -> Result<()> {
+    fn note(&mut self) -> Result<()> {
         let mut made = Map::new();
         for (path, laid) in &self.laid {
             let now = stamp(&self.dir.join(path));
@@ -1764,7 +1771,7 @@ impl Kept {
                 made.insert(path.clone(), now);
             }
         }
-        Self::clear(&self.dir, Path::new(""), keep, &mut |name| {
+        Self::clear(&self.dir, Path::new(""), &self.keep, &mut |name| {
             if !self.was.contains_key(name) {
                 let folder = name.ends_with('/');
                 let at = (!folder).then(|| stamp(&self.dir.join(name))).flatten();
@@ -1778,7 +1785,7 @@ impl Kept {
 
     /// Bring all but `keep` back to what it was after `first`. False if some of what that
     /// made is not there any more, so that it has to run again.
-    fn restore(&mut self, source: &Source, files: &Files, keep: &[String]) -> Result<bool> {
+    fn restore(&mut self, source: &Source, files: &Files) -> Result<bool> {
         let dir = &self.dir;
         let whole = self
             .made
@@ -1797,7 +1804,7 @@ impl Kept {
             made.contains_key(path) || at.is_some() && laid.get(path) == Some(&at)
         });
         let was = &self.was;
-        Self::clear(dir, Path::new(""), keep, &mut |name| {
+        Self::clear(dir, Path::new(""), &self.keep, &mut |name| {
             was.contains_key(name) || made.contains_key(name)
         })?;
         self.lay(source, files)?;
@@ -1853,11 +1860,10 @@ impl<'a> Shared<'a, '_> {
         if same && !again {
             return Ok(());
         }
-        let keep = &self.group.keep;
-        if !kept.restore(&room.source, &self.gets, keep)? {
+        if !kept.restore(&room.source, &self.gets)? {
             let works = room.first(self.group, &self.gets, &self.dir, &self.own)?;
             ensure!(works, "{} failed when it ran once more", first(self.group));
-            kept.note(keep)?;
+            kept.note()?;
         }
         Ok(())
     }
@@ -2546,7 +2552,7 @@ fn run_on(
                                 builds.lock().expect("builds").push(row);
                                 loan.built(group, began.elapsed().as_secs_f64());
                                 if !group.first.is_empty() {
-                                    kept.note(&group.keep)?;
+                                    kept.note()?;
                                 }
                                 let dir = kept.dir.clone();
                                 let kept = Arc::new(Shared {

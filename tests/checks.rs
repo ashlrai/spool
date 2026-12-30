@@ -898,6 +898,41 @@ fn what_a_check_did_to_its_files_is_undone_in_a_kept_folder() {
 }
 
 #[test]
+fn a_file_of_the_project_inside_of_what_is_kept_is_the_one_of_the_project() {
+    let group = |id: &str, more: Value| {
+        let mut group = json!({"id":id,"needs":["dist/**","*.txt"],"keep":["dist"]});
+        let more = more.as_object().unwrap().clone();
+        group.as_object_mut().unwrap().extend(more);
+        group
+    };
+    let made = "echo good > dist/app.js; echo x >> dist/runs";
+    let first = json!(["sh", "-c", made]);
+    let good = json!(["grep", "-q", "good", "dist/app.js"]);
+    let repo = Repo::new(
+        json!([
+            group("fresh", json!({"run":good})),
+            group("build", json!({"run":first})),
+            group(
+                "made",
+                json!({"run":good,"first":first,"first_needs":["*.txt"]})
+            )
+        ]),
+        &[("dist/app.js", "bad\n"), ("a.txt", "")],
+    );
+    for _ in 0..2 {
+        assert!(!repo.check(&["--only", "fresh"]).0);
+        assert!(repo.check(&["--only", "build", "--all"]).0);
+        assert!(repo.check(&["--only", "made", "--all"]).0);
+    }
+    // What was built in the last run stays, and the build runs after its file was put back.
+    let runs = |id: &str| {
+        let at = repo.memory().join("built").join(id).join("0/dist/runs");
+        fs::read_to_string(at).unwrap().lines().count()
+    };
+    assert_eq!((runs("fresh"), runs("made")), (2, 2));
+}
+
+#[test]
 fn an_edit_as_old_as_the_list_of_a_kept_folder_is_undone_too() {
     // As if it was written in the very moment the list was.
     let run = "grep -q 1 a && echo 22 > a && touch -r ../0.json a";
