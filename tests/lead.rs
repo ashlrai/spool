@@ -1541,6 +1541,28 @@ fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
 }
 
 #[test]
+fn history_lists_a_finished_turn_whose_completion_proof_is_empty() {
+    let f = Fixture::new();
+    let result = f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    // Crash after the proof file was created and before any byte was written.
+    let proof = f.dir.path().join(".spool/runs/turn/lead-completion.json");
+    fs::write(&proof, "").unwrap();
+    let held = f.cli(TEXT, "", 0);
+    assert_eq!(held["unreadable"], 0);
+    let row = &held["turns"][0];
+    assert_eq!(row["id"], "turn");
+    assert_eq!(row["status"], "interrupted");
+    assert_eq!(row["resume"], json!({"allIn":true,"live":true}));
+    assert!(row["answer"].is_null() && row["action"].is_null());
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    let saved = f.cli(TEXT, "", 0);
+    assert_eq!(saved["turns"][0]["status"], "verified");
+    assert_eq!(saved["turns"][0]["answer"], result["answer"]);
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 #[cfg(unix)]
 fn dangling_completion_proof_symlink_is_rejected_by_history_and_resume() {
     let f = Fixture::new();
