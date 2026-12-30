@@ -3,7 +3,8 @@ import { ChevronRight, Copy } from 'lucide-react'
 import { NeedAccess } from './Benefit'
 import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
-import { count, elapsed, formatNum } from './model'
+import { Brand } from './brands'
+import { count, elapsed, formatNum, ownName, pretty, workerName } from './model'
 import { Phrase } from './Reading'
 import type { Issue, Operation } from './types'
 import { useReport, type Report } from './useReport'
@@ -41,6 +42,8 @@ function started(row:Loop){
   return row.paused||row.waiting>0||row.open.length>0||row.areas.length>0||tries(row)>0||row.granted_units>0
 }
 function when(at:number){return new Date(at*1000).toISOString()}
+/** A pull request as a link, for `Phrase`. */
+const pullLink=(url:string)=>'[Pull request '+url.split('/').pop()+']('+url+')'
 
 /** What landed today and yesterday where the reader is. The record keeps only the newest changes. */
 function lately({landings,landed}:Loop,now:number):[number,string,string]{
@@ -90,6 +93,22 @@ function Flow({row,today}:{row:Loop;today:number}){
       {first>0&&<small>{formatNum(first)} of them before landing</small>}
       {!!wrong&&<small>{count(wrong,'fault')} to repair</small>}</li>
   </ol>
+}
+/** Who works on which issue on a maker's own computers. One that handed in still looks after its pull request. */
+function Sessions({app}:{app:App}){
+  const rows=(app.snapshot?.queue.away??[]).flatMap(job=>job.away&&['running','uncertain'].includes(job.status)?[{...job,issue:job.away}]:[])
+  if(!rows.length)return null
+  return <section aria-label="Cloud sessions"><div className="sectionHead"><h2>Cloud sessions</h2><span className="secondary">{rows.length}</span></div>
+    <p className="caption">Each works on one issue, on a computer of its maker.</p>
+    <ul className="imList imSessions">{rows.map(({id,status,writer,calling,updated_at,issue})=>{
+      // A worker can have any name. Its target says whose session it is.
+      const at=calling?.at??updated_at, provider=writer&&app.snapshot!.workers[writer]?.target?.provider
+      return <li key={id}><b title={writer?workerName(writer):undefined}>{provider?<span className="inlineName"><Brand id={provider} size={20}/><span>{pretty(ownName(provider))}</span></span>:<WorkerLabel id={writer}/>}</b>
+        <span title={issue.title}>{'#'+issue.id+' '+issue.title}</span>
+        <span className="secondary">{issue.pull?<Phrase app={app} text={pullLink(issue.pull)}/>:'No pull request yet'}</span>
+        <time dateTime={when(at)}>{(calling?'Started ':status==='uncertain'?'Asked ':'Handed in ')+elapsed(at,app.now).toLowerCase()}</time></li>
+    })}</ul>
+  </section>
 }
 /** Why it does not go on by itself, and what to do about that. */
 function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
@@ -204,6 +223,7 @@ export function Improve({app}:{app:App}){
       <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={16}/>Copy link to an example</button></Empty>:<>
       <Holds row={shown} link={link} app={app}/>
       <Flow row={shown} today={today}/>
+      <Sessions app={app}/>
       <Delivery delivery={shown.delivery} link={link} now={app.now}/>
       <Changes label="Landed" says={shown.landings.length?'Open one to read what its review said.':'What passes every check lands here.'} rows={shown.landings} now={app.now}/>
       {tries(shown)>0&&<section aria-label="How it goes"><div className="sectionHead"><h2>How it goes</h2></div>
@@ -216,7 +236,7 @@ export function Improve({app}:{app:App}){
           <summary><ChevronRight size={16}/><b title={item.title}>{item.title}</b><span title={item.status}>{item.status}</span>
             <span>{item.by&&<WorkerLabel id={item.by}/>}</span><span>#{item.id}</span></summary>
           <p>{item.status}</p>
-          <small><Phrase app={app} text={[item.session&&'[Session]('+item.session+')',item.pull&&'[Pull request '+item.pull.split('/').pop()+']('+item.pull+')'].filter(Boolean).join(' ')}/></small>
+          <small><Phrase app={app} text={[item.session&&'[Session]('+item.session+')',item.pull&&pullLink(item.pull)].filter(Boolean).join(' ')}/></small>
         </details></li>)}</ul>}
       </section>}
     </>}
