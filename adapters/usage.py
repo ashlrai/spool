@@ -223,19 +223,14 @@ def codex_inventory(data, now):
     # Starter profiles always select this exact bucket. No account fields or
     # top-level windows are emitted, so this report cannot authorize work.
     limits, alias = codex_limits(data, "codex")
-    sources = codex_sources(limits, alias)
-    report = {
-        "version": 1,
-        "source": "codex",
-        "observed_at": now,
-    }
-    for source in sources:
+    report = {}
+    for source in codex_sources(limits, alias):
         remaining, reset, duration = codex_reading(limits, alias, source, now)
         report[source] = {"remaining_bps": remaining, "reset_at": reset}
         if duration is not None:
             report[source]["duration_minutes"] = duration
-    require_codex_reason(data, (limits, alias), [report[source] for source in sources])
-    return report
+    require_codex_reason(data, (limits, alias), report.values())
+    return {"version": 1, "source": "codex", "observed_at": now, **report}
 
 
 def agy_groups(data, wanted=None):
