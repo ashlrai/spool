@@ -2006,6 +2006,40 @@ impl Engine<'_> {
         Ok(verdict)
     }
 
+    /// What the check says about an answer, also when the answer is why it says nothing.
+    /// Otherwise the same answer would be checked again each time somebody tries again.
+    /// `broke` is what broke this check before that. The computer can be the reason once.
+    fn judge(&self, files: &Map<String>, broke: Option<&str>) -> Result<Verdict> {
+        // Nobody has to repair anything before these are tried again.
+        let endless = |said: &Result<Verdict>| {
+            let why = said.as_ref().err()?.root_cause().to_string();
+            match why.as_str() {
+                "command timed out" => Some("did not end in time"),
+                "command output exceeds limit" => Some("printed too much"),
+                _ => None,
+            }
+        };
+        let mut said = self.assess(files);
+        if let Some(how) = endless(&said) {
+            said = self.assess(files).map(|verdict| Verdict {
+                crash: verdict.crash.or(Some(how)),
+                ..verdict
+            });
+        }
+        let how = match (&said, endless(&said)) {
+            (Err(_), Some(how)) => how,
+            (Err(why), None) if broke == Some(&*format!("{why:#}")) => "broke its check again",
+            _ => return said,
+        };
+        // It is not the answer if a check does not work without it either. No guard has
+        // run before there was an answer.
+        self.assess(&self.files)?;
+        for guard in &self.mission.guards {
+            self.test_command(&self.files, &guard.verify, guard.timeout_ms, &|| Ok(()))?;
+        }
+        Ok(Verdict::new(false, Some(how)))
+    }
+
     /// Whether this is Spool's own command, and whether it proves a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
         let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
@@ -2410,14 +2444,25 @@ impl Engine<'_> {
             let revision = self.mission.revision.as_ref();
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
-            let check = || self.assess(&files);
+            let broke = rec
+                .events
+                .iter()
+                .rev()
+                .find(|e| e["event"] == "check_broke" && e["detail"]["step"] == step);
+            let broke = broke.and_then(|e| e["detail"]["why"].as_str());
+            let check = || self.judge(&files, broke);
             let Verdict {
                 passed,
                 hints,
                 crash,
                 computer,
             } = if changed {
-                queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
+                let said = queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check));
+                if let Err(why) = &said {
+                    let detail = json!({"step":step,"why":format!("{why:#}")});
+                    rec.event(dir, "check_broke", detail)?;
+                }
+                said?
             } else {
                 // Exact original bytes already failed the frozen baseline.
                 let known = rec.hint_ids.get(&0).filter(|_| !same);

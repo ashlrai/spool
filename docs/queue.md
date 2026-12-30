@@ -66,7 +66,9 @@ In the app a press on a job shows the same:
 </picture>
 
 If the program of a check crashes, the check runs once more. A second crash counts as
-not passed. The trace says so with `crashed`, also when the second run was fine.
+not passed. So does a check that does not end in time twice, or prints more than 2 MiB
+twice, if it works without the answer. The trace says so with `crashed`, also when the second
+run was fine.
 
 The queue keeps a copy of the files as they were when you added the job. Adding
 the same job again changes nothing. A changed job needs a new ID.
@@ -323,7 +325,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
-| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID` |
+| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |

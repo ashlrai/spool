@@ -403,6 +403,25 @@ fn a_job_whose_check_cannot_start_says_what_is_missing() {
 }
 
 #[test]
+fn a_job_whose_answer_breaks_its_check_is_not_tried_again_for_good() {
+    let p = Project::new();
+    let odd = [("sums.py", "NAMES =", "odd = 1\nNAMES =")];
+    // As a test runner ends when it cannot read a file of the answer.
+    let claim = "import sums, sys; sys.exit(2 if hasattr(sums, 'odd') else 1)";
+    p.job("odd", "app", &odd, claim);
+    p.0.json(&["work"]);
+    let job = p.0.json(&["status", "odd"]);
+    assert_eq!((&job["status"], &job["units"]), (&json!("held"), &json!(1)));
+    p.0.json(&["retry", "odd"]);
+    p.0.json(&["work"]);
+    let job = p.0.json(&["status", "odd"]);
+    assert_eq!(
+        (&job["status"], &job["units"]),
+        (&json!("failed"), &json!(1))
+    );
+}
+
+#[test]
 fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
     let q = Queue::new();
     q.add("done", &["a"], 0);
