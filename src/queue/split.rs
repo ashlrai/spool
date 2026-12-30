@@ -121,21 +121,61 @@ pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>
     Ok(told)
 }
 
-/// What became of the smaller jobs of a split one, and what each has used.
-pub(super) fn parts(queue: &Queue, id: &str) -> Result<Option<Map<Value>>> {
+/// The smaller jobs that there are now of a split one.
+pub(super) fn known(queue: &Queue, id: &str) -> Result<Vec<String>> {
     let path = queue.path(id).join(PLAN);
     if !path.is_file() {
-        return Ok(None);
+        return Ok(vec![]);
     }
     let plan: Plan = read(&path)?;
-    let mut rows = Map::new();
-    for part in plan.children.into_iter().chain([plan.join]) {
-        if queue.has_job(&part)? {
-            let now = queue.get(&part)?;
-            rows.insert(part, json!({"status":now.status,"units":now.units}));
+    let all = plan.children.into_iter().chain([plan.join]);
+    all.filter_map(|part| match queue.has_job(&part) {
+        Ok(true) => Some(Ok(part)),
+        Ok(false) => None,
+        Err(why) => Some(Err(why)),
+    })
+    .collect()
+}
+
+/// The split job that this name belongs to, also while its last job is still to come.
+pub(super) fn owner<'a>(queue: &Queue, id: &'a str) -> Option<&'a str> {
+    let (job, _) = id.rsplit_once('-')?;
+    let plan = read::<Plan>(&queue.path(job).join(PLAN)).ok()?;
+    (plan.join == id || plan.children.iter().any(|part| part == id)).then_some(job)
+}
+
+/// What a person said about a job holds for its smaller ones too: its place in line and the
+/// notes for its agents. Somebody has to hold the edit lock.
+pub(super) fn pass_on(queue: &Queue, id: &str) -> Result<()> {
+    let parts = known(queue, id)?;
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let first = queue.get(id)?.first;
+    let notes = queue.notes(id)?;
+    for part in parts {
+        let old = queue.get(&part)?;
+        if old.first != first && old.waits() {
+            let mut next = old.clone();
+            next.first = first;
+            queue.save_receipt(&old, &next)?;
+        }
+        for note in &notes {
+            // One that has ended needs none, and one that has too many keeps those.
+            let _ = queue.put_note(&part, note.text.clone());
         }
     }
-    Ok(Some(rows))
+    Ok(())
+}
+
+/// What became of the smaller jobs of a split one, and what each has used.
+pub(super) fn parts(queue: &Queue, id: &str) -> Result<Option<Map<Value>>> {
+    let mut rows = Map::new();
+    for part in known(queue, id)? {
+        let now = queue.get(&part)?;
+        rows.insert(part, json!({"status":now.status,"units":now.units}));
+    }
+    Ok((!rows.is_empty()).then_some(rows))
 }
 
 /// Keep a split parent off the dispatch path. Finish it when the last job has
@@ -243,6 +283,7 @@ pub(super) fn begin(
                     "{why}\nSplit into smaller jobs with the same checks."
                 ));
                 queue.replace(entry, &next, None, None)?;
+                told_before(queue, &next)?;
             }
             queue.note_split(&entry.id);
             return Ok(true);
@@ -260,18 +301,29 @@ pub(super) fn begin(
     let Some(parts) = partition(mission, files, cx.pool, cx.permissions, cx.live)? else {
         return Ok(false);
     };
-    let plan = Plan {
-        children: (1..=parts.len())
-            .map(|n| name(&entry.id, &format!("s{n}")))
-            .collect(),
-        join: name(&entry.id, "join"),
-    };
     let root = read::<PathBuf>(&queue.path(&entry.id).join("root.json"))
         .ok()
         .filter(|root| root.is_dir())
         .unwrap_or_else(|| PathBuf::from("."));
-    for (id, part) in plan.children.iter().zip(&parts) {
-        publish_child(&cx, mission, files, entry, id, part, &root)?;
+    let mut children = Vec::new();
+    for (n, part) in parts.iter().enumerate() {
+        let child = child(&cx, mission, files, part, &root)?;
+        // A shift that was stopped here may have made it already.
+        let own = |job: &Entry| job.matches_submission(&child.identity, entry.priority);
+        let Some(id) = free(queue, &entry.id, &format!("s{}", n + 1), own)? else {
+            return Ok(false);
+        };
+        children.push((id, child));
+    }
+    let Some(join) = free(queue, &entry.id, "join", |_| false)? else {
+        return Ok(false);
+    };
+    let plan = Plan {
+        children: children.iter().map(|(id, _)| id.clone()).collect(),
+        join,
+    };
+    for (id, child) in children {
+        queue.publish(id, entry.priority, child)?;
     }
     save(&queue.path(&entry.id).join(PLAN), &plan)?;
     let mut next = entry.clone();
@@ -282,7 +334,37 @@ pub(super) fn begin(
     ));
     queue.replace(entry, &next, None, None)?;
     queue.note_split(&entry.id);
+    told_before(queue, &next)?;
     Ok(true)
+}
+
+/// Tells the smaller jobs what a person said before there were any.
+fn told_before(queue: &Queue, entry: &Entry) -> Result<()> {
+    let told = {
+        let _lock = queue.edit()?;
+        pass_on(queue, &entry.id)
+    };
+    // It concerns only this job. The others go on.
+    told.or_else(|error| hold(queue, entry, &error))
+}
+
+/// A name for a part. A person can have a job of that name already, and that one stays theirs.
+fn free(
+    queue: &Queue,
+    parent: &str,
+    tag: &str,
+    own: impl Fn(&Entry) -> bool,
+) -> Result<Option<String>> {
+    let digest = digest(parent.as_bytes());
+    for id in [
+        format!("{parent}-{tag}"),
+        format!("{}-{tag}", &digest[..16]),
+    ] {
+        if validate_id(&id).is_ok() && (!queue.has_job(&id)? || own(&queue.get(&id)?)) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
@@ -433,19 +515,13 @@ fn combined(queue: &Queue, parent: &Entry, plan: &Plan) -> Result<Map<String>> {
     }
 }
 
-fn publish_child(
+fn child(
     cx: &Cx,
     mission: &Mission,
     files: &Map<String>,
-    entry: &Entry,
-    id: &str,
     part: &Part,
     root: &Path,
-) -> Result<()> {
-    let queue = cx.queue;
-    if queue.has_job(id)? {
-        return Ok(());
-    }
+) -> Result<Snapshot> {
     let mut child = mission.clone();
     child.root = ".".into();
     child.files = part.files.clone();
@@ -463,8 +539,7 @@ fn publish_child(
     materialize(stage.path(), &body)?;
     let mut snapshot = Snapshot::frozen(child, stage.path(), cx.pool)?;
     snapshot.root = root.to_path_buf();
-    queue.publish(id.into(), entry.priority, snapshot)?;
-    Ok(())
+    Ok(snapshot)
 }
 
 fn publish_join(queue: &Queue, pool: &Pool, parent: &Entry, plan: &Plan) -> Result<()> {
@@ -492,7 +567,8 @@ fn publish_join(queue: &Queue, pool: &Pool, parent: &Entry, plan: &Plan) -> Resu
     let mut frozen = Snapshot::frozen(mission, stage.path(), pool)?;
     frozen.root = snapshot.root;
     queue.publish(plan.join.clone(), parent.priority, frozen)?;
-    Ok(())
+    let _lock = queue.edit()?;
+    pass_on(queue, &parent.id)
 }
 
 fn changed_verify(writable: &[String], files: &Map<String>) -> Result<Vec<String>> {
@@ -661,15 +737,6 @@ fn fits(
         }
     }
     Ok(false)
-}
-
-fn name(parent: &str, tag: &str) -> String {
-    let id = format!("{parent}-{tag}");
-    if validate_id(&id).is_ok() {
-        id
-    } else {
-        format!("{}-{tag}", &digest(parent.as_bytes())[..16])
-    }
 }
 
 #[cfg(test)]
