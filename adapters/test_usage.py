@@ -880,11 +880,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                 self.assertEqual(self.reject({}, *args, "--fetch", why=NO_READING), 1)
 
     def test_fetch_says_when_the_cli_cannot_be_started(self):
-        message = "Could not start %s. Check that it is installed and on PATH."
+        message = ("Could not start %s. Check that it is installed and executable. "
+                   "List its directory in PATH using an absolute path.")
         shim = self.fake_cli("agy", "") / "agy"
         for spoil in (
             lambda: self.env.pop("PATH", None),
             lambda: self.env.update(PATH=""),
+            lambda: self.env.update(PATH=usage.os.path.relpath(shim.parent)),
             lambda: (self.env.update(PATH=str(shim.parent)), shim.chmod(0o600)),
             shim.unlink,
         ):

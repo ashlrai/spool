@@ -602,7 +602,8 @@ def agy_models(binary, cwd, env, timeout=10):
 
 
 def not_started(name):
-    raise Reason(f"Could not start {name}. Check that it is installed and on PATH.")
+    raise Reason(f"Could not start {name}. Check that it is installed and executable. "
+                 "List its directory in PATH using an absolute path.")
 
 
 def stop(child):
