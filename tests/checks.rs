@@ -715,6 +715,24 @@ fn a_check_whose_time_was_up_gets_twice_as_long_alone() {
 }
 
 #[test]
+fn a_check_that_prints_without_end_is_stopped_and_has_failed() {
+    // Otherwise it goes on until its time is up. This one ends before the disk is full.
+    let run = "yes 'the same line for ever' | head -c 400000000; sleep 60";
+    let repo = Repo::new(
+        json!([{"id":"loop","run":["sh","-c",run],"needs":["*"],"seconds":10}]),
+        &[],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+    let end = said["failed"][0]["end"].as_str().unwrap();
+    assert!(
+        end.ends_with("\nspool: it printed more than 100 MB"),
+        "{end}"
+    );
+    assert!(end.starts_with("the same line for ever\n") && end.len() < 2000);
+}
+
+#[test]
 fn whoever_watches_sees_what_ended_and_nothing_stays_stuck() {
     let repo = Repo::new(
         json!([{"id":"quick","run":["true"],"needs":["*.sh"]},

@@ -966,8 +966,7 @@ impl<'a> Project<'a> {
 }
 
 fn rejection(room: &Room, id: &str, otherwise: impl FnOnce() -> String) -> Result<Rejection> {
-    let log = fs::read(room.log(id))?;
-    let said = String::from_utf8_lossy(&log);
+    let said = read_log(&room.log(id))?;
     let why = if said.to_lowercase().contains("not a git repository") {
         "It asks for Git, and a check runs in a plain folder".into()
     } else {

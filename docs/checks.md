@@ -223,7 +223,7 @@ were in use at once, all but the first go after two hours. A check that takes a
 minute more than ten times its usual time is stopped. So is any after five minutes,
 unless `seconds` allows more. A busy computer can be the reason, so it then runs
 once more by itself, for up to ten minutes or twice as long as `seconds`. Only after
-that it counts as failed.
+that it counts as failed. A check that prints more than 100 MB is stopped too, and has failed.
 
 ## Use another computer
 

@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env::var_os,
     fs::{self, File},
-    io::{Read, Seek, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Instant, SystemTime},
@@ -882,9 +882,23 @@ pub(crate) fn fails(line: &str) -> bool {
         || line.contains(" panicked at ")
 }
 
+/// What a log says, without the middle of a very long one.
+fn read_log(log: &Path) -> std::io::Result<String> {
+    const PART: u64 = 4 << 20;
+    let mut file = File::open(log)?;
+    let mut text = vec![];
+    (&mut file).take(PART).read_to_end(&mut text)?;
+    let rest = file.metadata()?.len().saturating_sub(PART);
+    if rest > PART {
+        text.extend("\n…\n".bytes());
+        file.seek(SeekFrom::End(-(PART as i64)))?;
+    }
+    file.take(PART).read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
 fn tail(log: &Path) -> String {
-    let text = fs::read(log).unwrap_or_default();
-    reason(&String::from_utf8_lossy(&text), 30)
+    reason(&read_log(log).unwrap_or_default(), 30)
 }
 
 /// The lines of a log that have the reason, at most so many. They begin with the
@@ -1112,7 +1126,7 @@ impl Room<'_> {
             command.env(key, value);
         }
         // Too slow counts as a failure of the check, not of Spool.
-        let run = || transport::run_logged(command, limit * 1000, file);
+        let run = || transport::run_check(command, limit * 1000, file);
         let out = transport::ends_with_spool(run);
         transport::leave_if_interrupted();
         // For whoever watches. The report follows on stdout.
@@ -3105,6 +3119,24 @@ mod tests {
         // Another program is not known, and then the end has to do.
         let other = reason(&format!("Nothing here.\n{}Oh no.", many("Reading")), 30);
         assert!(other.ends_with("Reading\nOh no.") && other.lines().count() == 30);
+    }
+
+    #[test]
+    fn a_very_long_log_is_read_at_its_beginning_and_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let more = |bytes: usize| "a line\n".repeat(bytes / 7);
+        fs::write(&log, format!("FAIL: one\n{}the end", more(20 << 20))).unwrap();
+        assert!(read_log(&log).unwrap().len() < 9 << 20);
+        let short = tail(&log);
+        assert!(short.starts_with("FAIL: one\n") && short.ends_with("\nthe end"));
+        // One that is not that long stays whole.
+        for bytes in [0, 100, 5 << 20, 8 << 20] {
+            let whole = more(bytes);
+            fs::write(&log, &whole).unwrap();
+            assert!(read_log(&log).unwrap() == whole, "{bytes}");
+        }
+        assert_eq!(tail(&dir.path().join("none")), "");
     }
 
     #[test]
