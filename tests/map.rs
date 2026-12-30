@@ -279,6 +279,13 @@ fn agents_that_break_together_say_what_changed_and_what_only_they_share() {
             .unwrap()
             .starts_with("the last 3 calls broke off")
     );
+    // Whoever turned an agent off knows, and nothing waits for it any more.
+    f.ask(&["pool", "--off", "poor"]);
+    let faults = f.map(&["faults"]);
+    let [fault] = &faults["things"].as_array().unwrap()[..] else {
+        panic!("{faults}");
+    };
+    assert_eq!(linked(fault, "stops"), ["agent:late"]);
 }
 
 fn ids(answer: &Value) -> Vec<&str> {
@@ -531,6 +538,21 @@ fn a_kind_a_name_and_two_names_have_an_answer() {
 }
 
 #[test]
+fn nobody_gets_the_credit_for_a_job_whose_check_passed_before() {
+    let f = Factory::new();
+    fs::write(f.root().join("PRIVATE_FILE"), "fixed").unwrap();
+    f.add("before", "good");
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    let job = &f.map(&["job:before"])["things"][0];
+    assert_eq!(job["state"], "already_passing", "{job}");
+    assert!(job["links"].is_null(), "{job}");
+    let agent = &f.map(&["agent:good"])["things"][0];
+    assert_eq!(agent["numbers"]["day"], json!({"jobs":0}), "{agent}");
+    // It ended, and no change of it passed.
+    assert_eq!(f.map(&[])["numbers"]["day"], json!({"jobs":1}));
+}
+
+#[test]
 fn what_nobody_knows_names_the_nearest_question() {
     let f = Factory::new().worked();
     for (asked, nearest) in [
@@ -756,6 +778,58 @@ fn the_questions_about_work_and_accounts_have_an_answer() {
     assert!(first(1)["reason"].is_string(), "{}", first(1));
     assert_eq!(linked(first(2), "pays for"), ["agent:good"]);
     assert!(first(4)["percent_left"].is_number());
+}
+
+#[test]
+fn what_others_landed_as_one_commit_is_known_for_each_project() {
+    let f = Factory::new();
+    let landed = |of: &str, titles: &[&str]| {
+        let tree = f.root().join(".spool/improve").join(of).join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        let git = |args: &[&str]| {
+            let mut git = Command::new("git");
+            git.args(["-c", "user.name=Op", "-c", "user.email=op@localhost"]);
+            git.args(["-c", "commit.gpgsign=false"]).current_dir(&tree);
+            assert!(git.args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q", "-b", "spool/improve"]);
+        for title in titles {
+            git(&["commit", "-q", "--allow-empty", "-m", title]);
+        }
+    };
+    landed(
+        "app",
+        &[
+            "Read it once (#12)\n\nIt was read twice.\n",
+            "Say (#4) better",
+        ],
+    );
+    landed("site", &["Revert \"A page (#8)\" (#12)"]);
+    let answer = f.map(&["changes", "--since", "1h"]);
+    let mut told: Vec<_> = answer["things"].as_array().unwrap().iter().collect();
+    told.sort_by_key(|t| t["id"].to_string());
+    let told: Vec<_> = told
+        .iter()
+        .map(|t| (&t["id"], &t["pull"], &t["title"], &t["from"]))
+        .collect();
+    let from = |of: &str| json!(format!("the Git history of the project of {of}"));
+    assert_eq!(
+        told,
+        [
+            (
+                &json!("change:pull-12"),
+                &json!(12),
+                &json!("Read it once"),
+                &from("app")
+            ),
+            (
+                &json!("change:pull-12-site"),
+                &json!(12),
+                &json!("Revert \"A page (#8)\""),
+                &from("site")
+            ),
+        ]
+    );
 }
 
 #[test]

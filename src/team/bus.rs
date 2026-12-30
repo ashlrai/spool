@@ -30,6 +30,11 @@ impl Bus {
         self.deliveries.contains_key(id)
     }
 
+    /// All that the channels keep, as text. An ID in it is still in use.
+    pub(super) fn known(&self) -> Result<String> {
+        Ok(serde_json::to_string(&self.deliveries)?)
+    }
+
     pub(super) fn ordered<'a>(&self, messages: &'a Map<Message>) -> Vec<(&'a String, &'a Message)> {
         let order = self
             .deliveries

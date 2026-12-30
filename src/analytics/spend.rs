@@ -2,6 +2,7 @@
 //! a plan includes, credits and money paid with a key each have a sum of their own.
 use super::{Call, DAY, row};
 use crate::{
+    credit,
     models::name::{key, noted},
     prices::{Used, cost},
     queue::improve::closed,
@@ -110,15 +111,17 @@ pub(super) struct Spend {
 
 impl Spend {
     /// The calls of one run in the time of the report, and those from before it. Only the
-    /// first ones are in the sums, but what the run took in the end is all of it.
-    pub(super) fn add(&mut self, calls: &[Call], earlier: &[Call], full: &mut bool) {
+    /// first ones are in the sums, but what the run took in the end is all of it. An answer
+    /// of the leader costs something and is no finished change.
+    pub(super) fn add(&mut self, calls: &[Call], earlier: &[Call], lead: bool, full: &mut bool) {
         let Some(call) = calls.first() else {
             return;
         };
-        let (mut all, gap) = self.count(calls, full);
-        let (before, unknown) = Self::default().count(earlier, full);
+        let (mut all, gap) = self.count(calls, lead, full);
+        let (before, unknown) = Self::default().count(earlier, lead, full);
         add(&mut all, &before);
         if !gap
+            && !lead
             && !unknown
             && let (Some(family), Some(end)) = (&call.family, &call.ended)
             && let Some(row) = row(&mut self.known, family.clone(), full)
@@ -130,7 +133,7 @@ impl Spend {
 
     /// Adds these calls to all sums. Says what they took, and whether something of it is
     /// unknown.
-    fn count(&mut self, calls: &[Call], full: &mut bool) -> (Sums, bool) {
+    fn count(&mut self, calls: &[Call], lead: bool, full: &mut bool) -> (Sums, bool) {
         let (mut all, mut gap) = (Sums::new(), false);
         for call in calls {
             // It still works, so nobody knows yet.
@@ -147,9 +150,10 @@ impl Spend {
                 "asked" => "asked",
                 _ => "no_answer",
             };
+            let refused = credit::refused(&end.event, end.detail.stage.as_deref());
             let end = &end.detail;
             let mut base = Sums::from([("calls", 1)]);
-            if let Some(check) = call.check.as_ref().filter(|_| call.verified) {
+            if let Some(check) = call.check.as_ref().filter(|_| call.verified && !lead) {
                 base.insert("finished", 1);
                 base.extend(check.added.map(|n| ("added_lines", n)));
                 base.extend(check.added.map(|_| ("counted", 1)));
@@ -180,6 +184,8 @@ impl Spend {
                 let price = match (call.route.billing.as_deref(), tokens) {
                     // Nobody sends a bill for a token of your own computer.
                     (Some("local"), _) => Ok(None),
+                    // Nor for a call that nobody took.
+                    (_, None) if refused => Ok(None),
                     (_, None) => Err("The tool told nothing.".into()),
                     _ if !split => Err("The tool told only a total.".into()),
                     (Some("api"), _) => price("paid_micro_usd"),

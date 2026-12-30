@@ -1,32 +1,10 @@
 //! After an update the kept commands go on as the new program. Each finishes
 //! the step it began, then the supervisor starts it again. A job that already
 //! runs stays with its worker.
-use crate::store::{now, save};
-use anyhow::Result;
-use serde_json::json;
 use std::{
-    fs,
-    path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-
-const FILE: &str = "service.handover";
-
-/// Whether kept commands should leave the program that started them.
-pub(crate) fn wanted(state: &Path) -> bool {
-    state.join(FILE).try_exists().unwrap_or(false)
-}
-
-/// Remembers that a kept shift which ends now lets the next one start at once.
-pub(crate) fn note(state: &Path) -> Result<()> {
-    let note = json!({"version":1,"at":now(),"to":env!("CARGO_PKG_VERSION")});
-    save(&state.join(FILE), &note)
-}
-
-pub(crate) fn clear(state: &Path) {
-    let _ = fs::remove_file(state.join(FILE));
-}
 
 /// A process that still runs the program from before the update.
 pub(crate) struct Older {

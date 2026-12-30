@@ -146,12 +146,13 @@ ended, so the account stays taken as long as the call may last. Tests that run j
 finish first, and if they pass, the job is done after all.
 
 A job that was too large for every worker can have been split into smaller ones, such as
-`ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
-as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
-that nothing counts twice. Together they stay within the budget of the job: each may spend an
-equal share, and the last one, which runs your checks, what they leave. A job whose budget does
-not pay for one call each is not split, and says so. The check of a smaller one only says that
-it changed something, so `spool queue land` takes the whole job, never one of these.
+`ID-s1`. They are cancelled and put back together with it, and a note for it and
+`spool queue first` reach them too. `spool queue status ID` lists them as `parts`, with what
+each has used. In the list of all jobs that stands with them alone, so that nothing counts
+twice. Together they stay within the budget of the job: each may spend an equal share, and the
+last one, which runs your checks, what they leave. A job whose budget does not pay for one call
+each is not split, and says so. The check of a smaller one only says that it changed something,
+so `spool queue land` takes the whole job, never one of these.
 
 ### Take over a local queue
 
@@ -182,7 +183,7 @@ Spool starts each of them again when it ends, after a crash and when you sign in
 works for every command that can run for long, `remote serve` too. A command goes by its
 first word, and `queue schedule` by `schedule`. To keep two of a kind, name one: `spool
 service start --name nights` and then the command. The same name again replaces what it
-stood for.
+stood for. A queue takes its new options at once, and jobs that run already finish beside it.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
 of a round each agent finishes the call it is at, and the next round goes on with its job.
@@ -257,14 +258,15 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
   After every change of the file you approve it again. A schedule is off until `enabled` is
   `true`.
 - **When.** `kind` is `hourly` with a `minute`, `daily` or `weekdays` with `at`, or `weekly`
-  with a `weekday` and `at`. `offset` is how far your clock is from UTC. It does not
-  follow summer time.
+  with a `weekday` and `at`. `offset` is how far your clock is from UTC, also for the
+  `minute` of an hour. It does not follow summer time.
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
   your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
-  day. If the computer slept at that time, the job is added late, but no later than an
-  hour, or as long as `grace_seconds` says.
+  day. If the computer slept at that time or the queue did not answer, the job is added
+  late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
+  still counts for the day before.
 
 `spool queue stop` ends this for good too, like every kept `queue`.
 
@@ -309,10 +311,11 @@ without words of your own:
 spool queue revise empty-mean --id empty-mean-3 --pull 12
 ```
 
-The agent hears which checks failed on its newest commit, and each review comment that is
-still open, with the file and line. Only comments on files of the job count, and only by
-owners, members and collaborators of the project. `pull` in the answer says how many went
-along and how many did not. Spool reads this with GitHub's `gh`. It answers nobody there.
+The agent hears which checks failed on its newest commit, what a reviewer who still asks for
+changes says about the whole change, and each review comment that is still open, with the file
+and line. Only comments on files of the job count, and only owners, members and collaborators
+of the project are heard. `pull` in the answer says how many went along and how many did not.
+Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
 note. There, it can also have notes on lines of the change, on the `new` side or the `old`:
@@ -358,6 +361,9 @@ pass there.
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
+
+A change that you [sent back](#send-a-patch-back) needs no other branch. The new job takes
+the place of the first one there, and what only the first one changed goes back to how it was.
 
 When more jobs are done, run it again. It takes in your newest commits first and
 skips what is there. `--onto` names another branch or commit to start from. A job
@@ -426,13 +432,20 @@ aside and goes on with the others.
 | An agent whose calls only break off | 20 minutes | 4 hours |
 | The shift | 3 minutes | 15 minutes |
 | A shift or a loop that ended without being told to | at once | 10 minutes |
+| One that goes on without a key of its former terminal | at once | never |
 
-A shift is told to end by its time, by `spool queue stop` and by whoever works in its
-terminal. When one without a terminal ends in another way, for example with an error, a
-loop that still runs starts it again within ten seconds. A shift does the same for a loop.
-It gets the options and the time it had. If it fails again, the next tries come after one
-minute, then later, up to ten minutes apart. When neither runs, nobody can do that. Then
-`spool queue again` starts what ended. A linked chat hears of it after one minute.
+A shift is told to end by its time, by `spool queue stop`, by `spool service stop` if that
+kept it, and by whoever works in its terminal. Ctrl-C there ends it for good, also when
+`tee` or a file gets what it says. When one without a terminal ends in another way, for
+example with an error, a loop that still runs starts it again within ten seconds. A shift
+does the same for a loop. It gets the options and the time it had. If it fails again, the
+next tries come after one minute, then later, up to ten minutes apart. When neither runs,
+nobody can do that. Then `spool queue again` starts what ended. A linked chat hears of it
+after one minute.
+
+What starts it again may not know the keys that were set in your terminal. Spool remembers
+only their names and says which of them are missing. Keep them in
+[the vault](vault.md#one-vault-for-everything), and the next call has them again.
 
 A crash of Spool, or of a program that Spool started, counts at once, for an hour. macOS
 writes down where it happened, and Linux too if it has `coredumpctl`. Spool reads only
@@ -548,7 +561,8 @@ None of this moves a job past a limit, to a paid API you did not allow or from a
 [model of your own](all-in.md#models-of-your-own). Spool leaves out what says nothing about
 an agent: a used-up plan, a refusal, an unknown end, a job with a note or one you sent
 back, and an attempt that already had help from a failed check. An agent counts by its name
-and model. A new model begins anew, another limit in the pool changes nothing. An agent
+and model, and a model that Spool picked for a job counts as picked, whatever its tool says
+it used. A new model begins anew, another limit in the pool changes nothing. An agent
 that got the longer jobs of a `family` still looks slower than it is.
 
 **Why** in `spool queue status ID` says what decided, with the model and its effort: what

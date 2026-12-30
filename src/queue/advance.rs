@@ -64,6 +64,17 @@ struct Suite {
 
 type Passing = BTreeSet<usize>;
 
+/// Why a plan cannot go on now, although nothing of it has changed: half of a file was
+/// there, or a check did not end in time.
+#[derive(Debug)]
+struct Later(String);
+
+impl std::fmt::Display for Later {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl Suite {
     fn load(path: &Path, pool: &Pool) -> Result<Self> {
         let path = crate::spec::find(path)?;
@@ -142,7 +153,7 @@ impl Suite {
         candidate: Option<(usize, &Passing)>,
         proceed: impl Fn() -> Result<bool>,
     ) -> Result<Option<Passing>> {
-        crate::sandbox::prove(pool)?;
+        crate::sandbox::prove(pool).context(Later("the checks need their sandbox".into()))?;
         let count = self.missions.len();
         let (order, required): (Vec<usize>, Passing) = match candidate {
             Some((target, prior)) => (
@@ -171,7 +182,7 @@ impl Suite {
             };
             let passed = engine
                 .check(files)
-                .with_context(|| format!("check {} failed to run", index + 1))?;
+                .with_context(|| Later(format!("check {} failed to run", index + 1)))?;
             ensure!(
                 passed || !required.contains(&index),
                 "candidate failed its target or regressed a passing check"
@@ -257,7 +268,7 @@ impl History {
 fn candidate(queue: &Queue, e: &Entry, job: &Snapshot) -> Result<Map<String>> {
     queue.check_verified(e)?;
     ensure!(
-        e.identity == job.identity && e.units <= u64::from(job.mission.budget),
+        e.identity == job.identity && e.counted() <= u64::from(job.mission.budget),
         "job or cost changed"
     );
     let (before, after) =
@@ -335,7 +346,9 @@ impl Producer<'_> {
     }
 
     fn unchanged(&self) -> Result<()> {
-        let current = Suite::load(&self.opts.plan, &read::<Pool>(self.pool_path)?)?;
+        let current = read::<Pool>(self.pool_path)
+            .and_then(|pool| Suite::load(&self.opts.plan, &pool))
+            .context(Later("the plan or a file of it cannot be read".into()))?;
         ensure!(
             self.suite.fingerprint == current.fingerprint,
             "plan, source, verifier or pool changed"

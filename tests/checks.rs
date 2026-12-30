@@ -289,6 +289,29 @@ fn committed_checks_need_no_filter_lookup_but_staging_does() {
 }
 
 #[test]
+fn a_file_that_goes_away_while_git_looks_stops_no_check() {
+    let repo = Repo::new(each(), FILES);
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(git.stdout).unwrap();
+    let seen = repo.0.path().join("seen");
+    // Git ends like this when what it just listed is not there any more.
+    repo.program(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *' add '*) test -e '{0}' || {{ echo 'fatal: unable to stat' >&2; touch '{0}'; exit 128; }} ;; esac\nexec '{1}' \"$@\"\n",
+            seen.display(),
+            git.trim()
+        ),
+    );
+    let (ok, list) = repo.check(&["--list"]);
+    assert!(ok && seen.exists(), "{list}");
+    assert_eq!(list["run"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn agents_in_several_worktrees_can_begin_at_the_same_moment() {
     let repo = Repo::new(each(), FILES);
     let other = repo.0.path().join("other");
@@ -1368,7 +1391,7 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
 }
 
 #[test]
-fn parallel_proof_runs_each_version_once_in_its_own_checkout() {
+fn parallel_proof_runs_each_version_in_its_own_checkout() {
     let repo = Repo::plain(&[("code", "before\n"), ("test.sh", "")]);
     let [old, work, seen] = ["old", "work", "seen"].map(|name| repo.0.path().join(name));
     for dir in [&old, &work, &seen] {
@@ -1412,9 +1435,11 @@ test "$side" = after
     );
     let [before, after] =
         ["before.runs", "after.runs"].map(|name| fs::read_to_string(seen.join(name)).unwrap());
-    assert_eq!(before.lines().count(), 1, "{before}");
+    // Without the change it has to fail twice.
+    let place = before.lines().next().unwrap();
+    assert_eq!(before, format!("{place}\n{place}\n"));
     assert_eq!(after.lines().count(), 1, "{after}");
-    assert_ne!(before, after);
+    assert_ne!(place, after.trim_end());
 }
 
 #[test]
@@ -1459,10 +1484,11 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         work.join("test.sh"),
         format!(
             "pwd >> '{}'\n\
-             test -f node_modules/item && test ! -e node_modules/dirty || exit 0\n\
+             mine=$(cat code); other=after; test $mine = before || other=before\n\
+             test -f node_modules/item && test ! -e node_modules/$other || exit 0\n\
              test \"$(cat node_modules/mode)\" = \"$NODE_ENV\" || exit 0\n\
-             touch node_modules/dirty\n\
-             grep -qx after code\n",
+             touch node_modules/$mine\n\
+             test $mine = after\n",
             places.display()
         ),
     )
@@ -1501,18 +1527,20 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         assert_eq!(installs(&repo), 0);
         let places = fs::read_to_string(&places).unwrap();
         let runs: Vec<_> = places.lines().collect();
-        assert_eq!(runs.len(), 2, "{places}");
+        // With the change and twice without it.
+        assert_eq!(runs.len(), 3, "{places}");
         assert_ne!(runs[0], runs[1]);
+        assert_eq!(runs[1], runs[2]);
     } else {
-        assert_eq!(installs(&repo), 2);
+        assert_eq!(installs(&repo), 3);
     }
 
     prove(true);
-    assert_eq!(installs(&repo), 2);
+    assert_eq!(installs(&repo), 3);
 
     fs::write(work.join("package-lock.json"), "{\"changed\":true}\n").unwrap();
     prove(false);
-    assert_eq!(installs(&repo), 2);
+    assert_eq!(installs(&repo), 3);
 }
 
 #[test]
@@ -2603,4 +2631,44 @@ fn after_ctrl_c_the_next_check_starts_and_what_passed_still_counts() {
     assert!(ok, "{said}");
     assert!(began.elapsed() < Duration::from_secs(10), "{said}");
     assert_eq!((&said["known"], &said["ran"]), (&json!(1), &json!(1)));
+}
+
+/// Whoever trusts the folder of somebody else still starts no program from its settings.
+#[test]
+fn a_trusted_repository_of_somebody_else_is_checked_and_its_filter_does_not_run() {
+    let repo = Repo::new(
+        json!([{"id":"one","run":["true"],"needs":["*.txt"]}]),
+        &[("a.txt", "1\n"), (".gitattributes", "*.txt filter=own\n")],
+    );
+    let ran = repo.0.path().join("ran");
+    let filter = format!("touch '{}'; cat", ran.display());
+    repo.git(&["config", "filter.own.clean", &filter]);
+    // Behind a link it can belong to somebody else, whoever owns the link.
+    fs::rename(repo.root().join(".git"), repo.0.path().join("data")).unwrap();
+    std::os::unix::fs::symlink("../data", repo.root().join(".git")).unwrap();
+    let real = Command::new("sh").args(["-c", "command -v git"]).output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    // Git's own tests say with this that a folder belongs to somebody else.
+    let other = "#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec";
+    repo.program("git", &format!("{other} {} \"$@\"\n", real.trim()));
+    repo.write("a.txt", "2\n");
+    let home = repo.0.path();
+    let check = |trusts: &str| {
+        fs::write(home.join(".gitconfig"), trusts).unwrap();
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.arg("check").current_dir(repo.root());
+        spool.env("HOME", home).env("PATH", repo.path());
+        spool.env("XDG_CACHE_HOME", home.join("cache"));
+        // Those of the computer that runs this test say nothing here.
+        spool.env("GIT_CONFIG_NOSYSTEM", "1");
+        spool.env_remove("GIT_CONFIG_GLOBAL");
+        spool.env_remove("XDG_CONFIG_HOME");
+        let out = spool.output().unwrap();
+        String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let said = check("");
+    assert!(said.contains("not inside a Git repository"), "{said}");
+    let said = check("[safe]\n\tdirectory = *\n");
+    assert!(said.contains(r#""status":"passed""#), "{said}");
+    assert!(!ran.exists());
 }

@@ -525,6 +525,9 @@ fn app(cli: Cli) -> Result<Value> {
             return checks::run(options, &cli.pool, person);
         }
         Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
+        Command::Hands(options) if options.anywhere() => {
+            return hands::run(options, &cli.pool, std::path::Path::new(""));
+        }
         Command::Away => return checks::serve(),
         Command::Outcome => return outcome::run(&cli.pool),
         Command::Vault { action } => return vault::run(action, &cli.pool),
@@ -781,7 +784,7 @@ fn app(cli: Cli) -> Result<Value> {
             live::watch(state, &path, options.minutes);
         }
         let mut report = activity::run(state, &options)?;
-        report["hands_stopped"] = json!(hands::stopped(&home()?)?);
+        report["hands_stopped"] = json!(hands::stopped(&hands::shared()?)?);
         return Ok(report);
     }
     if let Command::Words { action } = cmd {
@@ -1237,6 +1240,7 @@ fn serve() -> std::process::ExitCode {
                 | Command::Run { .. }
                 | Command::Resume { .. }
                 | Command::Batch(_)
+                | Command::Contribute(_)
                 | Command::Experiment { .. }
                 | Command::Cycle { .. }
                 | Command::Queue {

@@ -3,8 +3,9 @@
 mod mix;
 
 use crate::{
+    credit::{self, Credit},
     quota::Window,
-    spec::{Action, Map, Pool},
+    spec::{Action, Map, Pool, Resource},
     store::{Ledger, Occupancy},
 };
 use serde::Serialize;
@@ -96,8 +97,49 @@ impl Source<'_> {
         (if none { 0 } else { units }, free, paused)
     }
 
+    /// What is left of a credit and all of it, in millionths of a dollar. The units of its
+    /// limit are parts of the whole, which say nothing about how many calls that is.
+    fn credit(self, id: &str) -> Option<(u64, u64)> {
+        match self {
+            Self::Report(data) => {
+                let credit = &data["windows"][id]["credit"];
+                let part = |name: &str| credit[name].as_u64();
+                Some((part("left_micro_usd")?, part("of_micro_usd")?))
+            }
+            Self::Live(l, _) => l.usage.credit(id).map(Credit::money),
+        }
+    }
+
+    /// What one call of this worker takes from it. Without a known price nobody pays for
+    /// it with a credit.
+    fn price(self, r: &Resource, id: &str, at: u64) -> u64 {
+        match self.credit(id) {
+            Some(_) => credit::most(r, at).map_or(u64::MAX, |most| most.max(1)),
+            None => r.units.into(),
+        }
+    }
+
+    /// What can still be used of a limit, and until when.
     fn window(self, pool: &Pool, id: &str, at: u64) -> (u64, Option<u64>) {
+        let (units, end) = self.units(pool, id, at);
+        let Some((left, of)) = self.credit(id).filter(|_| units > 0) else {
+            return (units, end);
+        };
+        let limit = u128::from(pool.windows[id].limit().max(1));
+        let kept = u128::from(self.kept(pool, id, at)) * u128::from(of) / limit;
+        (left.saturating_sub(kept as u64), end)
+    }
+
+    fn kept(self, pool: &Pool, id: &str, at: u64) -> u64 {
+        match self {
+            Self::Report(data) => data["windows"][id]["kept"].as_u64().unwrap_or(0),
+            Self::Live(l, _) => l.kept(pool, id, at),
+        }
+    }
+
+    fn units(self, pool: &Pool, id: &str, at: u64) -> (u64, Option<u64>) {
         let window = pool.windows[id];
+        let kept = || self.kept(pool, id, at);
         match self {
             Self::Report(data) => {
                 let row = &data["windows"][id];
@@ -106,10 +148,14 @@ impl Source<'_> {
                     Window::Rolling { seconds, .. } => {
                         row["reset_at"].as_u64().or_else(|| at.checked_add(seconds))
                     }
+                    // Nothing of it can be lost before it has begun and gone by.
+                    _ if crate::holdings::waits(id, row) => {
+                        crate::holdings::length(pool, id).and_then(|all| at.checked_add(all))
+                    }
                     _ => row["reset_at"].as_u64(),
                 };
-                let (left, kept) = (row["remaining"].as_u64(), row["kept"].as_u64());
-                (left.unwrap_or(0).saturating_sub(kept.unwrap_or(0)), end)
+                let left = row["goes_on"].as_u64().or(row["remaining"].as_u64());
+                (left.unwrap_or(0).saturating_sub(kept()), end)
             }
             Self::Live(l, _) if !l.unavailable.contains(id) => {
                 let (left, end) = l.usage.left_and_end(pool, id, at);
@@ -118,7 +164,7 @@ impl Source<'_> {
                     true => crate::holdings::length(pool, id).and_then(|all| at.checked_add(all)),
                     false => end,
                 };
-                (left.saturating_sub(l.kept(pool, id, at)), end)
+                (left.saturating_sub(kept()), end)
             }
             _ => (0, None),
         }
@@ -131,7 +177,13 @@ fn hourly(funded: u64, seconds: u64) -> u64 {
     (u128::from(funded) * u128::from(seconds.min(3600))).div_ceil(u128::from(seconds)) as u64
 }
 
-fn demand(pool: &Pool, readers: &[String], writer: &str) -> (Map<Demand>, Map<u64>) {
+fn demand(
+    pool: &Pool,
+    source: Source<'_>,
+    at: u64,
+    readers: &[String],
+    writer: &str,
+) -> (Map<Demand>, Map<u64>) {
     let mut groups = Map::<Demand>::new();
     let mut windows = Map::<u64>::new();
     for (key, reader) in readers
@@ -146,7 +198,8 @@ fn demand(pool: &Pool, readers: &[String], writer: &str) -> (Map<Demand>, Map<u6
         // A scope repeated at account and model level charges the worker
         // once. Two distinct workers sharing it each owe their own units.
         for id in pool.limits(r).collect::<BTreeSet<_>>() {
-            *windows.entry(id.clone()).or_default() += u64::from(r.units);
+            let all = windows.entry(id.clone()).or_default();
+            *all = all.saturating_add(source.price(r, id, at));
         }
     }
 
@@ -176,7 +229,7 @@ pub(crate) fn costs(
     action: &Action,
 ) -> Vec<(Limit, u64, u64)> {
     let source = Source::Live(ledger, None);
-    let (groups, windows) = demand(pool, &action.readers, &action.writer);
+    let (groups, windows) = demand(pool, source, at, &action.readers, &action.writer);
     let mut costs = Vec::with_capacity(2 * groups.len() + windows.len());
     for (id, d) in groups {
         let (left, free, _) = source.group(pool, &id, at);
@@ -191,7 +244,7 @@ pub(crate) fn costs(
 }
 
 fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer: &str) -> Pace {
-    let (groups, windows) = demand(pool, readers, writer);
+    let (groups, windows) = demand(pool, source, at, readers, writer);
     let mut hard = None;
     let mut paused = false;
     let mut free_slots = u64::MAX;

@@ -3,7 +3,7 @@
 //! never the vault. Two computers that share a queue meet at a lease, which has
 //! a token of its own.
 use crate::{
-    lease::HOSTS,
+    lease::{HOSTS, OFFLINE},
     spec::{Pool, digest, hash},
     store::{self, save},
     transport,
@@ -36,6 +36,10 @@ enum Action {
     Login,
     /// Link this factory to the signed-in account.
     Link,
+    /// Take this factory out of the account, with all that it saved there.
+    Unlink,
+    /// End the sign-in of this computer, there and here.
+    Logout,
     /// Show the user, the plan, the link and who holds the lease.
     Status,
     /// Share the queue with a second computer, which goes on while this one is away.
@@ -81,14 +85,19 @@ fn saved_path() -> Result<PathBuf> {
     Ok(store::home()?.join("cloud.json"))
 }
 
-fn load() -> Result<Saved> {
+const FIRST: &str = "sign in with `spool cloud login` first";
+
+/// What is kept here. After a logout that is only the ID of the factory.
+fn kept() -> Result<Saved> {
     let path = saved_path()?;
-    let raw = fs::read(&path).context("sign in with spool cloud login first")?;
-    let saved: Saved = serde_json::from_slice(&raw).context("cloud login is unreadable")?;
-    ensure!(
-        !saved.token.is_empty(),
-        "sign in with spool cloud login first"
-    );
+    ensure!(path.try_exists()?, FIRST);
+    let raw = fs::read(&path).context("cloud login is unreadable")?;
+    serde_json::from_slice(&raw).context("cloud login is unreadable")
+}
+
+fn load() -> Result<Saved> {
+    let saved = kept()?;
+    ensure!(!saved.token.is_empty(), FIRST);
     Ok(saved)
 }
 
@@ -220,6 +229,8 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         Action::Standby { url, name, .. } => standby(state, url, name),
         Action::Login => login(),
         Action::Link => link(pool),
+        Action::Unlink => unlink(state),
+        Action::Logout => logout(state),
         Action::Status => status(),
     }
 }
@@ -253,7 +264,8 @@ fn login() -> Result<Value> {
         };
         lost = None;
         if let Some(token) = answer["device_token"].as_str() {
-            let mut saved = load().unwrap_or_default();
+            // The ID stays the same after a logout, so the link does too.
+            let mut saved = kept().unwrap_or_default();
             saved.token = token.to_owned();
             factory_id(&mut saved)?;
             keep(&saved)?;
@@ -307,6 +319,66 @@ fn link(pool: &Pool) -> Result<Value> {
         answer = ask()?;
     }
     Ok(without_token(granted(answer)?))
+}
+
+/// Without the site this computer works on its own. While the other one works on the same
+/// queue, both would do the same jobs.
+/// It gives a factory without an ID one, so what is kept is read after it.
+fn alone(state: &Path) -> Result<()> {
+    let lease = Lease::load(state)?.filter(|lease| lease.site);
+    let Some(book) = lease.and_then(|lease| lease.ask(&json!({"op": "status"})).ok()) else {
+        return Ok(());
+    };
+    let at = |key: &str| book[key].as_u64().unwrap_or(0);
+    let gone = at("at").saturating_sub(at("last_beat")) >= OFFLINE;
+    ensure!(
+        book["holder"] != HOSTS[1] || gone,
+        "the other computer works on this queue now. Say it again once this one has it back. \
+         spool cloud status shows who has it"
+    );
+    Ok(())
+}
+
+fn unlink(state: &Path) -> Result<Value> {
+    alone(state)?;
+    let mut saved = load()?;
+    let body = json!({"factory_id": saved.factory_id});
+    let answer = call("POST", "/api/cloud/unlink", Some(&saved.token), Some(&body))?;
+    let linked = answer["error"] != "unlinked";
+    if linked {
+        granted(answer)?;
+    }
+    // Whatever comes next is a new factory for the site, and shares its queue with nobody.
+    saved.factory_id.clear();
+    keep(&saved)?;
+    Ok(json!({"version": 1, "linked": false, "summary": if linked {
+        "Spool Cloud has nothing of this factory any more. This computer keeps all of it and works on."
+    } else {
+        "This factory is not linked."
+    }}))
+}
+
+fn logout(state: &Path) -> Result<Value> {
+    alone(state)?;
+    let mut saved = load()?;
+    let answer = call(
+        "POST",
+        "/api/cloud/logout",
+        Some(&saved.token),
+        Some(&json!({})),
+    )
+    .context(
+        "this computer is still signed in, because Spool Cloud does not answer. Try again, or \
+         sign out everywhere on the page of your account",
+    )?;
+    // It can have ended there before, on the page of the account.
+    if answer["error"] != "signed_out" {
+        granted(answer)?;
+    }
+    saved.token.clear();
+    keep(&saved)?;
+    Ok(json!({"version": 1, "signed_in": false,
+        "summary": "This computer is signed out. A factory that is linked stays in your account."}))
 }
 
 fn status() -> Result<Value> {

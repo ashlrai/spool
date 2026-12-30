@@ -269,9 +269,10 @@ tries that bring no answer it comes to you.
 A job of the [improvement loop](improve.md) that comes to nothing keeps why. The next
 request of that part names the reason, so the same attempt is not made blindly.
 
-When several fail for one reason, the leader hears of it in a turn of its own. That
-turn is a one-file mission like a question to the leader, but its family is `repeats`.
-The family `leader` keeps a place for a person who waits, and nobody waits here.
+When several fail for one reason, the leader hears of it in a turn of its own, and again
+each time there are twice as many. It counts in the `budget` of the loop. That turn is a
+one-file mission like a question to the leader, but its family is `repeats`. The family
+`leader` keeps a place for a person who waits, and nobody waits here.
 
 It takes only agents that are on and that the failed job's mission permits. Plans
 first, then paid calls, own computers last.

@@ -44,6 +44,17 @@ may still be at work. Check again until the status is `current`. After `changed`
 you built between two releases is `unmanaged` for the next one. Delete it there, and check
 again.
 
+Nothing is written while a path there is `unsafe`. **Why** says in one word what is wrong,
+and **Help** which command to run there:
+
+| Why | What it means |
+| --- | --- |
+| `others_can_write` | Other accounts may write to the home folder, `~/spool-home` or a file of Spool in it. Many Linux systems make folders like that |
+| `not_yours` | It belongs to another account |
+| `link` | The home folder or `~/spool-home` is a link or behind one. The account there needs the real path as its home folder |
+| `no_access` | This account may not read or write there |
+| `other` | Anything else, such as a folder where a file should be |
+
 ## Keep them up to date
 
 They follow by themselves. Once this computer has the
@@ -57,7 +68,7 @@ spool upkeep status
 ```
 
 This has a line for each computer, and so does the page **Updates**. Only a release does
-this, not a build of your own. In the app it takes a factory that you trust, with all-in
+this, also one that Homebrew brought, and not a build of your own. In the app it takes a factory that you trust, with all-in
 access.
 
 - A file that you changed stays, and no computer gets a worker that had none.
@@ -206,6 +217,8 @@ spool service start queue work --all-in --live
   queue back. Until then the laptop starts no job.
 - `spool service status` and the app say who works now, and why this computer waits.
 - End the work on the laptop with `spool service stop`, and the other computer leaves it alone too.
+  If that one works at the moment, it finishes what it began. Whichever you end, the lease still
+  gets what was done last.
 - A computer that cannot reach the lease starts nothing new after 20 seconds, because the other
   one may work by then. That holds from the day on which both were there once.
 - Jobs, results and the code they work on go to the lease, in parts as they change. Keys and

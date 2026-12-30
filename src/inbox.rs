@@ -861,19 +861,23 @@ pub(crate) fn answer(
     }
     let all = wanted.len();
     match (failed.len(), failed.pop()) {
-        (_, None) => Ok(json!({"version":1,"answered":done,"sent":sent})),
+        (_, None) => {
+            let (sent, says) = sent.unzip();
+            let says = says.flatten().filter(|_| all == 1);
+            Ok(json!({"version":1,"answered":done,"sent":sent,"says":says}))
+        }
         (1, Some(why)) if all == 1 => Err(why),
         (some, Some(why)) => bail!("{some} of {all} did not work: {why}"),
     }
 }
 
-/// Give one entry its answer, and say which one that was.
+/// Give one entry its answer, and say which one that was and what comes of it.
 fn give(
     (pool, state, path): (&Pool, &Path, &Path),
     entry: &Entry,
     said: &Said,
     away: bool,
-) -> Result<String> {
+) -> Result<(String, Option<String>)> {
     let picked = match said {
         Said::Answer(name) if away => entry.answer(name).map(Answer::afar),
         Said::Answer(name) => entry.answer(name).cloned(),
@@ -916,11 +920,10 @@ fn give(
         ensure!(helped, "it still does not work");
         Ok(())
     });
+    let says = entry.after(picked, None);
     Book::edit(state, |book| {
         let said = match &result {
-            Ok(()) => entry
-                .after(picked, None)
-                .map(|done| (State::Done, done, now())),
+            Ok(()) => says.clone().map(|done| (State::Done, done, now())),
             Err(why) => Some((State::Failed, why.to_string(), now())),
         };
         book.runs.remove(id);
@@ -945,7 +948,7 @@ fn give(
     })?;
     let (Said::Answer(own) | Said::Words(own)) = said;
     let sent = picked.map_or(own.trim(), |answer| &answer.label);
-    result.map(|()| sent.to_owned())
+    result.map(|()| (sent.to_owned(), says))
 }
 
 /// How this command can be taken back, if it can.
@@ -1591,6 +1594,34 @@ fn fit(text: &str, most: usize) -> String {
     text[..end].trim_end().into()
 }
 
+/// Whether an agent only filled in the line, as in "None." or "N/A - all is done". A real
+/// question can begin like that too, as in "None of the names fit". So up to the first stop
+/// there may be no other words, and no question after it. `adapters/worker.py` does the same.
+fn asks_nothing(text: &str) -> bool {
+    let text = text.to_lowercase().replace(" -", ". ");
+    let text = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let stops = ['.', '!', ';', ':', '(', '\n', '–', '—'];
+    let (first, rest) = text.split_once(stops).unwrap_or((text, ""));
+    let words = first.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let among = |all: &str| {
+        let is = |word: &&&str| all.split(' ').any(|one| one == **word);
+        words.iter().filter(is).count()
+    };
+    let enough =
+        among("none nothing n na question questions need needed required necessary applicable");
+    let more = among(
+        "no not a input action change further more other open at this the time moment for now so far from you operator to ask is are thanks",
+    );
+    match words[..] {
+        [] | ["no"] => !rest.contains(char::is_alphanumeric),
+        ["no" | "not" | "none" | "nothing" | "n" | "na", ..] => {
+            enough > 0 && enough + more == words.len() && !text.contains('?')
+        }
+        _ => false,
+    }
+}
+
 impl Question {
     fn new(from: &str, text: &str, choices: &[impl AsRef<str>]) -> Self {
         let choices = choices.iter().map(|c| fit(c.as_ref(), MAX_CHOICE));
@@ -1666,7 +1697,8 @@ impl Question {
             }
         }
         let found = Self::new(from, &words.join("\n"), &choices);
-        (!found.text.is_empty()).then(|| (found, text[..start].trim_end()))
+        let asks = !found.text.is_empty() && (!choices.is_empty() || !asks_nothing(&found.text));
+        asks.then(|| (found, text[..start].trim_end()))
     }
 
     /// Its choices, and one more. A choice has its number for a name. What it says
@@ -2010,6 +2042,9 @@ pub fn text(data: &Value) -> String {
             Some(sent) if done.len() == 1 => writeln!(out, "Your answer: “{sent}”"),
             _ => writeln!(out, "Answered: {}.", done.len()),
         };
+        if let Some(says) = data["says"].as_str() {
+            let _ = writeln!(out, "{says}");
+        }
     }
     if let Some(about) = data["about"].as_str() {
         let about = match about {
@@ -2338,6 +2373,64 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_needs_nothing_asks_nothing() {
+        let asks = |text: &str| {
+            let text = format!("Done.\n\n**Ask the operator:** {text}");
+            Question::find("a", &text).map(|(question, _)| question.text)
+        };
+        // The same lines are in `adapters/test_worker.py`.
+        for text in [
+            "None",
+            "none.",
+            "N/A",
+            "n/a.",
+            "Nothing",
+            "no",
+            "No.",
+            "-",
+            "...",
+            "None at this time.",
+            "None at the moment",
+            "None needed.",
+            "No questions",
+            "No questions at this time.",
+            "No further input needed from the operator.",
+            "No need to ask.",
+            "Not applicable.",
+            "**None.**",
+            "\"None.\"",
+            "(none)",
+            "`N/A`",
+            "None, thanks!",
+            "**None.** The change is complete.",
+            "None. I would merge it as it is.",
+            "N/A - the fix is complete",
+            "Nothing — all tests pass.",
+            "No questions: the names are clear.",
+        ] {
+            assert_eq!(asks(text), None, "{text}");
+        }
+        for text in [
+            "None of the names fit. I would take quiet.",
+            "None. Or should I drop the old name?",
+            "Nothing says which name to use. I would take quiet.",
+            "No test covers this. I would add one.",
+            "No. 5 is broken. I would leave it out.",
+            "No input for this task. I would skip it.",
+            "No key is set, so I need one.",
+            "No? I would keep it.",
+            "No further action needed, but I need a key.",
+            "Not sure which name. I would take quiet.",
+            "N of the names is free. I would take it.",
+        ] {
+            assert_eq!(asks(text).as_deref(), Some(text));
+        }
+        assert!(asks("None of them?\n- yes\n- no").is_some());
+        assert!(asks("Nothing\n- one\n- two").is_some());
+        assert!(asks("None.\n\nWhich file did you mean by it?").is_none());
+    }
+
+    #[test]
     fn a_phone_signs_in_with_a_code_and_opens_no_window() {
         let press = Answer::new(SIGN_IN, "Sign in", &["access", "--sign-in", "a"]);
         let press = press.slow("Sign in in the window that opened.", "A works again.");
@@ -2486,6 +2579,8 @@ You are asked about this, until you say:
         let none = json!({"entries":[],"always":[]});
         assert_eq!(text(&none), "Nothing needs you.\n\n");
         assert_eq!(text(&json!({"answered":["a","b"]})), "Answered: 2.\n");
+        let one = json!({"answered":["a"],"sent":"No","says":"You left it."});
+        assert_eq!(text(&one), "Your answer: “No”\nYou left it.\n");
     }
 
     #[test]

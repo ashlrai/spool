@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
+import { chosenIn } from './lasting'
 import { commandLine, count, displayName, running, soloWriters, waitingJobs, workerName } from './model'
 import { TextSizes } from './Customize'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
@@ -106,8 +107,6 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   const [peers,setPeers]=useState('')
   const [allIn,setAllIn]=useState(false)
   const [providers,setProviders]=useState<string[]>(()=>starter?[starter]:[])
-  const [dual,setDual]=useState(false)
-  const [claudeDual,setClaudeDual]=useState(false)
   const [opus,setOpus]=useState(false)
   const [devinPlan,setDevinPlan]=useState('')
   const [metered,setMetered]=useState(false)
@@ -136,8 +135,7 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
       // Windows has no such terminal to read their own screens in.
       if(id==='devin')return devinPlan==='devin-max'&&!windows?'devin-max-cli':devinPlan
       if(id==='grok')return windows?id:'grok-cli'
-      if(id==='claude')return claudeDual?'claude-cli-dual':'claude-cli'
-      return id==='codex'&&dual?'codex-dual':id
+      return id==='claude'?'claude-cli':id
     })
     const connect=enabled?[...providers]:[]
     if(active('claude')&&opus)connect.push('opus')
@@ -171,8 +169,6 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
               <option value="devin-max">Max, weekly usage</option>
             </select>
           </label>}
-          {has('codex')&&<CheckRow title="Codex also has a limit for a few hours" detail="If its usage shows two limits." checked={dual} onChange={setDual}/>}
-          {has('claude')&&<CheckRow title="Claude also has a limit for a few hours" detail="If its usage shows two limits." checked={claudeDual} onChange={setClaudeDual}/>}
           {(has('openai')||has('anthropic'))&&<p>Keep the key in the environment of this computer. Set a hard limit at the provider before agents use the credit.</p>}
           {active('claude')&&<CheckRow title={<ResourceName id="opus">Include Claude Opus</ResourceName>}
             detail="A second agent on the same plan." checked={opus} onChange={setOpus}/>}
@@ -297,9 +293,9 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
 }
 
 export function WorkControls({app}:{app:App}){
-  const jobKey='queueJobs:'+app.session?.token
+  const of=app.session!,jobKey='queueJobs:'+of.file
   const [jobs,setJobs]=useState<number|null>(()=>{
-    try{const saved=Number(localStorage.getItem(jobKey));return Number.isInteger(saved)&&saved>=1&&saved<=16?saved:null}catch{return null}
+    try{const saved=Number(chosenIn('queueJobs',of));return Number.isInteger(saved)&&saved>=1&&saved<=16?saved:null}catch{return null}
   })
   const [time,setTime]=useState('0'), keep=time==='keep'
   const s=app.snapshot!, q=s.queue, busy=app.working||running(s)
