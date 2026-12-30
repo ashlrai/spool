@@ -388,9 +388,14 @@ class GlmTests(unittest.TestCase):
             b"[" * 5000,
             b" " * glm_usage.MAX_BYTES + raw,
             raw.replace(b"12.345", b"1e-99999999999"),
-            raw.replace(b'"percentage":', b'"percentage":0,"percentage":'),
         ):
             self.invoke(malformed)
+
+    def test_duplicate_percentage_reports_duplicate_json_keys(self):
+        raw = json.dumps(envelope(SHORT, WEEK)).encode()
+        bad = raw.replace(b'"percentage":', b'"percentage":0,"percentage":', 1)
+        self.invoke(bad, reason="duplicate JSON keys")
+        self.invoke(bad, "--fetch", *MAPS, reason="duplicate JSON keys")
 
     def test_fetch_reuses_the_tls_context_across_calls(self):
         expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
