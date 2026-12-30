@@ -204,7 +204,7 @@ spool service start queue work --all-in --live
   after that.
 - Open it again, and after half a minute the other computer finishes what it began and gives the
   queue back. Until then the laptop starts no job.
-- `spool service status` says who works now, and why this computer waits.
+- `spool service status` and the app say who works now, and why this computer waits.
 - End the work on the laptop with `spool service stop`, and the other computer leaves it alone too.
 - A computer that cannot reach the lease starts nothing new after 20 seconds, because the other
   one may work by then. That holds from the day on which both were there once.

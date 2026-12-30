@@ -71,7 +71,7 @@ One job, with everything needed to do it and to judge it:
 | `root` | Where the files are, from the mission file |
 | `files` | What the agent gets: up to 512 text files of 2 MiB together. No links, no `.git`. They have to exist, so make an empty one for a new file |
 | `writable` | Which of them it may change |
-| `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
+| `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
 | `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more. One that the provider refused with 75 does not count |

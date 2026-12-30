@@ -192,6 +192,15 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
         "{text}"
     );
     assert!(!root.join(".spool/jobs/broken").exists());
+    // What it says to do makes room for another try.
+    let mut away = Command::new("sh");
+    let (_, lines) = text.split_once("take it away first:\n").unwrap();
+    let done = away.args(["-ec", lines]).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert!(!broken.exists());
+    let again = invoke(root, &args, 2);
+    let text = again["error"].as_str().unwrap();
+    assert!(text.contains("ended with 3"), "{text}");
 
     // A job that Spool refuses leaves no working copy behind, and the look says so already.
     let unfit = json!({"version":1,"family":"unfit","goal":"No.","root":".","files":["mean.py"],"writable":["other.py"],

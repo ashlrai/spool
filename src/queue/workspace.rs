@@ -33,9 +33,15 @@ fn report(args: &[String], timeout_ms: u64) -> Result<Value> {
             (Some(code), None) => format!("ended with {code}"),
             (Some(code), Some(last)) => format!("ended with {code}: {}", show::line(last)),
         };
+        // Another try is refused as long as this one is there.
+        let word = |key: &str| said[key].as_str().unwrap_or_default();
+        let git = |words: &[&str]| show::command([&["git", "-C", &args[0]], words].concat());
         bail!(
-            "the setup of the working copy {why}. The job was not added.{}",
-            made(&said)
+            "the setup of the working copy {why}. The job was not added.{}\n\
+             To try again, take it away first:\n  {}\n  {}",
+            made(&said),
+            git(&["worktree", "remove", "--force", word("dir")]),
+            git(&["branch", "-D", word("branch")])
         );
     }
     ensure!(out.success, "the workspace could not be read");

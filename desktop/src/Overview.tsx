@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
-import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ofPool, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { absolute, clock, count, currentJobs, duration, elapsed, elsewhere, ended, failing, formatNum, headline, jobName, jobSays, ofPool, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import { allWork, countAtWork, inputSizes, pretty, sizeHeading, splitAdvice, staleQueue } from './model'
 import { useLasting } from './lasting'
 import { Count, Slide } from './motion'
@@ -216,6 +216,8 @@ function queueSays(s:Snapshot,stale=false):[string,string?]{
   const q=s.queue, at=countAtWork(s), left=waitingJobs(s), wait=left===1?' waits':' wait'
   if(q.paused)return ['New work is paused','Jobs at work go on, and no other starts.']
   if(q.hold&&q.hold.until>s.as_of)return ['New jobs wait while a program is updated','Jobs at work go on, for '+until(q.hold.until,s.as_of)+' at the latest.']
+  const other=elsewhere(s)
+  if(other)return ['Another computer has the queue',other]
   if(failing(s))return ['The queue failed','Spool keeps trying until you stop it: '+failing(s)]
   if(!running(s)){
     const states=['queued','blocked','paused','uncertain','interrupted','held']
