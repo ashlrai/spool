@@ -250,6 +250,7 @@ export async function collect(query, options, config) {
     },
   });
   let timer;
+  let answered;
   const run = async () => {
     const commands = await stream.supportedCommands();
     check(Array.isArray(commands));
@@ -279,7 +280,6 @@ export async function collect(query, options, config) {
     ]);
     let session;
     let displaySession;
-    let answered;
     let report;
     let observed;
     let skipped = 0;
@@ -347,9 +347,14 @@ export async function collect(query, options, config) {
   };
   try {
     const timeout = new Promise((_, reject) => {
-      const why =
-        "Claude Code did not answer in 30 seconds. The computer or the network may be busy. " + RETRY;
-      timer = setTimeout(() => reject(late(why)), 30000);
+      // An answer can hang before its result. Say which of the two is missing.
+      timer = setTimeout(() => {
+        const step = answered ? "finish /usage" : "answer";
+        const why =
+          `Claude Code did not ${step} in 30 seconds. The computer or the network may be busy. ` +
+          RETRY;
+        reject(late(why));
+      }, 30000);
     });
     return await Promise.race([run(), timeout]);
   } finally {
