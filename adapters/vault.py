@@ -457,7 +457,11 @@ class Door(BaseHTTPRequestHandler):
                 # It was reached, so asking again could repeat work.
                 raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             # A service may quote any key it knows, not only the one it was sent.
-            self.back(answer, host, pairs)
+            try:
+                self.back(answer, host, pairs)
+            except Refused as error:
+                # It answered, so asking again could repeat work.
+                raise Refused(error.status, f"{error}; it answered {answer.status} and may still have acted on the request; check whether it acted before trying again") from None
             keep = not gone and not answer.will_close and answer.isclosed()
         finally:
             if keep:

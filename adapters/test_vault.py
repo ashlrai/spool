@@ -603,6 +603,12 @@ class VaultTests(unittest.TestCase):
         # Without a body there is nothing to hide a key in.
         self.assertEqual(self.ask(f"/{self.host}/packed", "HEAD", Authorization=TICKET).status, 200)
 
+    def test_a_refused_answer_says_to_check_before_trying_again(self):
+        reply = self.ask(f"/{self.host}/packed", "POST", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("it answered 200 and may still have acted on the request; check whether it acted before trying again", error)
+
     def test_a_key_used_as_an_answer_header_name_is_scrubbed(self):
         reply = self.ask(f"/{self.host}/key-name", Authorization=TICKET)
         self.assertEqual((reply.status, reply.read()), (200, b""))
