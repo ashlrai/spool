@@ -141,6 +141,32 @@ fn every_reading_is_kept_and_only_a_new_one_writes() {
 }
 
 #[test]
+fn what_an_older_spool_kept_tells_what_was_left_at_each_reset() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    fs::create_dir(plan.0.path().join(".spool")).unwrap();
+    let line = |ago: u64, left: u64| {
+        let end = end - ago * 7 * DAY;
+        let level = json!({"window":"claude-week","at":end - 60,"left_bps":left,"ends_at":end,"ended_at":end});
+        format!("{level}\n")
+    };
+    plan.write(
+        ".spool/usage.jsonl",
+        &[line(3, 1200), line(2, 800), line(1, 300)].concat(),
+    );
+    plan.read(9000, end, true);
+    let past = plan.cli(&["usage"])["windows"]["claude-week"]["past"].clone();
+    let left: Vec<_> = past
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["left_bps"])
+        .collect();
+    assert_eq!(left, [300, 800, 1200], "{past:#}");
+    assert_eq!(plan.history().lines().count(), 4);
+}
+
+#[test]
 fn an_early_reset_is_known_before_a_second_reading_agrees() {
     let plan = Plan::new();
     plan.read(4500, now() + 2 * DAY, true);

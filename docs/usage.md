@@ -88,6 +88,8 @@ about all plans together, and each limit has its own sentence below the table.
 
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
+`past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
+a period that nobody read has `null` for what was left, which is not nothing.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
