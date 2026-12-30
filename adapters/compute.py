@@ -436,6 +436,8 @@ class Linux:
 
     def snapshot(self):
         cpu = optional(lambda: linux_cpu(proc("stat"), self.selected))
+        if self.page is None or self.page <= 0:
+            return cpu, None, None
         swap = optional(lambda: linux_counters(proc("vmstat"), ("pswpin", "pswpout"), [], self.page))
         return (cpu, *(swap or [None, None]))
 

@@ -770,6 +770,28 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_counters(lines, ("pswpin", "pswpout"), [], 4096), [16384, 49152])
         self.assertLessEqual(len(splits), 3)
 
+    def test_linux_snapshot_skips_vmstat_without_a_valid_page_size(self):
+        files = {"stat": ["cpu 1 2 3 4\n"],
+                 "vmstat": [f"nr_pages_{n} 0\n" for n in range(100)] + ["pswpin 4\n", "pswpout 12\n"]}
+        read = []
+
+        def lines(name):
+            for line in files[name]:
+                read.append(name)
+                yield line
+
+        host = m.Linux.__new__(m.Linux)
+        host.selected = None
+        with patch.object(m, "proc", side_effect=lines):
+            for page in (None, 0, -1):
+                host.page = page
+                self.assertEqual(host.snapshot(), ((6, 4), None, None))
+                self.assertEqual(read, ["stat"])
+                read.clear()
+            host.page = 4096
+            self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
+            self.assertEqual(len(read), 103)
+
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
 
