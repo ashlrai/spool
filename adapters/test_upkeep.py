@@ -1106,6 +1106,8 @@ class UpkeepTests(unittest.TestCase):
             images = [str(bot / "Contents/MacOS/main")]
             self.bundle(caches / "other/Grok Bot.app", "grok-bot", "1.16.0")
             for other in ({**said, "targetBundleURL": "file:///elsewhere/Grok%20Bot.app/"},
+                          {**said, "targetBundleURL": bot.as_uri().replace("file://", "https://other.example")},
+                          {**said, "updateBundleURL": new.as_uri().replace("file://", "file://other.example")},
                           {**said, "updateBundleURL": (order.parent / "gone.app").as_uri()},
                           {**said, "updateBundleURL": order.parent.as_uri() + "/../other/Grok%20Bot.app/"},
                           {**said, "updateBundleURL": bot.as_uri()}, {}):
