@@ -21,6 +21,7 @@ mod workspace;
 pub use advance::Plan;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
+pub(crate) use work::app_allows;
 
 use crate::{
     activity::{self, Spent},
@@ -308,6 +309,41 @@ impl Entry {
         self.refused = rec.refused();
         // The steps beside a record say more only about a call that still runs.
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
+    }
+
+    /// What `spool run` or a batch did without a queue, as if it had been a job of one,
+    /// and its state.
+    pub(crate) fn alone(rec: &Record, alive: bool) -> (Self, String) {
+        let at = |e: Option<&Value>| e.and_then(|e| e["at"].as_u64()).unwrap_or(0);
+        let state = rec.state(alive).to_owned();
+        let mut entry = Self {
+            identity: Identity::default(),
+            id: rec.id.clone(),
+            grant_sha256: None,
+            plan: None,
+            run: rec.id.clone(),
+            priority: 0,
+            first: None,
+            submitted_ns: at(rec.events.first()).saturating_mul(1_000_000_000),
+            updated_at: at(rec.events.last()),
+            // One that broke off can go on, as a paused one can.
+            status: serde_json::from_value(json!(state)).unwrap_or(Status::Paused),
+            units: rec.units,
+            refused: 0,
+            action: Some(rec.action.clone()),
+            writer: None,
+            used: None,
+            handoffs: 0,
+            binding: None,
+            reason: None,
+            candidate_sha256: None,
+            learned: false,
+            evidence_recorded: false,
+            why: None,
+            spent: Map::new(),
+        };
+        entry.update_route(rec);
+        (entry, state)
     }
 
     /// The job that it is a smaller piece of. What counts is the result of that one.
@@ -605,7 +641,7 @@ impl Snapshot {
         history: Option<(&str, &str)>,
         off: Option<&BTreeSet<String>>,
     ) -> Result<Self> {
-        let root = parent.join(&mission.root).canonicalize()?;
+        let root = mission.home(parent)?;
         mission.root = root.clone();
         let files = mission.snapshot(parent)?;
         if let Some((history, hint)) = history {
@@ -1287,7 +1323,7 @@ impl Queue<'_> {
             Ok::<_, anyhow::Error>(p.to_str().context("expected a UTF-8 path")?.to_owned())
         };
         let mut verify = vec![
-            text(&std::env::current_exe()?)?,
+            text(&crate::upkeep::spool()?)?,
             "prove".into(),
             "--original".into(),
             text(&original)?,
@@ -1394,9 +1430,14 @@ impl Queue<'_> {
 
     fn frozen(&self, entry: &Entry) -> Result<Snapshot> {
         let snapshot = self.stored_snapshot(entry)?;
-        let verifier = snapshot.mission.verifier(&self.path(&entry.id))?;
+        // One of its files that is gone changed too. Agents can ask about a job, and the names of
+        // these files are not for them, so this says no more.
+        let verifier = snapshot.mission.verifier(&self.path(&entry.id)).ok();
+        let known = verifier
+            .map(|verifier| hash(&(&snapshot.mission, &snapshot.files, &verifier)))
+            .transpose()?;
         ensure!(
-            hash(&(&snapshot.mission, &snapshot.files, &verifier))? == entry.identity.input_sha256,
+            known.is_some_and(|known| known == entry.identity.input_sha256),
             "frozen mission or verifier changed"
         );
         Ok(snapshot)
@@ -2015,6 +2056,12 @@ pub(crate) fn is_first(state: &Path, id: &str) -> bool {
     job.is_ok_and(|entry| entry.first.is_some())
 }
 
+/// Whether a job still has a place in line.
+pub(crate) fn in_line(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.waits())
+}
+
 /// A job that was queued for an answer waits for the person again.
 pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
     let queue = Queue::new(state);
@@ -2059,19 +2106,19 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     thread::sleep(Duration::from_millis(20));
                 }
                 let free = !waits()?;
-                let inventory = queue.finishing();
-                let safe = free && inventory.is_known();
+                let jobs = queue.known_finishing();
+                let safe = free && jobs.is_ok();
                 result["handed_over"] = json!(safe);
-                if !inventory.is_known() {
+                if jobs.is_err() {
                     result["finishing_unknown"] = json!(true);
                 }
-                result["summary"] = json!(match (free, inventory) {
-                    (true, finishing::Inventory::Known(jobs)) => {
+                result["summary"] = json!(match (free, jobs) {
+                    (true, Ok(jobs)) => {
                         let jobs = crate::trace::many(jobs.len() as u64, "job");
                         format!("You can start the queue again now. The old shift finishes {jobs}.")
                     }
-                    (true, finishing::Inventory::Unknown) => {
-                        "The old shift let go of the queue, but its finishing inventory could not be verified.".into()
+                    (true, Err(why)) => {
+                        format!("The old shift let go of the queue, but {why}.")
                     }
                     (false, _) => "The queue lets go once its look for new work is over.".into(),
                 });
@@ -2199,7 +2246,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Queue, latest, read, save};
+    use super::{BTreeSet, Entry, Path, Queue, Status, fs, latest, read, save};
     use serde_json::json;
 
     #[test]
@@ -2253,6 +2300,61 @@ mod tests {
         });
         assert!(missed.unwrap().is_none());
         assert_eq!(q.stop_request().unwrap(), Some(handback));
+    }
+
+    /// The window keeps each job that is over from one look to the next. With a word that it does
+    /// not know, it lost the job, missed it in the total and read all jobs again, look by look.
+    #[test]
+    fn the_app_and_the_phone_page_know_every_word_for_how_a_job_stands() {
+        let list = |text: &str, before: &str| -> BTreeSet<String> {
+            let (_, rest) = text.split_once(before).expect(before);
+            let (words, _) = rest.split_once(']').unwrap();
+            serde_json::from_str(&format!("[{}]", words.replace('\'', "\""))).unwrap()
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let app = fs::read_to_string(root.join("desktop/src/changed.ts")).unwrap();
+        let phone = include_str!("remote/page/app.js");
+
+        // Told a word that is none of them, serde names them all.
+        let all = serde_json::from_value::<Status>(json!("?")).unwrap_err();
+        let all = all.to_string();
+        let all: Vec<&str> = all.split('`').skip(1).step_by(2).skip(1).collect();
+        assert!(
+            all.contains(&"queued") && all.contains(&"abandoned"),
+            "{all:?}"
+        );
+        let mut entry: Entry = serde_json::from_value(json!({
+            "version":1,"input_sha256":"input","pool_sha256":"pool","definition_sha256":"mission",
+            "id":"job","run":"q-job","priority":0,"submitted_ns":1,"updated_at":1,
+            "status":"queued","units":0,"handoffs":0
+        }))
+        .unwrap();
+        let mut those = |is: &dyn Fn(&Entry) -> bool| -> BTreeSet<String> {
+            let mut found = BTreeSet::new();
+            for word in &all {
+                entry.status = serde_json::from_value(json!(word)).unwrap();
+                if is(&entry) {
+                    found.insert((*word).to_owned());
+                }
+            }
+            found
+        };
+        let closed = those(&|e| e.closed());
+        assert_eq!(list(&app, "export const closed=["), closed);
+        let ended = those(&|e| e.status.finished() && e.status != Status::Cancelled);
+        assert_eq!(list(&app, "export const ended=["), ended);
+        // One whose shift has ended is told as interrupted.
+        let mut waits = those(&|e| e.resumable() && e.status != Status::Running);
+        waits.insert("interrupted".into());
+        assert_eq!(list(&app, "export const waits=["), waits);
+        // On the phone, whatever is in neither of the two is over.
+        waits.insert("held".into());
+        assert_eq!(list(phone, "Waiting: ["), waits);
+        assert_eq!(
+            list(phone, "Working: ["),
+            those(&|e| e.status == Status::Running)
+        );
+        assert_eq!(those(&|e| !e.open()), those(&|e| e.status.finished()));
     }
 
     #[test]

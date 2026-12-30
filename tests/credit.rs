@@ -403,6 +403,37 @@ fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
 }
 
 #[test]
+fn a_credit_that_gave_its_share_and_then_ended_has_no_share_for_today() {
+    let f = Fixture::new();
+    f.enter("0.5", now() + 2 * DAY, &[]);
+    // Most of what was there went yesterday.
+    let seen = |ends: u64| {
+        let line = |hours: u64, left: u64| {
+            let at = now() - hours * 3600;
+            json!({"window":"anthropic-grant","at":at,"left_bps":left,"ends_at":ends}).to_string()
+        };
+        let lines = [line(23, 100), line(20, 25)].join("\n") + "\n";
+        fs::write(f.0.path().join(".spool/usage.jsonl"), lines).unwrap();
+    };
+    seen(now() + 2 * DAY);
+    let (fine, why) = f.run("first");
+    let why = why.to_string();
+    assert!(!fine && why.contains("its share for today"), "{why}");
+    seen(now() - 60);
+    f.end();
+    let (fine, why) = f.run("second");
+    let why = why.to_string();
+    assert!(!fine && why.contains("expired window"), "{why}");
+    assert!(!why.contains("today"), "{why}");
+    let (_, usage) = f.cli(&["usage"]);
+    let window = &usage["windows"]["anthropic-grant"];
+    assert_eq!(window["gave_share"], false, "{window}");
+    // Nobody can use what was left.
+    let limit = &usage["accounts"][0]["limits"][0];
+    assert_eq!(limit["dollars_left"], 0.0, "{limit}");
+}
+
+#[test]
 fn a_correction_of_how_much_there_was_uses_nothing_up() {
     let f = Fixture::new();
     let ends = now() + 28 * DAY;
@@ -512,6 +543,18 @@ fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
     );
     assert_eq!(credit["ends_at"], ended + 30 * DAY);
     assert_eq!(f.ended().0, json!([[0, 0]]), "others used up the last one");
+    // Nobody said anything for three months. It came each month, and the last one is there.
+    let mut ledger = ledger;
+    let ended = now() - 95 * DAY;
+    ledger["usage"]["anthropic-grant"]["credit"]["ends_at"] = json!(ended);
+    fs::write(&path, ledger.to_string()).unwrap();
+    let id = entry().unwrap()["id"].as_str().unwrap().to_owned();
+    let (fine, said) = f.cli(&["inbox", "answer", &id, "came"]);
+    assert!(fine, "{said}");
+    assert_eq!(entry(), None);
+    let ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let credit = &ledger["usage"]["anthropic-grant"]["credit"];
+    assert_eq!(credit["ends_at"], ended + 120 * DAY);
     // There is something left, so nothing came in its place.
     let (fine, said) = f.cli(&came);
     assert!(!fine);

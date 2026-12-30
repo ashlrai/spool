@@ -47,7 +47,10 @@ fn reset_table(text: &mut String, resets: &[Value], now: u64) {
         let next = match (row["resets_at"].as_u64(), row["ends_at"].as_u64()) {
             (Some(at), _) => format!("starts over in {}", countdown(at.saturating_sub(now))),
             (_, Some(at)) => format!("ends in {}", countdown(at.saturating_sub(now))),
-            _ => "no reset known".into(),
+            _ => match row["ended_at"].as_u64() {
+                Some(at) => format!("ended {}", age(now.saturating_sub(at))),
+                None => "no reset known".into(),
+            },
         };
         write!(
             text,
@@ -328,6 +331,9 @@ pub fn table(report: &Value) -> String {
         )
         .unwrap();
     }
+    for says in report["slow_sources"].as_array().into_iter().flatten() {
+        write!(text, "\n{}", says.as_str().unwrap_or_default()).unwrap();
+    }
     if !doubted.is_empty() {
         let mut how = Vec::new();
         if doubted_refresh {
@@ -487,7 +493,8 @@ mod tests {
         report["resets"] = json!([
             {"name":"One","limit":"5 hours","percent_left":12.5,"resets_at":7300},
             {"name":"Two","limit":"Credit","percent_left":90.0,"dollars_left":180.0,"ends_at":172_900},
-            {"name":"Three"}
+            {"name":"Three"},
+            {"name":"Four","limit":"Credit","state":"ended","dollars_left":0.0,"ended_at":40}
         ]);
         let text = table(&report);
         let rows = text.strip_prefix(&plain).unwrap().trim_start().lines();
@@ -498,7 +505,8 @@ mod tests {
                 "Account Limit Left Next",
                 "One 5 hours 12.50% starts over in 2h 0m",
                 "Two Credit $180 ends in 2d 0h",
-                "Three - - no reset known"
+                "Three - - no reset known",
+                "Four Credit $0 ended 1m 0s ago"
             ]
         );
     }

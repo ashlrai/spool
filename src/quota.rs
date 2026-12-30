@@ -3,7 +3,7 @@
 use crate::{
     credit::Credit,
     leftover::Level,
-    spec::{Map, Pool, identifier, is_false},
+    spec::{Map, Pool, is_false, named},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -159,7 +159,7 @@ pub(crate) fn month(at: u64) -> Result<(u64, u64)> {
 
 pub fn validate(pool: &Pool) -> Result<()> {
     for (id, window) in &pool.windows {
-        identifier(id)?;
+        named("window", id)?;
         ensure!(window.limit() > 0, "invalid limit for window {id}");
         match *window {
             Window::Periodic { seconds, .. } | Window::Rolling { seconds, .. } => {
@@ -376,7 +376,8 @@ impl Usage {
             let (_, end) = c.window.period(c.last_at).ok()?;
             let limit = c.window.limit().max(1);
             let left = u128::from(limit.saturating_sub(c.used)) * 10_000 / u128::from(limit);
-            Some((id.clone(), Level::new(c.last_at, left as u64, end)))
+            let level = Level::new(c.last_at, left as u64, end);
+            Some((id.clone(), level.limit(limit)))
         })
     }
 

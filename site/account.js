@@ -22,17 +22,115 @@ async function loadAccount() {
   if (!response.ok) { status(body.error || 'Account is unavailable.'); return {} }
   show('account-guest', false); show('account-user', true)
   // A page that only takes a code has no place for the rest.
-  if ($('account-user')) fill(body)
+  if ($('account-user')) {
+    fill(body)
+    await Promise.all([connections(body.csrf), month(body)])
+  }
   return { account: body }
+}
+
+/** A button for what cannot be undone. The first press only says what it ends. */
+function ending(label, warning, act) {
+  const button = Object.assign(document.createElement('button'), { className: 'button', type: 'button', textContent: label })
+  let sure = 0
+  button.addEventListener('click', () => {
+    if (Date.now() < sure) return act()
+    sure = Date.now() + 20_000
+    status(`${warning} Press the button again to do it.`)
+  })
+  return button
+}
+
+function item(list, name, button) {
+  const row = node('li', name)
+  row.append(' ', button)
+  list.append(row)
+}
+
+/** Without an answer it did not work either. */
+const ask = (path, options) => api(path, options).catch(() => ({ response: { ok: false }, body: {} }))
+const send = (path, csrf, body) => ask(path, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+  body: JSON.stringify({ ...body, csrf }),
+})
+
+/** Do it, and show what is there then. */
+async function end(path, csrf, body, done) {
+  const { response, body: said } = await send(path, csrf, body)
+  if (response.ok) await loadAccount()
+  status(response.ok ? done : REFUSED[said.error] || 'That did not work. Load this page again.')
+}
+
+const node = (kind, textContent) => Object.assign(document.createElement(kind), { textContent })
+const dollars = cents => `$${(cents / 100).toFixed(2)}`
+const count = units => units.toLocaleString('en-US')
+const day = seconds => new Date(seconds * 1000).toLocaleString('en-US', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+
+/** What the person has to know or do about paying. The answer has only the kind and the moment. */
+const NOTICES = {
+  payment_failed: at => `Your last payment failed. Your hosted factory stops ${at ? `on ${day(at)}` : 'soon'}, unless you pay. Press Manage billing.`,
+  payment_grace_ended: () => 'Your last payment failed, so your hosted factory has stopped. Press Manage billing to pay.',
+  payment_incomplete: () => 'Your payment is not complete yet. Press Manage billing to finish it.',
+  subscription_ended: () => 'Your subscription has ended. Choose a plan to go on.',
+  period_ending: at => `This billing period ends on ${day(at)}.`,
+}
+
+/** What about paying cannot wait, or else the next step of somebody who is new. */
+function notices(body) {
+  const all = (body.billing_notices ?? []).flatMap(({ kind, at }) => NOTICES[kind]?.(at) ?? [])
+  if (!all.length && body.onboarding && body.onboarding.next !== 'complete') all.push(body.onboarding.explanation)
+  $('account-notices').replaceChildren(...all.map(text => node('li', text)))
+  show('account-notices', all.length > 0)
+}
+
+const METERS = { hosted_factory_hour: ['Hosted factory', 'hours'], agent_run: ['Agent runs', 'runs'], compute_minute: ['Compute', 'minutes'] }
+
+/** What the month costs so far, and how near the limit is. The server counts, this page only shows it. */
+async function month({ plan, plans }) {
+  show('account-month', false)
+  if (!plans.find(({ id }) => id === plan.id)?.hosted_factory) return
+  const { response, body } = await ask('/api/billing/usage?spend_cap=1')
+  if (!response.ok) return
+  const rows = Object.entries(METERS).map(([meter, [name, unit]]) => {
+    const { used, included, overage_cents } = body.meters[meter]
+    const all = included ? ` of ${count(included)}` : ''
+    return [name, `${count(used)}${all} ${unit}${overage_cents ? `, ${dollars(overage_cents)} on top of the plan` : ''}`]
+  })
+  const { total_cents } = body.invoice_preview
+  if (total_cents !== null) rows.push(['So far', dollars(total_cents)])
+  if (body.projection?.total_cents != null) rows.push(['At this pace', `${dollars(body.projection.total_cents)} for the whole month`])
+  const { cap_cents, remaining_cents, state } = body.spend_cap
+  if (cap_cents !== null) rows.push(['Limit', state === 'reached'
+    ? `${dollars(cap_cents)} on top of the plan are used up, so nothing hosted starts any more this month`
+    : `${dollars(cap_cents)} on top of the plan, ${dollars(remaining_cents)} left`])
+  $('account-usage').replaceChildren(...rows.flatMap(([name, text]) => [node('dt', name), node('dd', text)]))
+  show('account-month', true)
+}
+
+/** The computers and plans that somebody connected. Without an answer the rest of the page stays as it is. */
+async function connections(csrf) {
+  const { response, body } = await ask('/api/cloud/resources')
+  const all = response.ok && body.resources || []
+  show('account-connected', all.length > 0)
+  const list = $('account-connections')
+  list.replaceChildren()
+  for (const { id, name } of all) {
+    item(list, name, ending('Take back', `Spool Cloud forgets the key that you gave it for ${name}.`,
+      () => end('/api/cloud/connect/revoke', csrf, { id }, `${name} is not connected any more.`)))
+  }
 }
 
 function fill(body) {
   $('account-login').textContent = body.user.login
+  notices(body)
   $('account-plan').textContent = body.plan.name ? `${body.plan.name} (${body.plan.status})` : body.plan.status
   const factories = $('account-factories')
   factories.replaceChildren()
-  if (!body.factories.length) factories.append(Object.assign(document.createElement('li'), { textContent: 'None linked yet.' }))
-  for (const factory of body.factories) factories.append(Object.assign(document.createElement('li'), { textContent: factory.name }))
+  if (!body.factories.length) factories.append(node('li', 'None linked yet.'))
+  for (const { id, name } of body.factories) {
+    item(factories, name, ending('Unlink', `This removes ${name} and what it saved from Spool Cloud. Its computer keeps all it has.`,
+      () => end('/api/cloud/unlink', body.csrf, { factory_id: id }, `${name} is not linked any more.`)))
+  }
   const upgrades = $('account-upgrade')
   upgrades.replaceChildren()
   function addButton(label, onClick) {
@@ -57,6 +155,8 @@ function fill(body) {
     }
   }
   $('account-signout').onclick = () => signOut(body.csrf)
+  $('account-leave').replaceChildren($('account-signout'), ending('Sign out everywhere',
+    'This signs out every browser and every computer of this account.', () => signOut(body.csrf, true)))
 }
 
 async function checkout(csrf, plan, interval) {
@@ -78,11 +178,10 @@ async function portal(csrf) {
   else status(body.error || 'Billing is unavailable.')
 }
 
-async function signOut(csrf) {
-  await api('/api/auth/signout', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ csrf }),
-  })
+async function signOut(csrf, everywhere = false) {
+  const { response } = await send('/api/auth/signout', csrf, { everywhere })
+  // Nobody may believe that a lost computer is signed out while it is not.
+  if (everywhere && !response.ok) return status('That did not work, so everything is still signed in. Try again in a minute.')
   location.assign('/account')
 }
 

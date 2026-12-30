@@ -124,8 +124,10 @@ from pathlib import Path
 args = sys.argv[1:]
 folder = str(Path.cwd())
 if Path(sys.argv[0]).name == "bwrap":
-    docker = Path.cwd().parent / ".docker/desktop"
-    hidden = ["--tmpfs", str(docker)] if docker.is_dir() else []
+    # The last one that Spool finds goes first.
+    places = [Path.cwd().parent / ".docker/desktop", *map(Path, (
+        "/var/lib/lxd", "/var/snap/lxd/common", "/var/lib/incus", "/var/lib/incus-user"))]
+    hidden = [word for place in reversed(places) if place.is_dir() for word in ("--tmpfs", str(place))]
     fence = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
              "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
              "--chdir", folder, "--unshare-all", "--die-with-parent",
@@ -1317,12 +1319,18 @@ fn a_limit_reached_during_a_call_ends_the_call() {
 
 #[test]
 fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
-    let lab = Lab::new();
-    lab.rules("Agents are not allowed to contribute here.\n");
-    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
-    assert_eq!(report(&out)["status"], "agents_not_allowed");
-    assert!(lab.calls("issue", "list").is_empty());
-    lab.off();
+    for rules in [
+        "Agents are not allowed to contribute here.\n",
+        "No agents, please.\n",
+        "# Rules\n\nWe do not accept pull requests from AI agents.\n",
+    ] {
+        let lab = Lab::new();
+        lab.rules(rules);
+        let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+        assert_eq!(report(&out)["status"], "agents_not_allowed", "{rules}");
+        assert!(lab.calls("issue", "list").is_empty());
+        lab.off();
+    }
     let open = |existing: Value| {
         let lab = Lab::new();
         let out = lab.run(
@@ -1464,12 +1472,18 @@ fn a_person_sees_what_came_of_it_and_is_welcomed_once_it_landed() {
     let open = lab.results(json!({"became":"OPEN"}));
     assert_eq!((&open["open"], &open["landed"]), (&json!(1), &json!(0)));
     assert_eq!(open["welcome"], Value::Null);
-    let who = |login: &str, bot: bool| json!({"author":{"login":login,"is_bot":bot}});
+    let who = |number: u64, login: &str, bot: bool| {
+        json!({"author":{"login":login,"is_bot":bot},
+            "url":format!("https://github.example/owner/project/pull/{number}"),
+            "mergedAt":format!("2026-12-{:02}T08:00:00Z", 30 - number)})
+    };
     let merged = json!([
-        who("operator", false),
-        who("first", false),
-        who("first", false),
-        who("a-bot", true)
+        // Meanwhile somebody else came, too.
+        who(0, "third", false),
+        who(1, "operator", false),
+        who(2, "first", false),
+        who(3, "first", false),
+        who(4, "a-bot", true)
     ]);
     let landed = lab.results(json!({"became":"MERGED","merged":merged}));
     let summary = landed["summary"].as_str().unwrap();

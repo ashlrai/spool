@@ -24,6 +24,8 @@ use std::{
 
 const SPOOL: &str = "ashlrai/spool";
 const CLAIM: &str = "Taking this.";
+/// How each answer on GitHub ends. Whoever looks for requests there leaves out what ends so.
+pub(crate) const AUTOMATIC: &str = "This is an automatic answer from Spool.";
 const MARK: &str = "<!-- spool-contribution -->";
 const PAGE: &str = "https://github.com/ashlrai/spool/blob/main/docs/contribute.md";
 /// What a project says to those who change it. No change may touch these.
@@ -55,6 +57,7 @@ const DAY: u64 = 86_400;
 
 mod ask;
 pub(crate) mod receive;
+mod unwanted;
 mod weekly;
 use ask::{Answer, Helpers, ask, call};
 pub(crate) use weekly::told;
@@ -142,9 +145,9 @@ pub(crate) fn origin(dir: &Path) -> Option<String> {
     Some(format!("{scheme}://{host}/{path}"))
 }
 
-/// Whether GitHub says that everybody can read this repository. No answer means no. It is
-/// asked with the account that the folder belongs to.
-pub(crate) fn public(dir: &Path, origin: &str) -> bool {
+/// Whether GitHub says that everybody can read this repository, or None if it says nothing. It
+/// is asked with the account that the folder belongs to.
+pub(crate) fn public(dir: &Path, origin: &str) -> Option<bool> {
     let argv = [
         "gh",
         "repo",
@@ -157,7 +160,8 @@ pub(crate) fn public(dir: &Path, origin: &str) -> bool {
     ];
     let said = Hub::command(dir, &[&argv[..], &[origin]].concat())
         .and_then(|gh| transport::run(gh, &[], VISIBLE_MS, 4096));
-    said.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"PUBLIC")
+    let said = said.ok().filter(|out| out.success)?;
+    Some(said.stdout.trim_ascii() == b"PUBLIC")
 }
 
 /// The project on GitHub, asked and told as the person with their own sign-in.
@@ -581,20 +585,10 @@ fn files(clone: &Path) -> Result<Result<Vec<String>, &'static str>> {
 fn refuses(clone: &Path) -> bool {
     RULES.iter().any(|name| {
         let path = clone.join(name);
+        let to_agents = *name == "AGENTS.md";
         path.exists()
-            && fs::read_to_string(path).map_or(true, |rules| {
-                let rules = rules.to_ascii_lowercase();
-                [
-                    "no agents",
-                    "do not use agents",
-                    "agents are not allowed",
-                    "no ai agents",
-                    "no ai-generated",
-                    "no automated contributions",
-                ]
-                .iter()
-                .any(|no| rules.contains(no))
-            })
+            && fs::read_to_string(path)
+                .map_or(true, |rules| unwanted::said(&rules, to_agents).is_some())
     })
 }
 
@@ -656,7 +650,7 @@ fn check(options: &Options, repo: &str, clone: &Path) -> Result<Check> {
             argv: options.check.clone(),
         }
     } else if repo.eq_ignore_ascii_case(SPOOL) {
-        let spool = std::env::current_exe()?;
+        let spool = crate::upkeep::spool()?;
         let spool = spool.to_str().context("spool needs a UTF-8 path")?;
         new(
             "spool check",
@@ -779,9 +773,63 @@ fn hook(name: &str) -> bool {
             | "pom.xml"
             | "build.gradle"
             | "build.gradle.kts"
-    ) || lower.ends_with("_test.go")
-        || lower.ends_with("_test.py")
-        || lower.starts_with("test_") && lower.ends_with(".py")
+            | "phpunit.xml"
+            | "main.rs"
+            | "lib.rs"
+            | "__init__.py"
+    ) || tests(name)
+}
+
+/// Whether a test runner takes this file for one of its own, by its name or its folder. Data
+/// for a test is none.
+fn tests(name: &str) -> bool {
+    const CODE: &[&str] = &[
+        "bats", "cjs", "cs", "cts", "dart", "exs", "go", "java", "js", "jsx", "kt", "lua", "mjs",
+        "mts", "php", "pl", "rb", "rs", "scala", "swift", "t", "ts", "tsx",
+    ];
+    const FOLDERS: &[&str] = &[
+        "__tests__",
+        "benches",
+        "bin",
+        "examples",
+        "spec",
+        "specs",
+        "t",
+        "test",
+        "tests",
+    ];
+    const WORDS: &[&str] = &["bench", "spec", "specs", "test", "tests"];
+    let (folders, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let Some((stem, kind)) = file.rsplit_once('.') else {
+        return false;
+    };
+    let kind = kind.to_ascii_lowercase();
+    if kind == "py" {
+        // Python looks for `test*.py`, and pytest also for `*_test.py`.
+        let stem = stem.to_ascii_lowercase();
+        return stem.starts_with("test") || stem.ends_with("_test");
+    }
+    let set = stem
+        .rsplit_once('.')
+        .is_some_and(|(_, last)| ["conf", "config", "setup"].contains(&last));
+    // `more.test.js`, `more_test.go` and `MoreTest.java`.
+    let mut words = vec![String::new()];
+    let mut small = false;
+    for c in stem.chars() {
+        if !c.is_alphanumeric() || small && c.is_uppercase() {
+            words.push(String::new());
+        }
+        small = c.is_lowercase();
+        let last = words.last_mut().expect("there is one");
+        last.extend(c.to_lowercase().filter(|c| c.is_alphanumeric()));
+    }
+    CODE.contains(&&*kind)
+        && (set
+            || words.iter().any(|word| WORDS.contains(&&**word))
+            || folders
+                .to_ascii_lowercase()
+                .split('/')
+                .any(|folder| FOLDERS.contains(&folder)))
 }
 
 fn folder(name: &str) -> &str {
@@ -1543,6 +1591,13 @@ mod tests {
             "CMakeLists.txt",
             "test_added.py",
             "added_test.py",
+            "tests.py",
+            "src/more.test.js",
+            "src/more-spec.ts",
+            "src/MoreTest.java",
+            "src/more_spec.rb",
+            "jest.config.js",
+            "src/main.rs",
         ] {
             assert!(!allowed(name, &names, &writable), "{name}");
         }
@@ -1556,6 +1611,19 @@ mod tests {
         assert!(!allowed("conftest.py", &names, &["src/c.py".into()]));
         assert!(!allowed("added", &names, &["src/c.py".into()]));
         assert!(allowed("src/added.rs", &names, &["src/c.py".into()]));
+        // `cargo test` and `node --test` take what is in these folders, whatever its name is.
+        for (there, new, ok) in [
+            ("tests/c.rs", "tests/more.rs", false),
+            ("src/bin/c.rs", "src/bin/more.rs", false),
+            ("test/c.js", "test/more.mjs", false),
+            ("tests/c.rs", "tests/more.json", true),
+            ("tests/test_c.py", "tests/helper.py", true),
+            ("src/c.js", "src/latest.js", true),
+            ("src/c.js", "src/config.js", true),
+            ("src/c.js", "src/inspect.js", true),
+        ] {
+            assert_eq!(allowed(new, &[there.into()], &[there.into()]), ok, "{new}");
+        }
     }
 
     #[test]

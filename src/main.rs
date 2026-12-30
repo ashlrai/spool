@@ -1,3 +1,14 @@
+/// Whoever reads the messages may leave, as `2>&1 | head -1` does. The one of the standard
+/// library then panics, which ends the thread that still runs checks or agents while others
+/// wait for it. Tests keep that one, because it keeps their messages apart.
+#[cfg(not(test))]
+macro_rules! eprintln {
+    ($($said:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($said)*);
+    }};
+}
+
 mod access;
 mod accounts;
 mod activity;
@@ -525,6 +536,9 @@ fn app(cli: Cli) -> Result<Value> {
             return checks::run(options, &cli.pool, person);
         }
         Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
+        Command::Hands(options) if options.anywhere() => {
+            return hands::run(options, &cli.pool, std::path::Path::new(""));
+        }
         Command::Away => return checks::serve(),
         Command::Outcome => return outcome::run(&cli.pool),
         Command::Vault { action } => return vault::run(action, &cli.pool),
@@ -781,7 +795,7 @@ fn app(cli: Cli) -> Result<Value> {
             live::watch(state, &path, options.minutes);
         }
         let mut report = activity::run(state, &options)?;
-        report["hands_stopped"] = json!(hands::stopped(&home()?)?);
+        report["hands_stopped"] = json!(hands::stopped(&hands::shared()?)?);
         return Ok(report);
     }
     if let Command::Words { action } = cmd {
@@ -1266,8 +1280,9 @@ fn serve() -> std::process::ExitCode {
     );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
-    // What an agent reads there has many lines, also when something went wrong.
-    let hands = matches!(cli.command, Some(Command::Hands(_)));
+    // What an agent reads there has many lines, also when something went wrong. Whoever asks
+    // for JSON gets that.
+    let hands = matches!(cli.command, Some(Command::Hands(_))) && !cli.json;
     let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
     let text: Option<fn(&Value) -> String> = match &mut cli.command {
         // These two can be asked for in a pipe too.

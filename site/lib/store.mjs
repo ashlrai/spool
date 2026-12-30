@@ -61,6 +61,11 @@ function memory() {
       return row
     },
     async deleteSession(hash) { sessions.delete(hash) },
+    async signOutAll(userId) {
+      for (const rows of [sessions, installations, codes]) {
+        for (const [hash, row] of rows) if (row.user_id === userId) rows.delete(hash)
+      }
+    },
     async saveOauth(row) { oauth.set(row.state, row) },
     async takeOauth(state, now) {
       const row = oauth.get(state)
@@ -120,6 +125,11 @@ function memory() {
       factories.set(row.user_id + ':' + row.factory_id, row)
       return true
     },
+    async dropFactory(userId, factoryId) {
+      const key = userId + ':' + factoryId
+      for (const rows of [leases, beats, checkpoints]) rows.delete(key)
+      return factories.delete(key)
+    },
     async usage(userId, name) {
       if (name === 'factories') return (await this.factories(userId)).length
       return 0
@@ -147,6 +157,7 @@ function memory() {
     },
     async saveInstallation(row) { installations.set(row.token_hash, row) },
     async installationByToken(hash) { return installations.get(hash) ?? null },
+    async dropInstallation(hash) { installations.delete(hash) },
     async lease(userId, factoryId) { return leases.get(userId + ':' + factoryId) ?? null },
     async takeLease(row) {
       const key = row.user_id + ':' + row.factory_id
@@ -158,6 +169,7 @@ function memory() {
     async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
     async checkpointOf(userId, factoryId) { return checkpoints.get(userId + ':' + factoryId) ?? null },
     async saveGrant(row) { grants.set(row.grant_id, row) },
+    async dropGrant(userId, grantId) { return grants.get(grantId)?.user_id === userId && grants.delete(grantId) },
     async grants(userId) { return [...grants.values()].filter(row => row.user_id === userId) },
   }
 }
@@ -234,6 +246,12 @@ function tables(query) {
       [hash, seconds(now)],
     ),
     deleteSession: hash => query('DELETE FROM sessions WHERE session_hash = $1', [hash]),
+    /** Every browser and computer, and each code that somebody could still take a sign-in for. */
+    signOutAll: userId => query(
+      `WITH browsers AS (DELETE FROM sessions WHERE user_id = $1), computers AS (DELETE FROM devices WHERE user_id = $1)
+       DELETE FROM login_codes WHERE user_id = $1`,
+      [userId],
+    ),
     async saveOauth(row) {
       await forget('oauth_states')
       await query(
@@ -332,6 +350,16 @@ function tables(query) {
       )
       return rows.length === 1
     },
+    /** Whether it was this user's. What it saved goes with it. Its meters stay, because they are on a bill. */
+    async dropFactory(userId, factoryId) {
+      const own = 'WHERE user_id = $1 AND factory_id = $2'
+      const rows = await query(
+        `WITH lease AS (DELETE FROM leases ${own}), beat AS (DELETE FROM heartbeats ${own}), saved AS (DELETE FROM checkpoints ${own})
+         DELETE FROM factories ${own} RETURNING factory_id`,
+        [userId, factoryId],
+      )
+      return rows.length === 1
+    },
     async usage(userId, name) {
       if (name !== 'factories') return 0
       const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
@@ -389,6 +417,7 @@ function tables(query) {
       [row.user_id, row.installation_id, row.token_hash],
     ),
     installationByToken: hash => one('SELECT * FROM devices WHERE token_hash = $1', [hash]),
+    dropInstallation: hash => query('DELETE FROM devices WHERE token_hash = $1', [hash]),
     lease: (userId, factoryId) => one('SELECT * FROM leases WHERE user_id = $1 AND factory_id = $2', [userId, factoryId]),
     /** Whether this epoch is new. One statement, so of two that ask at once only one gets it. */
     async takeLease(row) {
@@ -418,6 +447,11 @@ function tables(query) {
       'INSERT INTO grants (user_id, grant_id, ciphertext, scope, name) VALUES ($1, $2, $3, $4, $5)',
       [row.user_id, row.grant_id, row.ciphertext, row.scope, row.name],
     ),
+    /** Whether it was this user's. */
+    async dropGrant(userId, grantId) {
+      const rows = await query('DELETE FROM grants WHERE user_id = $1 AND grant_id = $2 RETURNING grant_id', [userId, grantId])
+      return rows.length === 1
+    },
     grants: userId => query('SELECT user_id, grant_id, ciphertext, scope, name FROM grants WHERE user_id = $1 ORDER BY grant_id', [userId]),
   }
 }

@@ -343,7 +343,7 @@ function CommandMenu({app}:{app:App}){
     {name:'New job',icon:Plus,key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',icon:Settings2,key:',',run:()=>app.open({type:'access'})},
     {name:'Switch factory',icon:Layers3,key:'',run:()=>app.open({type:'switch'})},
-    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
+    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.session?.changed||app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',icon:ListOrdered,key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',icon:RefreshCw,key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',icon:MessageSquareText,key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},

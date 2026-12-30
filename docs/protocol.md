@@ -68,7 +68,7 @@ One job, with everything needed to do it and to judge it:
 | Field | What it says |
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
-| `root` | Where the files are, from the mission file |
+| `root` | Where the files are, from the mission file. `run` and `plan` refuse one with `..`, because a mission that comes with somebody else's project could lead out of it that way. An absolute path works |
 | `files` | What the agent gets: up to 512 text files of 2 MiB together, also after the change. No links, no `.git`. They have to exist, so make an empty one for a new file |
 | `writable` | Which of them it may change |
 | `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
@@ -393,6 +393,10 @@ the new folder. `spool cycle` runs several such rounds and then uses the winner 
 work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
 nobody has seen, and keep variants of one job on the same side.
 
+If either breaks off, or a plan has no room for a while, give the same command again. It
+goes on from there and pays for nothing twice. `spool cycle` answers `paused` then. In a
+folder with a `report.json` it has ended.
+
 [How Spool is judged](design.md#is-it-getting-better) tells what such results prove.
 
 A family describes a kind of job, not how hard it is. For a fair comparison,
@@ -405,6 +409,6 @@ not a mode Spool automatically infers.
 Compare the same held-out inputs and checks, with the same model, effort and
 worker version within each arm. Count a verified result once per task per arm.
 Include failed attempts and report inconclusive work separately. The experiment
-report has units per pair and elapsed time for the whole panel, not measured
-per-pair wall time or a provider bill. Do not infer those missing measurements
+report has units per pair and elapsed time for the whole panel, unless it broke off
+in between, not measured per-pair wall time or a provider bill. Do not infer those missing measurements
 from units, or infer performance on one kind of work from the overall pass rate.

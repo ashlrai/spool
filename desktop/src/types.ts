@@ -11,7 +11,9 @@ export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'compute
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
-  grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>; changed?:Changed}
+  grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>;
+  /** The pool that each grant was reviewed for. */
+  grantPools?:Partial<Record<GrantSource,string>>; changed?:Changed}
 /** What is different in a pool file since this person allowed it: agents, accounts and plans by their ID. */
 export type Changed = Partial<Record<'added'|'removed'|'commands'|'higher'|'other',string[]>>
 /** The numbers are null if this Spool cannot read the pool, also while a newer one works with it. */

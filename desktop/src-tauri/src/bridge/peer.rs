@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
-pub(super) struct Gate(Mutex<BTreeMap<String, Report>>);
+pub(super) struct Gate(super::Gate<BTreeMap<String, Report>>);
 
 impl Gate {
     fn lock(&self) -> Result<MutexGuard<'_, BTreeMap<String, Report>>> {
@@ -14,9 +14,8 @@ impl Gate {
             .map_err(|_| anyhow::anyhow!("Finish the active peer setup first"))
     }
 
-    pub(super) fn clear(&self) -> Result<()> {
-        self.lock()?.clear();
-        Ok(())
+    pub(super) fn clear(&self) {
+        self.0.clear();
     }
 }
 
@@ -365,7 +364,7 @@ mod tests {
         inspect(&gate, "missing")?;
         denied(&gate, &pool(), HOST, &old());
         inspect(&gate, "update")?;
-        gate.clear()?;
+        gate.clear();
         denied(&gate, &pool(), HOST, &review());
         inspect(&gate, "update")?;
         let cancelled = setup_with(

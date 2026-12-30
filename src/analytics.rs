@@ -6,7 +6,9 @@ mod enrollment;
 mod spend;
 
 use crate::{
-    flow, models,
+    flow,
+    lead::{ASKS, REPEATS, acts::apart},
+    models,
     prices::Used,
     spec::{Map, Pool, hash, identifier, read, unique_map},
     store::{now, record_head, save, spread},
@@ -26,7 +28,7 @@ const DAY: u64 = 86_400;
 const DIRECTORY_LIMIT: usize = 131_072;
 const RECORD_LIMIT: usize = 10_000;
 const HEADS: &str = "analytics-heads.json";
-const HEADS_VERSION: u8 = 1;
+const HEADS_VERSION: u8 = 2;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 // Smallest valid JSON receipt has id, pool_sha256, status, units, and a plan event.
 const MIN_BODY: u64 = 262;
@@ -108,6 +110,8 @@ struct Detail {
     effort: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
     #[serde(
         default,
         deserialize_with = "unique_map",
@@ -351,7 +355,7 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
-                    call.route.model = d.model.clone().filter(|id| models::clean_id(id));
+                    call.route.model = d.model.as_deref().and_then(models::name::id);
                     call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
@@ -581,7 +585,7 @@ impl Report {
         self.coverage.records += 1;
         let serial = self.coverage.records;
         self.spend
-            .add(&calls, earlier, &mut self.coverage.truncated);
+            .add(&calls, earlier, lead, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, true);
@@ -781,15 +785,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
                 return Ok(None);
             }
-            // The marker only decides where calls in the window are counted.
-            let lead = !calls.is_empty()
-                && match dir.join("lead.json").symlink_metadata() {
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                    meta => {
-                        ensure!(meta?.is_file());
-                        true
-                    }
-                };
+            // This only decides where calls in the window are counted.
+            let lead = match calls.first() {
+                None => false,
+                Some(call) => leads(&dir, id, call.family.as_deref())?,
+            };
             Ok(Some((calls, earlier, lead, receipt)))
         })();
         match row {
@@ -818,6 +818,21 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     };
     keep_heads(state, &heads, &next);
     Ok(())
+}
+
+/// Whether this run is a turn of the leader and no job. A person can give a run of their
+/// own such a name.
+pub(crate) fn leads(dir: &Path, id: &str, family: Option<&str>) -> Result<bool> {
+    if apart(id) {
+        return Ok(family.is_none_or(|family| [ASKS, REPEATS].contains(&family)));
+    }
+    match dir.join("lead.json").symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        meta => {
+            ensure!(meta?.is_file());
+            Ok(true)
+        }
+    }
 }
 
 /// What the last 24 hours cost, in words. A day of the report begins at midnight

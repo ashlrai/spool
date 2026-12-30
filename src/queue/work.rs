@@ -22,6 +22,7 @@ use crate::{
     teammates, upkeep,
 };
 use edited::Source;
+pub(crate) use edited::app_allows;
 use std::{
     cell::Cell,
     collections::BTreeSet,
@@ -1070,7 +1071,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     // One look at calls whose shift is gone, so a place elsewhere can come back.
     change(queue.state, |_| Ok(()))?;
     let (seconds, most) = (opts.for_seconds, opts.at_most);
-    crate::again::begin(queue.state, crate::again::SHIFT, seconds, most, stops);
+    let kept = (queue.state, pool);
+    crate::again::begin(kept, crate::again::SHIFT, seconds, most, stops);
     factories::remember(pool_path, pool);
     if opts.for_seconds != 0 && std::io::stderr().is_terminal() {
         eprintln!(
@@ -1203,10 +1205,7 @@ fn admit(
     if coordinator.is_none() {
         let edit = queue.edit()?;
         queue.forget_dead_shifts();
-        ensure!(
-            queue.finishing().is_known(),
-            "finishing shift ownership cannot be verified"
-        );
+        queue.known_finishing()?;
         return Ok(Some((edit, lock(&worker)?)));
     }
     let mut waiting = false;
@@ -2148,7 +2147,7 @@ fn consume(
                 let jobs = (&active[..], room(&active) == 0, over);
                 let (disks, issues) = (&beside.disks, looker.issues());
                 let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
-                record.turn(seen.unwrap_or_default());
+                record.turn(seen.unwrap_or_default(), started);
             }
             // A drain without an end waits only for room that is being made.
             let splitting = queue.split_busy() && !queue.paused()?;
@@ -2246,11 +2245,21 @@ mod tests {
         // Orphan JSON makes finishing inventory unknown; manual admit must refuse.
         let orphan = folder.join("100-1.json");
         fs::write(&orphan, "[\"hold\"]")?;
-        assert!(admit(&queue, None, &primary, None).is_err());
+        let refused = |file: &Path| {
+            let error = admit(&queue, None, &primary, None).unwrap_err().to_string();
+            assert!(error.contains(file.to_str().unwrap()), "{error}");
+        };
+        refused(&orphan);
         assert!(!queue.consumer_active()?);
         assert!(!can_launch_producers(&queue.finishing(), 0));
         assert!(queue.finishing().protects("any-job"));
         fs::remove_file(&orphan)?;
+
+        // One with a name that Spool gives to no list could still be somebody's.
+        let copy = folder.join("100-1 copy.json");
+        fs::write(&copy, "[\"hold\"]")?;
+        refused(&copy);
+        fs::remove_file(&copy)?;
 
         // Known-dead lock-only entry is cleaned during admit and does not wedge recovery.
         let dead_lock = folder.join("100-2.lock");

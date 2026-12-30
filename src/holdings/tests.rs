@@ -363,6 +363,12 @@ fn what_starts_over_next_comes_first_and_the_rest_keeps_its_order() {
         .map(|row| &row["id"])
         .collect();
     assert_eq!(ids, ["claude", "codex", "grok", "openai", "xai"]);
+    // A credit that has ended does not start over.
+    assert_eq!(
+        old[3],
+        json!({"id":"openai","name":"OpenAI organization","limit":"Credit","state":"ended",
+            "ended_at":end})
+    );
 }
 
 #[test]
@@ -419,6 +425,7 @@ fn a_credit_that_somebody_entered_shows_its_dollars() {
     assert_eq!(open["note"], "No agent of this pool uses it.");
     let over = row(&p, credit.clone(), end, true);
     assert_eq!(over["limits"][0]["state"], "ended");
+    assert_eq!(over["limits"][0]["dollars_left"], 0.0);
     let note = over["limits"][0]["note"].as_str().unwrap();
     assert!(note.starts_with("The next one has come."), "{note}");
     assert_eq!(

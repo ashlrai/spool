@@ -480,6 +480,18 @@ print(json.dumps(packet))
         server.serve(io.BytesIO(frames(request(1, "ping"))))
         self.assertTrue(server.disconnected)
 
+    def test_input_failure_drains_calls_and_keeps_exception_details_private(self):
+        argv = ["team_mcp.py", "--spool", "spool", "--pool", "pool", "--actor", "alice", "--expect-pool", SCOPE]
+        for problem in (ConnectionResetError("PRIVATE"), ValueError("PRIVATE")):
+            source, stream, errors = Mock(), io.BytesIO(), io.StringIO()
+            source.readline.side_effect = [frames(call(1, "inbox")), problem]
+            with patch.object(m, "Native", return_value=self.native), patch.multiple(
+                    sys, argv=argv, stdin=SimpleNamespace(buffer=source), stdout=SimpleNamespace(buffer=stream),
+                    stderr=errors):
+                self.assertEqual(m.main(), 1)
+            self.assertEqual(errors.getvalue(), "Cannot read MCP input.\n")
+            self.assertFalse(json.loads(stream.getvalue())["result"]["isError"])
+
     def test_eof_drains_queued_calls_before_closing(self):
         def slow_call(name, fields, cancelled, checked=None):
             if cancelled.wait(timeout=0.05):
@@ -628,6 +640,13 @@ print(json.dumps(packet))
         self.assertIn("No control or bidi characters except tab, LF and CRLF",
                       submit["inputSchema"]["properties"]["edits"]["description"])
         self.native.call.assert_not_called()
+
+    def test_remember_names_the_source_of_the_edit_digest(self):
+        self.native.contribute = True
+        [listing] = self.exchange(request(1, "tools/list"))
+        [remember] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_remember"]
+        self.assertIn("`sha256` from spool_team_brief",
+                      remember["inputSchema"]["properties"]["expect"]["description"])
 
     def test_brief_publishes_how_to_continue_a_ranked_page(self):
         [listing] = self.exchange(request(1, "tools/list"))

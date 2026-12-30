@@ -244,13 +244,14 @@ impl Credit {
     }
 }
 
+/// Whether nobody took a call, by the event that says how it ended. Then it cost nothing.
+pub(crate) fn refused(event: &str, stage: Option<&str>) -> bool {
+    matches!(event, "quota_paused" | "dispatch_declined") || stage == Some("signed_out")
+}
+
 /// What a call cost, from the event that says how it ended.
 pub(crate) fn spent(event: &Value) -> Option<u64> {
-    if matches!(
-        event["event"].as_str(),
-        Some("quota_paused" | "dispatch_declined")
-    ) || event["detail"]["stage"] == "signed_out"
-    {
+    if refused(event["event"].as_str()?, event["detail"]["stage"].as_str()) {
         return Some(0);
     }
     let used: Vec<Used> = serde_json::from_value(event["detail"]["used"].clone()).ok()?;
@@ -375,7 +376,9 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
             .context("no next one is known")?;
         let over = last.is_some_and(|last| last.left == 0) || comes <= at;
         ensure!(over, "the last one is not used up. Enter what is left");
-        (next, Some(next), Some(comes + 30 * DAY), true)
+        // Nobody may have said it for some months.
+        let months = at.saturating_sub(comes) / (30 * DAY) + 1;
+        (next, Some(next), Some(comes + months * 30 * DAY), true)
     } else {
         (left.context("--left is missing")?, of, ends, monthly)
     };

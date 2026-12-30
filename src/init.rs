@@ -1147,13 +1147,8 @@ pub fn init(options: Options) -> Result<Value> {
             !described.is_empty(),
             "--project is for agents without --track or --limit"
         );
-        told = agents::connect(
-            &mut pool,
-            [PYTHON, script_text],
-            project,
-            &described,
-            may_cost_money,
-        )?;
+        let free = agents::may_work(&pool, &described, may_cost_money)?;
+        told = agents::connect(&mut pool, [PYTHON, script_text], project, &described, free)?;
     }
     let own: Vec<_> = connect
         .iter()

@@ -48,7 +48,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',out
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='outside')return cloudFeed.respond?cloudFeed.respond(r.on):{...cloudFeed,sessions:outside}
     if(r.op==='activity')return {as_of:now,since:0,runs:[],unreadable:0,truncated:false,hands_stopped:false}
-    if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed'].includes(j.status)||j.updated_at>=(r.since??0))}}
+    if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed','unanswered'].includes(j.status)||j.updated_at>=(r.since??0))}}
     if(r.op==='trace')return []
     if(r.op==='compute')return {version:1,as_of:now,pool_sha256:'b'.repeat(64),machines:{}}
     return null
@@ -412,6 +412,13 @@ test('an agent that gives no answer leads to it',async({page})=>{
   await boot(page,s=>{s.still=[{...stuck[1],key:'grok'}]})
   await page.getByRole('main').getByRole('button',{name:'See the agent'}).click()
   await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
+})
+
+test('a shift without a key of its former terminal leads to the agents',async({page})=>{
+  const what='The shift goes on without the key MY_API_KEY for 4 minutes'
+  await boot(page,s=>{s.still=[{id:'keys-MY_API_KEY-1',kind:'keys',key:'MY_API_KEY',since:now-240,places:0,what,says:what+': it was set only where it first began.'}]})
+  await page.getByRole('main').getByRole('button',{name:'See the agents'}).click()
+  await expect(page.getByRole('heading',{level:1,name:'Everything'})).toBeAttached()
 })
 
 test('a shift that ended without being told to starts again with one press',async({page})=>{
@@ -1008,6 +1015,28 @@ test('only jobs that changed come again, and all of them when some are missing',
   await expect(page.getByText('4,000 older jobs are not in this list.')).toBeVisible()
   await next()
   expect(since()).toBe(s.as_of-60)
+  // The next look comes as soon with forty thousand jobs. It had waited ten seconds.
+  s.queue.older=40_000;s.queue.all_counts.verified=40_002
+  await next()
+  await next()
+  await expect(page.getByText('40,000 older jobs are not in this list.')).toBeVisible()
+  await next()
+  expect(since()).toBe(s.as_of-60)
+})
+
+test('a judge that gave no answer that could be used stays in the list and among the results',async({page})=>{
+  await page.clock.install()
+  const {snapshot:s,asked,times}=await boot(page,s=>{
+    s.queue.jobs.push({...job('judge','grok',false),status:'unanswered',updated_at:now-7200});s.queue.all_counts={running:3,unanswered:1}
+  })
+  const work=page.getByRole('table',{name:'Recent work'})
+  for(let n=0;n<3;n++){
+    await expect(work.getByRole('row',{name:/judge/})).toContainText('Unanswered')
+    const before=times('snapshot')
+    await page.clock.runFor(3600)
+    await expect.poll(()=>times('snapshot')).toBe(before+1)
+  }
+  expect(asked.flatMap(r=>r.op==='snapshot'?[r.since]:[])).toEqual([0,...Array(3).fill(s.as_of-60)])
 })
 
 test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{

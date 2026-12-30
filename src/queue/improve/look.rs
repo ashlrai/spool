@@ -18,8 +18,13 @@ const WAIT: u64 = 600;
 const TRIES: usize = 2;
 /// The angle of a change that takes another one back. No worker writes it.
 pub const UNDO: &str = "undo";
+/// The angle of a repair of the whole request. It can be about any file.
+pub const REPAIR: &str = "repair";
+const HOMELESS: &str = "Nobody repairs it, because no area of the program has its files.";
 /// A job that rewrites lines a landed job wrote this recently has to say why.
 pub const DAYS: u64 = 3;
+/// A landed job counts as undone when that happens within so many days.
+const WEEK: u64 = 7;
 const DAY: u64 = 86_400;
 
 #[derive(Deserialize)]
@@ -104,9 +109,11 @@ pub fn repaired(log: &[Change], change: &Change) -> bool {
 
 /// Whether something is wrong with it that somebody still has to repair.
 pub fn faulty(log: &[Change], change: &Change) -> bool {
+    // An area that has its files can come back.
+    let waits = |why: &str| why == HOMELESS;
     change.state == State::Landed
         && change.fault.is_some()
-        && change.why.is_none()
+        && change.why.as_deref().is_none_or(waits)
         && !repaired(log, change)
 }
 
@@ -129,6 +136,12 @@ pub fn waits(p: &Round) -> bool {
     unread.any(|c| affordable || c.judge.is_some())
 }
 
+fn nobody(log: &mut [Change], pile: Vec<usize>) {
+    for index in pile {
+        log[index].why = Some(NOBODY.into());
+    }
+}
+
 /// Ask about what landed. Returns true when a judge was asked.
 pub fn ask(p: &mut Round) -> Result<bool> {
     let idle = !p.progress.log.iter().any(|c| c.state.open());
@@ -142,18 +155,27 @@ pub fn ask(p: &mut Round) -> Result<bool> {
     }
     let mut moved = false;
     for ((judges, again), mut pile) in piles {
-        let log = &mut p.progress.log;
         if judges.is_empty() {
-            for index in pile {
-                log[index].why = Some(NOBODY.into());
-            }
+            nobody(&mut p.progress.log, pile);
             continue;
         }
+        let log = &p.progress.log;
         let out = pile.iter().any(|index| log[*index].judge.is_some());
         let first = pile.iter().map(|index| log[*index].at).min();
-        let judges = p.awake(&judges);
         let due = idle || pile.len() >= MANY || first.is_some_and(|at| now() >= at + WAIT);
-        if !out && due && !judges.is_empty() && p.affords(0) {
+        // GitHub is asked only when somebody could begin.
+        if out || !due || !p.affords(0) || p.awake(&judges).is_empty() {
+            continue;
+        }
+        let Some(judges) = p.readers(judges) else {
+            continue;
+        };
+        if judges.is_empty() {
+            nobody(&mut p.progress.log, pile);
+            continue;
+        }
+        let judges = p.awake(&judges);
+        if !judges.is_empty() {
             // The largest changes can hide the most.
             pile.sort_by_key(|index| p.progress.log[*index].angle != TENFOLD);
             // One that no judge can answer about keeps few others back.
@@ -169,14 +191,6 @@ pub fn ask(p: &mut Round) -> Result<bool> {
 /// One call that reads these changes, or as many of them as each judge has
 /// room for, sized against the full serialized request envelope.
 fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
-    let public = p.public();
-    let judges: Vec<_> = judges
-        .into_iter()
-        .filter(|id| {
-            let resource = &p.pool.resources[id];
-            (!p.pool.groups[&resource.group].shared || public) && resource.units <= 2
-        })
-        .collect();
     let limits: BTreeSet<_> = judges
         .iter()
         .map(|id| p.pool.resources[id].input_limit())
@@ -192,6 +206,20 @@ fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// How large the request for one answer in this form gets.
+pub fn size(
+    goal: &str,
+    files: &Map<String>,
+    answer: &str,
+    form: &str,
+    timeout_ms: u64,
+) -> Result<usize> {
+    let mut files = files.clone();
+    files.insert(answer.into(), PENDING.into());
+    let feedback = pack::baseline_feedback(form);
+    pack::request_bytes(goal, &files, &[answer.to_owned()], &feedback, timeout_ms)
 }
 
 fn send_with_limit(
@@ -211,7 +239,7 @@ fn send_with_limit(
     let writable = [FAULTS.to_owned()];
     let feedback = pack::baseline_feedback(FORM);
     let timeout_ms = p.program.timeout_ms;
-    let mut files = Map::from([(FAULTS.to_owned(), "{\"status\":\"pending\"}\n".to_owned())]);
+    let mut files = Map::from([(FAULTS.to_owned(), PENDING.to_owned())]);
     let base = pack::request_bytes(&goal, &files, &writable, &feedback, timeout_ms)?;
     if base > limit {
         return Ok(false);
@@ -367,8 +395,9 @@ pub fn hear(p: &mut Round) -> Result<bool> {
         // One that never read them says nothing about them.
         let had = had(p, &job)?;
         let (mut said, mut by) = (Map::new(), None);
-        if let Ok(entry) = ended {
-            let (files, answer, _) = p.q.verified(&entry)?;
+        if let Ok(entry) = ended
+            && let Ok((files, answer, _)) = p.q.verified(&entry)
+        {
             said = heard(answer[FAULTS].as_bytes(), &files).unwrap_or_default();
             by = Some(entry.writer.context("missing judge")?);
         }
@@ -407,18 +436,32 @@ fn mend(p: &mut Round) {
     for index in (0..p.progress.log.len()).rev() {
         let log = &p.progress.log;
         let change = log[index].clone();
+        // One that no longer fits what others landed meanwhile says nothing about the repair.
+        // To take a change back is tried only once.
+        let counts = |c: &&Change| c.state != State::Overtaken || c.angle == UNDO;
         let tries = log
             .iter()
             .filter(|c| c.repairs.as_ref() == Some(&change.job));
-        let tries: Vec<_> = tries.collect();
+        let tries: Vec<_> = tries.filter(counts).collect();
         if !faulty(log, &change) || tries.iter().any(|c| c.state.open()) {
             continue;
         }
-        let fault = change.fault.unwrap_or_default();
+        let fault = change.fault.clone().unwrap_or_default();
+        let home = home(p, &change);
+        // Files outside every area have none that could come back.
+        let tries_left = tries.len() < TRIES && (home.is_some() || change.angle != REPAIR);
         if tries.iter().any(|c| c.angle == UNDO) {
             let why = "Nobody could repair it, and it can no longer be taken back.";
             p.progress.log[index].why = Some(why.into());
-        } else if tries.len() < TRIES && p.program.area(&change.area).is_some() {
+        } else if tries_left {
+            // An area can get another name or be split. Then whoever has its files repairs it.
+            let Some(area) = home else {
+                p.progress.log[index].why = Some(HOMELESS.into());
+                continue;
+            };
+            if change.why.as_deref() == Some(HOMELESS) {
+                p.progress.log[index].why = None;
+            }
             let idea = Idea {
                 text: fault,
                 judge: true,
@@ -426,7 +469,7 @@ fn mend(p: &mut Round) {
                 repairs: Some(change.job),
                 ..Idea::default()
             };
-            let track = p.progress.areas.entry(change.area).or_default();
+            let track = p.progress.areas.entry(area).or_default();
             track.ideas.insert(0, idea);
         } else {
             let title = change.title.as_ref().unwrap_or(&change.job);
@@ -447,43 +490,57 @@ fn mend(p: &mut Round) {
     }
 }
 
+/// The area that a landed change belongs to now: the one with all of its files. Its old one
+/// goes first, and also if only some of them are left there and nobody else has all.
+fn home(p: &Round, change: &Change) -> Option<String> {
+    let args = ["diff-tree", "-r", "-z", "--name-only", "--no-commit-id"];
+    let commit = change.commit.as_deref();
+    let names = commit.and_then(|commit| p.tree.text(&[&args[..], &[commit]].concat()).ok());
+    let names = names.unwrap_or_default();
+    // What was deleted since then can have no area.
+    let there = |name: &&str| !name.is_empty() && p.tree.dir.join(name).is_file();
+    let names: Vec<_> = names.split('\0').filter(there).collect();
+    let has = |area: &super::Area, name: &&str| area.files.iter().any(|file| file == name);
+    let all = |area: &&super::Area| {
+        let own = |name| has(area, name) || area.tests.iter().any(|test| test == name);
+        !names.is_empty() && names.iter().all(own)
+    };
+    let old = p.program.area(&change.area);
+    let some = |area: &&super::Area| names.is_empty() || names.iter().any(|name| has(area, name));
+    let found = old.into_iter().chain(&p.program.areas).find(all);
+    found.or(old.filter(some)).map(|area| area.id.clone())
+}
+
 /// Jobs that wrote lines still in these files, in the last few days.
 pub fn recent(tree: &Tree, files: &[String]) -> String {
-    let mut seen = BTreeMap::new();
-    for file in files {
-        for (commit, at) in blamed(tree, file, None) {
-            if fresh(at)
-                && let Some(job) = wrote(tree, &commit)
-            {
-                seen.entry(commit).or_insert(job);
-            }
-        }
-    }
+    // One commit can have written every line, so Git is asked once for each.
+    let lines = files.iter().map(|file| blamed(tree, file, None, DAYS));
+    let seen: BTreeSet<_> = lines.flat_map(BTreeMap::into_values).collect();
+    let seen: Vec<_> = seen.iter().filter_map(|(c, _)| wrote(tree, c)).collect();
     if seen.is_empty() {
         return String::new();
     }
     let mut text = format!(
         "\n\nThese lines were written in the last {DAYS} days. If you decide otherwise, say why:"
     );
-    for (title, reason) in seen.into_values() {
+    for (title, reason) in seen {
         text.push_str(&format!("\n- {} because {}", json!(title), json!(reason)));
     }
     text
 }
 
-/// Why this change is not written: it undoes a recent job and does not say why.
-/// A repair may change the lines of the job that it repairs.
+/// Why this change is not written: it undoes a recent job, whose lines are among the
+/// `removed`, and does not say why. A repair may change the lines of the job that it repairs.
 pub fn held(
     tree: &Tree,
-    before: &Map<String>,
-    after: &Map<String>,
+    removed: &[(String, u64)],
     brief: &str,
     repairs: Option<&str>,
 ) -> Option<String> {
     if says_why(brief) {
         return None;
     }
-    let title = undone(tree, before, after, repairs).into_iter().next()?;
+    let title = undone(tree, removed, repairs)?;
     Some(format!(
         "It undoes \"{title}\", which landed in the last {DAYS} days, and does not say why."
     ))
@@ -518,62 +575,53 @@ fn fresh(at: u64) -> bool {
     now().saturating_sub(at) <= DAYS * DAY
 }
 
-/// Lines this change removes, with the commit that wrote each and when.
-fn removed<'a>(
-    tree: &'a Tree,
-    before: &'a Map<String>,
-    after: &'a Map<String>,
-) -> Vec<(String, u64)> {
-    let mut lines = Vec::new();
+/// The commits of the last week that wrote lines which this change removes, and when. Each is
+/// there once.
+pub fn removed(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<(String, u64)> {
+    let mut commits = Vec::new();
     for (name, old) in before {
         let new = after.get(name).map(String::as_str).unwrap_or("");
         let mut left: BTreeMap<&str, usize> = BTreeMap::new();
         for line in new.lines() {
             *left.entry(line).or_default() += 1;
         }
-        let blamed = blamed(tree, name, Some(old));
+        let mut gone = Vec::new();
         for (index, line) in old.lines().enumerate() {
-            if let Some(count) = left.get_mut(line).filter(|count| **count > 0) {
-                *count -= 1;
-                continue;
+            match left.get_mut(line).filter(|count| **count > 0) {
+                Some(count) => *count -= 1,
+                None => gone.push(index),
             }
-            if let Some(found) = blamed.get(index) {
-                lines.push(found.clone());
+        }
+        // Most changes to a test only add lines.
+        if gone.is_empty() {
+            continue;
+        }
+        let blamed = blamed(tree, name, Some(old), WEEK);
+        for found in gone.iter().filter_map(|index| blamed.get(index)) {
+            if !commits.contains(found) {
+                commits.push(found.clone());
             }
         }
     }
-    lines
+    commits
 }
 
-/// Titles of recent jobs whose lines this change removes, but not of the one that
-/// it repairs.
-fn undone(
-    tree: &Tree,
-    before: &Map<String>,
-    after: &Map<String>,
-    repairs: Option<&str>,
-) -> Vec<String> {
-    let mut titles = Vec::new();
-    for (commit, at) in removed(tree, before, after) {
-        if fresh(at)
-            && let Some((title, _)) = wrote(tree, &commit)
-            && !titles.contains(&title)
-            && (repairs.is_none() || job(tree, &commit).as_deref() != repairs)
-        {
-            titles.push(title);
-        }
-    }
-    titles
+/// The title of a recent job whose lines this change removes, but not of the one that it
+/// repairs.
+fn undone(tree: &Tree, removed: &[(String, u64)], repairs: Option<&str>) -> Option<String> {
+    let recent = removed.iter().filter(|(_, at)| fresh(*at));
+    let others =
+        recent.filter(|(commit, _)| repairs.is_none() || job(tree, commit).as_deref() != repairs);
+    others
+        .filter_map(|(commit, _)| Some(wrote(tree, commit)?.0))
+        .next()
 }
 
 /// Jobs of the loop whose lines this change removes, if they landed this week.
-pub fn undone_jobs(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<String> {
+pub fn undone_jobs(tree: &Tree, removed: &[(String, u64)]) -> Vec<String> {
     let mut jobs = Vec::new();
-    for (commit, at) in removed(tree, before, after) {
-        if now().saturating_sub(at) <= 7 * DAY
-            && let Some(job) = job(tree, &commit)
-            && !jobs.contains(&job)
-        {
+    for job in removed.iter().filter_map(|(commit, _)| job(tree, commit)) {
+        if !jobs.contains(&job) {
             jobs.push(job);
         }
     }
@@ -591,38 +639,59 @@ fn job(tree: &Tree, commit: &str) -> Option<String> {
     (!job.is_empty()).then(|| job.to_owned())
 }
 
-/// Each line of the file, with the commit that wrote it and when. With `text`,
-/// which a job began with, each line of that. HEAD can have moved since, and a line
-/// that is no longer there has a commit that does not exist.
-fn blamed(tree: &Tree, file: &str, text: Option<&str>) -> Vec<(String, u64)> {
+/// The lines of the file that were written in the last `days`, each by its number from zero,
+/// with the commit that wrote it and when. With `text`, which a job began with, those of that.
+/// HEAD can have moved since, and a line that is no longer there has a commit that does not
+/// exist.
+fn blamed(
+    tree: &Tree,
+    file: &str,
+    text: Option<&str>,
+    days: u64,
+) -> BTreeMap<usize, (String, u64)> {
     let from: &[&str] = match text {
         Some(_) => &["--contents", "-"],
         None => &["HEAD"],
     };
-    let args = [&["blame", "--line-porcelain"], from, &["--", file]].concat();
+    // Git reads no history from before that. It says that all older lines are from the first
+    // commit which it did not look behind, and that one is too old itself.
+    let first = now().saturating_sub(days * DAY);
+    let since = format!("--since={first}");
+    // This form names each commit and each group of lines once, and repeats no line of the
+    // file. A long one would not fit otherwise.
+    let args = [&["blame", "--incremental", &since], from, &["--", file]].concat();
     let out = tree.git(&args, text.unwrap_or_default().as_bytes());
+    let mut lines = BTreeMap::new();
     let Some(out) = out.ok().filter(|out| out.success) else {
-        return Vec::new();
+        return lines;
     };
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut lines = Vec::new();
-    let (mut commit, mut at) = (String::new(), 0);
+    let mut times = BTreeMap::new();
+    let (mut commit, mut group) = ("", 0..0);
     for line in text.lines() {
-        if line.starts_with('\t') {
-            lines.push((commit.clone(), at));
-        } else if let Some(sha) = header(line) {
-            commit = sha.to_owned();
+        if let Some((sha, lines)) = header(line) {
+            (commit, group) = (sha, lines);
         } else if let Some(time) = line.strip_prefix("committer-time ") {
-            at = time.parse().unwrap_or(0);
+            times.insert(commit, time.parse().unwrap_or(0));
+        } else if line.starts_with("filename ") {
+            // The last line about a group. Only the first one of a commit says when it was.
+            let at = times.get(commit).copied().unwrap_or(0);
+            if at >= first {
+                lines.extend(group.clone().map(|line| (line, (commit.to_owned(), at))));
+            }
         }
     }
     lines
 }
 
-fn header(line: &str) -> Option<&str> {
-    let (sha, rest) = line.split_once(' ')?;
+/// The commit of a group of lines, and which of the file they are, from zero.
+fn header(line: &str) -> Option<(&str, std::ops::Range<usize>)> {
+    let mut parts = line.split(' ');
+    let sha = parts.next()?;
     let hex = sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit());
-    (hex && rest.starts_with(|c: char| c.is_ascii_digit())).then_some(sha)
+    let mut number = || parts.next()?.parse::<usize>().ok();
+    let (_, first, many) = (number()?, number()?.checked_sub(1)?, number()?);
+    hex.then_some((sha, first..first.checked_add(many)?))
 }
 
 /// Title and reason of a loop job, if this commit is one.
@@ -717,7 +786,7 @@ mod tests {
         let before = files("job\nperson\n");
         // Somebody else's change lands while the next job runs.
         commit("above\njob\nperson\n", "Add another one")?;
-        let undone = |after: &str| undone_jobs(&tree, &before, &files(after));
+        let undone = |after: &str| undone_jobs(&tree, &removed(&tree, &before, &files(after)));
         assert!(undone("job\n").is_empty());
         assert_eq!(undone("person\n"), ["job-1"]);
         Ok(())

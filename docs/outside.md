@@ -71,6 +71,7 @@ spool outside --brief ID
 | Codex | `codex exec fork` with `--ephemeral` | Nothing |
 | Grok Build | `--resume` with `--fork-session` | The copy, in its list of sessions |
 | Antigravity | It does not say which chat that was. Tell the leader in a sentence what you work on | |
+| Devin | Spool cannot ask for a summary there yet. Tell the leader in a few sentences | |
 
 The copy has no tools, so it can change nothing. The line is gone once you ask the leader
 something.

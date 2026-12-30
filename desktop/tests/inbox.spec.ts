@@ -162,6 +162,17 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   await soon(page,expect=>expect(rows(page)).toHaveText([/^No agent could finish “Fourth”\. Try again\?/]))
 })
 
+test('two steps of the leader that say something else are two questions, and their words stay as they are',async({page,native})=>{
+  const begins='Keep the names that claude gave them and…'
+  const step=(id:string,end:string):Entry=>({id:'step-'+id,kind:'step',from:'leader',job:'shorter-names',ask:'Tell shorter-names: “'+begins+'”?',why:'It helps. All of it: “'+begins.slice(0,-1)+end+'”',waiting:0,since:now-minute,
+    nothing:'If you do nothing, the offer ends after a day.',answers:[{id:'yes',label:'Do it',then:'Spool does it at once.',away:true},{id:'go',label:'No',then:'Nothing changes.',away:true}]})
+  await show(page,native,[step('1',' write them down.'),step('2',' drop the rest.')])
+  await expect(title(page)).toHaveText('Tell shorter-names: “'+begins+'”?')
+  await expect(main(page)).toContainText('write them down.')
+  await expect(rows(page)).toHaveCount(1)
+  await expect(button(page,'“Do it” for all 2')).toHaveCount(0)
+})
+
 test('an answer that takes a while says so, and then whether it helped',async({page,native})=>{
   await page.clock.install()
   const list=await show(page,native,several.slice(0,1)),signIn=several[0]
@@ -184,6 +195,28 @@ test('an answer that takes a while says so, and then whether it helped',async({p
   await answer(page,'answer','somebody does this already',true)
   await button(page,'Do without it').click()
   await expect(page.getByRole('alert')).toHaveText('That did not work: somebody does this already')
+})
+
+test('words that are still on their way stay until they have arrived',async({page,native})=>{
+  await page.clock.install()
+  const question:Entry={id:'question-1',kind:'question',from:'claude',ask:'What now?',why:'An agent waits for it.',waiting:0,answers:[{id:'yourself',label:'You decide',away:true}],text:{label:'Answer'}}
+  const list=await show(page,native,[question]),box=main(page).getByRole('textbox',{name:'Answer'}),words='Everything that I typed'
+  await answer(page,'answer',{version:1,answered:[],pending:true})
+  await box.fill(words)
+  list.entries=[{...question,doing:{says:'Your answer is on its way.',since:now}}]
+  await box.press('Enter')
+  await expect(page.getByRole('status').getByText('Your answer is on its way.')).toBeVisible()
+  await expect(button(page,'Send')).toHaveCount(0)
+  list.entries=[{...question,failed:'No space left on device'}]
+  await soon(page,expect=>expect(page.getByRole('alert')).toHaveText('That did not work: No space left on device'))
+  await expect(box).toHaveValue(words)
+  // The second try arrives.
+  await box.press('Enter')
+  list.entries=[]
+  await soon(page,expect=>expect(main(page).getByText('Nothing needs you.')).toBeVisible())
+  list.entries=[question]
+  await soon(page,expect=>expect(title(page)).toHaveText('What now?'))
+  await expect(box).toHaveValue('')
 })
 
 test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
