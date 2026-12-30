@@ -46,28 +46,45 @@ struct Cx<'a> {
 }
 
 const MARK: &str = " smaller jobs with the same checks.";
+const STUCK: &str = "They are done, but the original checks do not pass yet, and all files together \
+                     are too large for every allowed route.";
 
 /// A split parent says so on its receipt, so a drain need not open every job.
 pub(super) fn marked(entry: &Entry) -> bool {
     entry.why.as_deref().is_some_and(|why| why.contains(MARK))
 }
 
-/// Whether a split parent still has a child or last job that can run.
+/// Whether a part of a split job can still go on in this shift. One that waits for a limit,
+/// a person or a larger route holds no shift open, like any other job.
 pub(super) fn busy(queue: &Queue, id: &str) -> Result<bool> {
     let path = queue.path(id).join(PLAN);
-    if !path.is_file() {
+    if !path.is_file() || queue.get(id)?.status.finished() {
         return Ok(false);
     }
     let plan: Plan = read(&path)?;
-    for child in plan.children.iter().chain(std::iter::once(&plan.join)) {
-        if !queue.has_job(child)? {
-            return Ok(true);
-        }
-        if !queue.get(child)?.status.finished() {
-            return Ok(true);
+    let mut waits = false;
+    for part in &plan.children {
+        match queue.get(part)?.status {
+            Status::Queued | Status::Running => return Ok(true),
+            status => waits |= !status.finished(),
         }
     }
-    Ok(false)
+    if waits || !queue.has_job(&plan.join)? {
+        return Ok(!waits);
+    }
+    let join = queue.get(&plan.join)?.status;
+    Ok(matches!(join, Status::Queued | Status::Running))
+}
+
+/// The job that was split, if this is its last one. That has all the files again, so a split of
+/// it would end with such a job too, and so on for as long as somebody pays for it.
+fn parent(queue: &Queue, last: &str) -> Option<String> {
+    let splits = queue.splits.lock().expect("split parents");
+    let own = splits.iter().find(|id| {
+        let plan = read::<Plan>(&queue.path(id).join(PLAN));
+        plan.is_ok_and(|plan| plan.join == last)
+    });
+    own.cloned()
 }
 
 /// Keep a split parent off the dispatch path. Finish it when the last job has
@@ -128,6 +145,16 @@ pub(super) fn begin(
             }
             queue.note_split(&entry.id);
             return Ok(true);
+        }
+        return Ok(false);
+    }
+    if let Some(id) = parent(queue, &entry.id) {
+        let split = queue.get(&id)?;
+        let why = split.why.as_deref().unwrap_or_default();
+        if !split.status.finished() && !why.ends_with(STUCK) {
+            let mut next = split.clone();
+            next.why = Some(format!("{why}\n{STUCK}"));
+            queue.replace(&split, &next, None, None)?;
         }
         return Ok(false);
     }
