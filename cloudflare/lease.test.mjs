@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {turn} from './brain.mjs'
 import {accept} from './checkpoint.mjs'
 import {apply, empty} from './lease.mjs'
 
@@ -23,6 +24,23 @@ test('a stale epoch cannot dispatch, and a job starts once', () => {
   assert.equal(first.ok, true)
   const again = apply(first.book, {op: 'dispatch', host: 'standby', epoch: 2, job: 'fix'}, 132)
   assert.equal(again.error, 'the same job is not started twice for one epoch')
+})
+
+test('the standby runs each queued job once', () => {
+  let book = apply(empty(), {op: 'beat', host: 'laptop'}, 100).book
+  book = apply(book, {op: 'claim', host: 'standby'}, 130).book
+  const checkpoint = {queue: [{id: 'fix', status: 'queued'}, {id: 'done', status: 'merged'}]}
+  const first = turn(book, checkpoint, {}, 131)
+  assert.deepEqual(first.started, ['fix'])
+  assert.equal(first.receipts.fix.ran, true)
+  const second = turn(first.book, checkpoint, first.receipts, 136)
+  assert.deepEqual(second.started, [])
+})
+
+test('a laptop that still holds the lease starts nothing', () => {
+  const book = apply(empty(), {op: 'beat', host: 'laptop'}, 100).book
+  const ran = turn(book, {queue: [{id: 'fix', status: 'queued'}]}, {}, 101)
+  assert.deepEqual(ran.started, [])
 })
 
 test('a checkpoint keeps the queue and refuses the vault', () => {

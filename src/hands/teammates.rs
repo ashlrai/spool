@@ -46,6 +46,17 @@ struct Job {
 
 type Talks = BTreeMap<String, Job>;
 
+/// Whether this message was sent, if Spool tried. Nothing inside means that nobody knows.
+pub(crate) fn went_out(
+    state: &Path,
+    teammate: &str,
+    app: &str,
+    message: &str,
+) -> Option<Option<bool>> {
+    let all = talks(state).ok()?;
+    all.get(&job_id(teammate, app, message)).map(|job| job.sent)
+}
+
 fn talks(state: &Path) -> Result<Talks> {
     let path = state.join(FILE);
     match path.try_exists()? {
@@ -284,7 +295,7 @@ pub(super) fn talk(
         save(&state.join(FILE), &all)?;
     }
 
-    let end = Instant::now() + Duration::from_secs(LONGEST_WAIT);
+    let end = Instant::now() + Duration::from_secs(if cfg!(test) { 1 } else { LONGEST_WAIT });
     let reply = loop {
         hands.running()?;
         let view = look(hands)?;
@@ -420,10 +431,12 @@ mod tests {
                             value: Some(said),
                             ..part("StaticText", "", &[])
                         });
-                        window.kids.push(Part {
-                            value: Some(app.reply.clone()),
-                            ..part("StaticText", "", &[])
-                        });
+                        if !app.reply.is_empty() {
+                            window.kids.push(Part {
+                                value: Some(app.reply.clone()),
+                                ..part("StaticText", "", &[])
+                            });
+                        }
                         if app.twice {
                             window.kids.push(Part {
                                 value: Some(app.reply.clone()),
@@ -593,6 +606,20 @@ mod tests {
         let stored: Talks = read(&room.state.join(FILE)).unwrap();
         assert_eq!(stored.len(), 1);
         let _ = &room.folder;
+    }
+
+    #[test]
+    fn a_message_without_an_answer_went_out_all_the_same() {
+        let mut room = Room::new(Room::chat());
+        room.app.0.lock().unwrap().reply = String::new();
+        let message = "Please look at the check.";
+        let went = |room: &Room, app| went_out(&room.state, "duet", app, message);
+        assert_eq!(went(&room, "Chat"), None);
+        let error = room.talk("Chat", message).unwrap_err();
+        assert_eq!(error.to_string(), "The teammate did not answer.");
+        assert_eq!(went(&room, "Chat"), Some(Some(true)));
+        assert_eq!(went(&room, "Other"), None);
+        assert_eq!(room.log().len(), 2);
     }
 
     #[test]
