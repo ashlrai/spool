@@ -537,6 +537,44 @@ class Integrations(unittest.TestCase):
         full = [name for name in lowered if len(name) > len(".dist-info")]
         self.assertEqual(full, ["openai-1.dist-info"])
 
+    def test_codex_releases_large_replies_before_the_next_read(self):
+        import tracemalloc
+
+        large = "x" * 1_000_000
+        child = wire(
+            {"method": "status", "params": {"message": large}},
+            response(2, apps=[dict(APP, path=large)]),
+            response(3, marketplaces=[{"plugins": [dict(CODEX_PLUGIN, version=large)]}]),
+            page(4, cursor="first"),
+            page(5, dict(SERVER, tools={PRIVATE: {"description": large}}), cursor=PRIVATE),
+            page(6, dict(SERVER, name="github")),
+        )
+        found = {}
+        readline = child.stdout.readline
+
+        def read(size):
+            # Count live bytes between replies, excluding the input and decoding peaks.
+            current, _ = tracemalloc.get_traced_memory()
+            self.assertLess(current - baseline, len(large) // 10)
+            return readline(size)
+
+        with patch.object(child.stdout, "readline", read):
+            tracemalloc.start()
+            try:
+                baseline, _ = tracemalloc.get_traced_memory()
+                scan.server(child, found)
+            finally:
+                tracemalloc.stop()
+        self.safe(found)
+        self.assertEqual(
+            {key: [item["id"] for item in src["items"]] for key, src in found.items()},
+            {
+                "codex_apps": ["google-drive"],
+                "codex_plugins": ["figma"],
+                "codex_mcp": ["github", "slack"],
+            },
+        )
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),

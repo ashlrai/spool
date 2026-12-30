@@ -421,6 +421,8 @@ def server(child, found):
             require(isinstance(frame, dict))
             if "id" not in frame and isinstance(frame.get("method"), str):
                 require(budget > 0)
+                # Release both copies of the notification before the next read.
+                del raw, frame
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
@@ -451,6 +453,7 @@ def server(child, found):
                 found[key] = project(result)
             except (KeyError, TypeError, ValueError):
                 found[key] = source("failed")
+            del result
 
     params = dict(detail="toolsAndAuthOnly", limit=160)
     known, other, total, seen = {}, 0, 0, set()
@@ -477,6 +480,8 @@ def server(child, found):
             return
         seen.add(cursor)
         params["cursor"] = cursor
+        # The last row can retain tool schemas even after the page is gone.
+        page = row = None
     raise ValueError()
 
 
