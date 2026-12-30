@@ -2,8 +2,11 @@
 //! anyway, so it can do nothing that a person could not type, and what it may do
 //! stands in one table. A file keeps who did what and why, and takes nothing out.
 use super::*;
-use crate::queue::{self, open_receipt};
-use std::{io::Write as _, path::PathBuf};
+use crate::{
+    queue::{self, open_receipt},
+    store::lock_within,
+};
+use std::{io::Write as _, path::PathBuf, time::Duration};
 
 /// Where the name of a job, an agent or an area goes.
 const TO: &str = "TO";
@@ -15,6 +18,8 @@ const HOUR: u64 = 3600;
 /// went otherwise. And so long somebody still learns from them.
 const LEARNS: usize = 8;
 const WEEK: u64 = 7 * DAY;
+/// Whoever writes down a step takes some milliseconds for it.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 const LOOP_PAUSE: &str = "loop_pause";
 const LOOP_CONTINUE: &str = "loop_continue";
@@ -146,6 +151,24 @@ impl Step {
         Ok((run.collect(), can.text.then(|| self.text.clone())))
     }
 
+    /// Whether that is so already. Then the step changes nothing, and a way back would take away
+    /// what somebody else wanted.
+    fn stands(&self, state: &Path) -> bool {
+        let paused = |of: &str| state.join(of).join("paused").exists();
+        let off = || Ledger::load(state).is_ok_and(|ledger| ledger.off.contains(&self.to));
+        match self.what.as_str() {
+            "off" => off(),
+            "on" => !off(),
+            "pause" => paused("queue"),
+            "resume" => !paused("queue"),
+            LOOP_PAUSE => paused("improve/main"),
+            LOOP_CONTINUE => !paused("improve/main"),
+            "first" => queue::is_first(state, &self.to),
+            "again" => crate::again::none(state),
+            _ => false,
+        }
+    }
+
     /// Why only a person decides it: it can cost money, or nobody can take it back. Or
     /// nobody is there, and then all work would wait until somebody is.
     fn asks(&self, pool: &Pool, state: &Path, alone: bool) -> Option<&'static str> {
@@ -157,6 +180,15 @@ impl Step {
             "pause" | "stop" if alone => Some("Then nothing works until you start it again."),
             "cancel" if !queue::can_return(state, &self.to) => Some("It cannot be put back."),
             _ => None,
+        }
+    }
+
+    /// Whether its way back still leads anywhere. An agent can begin the job at any time.
+    fn returns(&self, state: &Path) -> bool {
+        match self.what.as_str() {
+            "cancel" => queue::can_return(state, &self.to),
+            "first" | "not_first" => queue::in_line(state, &self.to),
+            _ => true,
         }
     }
 }
@@ -228,6 +260,9 @@ pub(crate) struct Row {
     /// Whether it can be taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     undo: bool,
+    /// Whether it was so before, and the step changed nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    already: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     came: Option<Came>,
 }
@@ -267,6 +302,11 @@ fn file(state: &Path) -> PathBuf {
 }
 
 fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
+    mark(state, row, now_is);
+    keep(state, row)
+}
+
+fn mark(state: &Path, row: &mut Row, now_is: State) {
     row.state = now_is;
     row.at = now();
     let can = can(&row.step.what);
@@ -275,16 +315,38 @@ fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
         .map_or("", |can| can.says[usize::from(done)])
         .replace(TO, &row.step.to);
     // What a person said yes to can be final, and then nothing offers to undo it.
-    row.undo =
-        now_is == State::Done && row.asks.is_none() && can.is_some_and(|can| can.back.is_some());
-    keep(state, row)
+    row.undo = now_is == State::Done
+        && row.asks.is_none()
+        && !row.already
+        && can.is_some_and(|can| can.back.is_some())
+        && row.step.returns(state);
+    if now_is == State::Done && row.already {
+        match row.step.what.as_str() {
+            "again" => row.says = "Started nothing, because nothing ended by itself".into(),
+            _ => row.says += ", as it was already",
+        }
+    }
+}
+
+/// Nobody else writes down a step meanwhile. Whoever has this takes no other lock and
+/// starts nothing, so nobody waits for it for long.
+fn hold(state: &Path) -> Result<fs::File> {
+    let file = file(state);
+    fs::create_dir_all(file.parent().context("state folder")?)?;
+    lock_within(&file.with_extension("lock"), PATIENCE)
 }
 
 fn keep(state: &Path, row: &Row) -> Result<()> {
-    let file = file(state);
-    fs::create_dir_all(file.parent().context("state folder")?)?;
-    let _guard = lock(&file.with_extension("lock"))?;
-    let mut out = fs::File::options().create(true).append(true).open(&file)?;
+    let _guard = hold(state)?;
+    write(state, row)
+}
+
+/// The caller has the lock.
+fn write(state: &Path, row: &Row) -> Result<()> {
+    let mut out = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(file(state))?;
     // One write, so a reader never sees half a line of it.
     out.write_all(format!("{}\n", serde_json::to_string(row)?).as_bytes())?;
     Ok(out.sync_all()?)
@@ -306,8 +368,24 @@ pub(super) fn of<'a>(rows: &'a Map<Row>, turn: &str) -> Vec<&'a Row> {
     (1..=MOST).map_while(own).collect()
 }
 
+/// The same for a person who looks at them later, with a way back only where there still is one.
+pub(super) fn shown(state: &Path, rows: &Map<Row>, turn: &str) -> Vec<Row> {
+    let own = of(rows, turn).into_iter().cloned();
+    own.map(|row| Row {
+        undo: row.undo && row.step.returns(state),
+        ..row
+    })
+    .collect()
+}
+
 fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()> {
+    row.already = row.step.stands(state);
     note(state, row, State::Began)?;
+    finish(pool, state, path, row)
+}
+
+/// Do what was written down as begun, and write down how it ended.
+fn finish(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()> {
     let done = row
         .step
         .command(pool, state)
@@ -369,6 +447,7 @@ pub(super) fn take(
             quoted,
             failed: None,
             undo: false,
+            already: false,
             came: None,
             step,
         };
@@ -392,11 +471,15 @@ pub(super) fn take(
 /// What waits for a person: what the leader may not decide, and what it proposed in a turn
 /// that nobody asked for. That one is not in the conversation, so nobody sees it there.
 pub(crate) fn waiting(state: &Path) -> Vec<Row> {
-    let apart = |id: &str| [super::REPEATS, super::ASKS].iter().any(|f| of_turn(id, f));
     let mut rows: Vec<_> = rows(state).into_values().collect();
     rows.retain(|row| row.state == State::Offered && row.at + DAY > now());
     rows.retain(|row| row.asks.is_some() || apart(&row.id));
     rows
+}
+
+/// A turn that nobody asked for. It is a mission of its own, without a `lead.json`.
+pub(crate) fn apart(id: &str) -> bool {
+    [super::REPEATS, super::ASKS].iter().any(|f| of_turn(id, f))
 }
 
 fn of_turn(id: &str, family: &str) -> bool {
@@ -411,12 +494,15 @@ pub(super) fn press(
     n: usize,
     undo: bool,
 ) -> Result<Value> {
-    let mut all = rows(state);
-    let row = all
-        .get_mut(&format!("{turn}.{n}"))
-        .context("there is no such step")?;
+    let id = format!("{turn}.{n}");
+    let find = || rows(state).remove(&id).context("there is no such step");
+    let mut row = find()?;
     if undo {
         ensure!(row.undo, "this cannot be taken back");
+        ensure!(
+            row.step.returns(state),
+            "its job has begun or ended meanwhile, so this cannot be taken back"
+        );
         let back = can(&row.step.what)
             .and_then(|can| can.back)
             .context("no way back")?;
@@ -431,13 +517,38 @@ pub(super) fn press(
             let (run, text) = step.command(pool, state)?;
             inbox::spool(path, &run, text)?;
         }
-        note(state, row, State::Undone)?;
+        note(state, &mut row, State::Undone)?;
     } else {
+        // What a step says never changes, so all that looks elsewhere comes before the lock.
+        let asks = row.step.asks(pool, state, false);
+        let already = row.step.stands(state);
+        // Somebody can press the same on another device right now. Only one of them finds
+        // it open here, and the others see that it began.
+        let held = hold(state)?;
+        row = find()?;
+        ensure!(
+            row.state != State::Began,
+            "this began already, and nobody knows yet how it ended"
+        );
         ensure!(
             matches!(row.state, State::Offered | State::Failed),
             "this was done already"
         );
-        carry_out(pool, state, path, row)?;
+        // An offer can be old. A yes is only for what stood beside it.
+        if let Some(asks) = asks.filter(|asks| row.asks.as_deref() != Some(asks)) {
+            (row.asks, row.failed) = (Some(asks.into()), None);
+            mark(state, &mut row, State::Offered);
+            write(state, &row)?;
+            anyhow::bail!(
+                "nothing is done yet, because this has changed since it was offered: {asks} \
+                 Do it once more if you still want it"
+            );
+        }
+        row.already = already;
+        mark(state, &mut row, State::Began);
+        write(state, &row)?;
+        drop(held);
+        finish(pool, state, path, &mut row)?;
         if let Some(why) = &row.failed {
             anyhow::bail!("{why}");
         }

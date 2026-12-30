@@ -15,14 +15,20 @@ export function Mode({app}:{app:App}){
   const kept=!!app.snapshot?.queue.kept, busy=app.pendingOp||app.working||app.sending||app.refreshing||kept
   useEffect(()=>{
     if(!open)return
-    const outside=(e:PointerEvent)=>{if(!root.current?.contains(e.target as Node))setOpen(false)}
+    const outside=(e:PointerEvent)=>{
+      if(root.current?.contains(e.target as Node))return
+      // The field for the share saves when somebody leaves it, and a field that is gone cannot be left.
+      if(root.current?.contains(document.activeElement))(document.activeElement as HTMLElement).blur()
+      setOpen(false)
+    }
     window.addEventListener('pointerdown',outside);return()=>window.removeEventListener('pointerdown',outside)
   },[open])
   async function choose(how:'local'|'leftover'|'share'|'all'){
     // A share has a number to set.
     if(how!=='share')setOpen(false)
     const allIn=how!=='local'
-    if(allIn&&use&&how!==use.how)await app.mayUse([],how==='share'?'80':how)
+    // Without the share, all-in would be for everything.
+    if(allIn&&use&&how!==use.how&&!await app.mayUse([],how==='share'?'80':how))return
     if(allIn!==access.allIn)await app.settings(allIn?{...access,allIn}:{...access,allIn,redeemFree:false})
   }
   const mode=access.allIn?use?.how??'all':'local',barred=(how:string)=>(how!=='local')!==access.allIn&&busy

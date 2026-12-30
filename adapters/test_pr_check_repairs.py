@@ -19,7 +19,15 @@ OLD = "b" * 40
 THIRD = "c" * 40
 FOURTH = "d" * 40
 
+# What only looks is not written down. Without a file of its own a job is unknown.
 SPOOL_SCRIPT = """import json, sys
+if sys.argv[1:3] == ["queue", "status"]:
+    try:
+        state = open(f"{LOG}-{sys.argv[3]}").read()
+    except OSError:
+        sys.exit(2)
+    print(json.dumps({"version": 1, "id": sys.argv[3], "status": state}))
+    sys.exit(0)
 entry = {"argv": sys.argv[1:], "stdin": sys.stdin.read()}
 with open(LOG, "a") as f:
     f.write(json.dumps(entry) + "\\n")
@@ -278,6 +286,24 @@ class RepairTests(unittest.TestCase):
         self.assertEqual((code, out["submission"]), (0, "made"))
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(self.repairs()), 2)
+
+    def test_the_second_repair_goes_on_from_the_first(self):
+        first = f"pr-check-repair-12-{OLD[:12]}"
+        self.write_checks(check_run("build", "failure", head=THIRD), head=THIRD)
+        # One that failed or is not there any more has no change to go on from.
+        for state, job in (("verified", first), ("failed", "made-pr"), (None, "made-pr")):
+            with self.subTest(state):
+                self.write_state(12, {"id": first, "head": OLD})
+                self.spool_log.unlink(missing_ok=True)
+                Path(f"{self.spool_log}-{first}").unlink(missing_ok=True)
+                if state:
+                    Path(f"{self.spool_log}-{first}").write_text(state)
+                _, draft, _ = self.invoke(*self.args("--state", str(self.state)))
+                code, out, calls = self.invoke(*self.args(submit=True))
+                self.assertEqual((code, out["submission"]), (0, "made"))
+                self.assertEqual([call["argv"][:3] for call in calls], [["queue", "revise", job]])
+                self.assertEqual(out["draft"]["job"], job)
+                self.assertEqual(draft["draft"], out["draft"])
 
     def test_the_check_and_writable_files_stay_as_they_were(self):
         watched = [self.mission, self.hints, self.checks, self.writable, self.check]

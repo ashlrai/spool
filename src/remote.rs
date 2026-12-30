@@ -46,6 +46,8 @@ const PAIR_SECONDS: u64 = 600;
 const PAIR_ATTEMPTS: u8 = 5;
 // No 0, 1, I, L, O or U. A code may be typed from a screen.
 const ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// So many jobs a phone lists at most.
+const LISTED: usize = 60;
 const FRESH: Duration = Duration::from_millis(900);
 /// The improvement loop the app shows, and `spool improve` runs by default.
 const LOOP: &str = "main";
@@ -107,7 +109,8 @@ pub struct Serve {
     /// and stop when stdin closes.
     #[arg(long, hide = true)]
     attached: bool,
-    /// For the app. A shift from away uses only the pool that a person allowed in there.
+    /// For the app. Only the pool that a person allowed in there is acted on from away. While
+    /// another version waits for their yes, a phone can watch, write notes and pause.
     #[arg(long, hide = true, value_name = "FILE")]
     allowed_pool: Option<PathBuf>,
     /// Stand-in for the chat adapter, for tests.
@@ -589,7 +592,7 @@ struct Server {
     options: Serve,
     state: PathBuf,
     pool: PathBuf,
-    /// The pool as the parent reviewed it. In a terminal nobody has to.
+    /// The pool as a parent reviewed it that keeps no answers. In a terminal nobody has to.
     reviewed: Option<String>,
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
     /// Whoever starts one now.
@@ -621,9 +624,13 @@ fn workers(pool: &Pool) -> String {
 }
 
 fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
-    let config: Pool = spec::read(pool)?;
+    let raw = fs::read(pool).with_context(|| format!("read {}", pool.display()))?;
+    let config: Pool = spec::parse(pool, &raw)?;
     config.validate()?;
-    for id in &options.leader {
+    let answer = options.allowed_pool.as_deref();
+    let allowed = answer.is_none_or(|answer| queue::app_allows(answer, pool, &raw).is_ok());
+    // The version that somebody chose the leader in can have had other workers.
+    for id in options.leader.iter().filter(|_| allowed) {
         ensure!(
             config.resources.contains_key(id),
             "--leader names {id}, which is not a worker in this pool. {}",
@@ -646,11 +653,12 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     })?;
     let port = listener.local_addr()?.port();
     let attached = options.attached;
+    let pinned = attached && options.allowed_pool.is_none();
     let server = Arc::new(Server {
         options: Serve { port, ..options },
         state: state.to_owned(),
         pool: pool.canonicalize()?,
-        reviewed: attached.then(|| spec::hash(&config)).transpose()?,
+        reviewed: pinned.then(|| spec::hash(&config)).transpose()?,
         cache: Mutex::new(None),
         shift: Mutex::new(()),
         asking: Mutex::new(None),
@@ -1004,8 +1012,7 @@ impl Server {
         let live = activity::run(&self.state, &hour)?;
         let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let queue = &report["queue"];
-        let known = self.reviewed.as_deref();
-        let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);
+        let reviewed = self.reviewed().is_ok();
         let rows = |key: &str, keys: &[&str]| -> serde_json::Map<_, _> {
             let all = report[key].as_object().into_iter().flatten();
             all.map(|(id, row)| (id.clone(), pick(row, keys))).collect()
@@ -1014,7 +1021,7 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|j| j["pool_sha256"] == report["pool_sha256"])
+            .filter(|j| queue::of_pool(j, &report["pool_sha256"]))
             .map(|j| {
                 pick(
                     j,
@@ -1035,13 +1042,19 @@ impl Server {
                 )
             })
             .collect();
-        jobs.sort_by_key(|j| {
-            (
-                j["status"] != "running",
-                std::cmp::Reverse(j["updated_at"].as_u64()),
-            )
-        });
-        jobs.truncate(60);
+        // What somebody may have to look at must not drop out behind what is newer.
+        let place = |j: &Value| match j["status"].as_str() {
+            Some("running") => 0,
+            Some("queued") => 2,
+            _ if queue::finished(j) => 3,
+            _ => 1,
+        };
+        jobs.sort_by_key(|j| (place(j), std::cmp::Reverse(j["updated_at"].as_u64())));
+        // A long queue leaves room for the latest results.
+        let open = jobs.partition_point(|j| !queue::finished(j));
+        let results = (jobs.len() - open).min(LISTED / 3);
+        jobs.drain(open.min(LISTED - results)..open);
+        jobs.truncate(LISTED);
         let mut allowances = rows(
             "windows",
             &[
@@ -1114,9 +1127,27 @@ impl Server {
             });
         let still: Vec<_> = still.collect();
         let (name, elsewhere) = factories::beside(&self.pool);
+        let mut totals = pick(
+            queue,
+            &[
+                "counts",
+                "all_counts",
+                "units",
+                "paused",
+                "stopping",
+                "consumer_active",
+                "awake",
+                "storage",
+                "hold",
+            ],
+        );
+        // An edit of the pool undoes no change.
+        if let Some(verified) = queue["all_counts"].get("verified") {
+            totals["counts"]["verified"] = verified.clone();
+        }
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
+            "queue":totals,
             "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
@@ -1206,7 +1237,11 @@ impl Server {
 
     /// The pool, unless it is another one than somebody reviewed.
     fn reviewed(&self) -> Result<Pool> {
-        let pool: Pool = spec::read(&self.pool)?;
+        let raw = fs::read(&self.pool)?;
+        let pool: Pool = spec::parse(&self.pool, &raw)?;
+        if let Some(answer) = &self.options.allowed_pool {
+            queue::app_allows(answer, &self.pool, &raw)?;
+        }
         if let Some(reviewed) = &self.reviewed {
             ensure!(
                 spec::hash(&pool)? == *reviewed,
@@ -1261,6 +1296,40 @@ impl Server {
         if !p.allow.is_empty() {
             command.args(["--allow", &p.allow.join(",")]);
         }
+    }
+
+    /// Which of these agents do nothing, because this server was started with fewer
+    /// permissions than they need. Nothing if all of them may work.
+    fn left_out(&self, ids: &[String]) -> String {
+        let Ok(pool) = spec::read::<Pool>(&self.pool) else {
+            return String::new();
+        };
+        let all = Permissions {
+            all_in: true,
+            live: true,
+            ..Default::default()
+        };
+        let may = |id: &&String, p| {
+            pool.resources.contains_key(*id) && crate::health::authorize(&pool, p, id).is_ok()
+        };
+        let out = |id: &&String| may(id, &all) && !may(id, &self.options.permissions);
+        let out: Vec<_> = match ids.is_empty() {
+            true => pool.resources.keys().filter(out).collect(),
+            false => ids.iter().filter(out).collect(),
+        };
+        let names: Vec<_> = out.iter().take(3).map(|id| id.as_str()).collect();
+        let names = match (&names[..], out.len()) {
+            ([], _) => return String::new(),
+            ([one], _) => (*one).to_owned(),
+            ([.., last], n) if n <= 3 => {
+                format!("{} and {last}", names[..names.len() - 1].join(", "))
+            }
+            (_, n) => format!("{} and {} more", names.join(", "), n - names.len()),
+        };
+        format!(
+            "\n\nWithout {names}. For that, add --all-in --live to `spool remote serve` on your \
+             computer."
+        )
     }
 
     fn start(&self, hours: u8, device: &Device) -> Result<Value> {

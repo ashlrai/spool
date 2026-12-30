@@ -148,6 +148,20 @@ pub(crate) fn parts(window: &str) -> (&str, &str) {
     }
 }
 
+/// Whether the time of a limit starts with its first use, and nobody has used it yet.
+/// Until then it has no end, and its reading names one soon that only stands in.
+pub(crate) fn waits(id: &str, row: &Value) -> bool {
+    let at = |key: &str| row[key].as_u64();
+    let soon = at("reset_at").zip(at("observed_at"));
+    let soon = soon.and_then(|(end, read)| end.checked_sub(read));
+    row["observed_remaining_bps"] == 10_000
+        && match id {
+            "duet-day" | "glm-short" | "glm-week" => soon.is_some_and(|soon| soon < HOUR),
+            // `adapters/claude-usage/read.mjs` says exactly that.
+            _ => is(id, "claude-code") && soon == Some(300),
+        }
+}
+
 fn is(window: &str, mark: &str) -> bool {
     known(parts(window).0).is_some_and(|(n, _)| KNOWN[n].mark == mark)
 }
@@ -418,6 +432,8 @@ pub(crate) fn by_reset(usage: &Value) -> Value {
         let turn = next.map(|(_, turn)| turn);
         if let Some((key, at)) = turn {
             row[key] = json!(at);
+        } else if limit["state"] == "ended" {
+            row["ended_at"] = limit["ends_at"].clone();
         }
         (turn.map_or(u64::MAX, |(_, at)| at), row)
     };
@@ -709,12 +725,7 @@ impl View<'_> {
         let bps = row["observed_remaining_bps"].as_f64();
         let left = units.map(|units| units as f64 * 100.0 / window.limit().max(1) as f64);
         let left = left.or(bps.map(|bps| bps / 100.0));
-        // Until its first use it has no end. Its reading has one soon.
-        let waits = matches!(id, "duet-day" | "glm-short" | "glm-week")
-            && left == Some(100.0)
-            && end
-                .zip(read)
-                .is_some_and(|(end, read)| end.checked_sub(read).is_some_and(|left| left < HOUR));
+        let waits = waits(id, row);
         let over = !waits && end.is_some_and(|end| end <= self.at);
         // What a person read on the page, less what calls cost since.
         let said = &row["credit"];
@@ -732,6 +743,11 @@ impl View<'_> {
             Some(_) => "old",
         };
         let left = left.filter(|_| matches!(state, "used_up" | "current" | "old" | "blocked"));
+        let dollars_left = dollars("left_micro_usd").map(|left| match state {
+            // What was left is lost. `spool credit --ended` says how much that was.
+            "ended" => 0.0,
+            _ => left,
+        });
         let why = said["blocked_by"].as_str().filter(|why| !why.is_empty());
         let why = why.map(|why| format!("What blocks it: {}.", plain(why)));
         let note = match error.as_deref().unwrap_or_default() {
@@ -762,7 +778,7 @@ impl View<'_> {
             "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
             "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit && state != "used_up"),
-            "dollars_left":dollars("left_micro_usd"),"dollars":dollars("of_micro_usd"),
+            "dollars_left":dollars_left,"dollars":dollars("of_micro_usd"),
             "estimated":(said["counted"] == true).then_some(true),
             "monthly":(said["monthly"] == true).then_some(true),
             "next_dollars":dollars("next_micro_usd"),

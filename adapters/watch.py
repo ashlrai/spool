@@ -199,6 +199,13 @@ class Pins:
                 self.files[path] = (target, now, digest, kind)
 
 
+def shell():
+    """What the queue needs of ours: its programs, and where a person is signed in to them."""
+    path = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    kept = {key: os.environ[key] for key in ("HOME", "USERPROFILE", "SystemRoot") if key in os.environ}
+    return dict(kept, PATH=os.pathsep.join(filter(os.path.isabs, path)))
+
+
 class Mission:
     def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
@@ -310,13 +317,7 @@ class Mission:
             try:
                 result = subprocess.run(
                     [app.spool, "queue", action, self.path, "--pool", app.pool, *args],
-                    env={
-                        "PATH": os.pathsep.join(
-                            entry
-                            for entry in os.defpath.split(os.pathsep)
-                            if os.path.isabs(entry)
-                        )
-                    },
+                    env=shell(),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,

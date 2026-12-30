@@ -47,7 +47,10 @@ fn reset_table(text: &mut String, resets: &[Value], now: u64) {
         let next = match (row["resets_at"].as_u64(), row["ends_at"].as_u64()) {
             (Some(at), _) => format!("starts over in {}", countdown(at.saturating_sub(now))),
             (_, Some(at)) => format!("ends in {}", countdown(at.saturating_sub(now))),
-            _ => "no reset known".into(),
+            _ => match row["ended_at"].as_u64() {
+                Some(at) => format!("ended {}", age(now.saturating_sub(at))),
+                None => "no reset known".into(),
+            },
         };
         write!(
             text,
@@ -186,15 +189,16 @@ pub fn table(report: &Value) -> String {
     let now = report["as_of"].as_u64().unwrap();
     let rows = report["windows"].as_object().unwrap().iter();
     let mut rows: Vec<_> = rows.filter(|(_, row)| row["absent"] != true).collect();
-    let deadline = |row: &Value| {
-        row["reset_at"]
+    let deadline = |id: &str, row: &Value| {
+        let reset = row["reset_at"]
             .as_u64()
-            .or_else(|| row["expires_at"].as_u64())
+            .filter(|_| !crate::holdings::waits(id, row));
+        reset.or_else(|| row["expires_at"].as_u64())
     };
     rows.sort_by_key(|(id, row)| {
         (
             !row["error"].is_null() || row["expired"] == true,
-            deadline(row).unwrap_or(u64::MAX),
+            deadline(id, row).unwrap_or(u64::MAX),
             *id,
         )
     });
@@ -204,6 +208,7 @@ pub fn table(report: &Value) -> String {
         .is_some_and(|c| c.values().any(|ok| *ok == false));
     let mut unread = false;
     let mut unobserved = vec![];
+    let (mut going, mut stops) = (vec![], false);
     let mut doubted = vec![];
     let mut doubted_refresh = false;
     let mut doubted_observe = false;
@@ -227,7 +232,8 @@ pub fn table(report: &Value) -> String {
         let valid = error.is_none() && !expired;
         let display_only = row["display_only"] == true;
         let bps = row["observed_remaining_bps"].as_u64();
-        let units = row["remaining"].as_u64().unwrap();
+        let goes_on = row["goes_on"].as_u64();
+        let units = goes_on.or(row["remaining"].as_u64()).unwrap();
         let units_text = if display_only {
             "-".into()
         } else {
@@ -238,7 +244,7 @@ pub fn table(report: &Value) -> String {
             _ => ("-".into(), "-".into()),
         };
         let event = valid
-            .then(|| deadline(row))
+            .then(|| deadline(id, row))
             .flatten()
             .map_or_else(|| "-".into(), |at| countdown(at.saturating_sub(now)));
         let status = if let Some(
@@ -276,6 +282,10 @@ pub fn table(report: &Value) -> String {
         };
         let failed = error == Some("collector unavailable");
         if !expired && (failed || error.is_some_and(|e| e.contains("observation"))) {
+            match goes_on {
+                Some(_) => going.push(id.as_str()),
+                None => stops = true,
+            }
             if row["reads"] != true {
                 unobserved.push(id.as_str());
             } else if !(failed && refresh_failed) {
@@ -294,8 +304,20 @@ pub fn table(report: &Value) -> String {
     } else {
         text.push_str("\nPercentages come from providers. Units include local reservations.");
     }
-    if unread || !unobserved.is_empty() {
+    if stops && (unread || !unobserved.is_empty()) {
         text.push_str("\nWindows without a current reading offer no units.");
+    }
+    if let [first, rest @ ..] = &going[..] {
+        let (take, its) = match rest {
+            [] => ("takes", "its"),
+            _ => ("take", "their"),
+        };
+        let ids = [&[*first], rest].concat().join(", ");
+        write!(
+            text,
+            "\nWithout a reading, {ids} {take} jobs until {its} provider says that it is used up."
+        )
+        .unwrap();
     }
     if unread {
         text.push_str(" Run spool usage --refresh.");
@@ -309,6 +331,9 @@ pub fn table(report: &Value) -> String {
         )
         .unwrap();
     }
+    for says in report["slow_sources"].as_array().into_iter().flatten() {
+        write!(text, "\n{}", says.as_str().unwrap_or_default()).unwrap();
+    }
     if !doubted.is_empty() {
         let mut how = Vec::new();
         if doubted_refresh {
@@ -320,7 +345,7 @@ pub fn table(report: &Value) -> String {
         let how = how.join(" and ");
         write!(
             text,
-            "\nEarly reset reported for {}. No units are offered until a second reading confirms it. Run {how} in a minute.",
+            "\nEarly reset reported for {}. Until a second reading confirms it, the one that leaves less counts. Run {how} in a minute.",
             doubted.join(", ")
         )
         .unwrap();
@@ -468,7 +493,8 @@ mod tests {
         report["resets"] = json!([
             {"name":"One","limit":"5 hours","percent_left":12.5,"resets_at":7300},
             {"name":"Two","limit":"Credit","percent_left":90.0,"dollars_left":180.0,"ends_at":172_900},
-            {"name":"Three"}
+            {"name":"Three"},
+            {"name":"Four","limit":"Credit","state":"ended","dollars_left":0.0,"ended_at":40}
         ]);
         let text = table(&report);
         let rows = text.strip_prefix(&plain).unwrap().trim_start().lines();
@@ -479,7 +505,8 @@ mod tests {
                 "Account Limit Left Next",
                 "One 5 hours 12.50% starts over in 2h 0m",
                 "Two Credit $180 ends in 2d 0h",
-                "Three - - no reset known"
+                "Three - - no reset known",
+                "Four Credit $0 ended 1m 0s ago"
             ]
         );
     }

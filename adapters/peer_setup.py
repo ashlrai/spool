@@ -21,6 +21,8 @@ FENCE = None
 LIMIT = 1024 * 1024
 DIGEST = re.compile("[a-f0-9]{64}")
 TOKEN = re.compile("[a-f0-9]{32}")
+# What can be wrong with a path. The coordinator says what helps.
+WHY = ("others_can_write", "not_yours", "link", "no_access", "other")
 RENAME = {}
 
 
@@ -28,9 +30,13 @@ class Changed(Exception):
     """The reviewed state no longer holds."""
 
 
-def require(ok):
+class Unsafe(ValueError):
+    """One word of WHY, and the path."""
+
+
+def require(ok, why="other", at=None):
     if not ok:
-        raise ValueError()
+        raise Unsafe(why, at or place())
 
 
 def unchanged(ok):
@@ -49,10 +55,18 @@ def unhex(text, sha256):
     return data
 
 
-def owned(info):
+def place(name=""):
+    """What a person calls a file in the folder. Other names in there are only Spool's own."""
+    return f"~/{FOLDER}/{name}" if name in (WORKER, BESIDE) else f"~/{FOLDER}"
+
+
+def owned(info, at):
+    # A link lets everybody write, as far as its own mode says.
+    require(not stat.S_ISLNK(info.st_mode), "link", at)
+    require(info.st_uid == os.geteuid(), "not_yours", at)
+    require(not info.st_mode & 0o022, "others_can_write", at)
     # On a folder, setgid only picks the group of new entries. It lets nobody write.
-    refused = 0o5022 if stat.S_ISDIR(info.st_mode) else 0o7022
-    require(info.st_uid == os.geteuid() and not info.st_mode & refused)
+    require(not info.st_mode & (0o5000 if stat.S_ISDIR(info.st_mode) else 0o7000), at=at)
 
 
 def identity(info):
@@ -72,13 +86,27 @@ def lookup(folder, name):
         return None
 
 
+def enter(name, flags, parent, at):
+    """Open a folder, but not one that a link leads to."""
+    try:
+        return os.open(name, flags | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    except PermissionError:
+        raise Unsafe("no_access", at)
+    except OSError:
+        # Each system says this in its own way.
+        info = lookup(parent, name)
+        require(info is None or not stat.S_ISLNK(info.st_mode), "link", at)
+        raise
+
+
 def read(folder, name):
     before = lookup(folder, name)
     if before is None:
         return None
-    owned(before)
+    owned(before, place(name))
     require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
-            and before.st_mode & 0o400 and 0 < before.st_size <= LIMIT)
+            and 0 < before.st_size <= LIMIT, at=place(name))
+    require(before.st_mode & 0o400, "no_access", place(name))
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     with os.fdopen(fd, "rb") as source:
         def check(info):
@@ -204,30 +232,30 @@ def setup(worker_sha256, expected, payload_hex):
     require(home.startswith("/") and not home.startswith("//")
             and os.path.normpath(home) == home)
     with ExitStack() as handles:
-        def directory(name, parent=None):
-            fd = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        def directory(name, parent, at):
+            fd = enter(name, os.O_RDONLY, parent, at)
             handles.callback(os.close, fd)
             info = os.fstat(fd)
-            owned(info)
-            require(info.st_mode & 0o500 == 0o500)
+            owned(info, at)
+            require(info.st_mode & 0o500 == 0o500, "no_access", at)
             return fd, identity(info)
 
         # A symlink in any part would name a different folder.
-        flags = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW
+        flags = getattr(os, "O_PATH", os.O_RDONLY)
         parts = home.split("/")
         parent = None
         try:
             for part in ("/", *parts[1:-1]):
-                parent = os.open(part, flags, dir_fd=parent)
+                parent = enter(part, flags, parent, "~")
                 handles.callback(os.close, parent)
-            root, root_id = directory(parts[-1], parent)
+            root, root_id = directory(parts[-1], parent, "~")
         except FileNotFoundError:
             require(lookup(None, home) is not None)
             raise
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
-                require(os.access(".", os.W_OK, dir_fd=root))
+                require(os.access(".", os.W_OK, dir_fd=root), "no_access", "~")
                 return "missing", None, None
             unchanged(expected == "absent")
             if works():
@@ -237,7 +265,7 @@ def setup(worker_sha256, expected, payload_hex):
                 os.mkdir(FOLDER, mode=0o700, dir_fd=root)
             finally:
                 os.umask(umask)
-        folder, folder_id = directory(FOLDER, root)
+        folder, folder_id = directory(FOLDER, root, place())
         if initial is not None:
             unchanged(identity(initial) == folder_id)
         lock = fcntl.LOCK_EX if install else fcntl.LOCK_SH
@@ -254,10 +282,10 @@ def setup(worker_sha256, expected, payload_hex):
         backup = None
 
         def guard():
-            for parent, name, seen in ((None, home, root_id), (root, FOLDER, folder_id)):
+            for parent, name, seen, at in ((None, home, root_id, "~"), (root, FOLDER, folder_id, place())):
                 current = lookup(parent, name)
                 unchanged(current is not None and identity(current) == seen)
-                owned(current)
+                owned(current, at)
             if backup is not None:
                 # Any write or change of mode moves ctime, so the bytes need no second read.
                 current = lookup(folder, backup_name)
@@ -279,7 +307,7 @@ def setup(worker_sha256, expected, payload_hex):
             if status == "current" and stale:
                 status = "fence"
             # Never offer a write that the folder would refuse.
-            require(status == "current" or os.access(".", os.W_OK, dir_fd=folder))
+            require(status == "current" or os.access(".", os.W_OK, dir_fd=folder), "no_access")
             if status == "different":
                 saved = read(folder, f".worker-{old}.bak")
                 # Never offer a write that would collide with another backup.
@@ -340,10 +368,14 @@ def setup(worker_sha256, expected, payload_hex):
 
 
 def main(worker_sha256, expected, payload_hex):
+    why = {}
     try:
         status, installed, backup = setup(worker_sha256, expected, payload_hex)
     except (Changed, BlockingIOError, FileExistsError, FileNotFoundError):
         status, installed, backup = "changed", None, None
-    except (OSError, ValueError, ImportError, AttributeError, NotImplementedError, subprocess.SubprocessError):
+    except (OSError, ValueError, ImportError, AttributeError, NotImplementedError,
+            subprocess.SubprocessError) as error:
         status, installed, backup = "unsafe", None, None
-    print(json.dumps(dict(version=1, status=status, installed_sha256=installed, backup_sha256=backup)))
+        word, at = error.args if isinstance(error, Unsafe) else ("other", place())
+        why = dict(why=word, at=at)
+    print(json.dumps(dict(version=1, status=status, installed_sha256=installed, backup_sha256=backup, **why)))

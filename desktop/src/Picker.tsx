@@ -3,10 +3,11 @@ import { Check, ChevronDown, Search } from 'lucide-react'
 import { arranged, helpFor, resting, roughly, said, standing, usedUp } from './accounts'
 import { Brand } from './brands'
 import { why } from './inventory'
+import { chosenIn } from './lasting'
 import type { LayoutState } from './layout'
 import { limitedUntil, soloWriters, stateForMore, usesOf, workerName } from './model'
 import type { Account, Asked, Model, Snapshot, Way, Worker } from './types'
-import { Mark, openDialog } from './ui'
+import { commanded, Mark, openDialog, usePressOutside } from './ui'
 import type { App } from './useSpool'
 
 /** A model of an account, and one way to ask for it. `gone` is the older one that it stands in for. */
@@ -59,9 +60,9 @@ export function order(s:Snapshot,leaders:string[],now:number){
 /** Whom this person asks in this factory: Spool picks, or it is the last of their own choices.
  * `gone` is what they chose, if its tool has it no more. */
 export function useAsked(app:App){
-  const key='asked:'+app.session!.token
+  const of=app.session!,key='asked:'+of.file
   const [kept,setKept]=useState<{auto:boolean;last:Kept[]}>(()=>{
-    try{return {auto:true,last:[],...JSON.parse(localStorage.getItem(key)??'{}')}}catch{return {auto:true,last:[]}}
+    try{return {auto:true,last:[],...JSON.parse(chosenIn('asked',of)??'{}')}}catch{return {auto:true,last:[]}}
   })
   // Where nothing took the place of what is gone, Spool picks again.
   const last=kept.last.flatMap(old=>find(app.snapshot,old)).filter((x,n,all)=>all.findIndex(y=>y.m===x.m)===n),now=kept.auto?undefined:find(app.snapshot,kept.last[0])[0]
@@ -134,8 +135,8 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
     if(right&&here.ways&&here.ways.length>1){e.preventDefault();setTurned(here.ways[here.ways.indexOf(wayOf(here)!)+right]??wayOf(here))}
   }
   const label=(r:Row)=>[r.name,r.way&&!r.dim&&manner(wayOf(r)!),r.note,r.mine&&'chosen'].filter(Boolean).join(', ')
-  return <dialog ref={box} className="picker" aria-label="Who answers" onKeyDown={e=>{e.stopPropagation();if((e.metaKey||e.ctrlKey)&&e.key==='j'){e.preventDefault();close()}}}
-    onClick={e=>{if(e.target===e.currentTarget)close()}} onCancel={e=>{e.preventDefault();close()}}>
+  return <dialog ref={box} className="picker" aria-label="Who answers" onKeyDown={e=>{e.stopPropagation();if(commanded(e)&&e.key==='j'){e.preventDefault();close()}}}
+    {...usePressOutside(close)} onCancel={e=>{e.preventDefault();close()}}>
     <label className="pickFind"><Search size={15}/><input type="search" data-focus placeholder="Find a model or an account" aria-label="Find a model or an account" value={query}
       role="combobox" aria-expanded aria-controls="picks" aria-activedescendant={here&&'pick-'+here.id} onKeyDown={keys} onChange={e=>{setQuery(e.target.value);setAt('');setTurned(undefined)}}/></label>
     <div className="picks" id="picks" role="listbox" aria-label="Who can answer">{groups.map(g=><div role="group" aria-label={g.a?g.name+', '+standing(g.a,now,used):g.name||'Spool'} key={g.a?.id??g.name}>

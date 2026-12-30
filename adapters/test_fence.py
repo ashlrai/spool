@@ -201,11 +201,12 @@ class CommandTests(unittest.TestCase):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user --ro-bind /dev/null /run/docker.sock", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
-            (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
+            (False, "/tmp --tmpfs /run/user --ro-bind /dev/null /run/docker.sock", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
+            (True, "/tmp --tmpfs /run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
             with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
-                    patch("os.path.isdir", return_value=True), patch.dict(os.environ, HOME="/me"), patch("fence.aside") as aside:
+                    patch("os.path.isdir", return_value=True), patch.dict(os.environ, HOME="/me"), patch("fence.HOSTS", ()), \
+                    patch("fence.aside") as aside:
                 argv = fence.on_linux({"/tmp/a": a, "/b": b}, ["tool", "--flag"], local)
                 _, status, ours = aside.call_args[0]
                 os.close(status)
@@ -213,11 +214,24 @@ class CommandTests(unittest.TestCase):
                 # A later place covers an earlier one.
                 self.assertEqual(" ".join(argv), (
                     "/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc"
-                    f" --tmpfs /me/.docker/desktop --tmpfs /me/.docker/run --tmpfs /tmp --tmpfs {hidden}"
+                    f" --tmpfs /me/.docker/desktop --tmpfs /me/.docker/run --tmpfs {hidden}"
                     f" {binds}"
                     " --unshare-ipc --unshare-pid --die-with-parent --new-session --cap-drop ALL"
                     f" --json-status-fd {ours} -- tool --flag"))
                 self.assertEqual([os.get_inheritable(one) for one in held], [True, True])
+
+    def test_no_program_that_starts_containers_can_be_asked(self):
+        """Such a program does outside what it is asked, so it could write anywhere."""
+        there = {"/run/libvirt", "/run/podman", "/var/lib/incus", "/var/lib/lxd", "/var/snap/lxd/common"}
+        for local, hidden in (False, there), (True, {place for place in there if place.startswith("/var/")}):
+            with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("os.path.realpath", side_effect=str), patch("os.path.isdir", side_effect=there.__contains__), patch("fence.aside") as aside:
+                argv = fence.on_linux({}, ["tool"], local)
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+            # Without the network all of /run is empty, wherever that is a folder.
+            self.assertEqual({argv[at + 1] for at, word in enumerate(argv) if word == "--tmpfs"}, hidden)
 
     def test_a_folder_is_held_open_when_the_network_is_allowed(self):
         held = os.open(os.path.dirname(__file__), os.O_RDONLY)

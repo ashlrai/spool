@@ -1,13 +1,18 @@
 //! A yes that lasts: what a plan would lose goes to a list of projects, week after week,
 //! until the person takes it back. What came of it is kept here and asked of GitHub.
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
-use super::{DAY, GitHub, OPEN_PR_LIMIT, Options, SPOOL, TRIED, consent, helpers, visit};
+use super::{
+    DAY, GitHub, Helpers, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, consent, helpers, keep_tried,
+    tried, turn, visit,
+};
 use crate::{
     holdings::{self, called},
+    leftover,
     queue::{self, Queue},
     service,
     spec::{self, Map, Pool},
     store::{Ledger, now, save},
+    transport,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -82,6 +87,7 @@ pub(super) fn on(state: &Path) -> bool {
 }
 
 pub(super) fn note(state: &Path, done: Done) -> Result<()> {
+    let _turn = turn(state)?;
     let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
     all.push(done);
     all.drain(..all.len().saturating_sub(KEPT));
@@ -181,7 +187,11 @@ pub(super) fn stop(
 /// One round over all projects, for as long as something would be lost.
 pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(seconds);
-    let over = || Instant::now() >= end || queue::ENDED.load(Ordering::Acquire) > 0;
+    let over = || {
+        Instant::now() >= end
+            || queue::ENDED.load(Ordering::Acquire) > 0
+            || transport::interrupted()
+    };
     let mut last = json!({"version":1,"status":"stopped","why":"Nobody has said yes to this, or it was taken back."});
     refresh(state);
     let Some(Yes { projects, .. }) = load(state, YES)? else {
@@ -189,11 +199,13 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     };
     let folder = tempfile::tempdir()?;
     let login = GitHub::new(folder.path(), &projects[0]).login()?;
-    let (mut failed, tried) = (None, state.join(TRIED));
+    let (mut failed, mut who) = (None, Helpers::new(vec![]));
     for project in projects {
         let key = project.to_ascii_lowercase();
-        let mut rests: Map<String> = load(state, TRIED)?.unwrap_or_default();
-        if rests.get(&key).and_then(|until| until.parse().ok()) > Some(now()) {
+        if tried(state)?
+            .get(&key)
+            .is_some_and(|text| rest(text).0 > now())
+        {
             continue;
         }
         while !over() {
@@ -226,19 +238,20 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
                 standing: true,
                 ..Options::default()
             };
-            let helpers = helpers(pool, &options)?;
-            match visit(&options, (&project, &login), 1, pool, state, &helpers) {
+            // Who took no call for one project takes none for the next one either.
+            who.all = helpers(pool, &options)?;
+            match visit(&options, (&project, &login), 1, pool, state, &mut who) {
                 // Another job can be there only if this one was done, or tried.
                 Ok(out) if out["attempted"] == 0 => {
                     // To copy it and to run its check costs time, and little changes in an hour.
-                    let rest = match out["status"].as_str() {
-                        Some("limit_reached") => 0,
-                        Some("no_jobs" | OPEN_PR_LIMIT) => 3600,
-                        _ => DAY,
+                    let (rest, why) = match out["status"].as_str() {
+                        Some("limit_reached" | STOPPED) => (0, None),
+                        Some("no_jobs" | OPEN_PR_LIMIT) => (3600, None),
+                        _ => (DAY, out["why"].as_str()),
                     };
-                    rests = load(state, TRIED)?.unwrap_or_default();
-                    rests.insert(key, (now() + rest).to_string());
-                    save(&tried, &rests)?;
+                    let mut text = (now() + rest).to_string();
+                    text.extend(why.iter().flat_map(|why| [" ", why]));
+                    keep_tried(state, &key, Some(text))?;
                     last = out;
                     break;
                 }
@@ -254,30 +267,53 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     failed.map_or(Ok(last), Err)
 }
 
+/// Until when a project rests, and why, if that is no matter of an hour.
+fn rest(text: &str) -> (u64, Option<&str>) {
+    let (until, why) = match text.split_once(' ') {
+        Some((until, why)) => (until, Some(why)),
+        None => (text, None),
+    };
+    (until.parse().unwrap_or(0), why)
+}
+
 /// Ask GitHub what became of the requests that were open. What it does not say now, it
-/// says the next time.
+/// says the next time. That takes a moment, and a job can end meanwhile.
 fn refresh(state: &Path) {
     let Ok(Some(mut all)) = load::<Vec<Done>>(state, DONE) else {
         return;
     };
-    let mut changed = false;
+    let mut news = Map::new();
     for at in 0..all.len() {
         if all[at].state != "open" {
             continue;
         }
-        let Some(now) = whereabouts(&all[at]) else {
+        let (Some(url), Some(now)) = (all[at].url.clone(), whereabouts(&all[at])) else {
             continue;
         };
         if now == "landed" {
             let first = !all.iter().any(|d| d.repo == all[at].repo && d.state == now);
-            all[at].place = first.then(|| place(&all[at].repo)).flatten();
+            let url = all[at].url.as_deref().filter(|_| first);
+            all[at].place = url.and_then(|url| place(&all[at].repo, url));
         }
-        changed |= now != all[at].state;
-        all[at].state = now.into();
+        if now != all[at].state {
+            all[at].state = now.into();
+            news.insert(url, all[at].clone());
+        }
     }
-    if changed {
-        _ = save(&state.join(DONE), &all);
+    if news.is_empty() {
+        return;
     }
+    let keep = || -> Result<()> {
+        let _turn = turn(state)?;
+        let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
+        for done in &mut all {
+            if let Some(new) = done.url.as_ref().and_then(|url| news.get(url)) {
+                *done = new.clone();
+            }
+        }
+        save(&state.join(DONE), &all)
+    };
+    _ = keep();
 }
 
 fn whereabouts(done: &Done) -> Option<&'static str> {
@@ -296,12 +332,15 @@ fn whereabouts(done: &Done) -> Option<&'static str> {
     })
 }
 
-/// How many people had a change land there, the one who asks included. GitHub shows that
-/// to everybody.
-pub(super) fn place(repo: &str) -> Option<usize> {
+/// Which person in a row the author of this request is whose change landed there. Nothing if
+/// it was not their first one. GitHub shows that to everybody.
+pub(super) fn place(repo: &str, url: &str) -> Option<usize> {
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Row {
         author: Option<Who>,
+        url: String,
+        merged_at: String,
     }
     #[derive(Deserialize)]
     struct Who {
@@ -312,15 +351,28 @@ pub(super) fn place(repo: &str) -> Option<usize> {
     let folder = tempfile::tempdir().ok()?;
     let gh = GitHub::new(folder.path(), repo);
     let args = [
-        "pr", "list", "--repo", repo, "--state", "merged", "--limit", "5000", "--json", "author",
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "merged",
+        "--limit",
+        "5000",
+        "--json",
+        "author,url,mergedAt",
     ];
     let rows: Vec<Row> = gh.json(&args, "GitHub did not answer").ok()?;
-    let people = rows.into_iter().filter_map(|row| row.author);
-    let people: BTreeSet<_> = people
-        .filter(|who| !who.is_bot)
-        .map(|who| who.login)
-        .collect();
-    Some(people.len()).filter(|many| *many > 0)
+    let own = rows.iter().find(|row| row.url.eq_ignore_ascii_case(url))?;
+    let login = |row: &Row| {
+        let who = row.author.as_ref().filter(|who| !who.is_bot);
+        who.map(|who| who.login.clone())
+    };
+    let me = login(own)?;
+    // GitHub writes each time in the same way, so the text has the order of the times.
+    let before = rows.iter().filter(|row| row.merged_at < own.merged_at);
+    let before: BTreeSet<_> = before.filter_map(login).collect();
+    (!before.contains(&me)).then(|| before.len() + 1)
 }
 
 pub(super) fn nth(n: usize) -> String {
@@ -386,6 +438,16 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
         if !service::keeps(state, NAME) {
             lines
                 .push("Nothing keeps it going now. Say it again: spool contribute --weekly".into());
+        }
+        let known = tried(state)?;
+        for project in &yes.projects {
+            let text = known.get(&project.to_ascii_lowercase());
+            if let Some((until, Some(why))) = text.map(|text| rest(text))
+                && until > now()
+            {
+                let until = leftover::told(until, now());
+                lines.push(format!("{project} gets nothing until {until}. {why}"));
+            }
         }
         lines.push("To stop it: spool contribute --stop".into());
     } else {

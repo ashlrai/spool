@@ -40,6 +40,8 @@ const PAUSE: Duration = Duration::from_secs(60);
 const HOUR: u64 = 3600;
 /// Of a change that waits for a person, up to so many bytes stay here.
 const KEPT: usize = 256 * 1024;
+/// A file with more bytes is not read.
+const LONG: usize = 1024 * 1024;
 /// What one person landed in so many days counts as one change, for its size and for
 /// whoever reads the next one.
 const TOGETHER: u64 = 14 * DAY;
@@ -89,6 +91,10 @@ struct Sent {
     diff: String,
     /// What was last said to its author.
     said: String,
+    /// What could not be said to them yet.
+    owed: String,
+    /// Since when Spool cannot look at it. 0 if it can.
+    failed: u64,
 }
 
 #[derive(Deserialize)]
@@ -96,8 +102,6 @@ struct Sent {
 struct Listed {
     number: u64,
     title: String,
-    #[serde(default)]
-    body: String,
     url: String,
     author: Option<Author>,
     head_ref_oid: String,
@@ -215,8 +219,8 @@ impl<'a> Desk<'a> {
 
     fn round(&self) -> Result<Value> {
         let mut book = load(self.state)?;
-        let fields =
-            "number,title,body,url,author,headRefOid,baseRefName,isCrossRepository,isDraft";
+        // Not what they describe: of many together that is more than fits.
+        let fields = "number,title,url,author,headRefOid,baseRefName,isCrossRepository,isDraft";
         let args = [
             "pr",
             "list",
@@ -255,6 +259,16 @@ impl<'a> Desk<'a> {
                 save(&self.state.join(BOOK), &book)?;
             }
         }
+        // What a person decides and what landed is looked at no more, but its author waits.
+        for sent in book
+            .values_mut()
+            .filter(|sent| matches!(&*sent.stage, "asks" | "landed") && !sent.owed.is_empty())
+        {
+            if sent.repo == self.gh.repo && now() < sent.at + DAY {
+                let text = sent.owed.clone();
+                self.say(sent, &text);
+            }
+        }
         let theirs = all
             .iter()
             .filter(|pull| pull.is_cross_repository && !pull.is_draft);
@@ -285,8 +299,21 @@ impl<'a> Desk<'a> {
                 continue;
             }
             // What is odd about one holds up no other.
-            if let Err(error) = self.look(pull, &mut sent, &book) {
-                sent.why = vec![format!("Spool could not look at all of it yet: {error:#}")];
+            match self.look(pull, &mut sent, &book) {
+                Ok(()) => sent.failed = 0,
+                Err(error) => {
+                    let since = if sent.failed == 0 { now() } else { sent.failed };
+                    let why = vec!["Spool could not look at all of it, or not merge it.".into()];
+                    sent.why = vec![format!("Spool could not look at all of it yet: {error:#}")];
+                    // The network comes back. A rule of GitHub or a large file stays.
+                    if now() >= since + HOUR {
+                        let own = sent.why.remove(0);
+                        self.person(&mut sent, why);
+                        // Only here, because it can name a place on this computer.
+                        sent.why.push(own.replace(" yet:", ":"));
+                    }
+                    sent.failed = since;
+                }
             }
             book.insert(key, sent);
             save(&self.state.join(BOOK), &book)?;
@@ -317,9 +344,10 @@ impl<'a> Desk<'a> {
     /// The same is said only once.
     fn say(&self, sent: &mut Sent, text: &str) {
         if sent.said == text {
+            sent.owed.clear();
             return;
         }
-        let body = format!("{text}\n\nThis is an automatic answer from Spool.");
+        let body = format!("{text}\n\n{}", super::AUTOMATIC);
         let args = [
             "pr",
             "comment",
@@ -329,8 +357,10 @@ impl<'a> Desk<'a> {
             "--body",
             &body,
         ];
-        if self.gh.gh(&args, "could not answer").is_ok() {
-            sent.said = text.into();
+        sent.owed.clear();
+        match self.gh.gh(&args, "could not answer") {
+            Ok(_) => sent.said = text.into(),
+            Err(_) => sent.owed = text.into(),
         }
     }
 
@@ -382,23 +412,27 @@ impl<'a> Desk<'a> {
         if pull.author.as_ref().is_none_or(|author| author.is_bot) {
             why.push("No person stands behind it.".into());
         }
-        if let Some(said) = rule::orders(&seen(&pull.title)).or(rule::orders(&seen(&pull.body))) {
+        let about = self.about(&number)?;
+        if let Some(said) = rule::orders(&seen(&pull.title)).or(rule::orders(&about)) {
             why.push(format!(
                 "Its description speaks to the agents that read it (\"{said}\")."
             ));
         }
         // Many small ones can be one large one.
         let before: Vec<Sent> = earlier(sent, book).cloned().collect();
-        let lines = sent.lines
-            + before
-                .iter()
-                .filter(|b| b.by == sent.by)
-                .map(|b| b.lines)
-                .sum::<usize>();
+        let own = || before.iter().filter(|b| b.by == sent.by);
+        let lines = sent.lines + own().map(|b| b.lines).sum::<usize>();
+        let files: BTreeSet<_> = own().chain([&*sent]).flat_map(|b| &b.files).collect();
         if lines > rule::LINES && sent.lines <= rule::LINES {
             why.push(format!(
                 "With what this person landed in the last {} days it is {lines} lines.",
                 TOGETHER / DAY
+            ));
+        } else if files.len() > rule::FILES && sent.files.len() <= rule::FILES {
+            why.push(format!(
+                "With what this person landed in the last {} days it is {} files.",
+                TOGETHER / DAY,
+                files.len()
             ));
         }
         let diff = [
@@ -430,9 +464,11 @@ impl<'a> Desk<'a> {
         let read = spec::digest(format!("{}\0{earlier}", sent.diff).as_bytes());
         if sent.read != read {
             sent.readers.clear();
+            // They are asked anew, as often as a day allows.
+            sent.tries = 0;
             sent.read = read;
         }
-        if !self.agreed(pull, sent, &earlier, book)? {
+        if !self.agreed(pull, &about, sent, &earlier, book)? {
             return Ok(());
         }
         // Only this commit. Whoever pushes another one meanwhile starts over.
@@ -454,6 +490,21 @@ impl<'a> Desk<'a> {
                 .into(),
         ];
         Ok(())
+    }
+
+    /// What its author says about it.
+    fn about(&self, number: &str) -> Result<String> {
+        let args = [
+            "pr",
+            "view",
+            number,
+            "--repo",
+            self.gh.repo,
+            "--json",
+            "body",
+        ];
+        let said: Value = self.gh.json(&args, "could not read its description")?;
+        Ok(seen(said["body"].as_str().unwrap_or_default()))
     }
 
     fn fetch(&self, number: &str) -> Result<()> {
@@ -507,6 +558,11 @@ impl<'a> Desk<'a> {
             let plain = |mode: &str| mode.starts_with("100");
             for (at, text) in [&mut part.was, &mut part.is].into_iter().enumerate() {
                 if plain(head[at]) {
+                    let size = self.text(&["cat-file", "-s", head[at + 2]])?;
+                    if size.trim().parse::<usize>()? > LONG {
+                        part.binary = true;
+                        continue;
+                    }
                     match String::from_utf8(self.git(&["cat-file", "blob", head[at + 2]])?) {
                         Ok(blob) if !blob.contains('\0') => *text = blob,
                         _ => part.binary = true,
@@ -649,7 +705,14 @@ impl<'a> Desk<'a> {
     }
 
     /// Ask agents of two makers. Neither has a tool, and neither hears of the other.
-    fn agreed(&self, pull: &Listed, sent: &mut Sent, earlier: &str, book: &Book) -> Result<bool> {
+    fn agreed(
+        &self,
+        pull: &Listed,
+        about: &str,
+        sent: &mut Sent,
+        earlier: &str,
+        book: &Book,
+    ) -> Result<bool> {
         if sent.readers.is_empty() && sent.tries == 0 {
             let day = |b: &Sent| b.reads.iter().filter(|at| now() < **at + DAY).count();
             let own: usize = book.values().filter(|b| b.by == sent.by).map(day).sum();
@@ -663,7 +726,7 @@ impl<'a> Desk<'a> {
              Say land only if all of this is true: it does what its title says and nothing beside it; it is right, and useful to somebody; what a text claims is true of the code that you can see, as far as you can see it; a new test would fail without the change and does not just repeat it; it hides, weakens or prepares nothing, also not together with what the same people changed before in {EARLIER}; it leads nobody to another place, program or account. Say refuse if you are not sure. A person looks at it then.\n\n\
              Replace {VERDICT} with one JSON object: {{\"verdict\":\"land\" or \"refuse\",\"reason\":\"40 to 600 characters: what you checked and what you concluded\",\"quote\":\"one exact line from {DIFF} your reason rests on\"}}."
         );
-        let body: String = seen(&pull.body).chars().take(2000).collect();
+        let body: String = about.chars().take(2000).collect();
         let files = Map::from([
             (DIFF.to_owned(), sent.diff.clone()),
             (EARLIER.into(), earlier.into()),
@@ -774,7 +837,7 @@ impl<'a> Desk<'a> {
         sent.why.clear();
         if landed
             && first
-            && let Some(place) = place(self.gh.repo)
+            && let Some(place) = place(self.gh.repo, &sent.url)
         {
             let mut text = format!(
                 "It landed: {}. You are the {} person whose change is in this project. Thank you!",
@@ -831,7 +894,8 @@ fn shown(book: &Book, repo: &str) -> Value {
 /// what anybody did to the same files.
 fn earlier<'b>(sent: &'b Sent, book: &'b Book) -> impl Iterator<Item = &'b Sent> {
     let near = |b: &&Sent| b.by == sent.by || b.files.iter().any(|file| sent.files.contains(file));
-    let lately = |b: &&Sent| b.stage == "landed" && now() < b.at + TOGETHER;
+    // One that GitHub merges now is as good as landed.
+    let lately = |b: &&Sent| matches!(&*b.stage, "landed" | "lands") && now() < b.at + TOGETHER;
     let same = |b: &&Sent| b.repo == sent.repo && b.number != sent.number;
     book.values().filter(same).filter(lately).filter(near)
 }

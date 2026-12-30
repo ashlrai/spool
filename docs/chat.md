@@ -23,8 +23,14 @@ spool remote serve
 
 You can already check status, leave notes and pause or resume work once paired.
 To let a chat start work, add `--start` when starting the server. To answer
-questions, add `--leader` followed by the workers you allow, such as `codex,claude`.
-Choose their [permissions and spending limits](all-in.md) on the computer.
+questions, add `--leader` followed by the workers you allow, such as `codex,claude`:
+
+```sh
+spool remote serve --start --leader codex,claude --live --all-in
+```
+
+Without `--live --all-in` nobody who works on a plan or on another computer begins or answers
+anything. Choose the [spending limits](all-in.md) on the computer.
 
 In a second terminal in the same folder, add your Telegram bot.
 
@@ -59,7 +65,7 @@ The next agent on that job sees your note.
 | `status`, `jobs`, `usage`, `news` | Who works on what, the latest jobs, what is left and what the last 24 hours [cost](analytics.md#see-what-it-costs), what is new in your [tools](news.md) |
 | `inbox` | How much [waits for you](inbox.md), and of what kind |
 | A number, such as `1` | The answer that has this number in the last message |
-| `run`, `run 4h` | Work until the queue is empty, or for some hours. Needs `--start` |
+| `run`, `run 4h` | Work until the queue is empty, or for some hours. Needs `--start`, and `--live --all-in` for agents on a plan |
 | `pause`, `resume`, `stop` | Start nothing new, go on, or stop after the current step |
 | `note JOB your text` | The next agent on that job reads it |
 | `retry JOB`, `cancel JOB` | Queue a held job again, or drop one that waits |
@@ -104,7 +110,8 @@ spool words
 It knows the names you add, the folder of your pool and its repository, and those in
 [Lexicon](https://github.com/ashlrai/lexicon) if you use it. In a chat it knows your
 jobs too. It only replaces up to four words that, written as one, are a name it knows
-or something you said is heard for one. Code, paths and links stay as they are.
+or something you said is heard for one. Code, paths, links and what stands in quotation marks stay as they
+are.
 
 ## How it stays yours
 

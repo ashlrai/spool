@@ -74,6 +74,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | Work that somebody [asked for](requests.md) on GitHub, or in Linear, Jira or Slack | Give it to an agent, no, or read it there |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
+| A job whose [sandbox](sandbox.md#what-spool-tries-first) does not start | Repair it, then try the job again, or cancel it |
 | A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |
 | A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
@@ -219,6 +220,7 @@ Ask the operator: Which name should the option get? I would take quiet.
 
 An agent that gave no change along with its question gets the job again once you
 answered. With a change, its job goes on, and your answer comes with the next attempt.
+Behind the first words there has to be a question. "None" or "No questions" asks nothing.
 
 ```sh
 spool ask "Which name should the option get? I would take quiet." --choice quiet --choice silent --from builder

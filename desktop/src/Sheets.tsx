@@ -330,30 +330,35 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
   </Modal>
 }
 
-type Command={name:string;note?:string;also?:string;key:string;icon?:LucideIcon;worker?:string;run:()=>void}
+/** Two can have the same name, and then `of` tells them apart. */
+type Command={of?:string;name:string;note?:string;also?:string;key:string;icon?:LucideIcon;worker?:string;run:()=>void}
 // What these pages were called before, or hold, so older words still find them.
 const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',spend:'costs money tokens prices',community:'challenges'}
 function CommandMenu({app}:{app:App}){
   const [value,setValue]=useState('')
-  const [index,setIndex]=useState(0)
+  const [chosen,setChosen]=useState({of:'',at:0})
   const list=[...(Object.keys(views) as Page[]).map(page=>{
       const place=placeOf(page),at=numbered.indexOf(page)
       return {name:views[page],icon:place?placeIcons[place]:page==='updates'?RefreshCw:GitFork,note:place&&places[place]!==views[page]?places[place]:'',also:before[page],key:at<0?'':String((at+1)%10),run:()=>app.navigate(page)}}),
     {name:'New job',icon:Plus,key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',icon:Settings2,key:',',run:()=>app.open({type:'access'})},
     {name:'Switch factory',icon:Layers3,key:'',run:()=>app.open({type:'switch'})},
-    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
+    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.session?.changed||app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',icon:ListOrdered,key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',icon:RefreshCw,key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',icon:MessageSquareText,key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
     {name:'Choose who answers',icon:ListOrdered,key:'J',run:()=>{app.close();whoAnswers(app)}},
-    ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id),note:id,key:'',run:()=>app.open({type:'agent',id})})),
-    ...recent(app.snapshot?allWork(app.snapshot):[]).map(j=>({icon:ListTodo,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
+    ...Object.keys(app.snapshot?.workers??{}).map(id=>({of:'agent '+id,worker:id,name:workerName(id),note:id,key:'',run:()=>app.open({type:'agent',id})})),
+    ...recent(app.snapshot?allWork(app.snapshot):[]).map(j=>({of:'job '+j.id,icon:ListTodo,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
   ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
+  // The chosen line stays the same one when jobs begin and end meanwhile, also the first, before anybody pressed a key.
+  const idOf=({of,name}:Command)=>of??name,setIndex=(at:number)=>setChosen({of:idOf(list[at]),at})
+  const same=list.findIndex(item=>idOf(item)===chosen.of),index=same<0?Math.max(0,Math.min(chosen.at,list.length-1)):same
+  if(same<0&&list.length)setIndex(index)
   return <Modal app={app} title="Search and commands">
     <div className="body">
       <label className="search wideSearch"><Search size={16}/><input type="search" aria-label="Search views, agents and jobs" placeholder="Search views, agents and jobs…" data-focus value={value}
-        role="combobox" aria-expanded={list.length>0} aria-controls="commands" aria-activedescendant={list.length?'option-'+index:undefined} onChange={e=>{setValue(e.target.value);setIndex(0)}}
+        role="combobox" aria-expanded={list.length>0} aria-controls="commands" aria-activedescendant={list.length?'option-'+index:undefined} onChange={e=>{setValue(e.target.value);setChosen({of:'',at:0})}}
         onKeyDown={e=>{
           // The same key press must not reach the button that gets focus back.
           if(e.key==='Enter'){e.preventDefault();list[index]?.run()}
@@ -362,7 +367,7 @@ function CommandMenu({app}:{app:App}){
             document.getElementById('option-'+next)?.scrollIntoView({block:'nearest'})
           }
         }}/></label>
-      <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map(({icon:Icon,...item},i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
+      <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map(({icon:Icon,...item},i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={idOf(item)} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
         {item.worker?<WorkerMark id={item.worker} of="model" size={20}/>:Icon&&<Icon size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}

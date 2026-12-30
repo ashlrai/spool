@@ -683,6 +683,11 @@ fn count(state: &Value, name: &str) -> usize {
     state["queue"]["counts"][name].as_u64().unwrap_or(0) as usize
 }
 
+/// The same with every earlier version of the pool. To edit the pool undoes no work.
+fn count_ever(state: &Value, name: &str) -> usize {
+    state["queue"]["all_counts"][name].as_u64().unwrap_or(0) as usize
+}
+
 /// The jobs that go on by themselves while the queue runs.
 fn waiting(state: &Value) -> usize {
     let states = ["queued", "blocked", "paused", "uncertain", "interrupted"];
@@ -777,9 +782,20 @@ fn status_text(state: &Value) -> String {
     )
 }
 
-fn news_text(rows: &[Value]) -> String {
+fn news_text(rows: &[Value], (read, unread): (bool, usize)) -> String {
     if rows.is_empty() {
-        return "Nothing upstream needs you.".into();
+        return match unread {
+            _ if !read => {
+                "Nothing is known about your tools yet, because no page was read. \
+                 `spool news check` on your computer does that."
+            }
+            0 => "Nothing upstream needs you.",
+            _ => {
+                "There are new entries about your tools, and no agent read them yet. \
+                 `spool news status` on your computer lists them."
+            }
+        }
+        .into();
     }
     rows.iter()
         .take(5)
@@ -845,10 +861,13 @@ fn jobs_text(state: &Value) -> String {
             )
         })
         .collect();
-    if rows.is_empty() {
-        "No jobs yet. Add one from your computer".into()
-    } else {
+    let before = state["queue"]["all_counts"].as_object();
+    if !rows.is_empty() {
         rows.join("\n")
+    } else if before.is_some_and(|all| !all.is_empty()) {
+        "No jobs since your pool changed".into()
+    } else {
+        "No jobs yet. Add one from your computer".into()
     }
 }
 
@@ -1070,7 +1089,10 @@ impl Server {
                     format!("{left}\n\nLast 24 hours\n{cost}")
                 }
             }
-            Order::News => news_text(&crate::news::brief(&self.state)?),
+            Order::News => news_text(
+                &crate::news::brief(&self.state)?,
+                crate::news::known_here(&self.state)?,
+            ),
             Order::Jobs => jobs_text(&self.state_now()?),
             Order::Inbox => self.asks(device, &tell::all(&self.inbox()?)),
             Order::Answer(ids, answer) => {
@@ -1080,11 +1102,11 @@ impl Server {
             }
             Order::Run(hours) => {
                 self.start(hours, device)?;
-                if hours == 0 {
-                    "Working until the queue is empty".into()
-                } else {
-                    format!("Working for {}", plural(hours.into(), "hour"))
-                }
+                let what = match hours {
+                    0 => "Working until the queue is empty".into(),
+                    _ => format!("Working for {}", plural(hours.into(), "hour")),
+                };
+                what + &self.left_out(&[])
             }
             Order::Control(action) => {
                 self.control(action, None, device)?;
@@ -1140,7 +1162,9 @@ impl Server {
                 self.help()
             ));
         }
-        let id = self.ask(text, device)?;
+        let left_out = self.left_out(&self.options.leader);
+        let asked = self.ask(text, device);
+        let id = asked.map_err(|err| anyhow::anyhow!("{}{left_out}", short(&err)))?;
         let turns = self.turns()?;
         let turn = turns
             .as_array()
@@ -1155,7 +1179,7 @@ impl Server {
         self.number(device, vec![]);
         if turn["status"] == "map" {
             return Ok(format!(
-                "Spool, from the map (no model called):\n\n{answer}"
+                "Spool, from the map (no model called):\n\n{answer}{left_out}"
             ));
         }
         // The leader only suggests. The person's own word starts anything.
@@ -1199,8 +1223,8 @@ fn herald(server: &Weak<Server>) {
             last = None;
         } else if let Ok(state) = server.state_now() {
             let working = state["queue"]["consumer_active"] == true;
-            let failed = count(&state, "held") + count(&state, "failed");
-            let verified = count(&state, "verified");
+            let failed = count_ever(&state, "held") + count_ever(&state, "failed");
+            let verified = count_ever(&state, "verified");
             // A long standstill is told once. An agent that rests and a crash hold up nobody.
             let long = |row: &&Value| {
                 let since = row["since"].as_u64().unwrap_or(u64::MAX);

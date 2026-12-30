@@ -8,7 +8,7 @@ use crate::{
     lead, meter, offers,
     queue::Queue,
     spec::{Map, Mission, Pool, digest, hash},
-    store::{Ledger, lock, now, run_dir, save},
+    store::{self, Ledger, lock, now, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -217,6 +217,18 @@ struct Feed {
     failing: bool,
 }
 
+impl Feed {
+    /// An entry from before then is not new. A first look goes back two weeks.
+    fn since(&self, at: u64) -> u64 {
+        match self.read_at {
+            0 => at.saturating_sub(14 * DAY),
+            // Many pages name only the day. That begins at 0:00 UTC here, and ends where the
+            // maker sits up to 36 hours later.
+            last => last.saturating_sub(2 * DAY),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -328,13 +340,9 @@ impl News {
             if !page.ok {
                 continue;
             }
-            let site = fixed_host(&id);
-            feed.url = safe_link(page.url, site.as_deref());
-            // Many pages name only the day, so the last reading's own day counts too.
-            let since = match feed.read_at {
-                0 => at.saturating_sub(14 * DAY),
-                last => last.saturating_sub(DAY),
-            };
+            let sites = sites(&id);
+            feed.url = safe_link(page.url, &sites);
+            let since = feed.since(at);
             feed.read_at = at;
             let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
             // Without dates, only what stands above a known entry is new. When none
@@ -380,7 +388,7 @@ impl News {
                         // Copied into goals later, where no reader's check applies.
                         title,
                         at: row_at,
-                        url: safe_link(row.url, site.as_deref()),
+                        url: safe_link(row.url, &sites),
                         text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
@@ -536,11 +544,16 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         source
     };
     ensure!(!ids.is_empty(), "no followed tools, use --all or --source");
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child.args(&ids);
-    let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
+    let mut script = transport::Script::new(SCRIPT)?;
+    // Where the last look was long ago, the reader has to go back further than usual.
+    let before = News::load(state)?;
+    script
+        .child
+        .args(ids.iter().map(|id| match before.sources.get(id) {
+            Some(feed) if feed.read_at > 0 => format!("{id}@{}", feed.since(now())),
+            _ => id.clone(),
+        }));
+    let out = script.run(b"", 40_000, 16 * 1024 * 1024)?;
     ensure!(out.success, "the changelogs could not be read");
     let mut fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
@@ -553,7 +566,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         });
     }
     fs::create_dir_all(state)?;
-    let _guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
+    let guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
     let mut news = News::load(state)?;
     let failed = fetched.sources.iter().filter(|(_, page)| !page.ok);
     let failed: Vec<_> = failed
@@ -566,13 +579,15 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
                 .chars()
                 .filter(|c| !hidden(*c))
                 .collect();
-            let site = fixed_host(id);
-            let url = safe_link(page.url.clone(), site.as_deref());
+            let sites = sites(id);
+            let url = safe_link(page.url.clone(), &sites);
             Some(json!({"name":name,"why":why,"url":url}))
         })
         .collect();
     news.merge(fetched);
     save(&state.join("news.json"), &news)?;
+    // The pages of the offers take longer, and have a file of their own.
+    drop(guard);
     let mut view = news.view(pool);
     view["status"] = json!("checked");
     if !failed.is_empty() {
@@ -638,21 +653,26 @@ fn domain(host: &str) -> &str {
     &host[host.len() - tld.len() - name.len() - 1..]
 }
 
-fn fixed_host(id: &str) -> Option<String> {
-    for line in SCRIPT.lines() {
-        let mut parts = line.split('"');
-        if parts.next() == Some("    ") && parts.next() == Some(id) && parts.next() == Some(": ") {
-            return host(parts.next()?).map(|host| host.to_owned());
-        }
-    }
-    None
+/// The hosts of a source: where its page is, and where that may link besides.
+fn sites(id: &str) -> Vec<&'static str> {
+    let named = format!("\"{id}\": \"");
+    let named = SCRIPT.split(&named).skip(1);
+    named
+        .filter_map(|rest| rest.split('"').next())
+        .map(|page| match host(page).unwrap_or(page) {
+            // It only has the files. People read them on GitHub itself.
+            "raw.githubusercontent.com" => "github.com",
+            host => host,
+        })
+        .collect()
 }
 
-fn safe_link(url: String, site: Option<&str>) -> String {
+fn safe_link(url: String, sites: &[&str]) -> String {
     let url = safe_url(url);
-    let same_site = host(&url)
-        .zip(site)
-        .is_some_and(|(a, b)| domain(a).eq_ignore_ascii_case(domain(b)));
+    let same_site = host(&url).is_some_and(|a| {
+        let same = |b: &&str| domain(a).eq_ignore_ascii_case(domain(b));
+        sites.iter().any(same)
+    });
     if same_site { url } else { String::new() }
 }
 
@@ -863,7 +883,8 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let picked = picks(&raw, ids.len()).context("invalid verified reading")?;
     let by = record.route().0.context("missing reader")?.to_owned();
 
-    let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
+    // It is paid for, so it waits for whoever has the file now.
+    let _guard = store::wait(&state.join("news.lock"))?;
     let mut news = News::load(state)?;
     let at = now();
     let found = picked.len();
@@ -943,6 +964,15 @@ pub(crate) fn brief(state: &Path) -> Result<Vec<Value>> {
             "summary":f.summary,"advice":f.advice,"queued":f.job.is_some()})
         })
         .collect())
+}
+
+/// Whether any page was read here, and how many entries no agent has read so far.
+/// Without that, no findings do not mean that nothing is new.
+pub(crate) fn known_here(state: &Path) -> Result<(bool, usize)> {
+    let news = News::load(state)?;
+    let read = news.sources.values().any(|feed| feed.read_at > 0);
+    let unread = news.entries.values().filter(|e| e.text.is_some()).count();
+    Ok((read, unread))
 }
 
 /// One idle pass: look, read if a reader is approved, then queue at most one
@@ -1090,11 +1120,9 @@ fn security_report(
     limit: usize,
     unfinished: &'static str,
 ) -> Result<Value> {
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    args(&mut child);
-    let out = transport::run(child, b"", timeout, limit).context(unfinished)?;
+    let mut script = transport::Script::new(SCRIPT)?;
+    args(&mut script.child);
+    let out = script.run(b"", timeout, limit).context(unfinished)?;
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
     if let Some(error) = report["error"].as_str() {
@@ -1107,12 +1135,11 @@ fn security_report(
 /// What DeepWiki, a public service, says about a public repository on GitHub. Somebody
 /// else wrote all of it.
 pub(crate) fn wiki(repository: &str, question: &str) -> Result<String> {
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child.arg("--wiki");
+    let mut script = transport::Script::new(SCRIPT)?;
+    script.child.arg("--wiki");
     let asked = json!({"repository":repository,"question":question}).to_string();
-    let out = transport::run(child, asked.as_bytes(), 120_000, 1024 * 1024)
+    let out = script
+        .run(asked.as_bytes(), 120_000, 1024 * 1024)
         .context("DeepWiki did not answer")?;
     ensure!(out.success, "DeepWiki did not answer");
     let said: Value = transport::object(&out.stdout).context("DeepWiki did not answer")?;
@@ -1316,6 +1343,16 @@ mod tests {
         );
     }
 
+    /// Windows checks no other test of the news.
+    #[test]
+    fn the_reader_starts_on_every_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("package-lock.json");
+        fs::write(&lock, r#"{"lockfileVersion":3,"packages":{}}"#).unwrap();
+        let report = advisories(&lock, false).unwrap();
+        assert_eq!(report["checked"], 0, "{report}");
+    }
+
     #[test]
     fn a_reading_is_a_small_form_and_nothing_else() {
         let row = |change: usize, kind: &str, summary: &str| {
@@ -1347,6 +1384,41 @@ mod tests {
     }
 
     #[test]
+    fn a_link_stays_that_leads_to_where_the_maker_writes() {
+        for (id, url) in [
+            (
+                "codex",
+                "https://developers.openai.com/codex/changelog/#codex-0990",
+            ),
+            ("codex", "https://learn.chatgpt.com/docs/changelog"),
+            (
+                "copilot-cli",
+                "https://github.com/github/copilot-cli/blob/main/changelog.md",
+            ),
+            (
+                "tauri",
+                "https://github.com/tauri-apps/tauri/blob/dev/crates/tauri/CHANGELOG.md",
+            ),
+            (
+                "ollama",
+                "https://github.com/ollama/ollama/releases/tag/v0.20.1",
+            ),
+            ("glm", "https://docs.z.ai/release-notes/new-released"),
+        ] {
+            assert_eq!(safe_link(url.into(), &sites(id)), url, "{id}");
+            assert_eq!(safe_link("https://evil.example/".into(), &sites(id)), "");
+        }
+        for s in SOURCES {
+            assert_eq!(
+                sites(s.id).len(),
+                1 + usize::from(s.id == "codex"),
+                "{}",
+                s.id
+            );
+        }
+    }
+
+    #[test]
     fn malformed_link_authorities_are_dropped() {
         for bad in [
             "https://evil.example\\.github.com/releases",
@@ -1358,9 +1430,9 @@ mod tests {
             "https://github.com:0/ollama/ollama/releases",
             "https://github.com:65536/ollama/ollama/releases",
         ] {
-            assert_eq!(safe_link(bad.into(), Some("github.com")), "", "{bad}");
+            assert_eq!(safe_link(bad.into(), &["github.com"]), "", "{bad}");
         }
         let ok = "https://github.com:443/ollama/ollama/releases";
-        assert_eq!(safe_link(ok.into(), Some("github.com")), ok);
+        assert_eq!(safe_link(ok.into(), &["github.com"]), ok);
     }
 }

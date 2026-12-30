@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -87,21 +87,34 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
         .chain(fence[1..].iter().chain(WITH_CACHES).copied())
         .map(str::to_owned)
         .collect();
-    // Docker does outside what it is asked. Docker Desktop has its sockets in the
-    // home folder, and the rules of macOS close all sockets already.
-    if cfg!(target_os = "linux")
-        && let Some(home) = std::env::home_dir()
-    {
+    // The rules of macOS close all sockets already.
+    if cfg!(target_os = "linux") {
         let at = words.iter().position(|word| word == "--tmpfs")?;
-        for folder in [".docker/desktop", ".docker/run"] {
-            if let Ok(folder) = home.join(folder).canonicalize()
-                && folder.is_dir()
-            {
-                words.splice(at..at, ["--tmpfs".into(), folder.to_str()?.to_owned()]);
-            }
+        for folder in hosts(Path::new("/"), std::env::home_dir().as_deref()) {
+            words.splice(at..at, ["--tmpfs".into(), folder.to_str()?.to_owned()]);
         }
     }
     Some(words)
+}
+
+/// Where a program listens that starts containers or virtual computers. It does outside
+/// what it is asked, so whoever may ask it can write anywhere. All of /run is empty in the
+/// fence, and Docker Desktop has its sockets in the home folder.
+fn hosts(root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let own = [".docker/desktop", ".docker/run"];
+    let own = home
+        .into_iter()
+        .flat_map(|home| own.map(|at| home.join(at)));
+    let all = [
+        "var/lib/lxd",
+        "var/snap/lxd/common",
+        "var/lib/incus",
+        "var/lib/incus-user",
+    ];
+    own.chain(all.map(|at| root.join(at)))
+        .filter_map(|folder| folder.canonicalize().ok())
+        .filter(|folder| folder.is_dir())
+        .collect()
 }
 
 /// Each ends with code 7, which no check may end with, if it can see the file
@@ -111,6 +124,9 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
 /// opens the probe first, so that it leaves nothing in another folder.
 /// Unix and nearly every container image have sh. Windows has cmd, but its
 /// container may run Linux.
+/// How the reason begins if it did not start. The inbox knows it by this.
+pub(crate) const BROKEN: &str = "the sandbox in check_inside does not work";
+
 const HARMLESS: &[&[&str]] = &[
     #[cfg(windows)]
     &["cmd", "/d", "/c", "if exist probe exit 7"],
@@ -188,7 +204,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         ended += &format!(" from {program:?}");
     }
     let message = format!(
-        "the sandbox in check_inside does not work, so nothing was checked: \
+        "{BROKEN}, so nothing was checked: \
          a test program should read a file in the check's folder, \
          write in that folder, \
          have a temp folder it can write in and \
@@ -199,4 +215,38 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         Proof::Failed(message.clone(), Instant::now()),
     ));
     bail!("{message}")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_starts_containers_is_out_of_reach_wherever_it_listens() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("home/me");
+        assert_eq!(hosts(&root, Some(&home)), Vec::<PathBuf>::new());
+        let there = [
+            "home/me/.docker/run",
+            "var/lib/lxd",
+            "var/snap/lxd/common",
+            "data/incus",
+        ];
+        for folder in there {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        // The fence needs the folder itself, not a link to it.
+        std::os::unix::fs::symlink(root.join("data/incus"), root.join("var/lib/incus")).unwrap();
+        let found = hosts(&root, Some(&home));
+        assert_eq!(found, there.map(|folder| root.join(folder)));
+        assert_eq!(hosts(&root, None).len(), 3);
+    }
+
+    #[test]
+    fn the_docs_show_the_program_that_a_sandbox_has_to_run() {
+        let shown = HARMLESS.last().unwrap()[2];
+        let page = include_str!("../docs/sandbox.md");
+        assert!(page.contains(&format!("\nsh -c '{shown}'\n")));
+    }
 }

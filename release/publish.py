@@ -161,13 +161,13 @@ def newest_main():
 
 
 def commit(message, files, change):
-    """Change these files on main, or leave everything as it was."""
+    """Change these files on main, or leave everything as it was. Without files the commit is empty."""
     head = run("git", "rev-parse", "HEAD")
     saved = {name: (ROOT / name).read_bytes() for name in files}
     try:
         change()
         # Names the files instead of staging them, so a failure leaves nothing staged.
-        run("git", "commit", "--quiet", "-m", message, "--", *files)
+        run("git", "commit", "--quiet", *(() if files else ("--only", "--allow-empty")), "-m", message, "--", *files)
     except BaseException:
         # Also after Ctrl-C. Changes left here would block the next run.
         for name, data in saved.items():
@@ -603,27 +603,30 @@ def publish(given, every=0, at_once=False):
     sent = outside(before, head) if starting and not at_once else None
     if starting and not at_once and (why := held(tag, sent)):
         return say(why)
-    if starting:
-        found = entry_for(ROOT / CHANGELOG, tag)
-        if not (found and tag == "v" + version(ROOT) and not unlisted()):
-            # The source says what is new before its packages are built.
-            text = "" if found else given or entry(tag, before)
-            newest = newest_main()
-            if newest != head and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{newest}"):
-                return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
-            # Something from outside can land while an agent writes.
-            if newest != head and not at_once:
-                sent = outside(before, newest)
-                if (why := held(tag, sent)):
-                    return say(why)
-            # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
-            head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
-    say(f"Releasing {tag} from {head[:12]}")
+    found = entry_for(ROOT / CHANGELOG, tag)
+    if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
+        # The source says what is new before its packages are built.
+        text = "" if found else given or entry(tag, before)
+        newest = newest_main()
+        if newest != head and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{newest}"):
+            return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
+        # Something from outside can land while an agent writes.
+        if newest != head and not at_once:
+            sent = outside(before, newest)
+            if (why := held(tag, sent)):
+                return say(why)
+        # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
+        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     if not release and not active:
         run("git", "fetch", "--quiet", "origin", "main", timeout=300)
         if run("git", "rev-parse", "origin/main") != head:
             # GitHub builds the newest commit there. Take along what came in.
             return publish(given, every, at_once)
+        if not at and not run("git", "log", "-1", "--format=%s", head).startswith("Spool v"):
+            # The name keeps the checks of this commit apart, as .github/workflows/ci.yml says.
+            # Those of any other one end once two more commits are on main, and the release with them.
+            head = commit(f"Spool {tag}\n\nBuilt from here. Nothing else changed.", (), lambda: None)
+    say(f"Releasing {tag} from {head[:12]}")
     if not at and run("git", "tag", "--list", tag):
         # An old publisher may have stopped before pushing. Its local ref would
         # prevent the next fetch from receiving the public tag, even for a resumed draft.

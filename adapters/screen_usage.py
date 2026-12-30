@@ -32,7 +32,9 @@ import time
 
 ROWS, COLUMNS = 50, 150
 SECONDS = 25
-SSH = ["ssh", "-T", "-oBatchMode=yes", "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "--"]
+# So long a page has to ask for a sign-in. One with earlier sessions can still be on its way.
+ASKING = 3
+SSH = ["ssh", "-T", "-oBatchMode=yes", "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "-oControlMaster=no", "--"]
 PATHS = 'PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"'
 QUIET = {"GROK_SHARED_DAEMON": "0", "GROK_DISABLE_AUTOUPDATER": "1", "GROK_CLAUDE_HOOKS_ENABLED": "0",
          "GROK_CURSOR_HOOKS_ENABLED": "0", "GROK_CLAUDE_MCPS_ENABLED": "0", "GROK_CURSOR_MCPS_ENABLED": "0"}
@@ -132,7 +134,7 @@ def grok(text, now):
     """The box of /usage: "Weekly limit (SuperGrok Heavy)", "8%", "Resets: December 27, 20:21"."""
     if re.search(r"Couldn't load usage|No billing data available", text):
         raise Reason("Grok Build could not load its usage. Try again later.")
-    limit = re.search(r"Weekly limit\b.*?(\d{1,3})%.*?Resets: ([A-Z][a-z]+ \d{1,2}), (\d{1,2}:\d{2})(?!\d| ?[AP]M)", text, re.S)
+    limit = re.search(r"Weekly limit\b[^%]*?(?<![\d.,])(\d{1,3})%.*?Resets: ([A-Z][a-z]+ \d{1,2}), (\d{1,2}:\d{2})(?!\d| ?[AP]M)", text, re.S)
     if not limit:
         return None
     # It names no year. A week can end in the next one.
@@ -182,7 +184,7 @@ def read(tool, folder=None):
             os._exit(127)
     try:
         fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
-        screen, end, typed = Screen(), time.monotonic() + SECONDS, 0
+        screen, end, typed, asks = Screen(), time.monotonic() + SECONDS, 0, None
         while time.monotonic() < end:
             if select.select([terminal], [], [], 0.2)[0]:
                 try:
@@ -199,17 +201,24 @@ def read(tool, folder=None):
                 continue
             # Nothing came for a moment, so the screen is whole.
             text = screen.text()
-            if SIGNED_OUT.search(text):
-                raise Reason(f"Nobody is signed in to {name}. Run {sign_in}.")
             found = parse(text, int(time.time()))
             if found:
                 return found
+            # An earlier session can have such a name. Where one can type /usage, somebody is signed in.
+            if typed or ready and ready in text or not SIGNED_OUT.search(text):
+                asks = None
+            else:
+                asks = asks or time.monotonic()
+                if time.monotonic() - asks > ASKING:
+                    break
             if ready and typed == 0 and ready in text:
                 os.write(terminal, b"/usage")
                 typed = 1
             elif typed == 1 and re.search(r"/usage\s+View usage", text):
                 os.write(terminal, b"\r")
                 typed = 2
+        if asks:
+            raise Reason(f"Nobody is signed in to {name}. Run {sign_in}.")
         raise Reason(f"{name} did not show its limit in the form that Spool knows.")
     finally:
         os.close(terminal)

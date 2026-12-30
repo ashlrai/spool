@@ -32,7 +32,7 @@ test('the sidebar collapses, stays collapsed and never traps a small window',asy
   await expect(page.getByRole('tooltip')).toHaveText('Resources')
   await page.reload()
   await expect(button(page,'Expand sidebar')).toBeVisible()
-  await page.keyboard.press('Control+b')
+  await page.keyboard.press('ControlOrMeta+b')
   await expect(button(page,'Collapse sidebar')).toBeVisible()
   await page.setViewportSize({width:600,height:800})
   await expect.poll(width).toBeLessThan(60)
@@ -206,6 +206,16 @@ test('how much of the plans Spool may use is one choice, and an account can have
   await share.press('Enter')
   await expect(mode).toHaveAccessibleName('Spending mode: Up to 65%')
   expect(chosen().may_use).toEqual({how:'share',percent:65})
+  // Whoever goes on elsewhere means what they typed.
+  await share.fill('70')
+  await page.getByRole('main').click({position:{x:4,y:4}})
+  await expect(menu).toHaveCount(0)
+  await expect(mode).toHaveAccessibleName('Spending mode: Up to 70%')
+  expect(chosen().may_use).toEqual({how:'share',percent:70})
+  await mode.click()
+  await share.fill('65')
+  await share.press('Enter')
+  await expect(mode).toHaveAccessibleName('Spending mode: Up to 65%')
   // Nothing and everything are not a share.
   await menu.getByRole('textbox').fill('0')
   await menu.getByRole('textbox').blur()
@@ -238,6 +248,13 @@ test('how much of the plans Spool may use is one choice, and an account can have
   await expect(mode).toHaveAccessibleName('Spending mode: Local only')
   await expect(page.locator('.shares')).toHaveCount(0)
   expect(chosen().may_use).toEqual({how:'leftover'})
+  // Where a share cannot be saved, the accounts stay out of it.
+  await answer(page,'mayUse','No space left on device',true)
+  await mode.click()
+  await menu.getByRole('button',{name:/^Up to a share/}).click()
+  await expect(page.getByRole('alert').filter({hasText:'No space left on device'})).toBeVisible()
+  await expect(mode).toHaveAccessibleName('Spending mode: Local only')
+  await expect(page.getByText('Factory settings saved on this device.')).toHaveCount(0)
 })
 
 test('a dialog opened with the mouse starts without a ring',async({page,native})=>{

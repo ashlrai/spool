@@ -89,6 +89,8 @@ about all plans together, and each limit has its own sentence below the table.
   not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
+- If one of these is used up for days, such as a limit of your own, nobody can use the
+  other one meanwhile. The forecast begins when it starts over.
 - A reset that comes early ends a period too. You see when it came and what was left, and
   later it is not among the periods that ended with something left. If it brought a new
   end, Spool gives work there [after a second reading](#when-a-limit-comes-back-early).
@@ -140,13 +142,15 @@ spool usage --refresh --pace
 This shows for each worker how many calls it can still make, by when it should use them
 and how many of them in the next hour. For example, A has 40 calls left before its five
 hours are over, but only one for the week. B has 80 that end in an hour. B goes first,
-because A's one call stays good until the week is over.
+because A's one call stays good until the week is over. An API credit has as many calls
+as its money covers if each of them costs the most that it can.
 
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
 
 `spool usage --resets` lists each account by what starts over or ends next on it, the
-soonest first, with how much is left of that. An account without a known reset comes last.
+soonest first, with how much is left of that. An account without a known reset comes last,
+and a credit that has ended says since when it has nothing left.
 
 ## What a job takes
 
@@ -199,7 +203,8 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
 - Name them in `windows` of a group, or of one worker if they hold for that model only.
   A call needs room in all of them. One name in two groups is one shared limit.
 - The times of a window stay fixed for its name, and so does the limit of an `observed`
-  one. To change them, use a new name.
+  one. To change them, use a new name. You can change the limit of the others at any time,
+  and what was used of it stays used.
 
 Nobody can read the limits of some accounts, such as Claude Code signed in with a token.
 Such an account gets no work until you choose a limit for it. In a new factory, `--limit`
@@ -237,9 +242,11 @@ An API key has [workers of its own](providers.md#api-credits).
 
 `"estimate": true` in an `observed` window lets work go on while nobody can read it. Until
 the known reset, Spool counts on from the last reading. After that it takes the limit for
-full, until the provider says that it is used up. Spool allows this only for a group with
+full, until the provider says that it is used up. An account of which you
+[keep a part](all-in.md#how-much-it-may-use) gets no work then. Spool allows this only for a group with
 `"billing": "subscription"`, and it cannot see whether such a plan charges for extra usage.
-So turn that off at the provider first.
+So turn that off at the provider first. While there is no reading, `goes_on` in the JSON is
+the number of units that jobs can take.
 
 ## When a limit comes back early
 
@@ -353,10 +360,25 @@ python3 -I screen_usage.py devin --map weekly=devin-max-week --host studio
 `--host` reads it on another computer, by the name that `ssh` has for it. Devin starts in
 the empty folder that it trusts there, `~/spool-home/devin` or the one after `--folder`.
 A new pool has these commands with `--track grok-cli` and `devin-max-cli`. In another one,
-put them under `collectors`, as in [your own source](#your-own-source), with
-`"every_seconds": 600`. Add `HOME` to `env`, and `SSH_AUTH_SOCK` for another computer. If a
-new version of a tool shows it in another way, the last reading counts until it is too old,
-and `spool usage --refresh` says why.
+add the source yourself, such as this one for Grok:
+
+```json
+{
+  "windows": {"grok-cli-week": {"kind": "observed", "limit": 100, "max_age_seconds": 1800}},
+  "collectors": {
+    "grok": {"command": ["python3", "-I", "/opt/factory/screen_usage.py", "grok", "--map", "weekly=grok-cli-week"],
+             "env": ["HOME"], "windows": ["grok-cli-week"], "every_seconds": 600}
+  },
+  "groups": {"grok": {"windows": ["grok-cli-week"]}}
+}
+```
+
+The group and `windows` keep their other lines. Here Spool starts the tool every ten minutes,
+and a reading counts for thirty. The window `grok-week` of a pool made with `--track grok`
+counts for only five, and its times [stay fixed](#limits-of-your-own), so take it out. For
+another computer, add `SSH_AUTH_SOCK` to `env`. If a new version of a tool shows it in
+another way, the last reading counts until it is too old, and `spool usage --refresh` says
+why.
 
 ## Devin from another source
 
@@ -405,7 +427,8 @@ same form to `spool observe`.
 With `every_seconds`, Spool asks a slow source only once in that time and repeats its last
 answer until then. If that was a failure and you repaired what it says, as by signing in,
 `spool usage --refresh --collector NAME` asks it again at once. `max_age_seconds` of its
-windows has to be longer.
+windows has to be longer, or their account gets no work until the next answer. `spool usage`
+and `spool doctor` name such a source.
 
 A source that has no reading ends with an error and can say why. `spool usage --refresh`
 shows that sentence, and nothing else that a source writes:

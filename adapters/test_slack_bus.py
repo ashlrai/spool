@@ -492,12 +492,39 @@ class SlackTests(unittest.TestCase):
     def test_replies_never_carry_terminal_or_format_controls_into_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
-        for text in ("answer\x1b[2J", "answer\u202eops", "answer\ufeff"):
-            with self.subTest(text=text), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
-                bus.proof(packet, dict(base, text=text), True)
-        # No-break, narrow and full-width spaces are text, not controls.
-        for text in ("line one\nline two", "\tindented", "100\xa0MB", "10:30\u202fAM", "a\u3000b"):
-            self.assertEqual(bus.proof(packet, dict(base, text=text), True)["text"], text)
+        shown = lambda text, **more: bus.proof(packet, dict(base, text=text, **more), True)["text"]
+        for text, plain in (("answer\x1b[2J", "answer[2J"), ("answer\u202eops", "answerops"),
+                            ("answer\ufeff", "answer")):
+            self.assertEqual(shown(text), plain)
+        for text in ("line one\nline two", "\tindented"):
+            self.assertEqual(shown(text), text)
+        # Our own post is still compared as it is.
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(dict(packet, text="answer\ufeff"), dict(ts=base["ts"], text="answer\ufeff"))
+
+    def test_an_ordinary_answer_in_any_language_does_not_stop_the_thread(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
+        shown = lambda text, **more: bus.proof(packet, dict(base, text=text, **more), True)["text"]
+        self.assertEqual(shown("R\u00e9sultat\u00a0: oui"), "R\u00e9sultat : oui")
+        # Two people joined to one sign, and a Persian word with a joiner in it.
+        self.assertEqual(shown("ok \U0001f469\u200d\U0001f4bb"), "ok \U0001f469\U0001f4bb")
+        self.assertEqual(shown("\u0645\u06cc\u200c\u062e"), "\u0645\u06cc\u062e")
+        self.assertEqual(shown("one\u2028two"), "one\ntwo")
+        self.assertEqual(shown("if a &lt; b &amp;&amp; c &gt; d, write &amp;lt;"), "if a < b && c > d, write &lt;")
+        rest = "\n(The rest is only in Slack.)"
+        for sign in ("a", "\u0436", "\U0001f469"):
+            text = shown(sign * 5000)
+            self.assertLessEqual(len(text.encode("utf8")), 4096)
+            self.assertGreater(len(text.encode("utf8")), 4090)
+            self.assertEqual(set(text.removesuffix(rest)), {sign})
+        # An app can post blocks alone, and Slack says so when a message is gone.
+        empty = "(This has no text that can be shown here. It is only in Slack.)"
+        for text in ("", " \u200b", None):
+            self.assertEqual(shown(text, subtype="bot_message"), empty)
+        self.assertEqual(shown("This message was deleted.", subtype="tombstone"), "This message was deleted.")
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            shown(["text"])
 
     def test_posts_escape_control_characters_and_receipts_keep_the_original_text(self):
         text = "a < b && c > d <!channel>"

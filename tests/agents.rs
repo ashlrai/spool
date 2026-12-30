@@ -170,6 +170,33 @@ fn a_new_or_existing_factory_can_prepare_its_own_console_sign_in() {
 }
 
 #[test]
+fn a_console_that_joins_an_all_in_factory_goes_as_far_as_its_credit() {
+    let limits = |all_in: &str, own: Option<u64>| {
+        let desk = Desk::new(&[], &[]);
+        assert!(desk.spool(&format!("init new{all_in}")).0);
+        if let Some(own) = own {
+            let mut pool = desk.pool();
+            pool["groups"]["anthropic"]["limit"] = json!(own);
+            fs::write(desk.0.path().join("new/pool.json"), pool.to_string()).unwrap();
+        }
+        let (done, said) = desk.spool(&format!("--pool new/pool.json pool {CONSOLE}"));
+        assert!(done, "{said}");
+        let mut pool = desk.pool();
+        let calls = pool["groups"]["anthropic"].get("limit").cloned();
+        // Whoever has a limit of calls hears of it.
+        match &calls {
+            Some(calls) => assert!(said.contains(&format!("It stops after {calls} calls."))),
+            None => assert!(!said.contains("It stops after"), "{said}"),
+        }
+        (calls, pool["windows"]["anthropic-grant"]["limit"].take())
+    };
+    let all_in = " --all-in --connect claude --track claude-cli";
+    assert_eq!(limits(all_in, None), (None, json!(10_000)));
+    assert_eq!(limits(all_in, Some(3)).0, Some(json!(3)));
+    assert_eq!(limits("", None).0, Some(json!(5)));
+}
+
+#[test]
 fn an_existing_console_folder_is_never_claimed() {
     let desk = Desk::new(&[], &[]);
     desk.refuses("init new --connect claude-console", "--anthropic-model");
@@ -291,6 +318,53 @@ fn an_agent_joins_a_factory_that_is_already_there() {
     assert!(pool["resources"]["pi"].is_object());
     desk.refuses(add, "pi is already in the pool");
     assert_eq!(desk.pool(), pool);
+}
+
+/// The question can stand there for a while, and other windows change the pool.
+#[test]
+fn what_changed_in_the_pool_while_a_person_answers_stays() {
+    let desk = Desk::new(&["goose"], &[".config/goose"]);
+    assert!(desk.spool("init new").0);
+    let script = r#"
+import json, os, pty, sys
+pid, screen = pty.fork()
+if not pid:
+    os.execv(sys.argv[1], sys.argv[1:])
+said = b""
+while b"[y/N]" not in said:
+    said += os.read(screen, 4096)
+pool = json.load(open("new/pool.json"))
+name = sorted(pool["resources"])[0]
+pool["resources"][name]["disabled"] = True
+pool["groups"][pool["resources"][name]["group"]]["limit"] = 1
+json.dump(pool, open("new/pool.json", "w"))
+os.write(screen, b"y\n")
+try:
+    while more := os.read(screen, 4096):
+        said += more
+except OSError:
+    pass  # So it ends on Linux.
+print(name)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) and said.decode())
+"#;
+    let root = desk.0.path();
+    let out = Command::new("python3")
+        .args(["-c", script, env!("CARGO_BIN_EXE_spool")])
+        .args("--pool new/pool.json pool --connect goose --project repo".split(' '))
+        .current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let name = String::from_utf8(out.stdout).unwrap();
+    let pool = desk.pool();
+    let own = &pool["resources"][name.trim()];
+    assert_eq!(own["disabled"], true, "{own}");
+    let group = own["group"].as_str().unwrap();
+    assert_eq!(pool["groups"][group]["limit"], 1);
+    assert_eq!(pool["groups"]["goose"]["billing"], "subscription");
+    assert!(pool["resources"]["goose"].is_object());
 }
 
 #[test]

@@ -2,14 +2,14 @@
 //! do it, prove it and send the change. What strangers write only describes the job.
 //! An agent without tools reads it, and nothing but the files it returns goes on.
 use crate::{
-    Permissions, cores, health, integrations, leftover, meter,
+    Permissions, cores, health, integrations, meter,
     models::name,
     prices,
     queue::improve::{Hub, seen, unlinked},
     sandbox, service,
-    spec::{self, Map, Pool, Reply, Request, hash},
+    spec::{self, Map, Pool, Request, hash},
     storage,
-    store::{self, Ledger, Reservation, now},
+    store::{self, Ledger, now},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -19,12 +19,13 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    slice::from_ref,
     time::{Duration, Instant},
 };
 
 const SPOOL: &str = "ashlrai/spool";
 const CLAIM: &str = "Taking this.";
+/// How each answer on GitHub ends. Whoever looks for requests there leaves out what ends so.
+pub(crate) const AUTOMATIC: &str = "This is an automatic answer from Spool.";
 const MARK: &str = "<!-- spool-contribution -->";
 const PAGE: &str = "https://github.com/ashlrai/spool/blob/main/docs/contribute.md";
 /// What a project says to those who change it. No change may touch these.
@@ -38,19 +39,27 @@ const RULES: [&str; 4] = [
 const STEERS: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md"];
 /// Why there is no change when the time ran out, and not the agent or the issue failed.
 const LIMIT: &str = "limit_reached_during_the_call";
-/// Issues that an agent of this person tried, and until when a project rests.
+/// No agent worked on it, because its provider did not take the call.
+const REFUSED: &str = "agent_refused";
+const STOPPED: &str = "stopped";
+/// Issues that an agent of this person tried, and until when a project rests, and why.
 const TRIED: &str = "contribute.json";
 const OPEN_PR_LIMIT: &str = "open_pr_limit";
 const TOO_MANY_PRS: &str = "The project has enough open pull requests from you or from Spool. --max-open-prs says how many.";
 const GITHUB_MS: u64 = 300_000;
+/// The open requests of a big project with all they say.
+const ANSWER: usize = 32 << 20;
 const CALL_MS: u64 = 600_000;
 /// A shift waits for this answer before a job begins.
 const VISIBLE_MS: u64 = 20_000;
 const CHECK_MS: u64 = 1_800_000;
 const DAY: u64 = 86_400;
 
+mod ask;
 pub(crate) mod receive;
+mod unwanted;
 mod weekly;
+use ask::{Answer, Helpers, ask, call};
 pub(crate) use weekly::told;
 
 #[derive(clap::Args, Default)]
@@ -136,9 +145,9 @@ pub(crate) fn origin(dir: &Path) -> Option<String> {
     Some(format!("{scheme}://{host}/{path}"))
 }
 
-/// Whether GitHub says that everybody can read this repository. No answer means no. It is
-/// asked with the account that the folder belongs to.
-pub(crate) fn public(dir: &Path, origin: &str) -> bool {
+/// Whether GitHub says that everybody can read this repository, or None if it says nothing. It
+/// is asked with the account that the folder belongs to.
+pub(crate) fn public(dir: &Path, origin: &str) -> Option<bool> {
     let argv = [
         "gh",
         "repo",
@@ -151,7 +160,8 @@ pub(crate) fn public(dir: &Path, origin: &str) -> bool {
     ];
     let said = Hub::command(dir, &[&argv[..], &[origin]].concat())
         .and_then(|gh| transport::run(gh, &[], VISIBLE_MS, 4096));
-    said.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"PUBLIC")
+    let said = said.ok().filter(|out| out.success)?;
+    Some(said.stdout.trim_ascii() == b"PUBLIC")
 }
 
 /// The project on GitHub, asked and told as the person with their own sign-in.
@@ -186,7 +196,7 @@ impl<'a> GitHub<'a> {
         let mut cmd = Hub::command(self.cwd, argv)?;
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", transport::git_null());
-        let out = transport::run(cmd, &[], GITHUB_MS, spec::MAX).context(failed)?;
+        let out = transport::run(cmd, &[], GITHUB_MS, ANSWER).context(failed)?;
         ensure!(out.success, failed);
         Ok(out.stdout)
     }
@@ -538,123 +548,47 @@ fn look(pool: &Pool, state: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The first helper that has room for a call, and by when the call has to end.
-fn free<'a>(
-    pool: &Pool,
-    state: &Path,
-    helpers: &[&'a String],
-    options: &Options,
-) -> Result<Option<(&'a String, u64)>> {
-    let (at, ledger) = (now(), Ledger::load(state)?);
-    let unused = leftover::unused(pool, state, &ledger, at);
-    Ok(helpers.iter().find_map(|&id| {
-        let name = &pool.resources[id].group;
-        let group = &pool.groups[name];
-        if options.standing && !weekly::within(state, name, options.most) {
-            return None;
-        }
-        let any_time = options.use_plan || group.billing == "local";
-        let end = if any_time {
-            u64::MAX
-        } else {
-            *unused.get(name)?
-        };
-        ledger.clone().stage_at(pool, from_ref(id), at).ok()?;
-        Some((id, end.min(group.expires_at.unwrap_or(u64::MAX))))
-    }))
-}
-
-/// Ask one agent once, on the books of this factory. None if it had no usable answer.
-fn ask(
-    pool: &Pool,
-    state: &Path,
-    worker: &String,
-    end: u64,
-    request: &[u8],
-) -> Result<Option<Reply>> {
-    let mut resource = pool.resources[worker].clone();
-    let ledger = Ledger::load(state).ok();
-    if let Some(old) = ledger.and_then(|all| crate::rehearsal::fits(&all, pool, worker)) {
-        resource.command.extend(["--release".into(), old]);
-    }
-    let run = format!("contribute-{}", &hash(&(now(), std::process::id()))?[..24]);
-    let mut booked = false;
-    store::change(state, |ledger| {
-        let at = now();
-        if let Ok(groups) = ledger.stage_at(pool, from_ref(worker), at) {
-            let call = Reservation {
-                groups,
-                step: 0,
-                role: "writer".into(),
-                total_units: u64::from(resource.units),
-                until: Some(at + CALL_MS / 1000 + 60),
-                first: false,
-            };
-            booked = ledger.pending.insert(run.clone(), call).is_none();
-        }
-        Ok(())
-    })?;
-    if !booked {
-        return Ok(None);
-    }
-    let time = CALL_MS.min(end.saturating_sub(now()).saturating_mul(1000));
-    let out = transport::worker(&resource, Some((request, time.max(1))), None, None);
-    store::change(state, |ledger| {
-        ledger.pending.remove(&run);
-        Ok(())
-    })?;
-    let out = out.ok().filter(|out| out.success);
-    Ok(out.and_then(|out| transport::object(&out.stdout)))
-}
-
 fn git(dir: &Path, args: &[&str], failed: &'static str) -> Result<Vec<u8>> {
     let out = transport::project_git(dir, args, &[], None).context(failed)?;
     ensure!(out.success, failed);
     Ok(out.stdout)
 }
 
+/// Why Spool cannot copy a project.
+const LINKS: &str =
+    "This project holds links or submodules, which `spool contribute` cannot copy yet.";
+const ODD_NAME: &str = "This project has a file name that `spool contribute` cannot copy.";
+
 /// The files of the project. A link could lead out of it.
-fn files(clone: &Path) -> Result<Vec<String>> {
+fn files(clone: &Path) -> Result<Result<Vec<String>, &'static str>> {
     let listed = git(
         clone,
         &["ls-files", "--stage", "-z"],
         "could not list the project's files",
     )?;
     let listed = std::str::from_utf8(&listed)?.split_terminator('\0');
-    listed
-        .map(|entry| {
-            let (mode, name) = entry.split_once('\t').context("odd entry in Git's index")?;
-            ensure!(
-                mode.starts_with("100644 ") || mode.starts_with("100755 "),
-                "this project holds links or submodules, which `spool contribute` cannot copy yet"
-            );
-            ensure!(
-                spec::source_path(name) && !name.contains(['\\', ':']),
-                "this project has a file name that `spool contribute` cannot copy"
-            );
-            Ok(name.to_owned())
-        })
-        .collect()
+    let mut names = vec![];
+    for entry in listed {
+        let (mode, name) = entry.split_once('\t').context("odd entry in Git's index")?;
+        if !mode.starts_with("100644 ") && !mode.starts_with("100755 ") {
+            return Ok(Err(LINKS));
+        }
+        if !spec::source_path(name) || name.contains(['\\', ':']) {
+            return Ok(Err(ODD_NAME));
+        }
+        names.push(name.to_owned());
+    }
+    Ok(Ok(names))
 }
 
 /// Whether the project says that it wants no agents. Rules that cannot be read count.
 fn refuses(clone: &Path) -> bool {
     RULES.iter().any(|name| {
         let path = clone.join(name);
+        let to_agents = *name == "AGENTS.md";
         path.exists()
-            && fs::read_to_string(path).map_or(true, |rules| {
-                let rules = rules.to_ascii_lowercase();
-                [
-                    "no agents",
-                    "do not use agents",
-                    "agents are not allowed",
-                    "no ai agents",
-                    "no ai-generated",
-                    "no automated contributions",
-                ]
-                .iter()
-                .any(|no| rules.contains(no))
-            })
+            && fs::read_to_string(path)
+                .map_or(true, |rules| unwanted::said(&rules, to_agents).is_some())
     })
 }
 
@@ -839,9 +773,63 @@ fn hook(name: &str) -> bool {
             | "pom.xml"
             | "build.gradle"
             | "build.gradle.kts"
-    ) || lower.ends_with("_test.go")
-        || lower.ends_with("_test.py")
-        || lower.starts_with("test_") && lower.ends_with(".py")
+            | "phpunit.xml"
+            | "main.rs"
+            | "lib.rs"
+            | "__init__.py"
+    ) || tests(name)
+}
+
+/// Whether a test runner takes this file for one of its own, by its name or its folder. Data
+/// for a test is none.
+fn tests(name: &str) -> bool {
+    const CODE: &[&str] = &[
+        "bats", "cjs", "cs", "cts", "dart", "exs", "go", "java", "js", "jsx", "kt", "lua", "mjs",
+        "mts", "php", "pl", "rb", "rs", "scala", "swift", "t", "ts", "tsx",
+    ];
+    const FOLDERS: &[&str] = &[
+        "__tests__",
+        "benches",
+        "bin",
+        "examples",
+        "spec",
+        "specs",
+        "t",
+        "test",
+        "tests",
+    ];
+    const WORDS: &[&str] = &["bench", "spec", "specs", "test", "tests"];
+    let (folders, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let Some((stem, kind)) = file.rsplit_once('.') else {
+        return false;
+    };
+    let kind = kind.to_ascii_lowercase();
+    if kind == "py" {
+        // Python looks for `test*.py`, and pytest also for `*_test.py`.
+        let stem = stem.to_ascii_lowercase();
+        return stem.starts_with("test") || stem.ends_with("_test");
+    }
+    let set = stem
+        .rsplit_once('.')
+        .is_some_and(|(_, last)| ["conf", "config", "setup"].contains(&last));
+    // `more.test.js`, `more_test.go` and `MoreTest.java`.
+    let mut words = vec![String::new()];
+    let mut small = false;
+    for c in stem.chars() {
+        if !c.is_alphanumeric() || small && c.is_uppercase() {
+            words.push(String::new());
+        }
+        small = c.is_lowercase();
+        let last = words.last_mut().expect("there is one");
+        last.extend(c.to_lowercase().filter(|c| c.is_alphanumeric()));
+    }
+    CODE.contains(&&*kind)
+        && (set
+            || words.iter().any(|word| WORDS.contains(&&**word))
+            || folders
+                .to_ascii_lowercase()
+                .split('/')
+                .any(|folder| FOLDERS.contains(&folder)))
 }
 
 fn folder(name: &str) -> &str {
@@ -953,7 +941,8 @@ fn passes(
         git(copy.path(), &["add", "--force", "--all"], failed)?;
     }
     let _turn = (!storage::trial(state)).then(|| cores::take(None));
-    let out = sandbox::run(pool, &check.argv, copy.path(), CHECK_MS);
+    let run = || sandbox::run(pool, &check.argv, copy.path(), CHECK_MS);
+    let out = transport::ends_with_spool(run);
     Ok(out.is_ok_and(|out| out.success))
 }
 
@@ -1019,7 +1008,8 @@ fn consent(options: &Options, login: &str, pool: &Pool, helpers: &[&String]) -> 
         "For {}, as {login} on GitHub, {many}.\n\
          The oldest comes first. For each one, Spool\n\
          - writes \"{CLAIM}\" there, and takes that back if nothing comes of it,\n\
-         - gives the issue and public files of the project to one of these, once:",
+         - gives the issue and public files of the project to one of these, once. If its\n\
+         \x20 provider takes no call, the next one gets them:",
         options.repos.join(", then ")
     )?;
     for id in helpers {
@@ -1076,6 +1066,34 @@ fn title(text: &str) -> String {
     unlinked(&words).chars().take(120).collect()
 }
 
+/// Why nothing was sent.
+struct Miss {
+    reason: &'static str,
+    /// Whether the issue had its try. Something else can go wrong without a word about it.
+    tried: bool,
+    /// Whether this agent would do the same with the next issue.
+    away: bool,
+}
+
+impl Miss {
+    fn but(reason: &'static str) -> Self {
+        Self {
+            tried: false,
+            ..reason.into()
+        }
+    }
+}
+
+impl From<&'static str> for Miss {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            tried: true,
+            away: false,
+        }
+    }
+}
+
 struct Job<'a> {
     options: &'a Options,
     gh: &'a GitHub<'a>,
@@ -1096,18 +1114,31 @@ impl Job<'_> {
     }
 
     /// From the issue to the pull request, or why there is none.
-    fn work(
-        &self,
-        issue: &Issue,
-        worker: &String,
-        end: u64,
-    ) -> Result<Result<Value, &'static str>> {
+    fn work(&self, issue: &Issue, worker: &String, end: u64) -> Result<Result<Value, Miss>> {
         let (clone, pool) = (&self.clone, self.pool);
         let start = Instant::now();
         let limit = pool.resources[worker].input_limit();
         let (request, writable) = request(clone, issue, &self.names, limit)?;
-        let Some(reply) = ask(pool, self.state, worker, end, &request)? else {
-            return Ok(Err(if now() >= end { LIMIT } else { "agent_failed" }));
+        let stopped = || Ok(Err(Miss::but(STOPPED)));
+        if transport::interrupted() {
+            return stopped();
+        }
+        let answer = call(pool, self.state, worker, end, &request)?;
+        if transport::interrupted() {
+            return stopped();
+        }
+        let away = |reason| {
+            Ok(Err(Miss {
+                away: true,
+                ..Miss::but(reason)
+            }))
+        };
+        let reply = match answer {
+            Answer::Reply(reply) => reply,
+            _ if now() >= end => return Ok(Err(Miss::but(LIMIT))),
+            Answer::Refused => return away(REFUSED),
+            Answer::Broke => return away("agent_failed"),
+            Answer::Failed | Answer::Unusable => return Ok(Err("agent_failed".into())),
         };
         let edits = &reply.edits;
         if edits.is_empty()
@@ -1116,17 +1147,21 @@ impl Job<'_> {
                 .keys()
                 .all(|name| allowed(name, &self.names, &writable))
         {
-            return Ok(Err("no_valid_edits"));
+            return Ok(Err("no_valid_edits".into()));
         }
         let new: Vec<_> = edits
             .keys()
             .filter(|name| !self.names.contains(name))
             .collect();
         if ignored(clone, &new)? {
-            return Ok(Err("no_valid_edits"));
+            return Ok(Err("no_valid_edits".into()));
         }
-        if !passes(pool, self.state, clone, &self.names, &self.check, edits)? {
-            return Ok(Err("check_failed"));
+        let passes = passes(pool, self.state, clone, &self.names, &self.check, edits)?;
+        if transport::interrupted() {
+            return stopped();
+        }
+        if !passes {
+            return Ok(Err("check_failed".into()));
         }
         write(clone, edits)?;
         git(clone, &["add", "-u"], "could not stage the change")?;
@@ -1139,7 +1174,7 @@ impl Job<'_> {
             "could not read the change",
         )?;
         if changed.is_empty() {
-            return Ok(Err("no_valid_edits"));
+            return Ok(Err("no_valid_edits".into()));
         }
         let title = format!("{} (#{})", title(&issue.title), issue.number);
         git(
@@ -1148,14 +1183,18 @@ impl Job<'_> {
             "could not commit the change",
         )?;
         let pulls = self.gh.pulls()?;
+        // From here on it goes to the end, so that nothing is left half done.
+        if transport::interrupted() {
+            return stopped();
+        }
         if self.options.standing && !weekly::on(self.state) {
-            return Ok(Err("stopped"));
+            return stopped();
         }
         if self.full(&pulls) {
-            return Ok(Err(OPEN_PR_LIMIT));
+            return Ok(Err(Miss::but(OPEN_PR_LIMIT)));
         }
         if pulls.iter().any(|pull| pull.answers(self.gh.repo, issue)) {
-            return Ok(Err("somebody_else_was_faster"));
+            return Ok(Err("somebody_else_was_faster".into()));
         }
         let head = self.gh.push(clone, &issue.branch())?;
 
@@ -1214,7 +1253,7 @@ pub fn run(
         "this runs code that strangers wrote, so your pool needs a sandbox. Install bwrap on Linux, use sandbox-exec on macOS, or add `check_inside` as docs/sandbox.md says"
     );
     if let Some(seconds) = options.for_seconds {
-        return weekly::pass(pool, state, seconds);
+        return transport::takes_back(|| weekly::pass(pool, state, seconds));
     }
     ensure!(
         options.check.is_empty() || options.repos.len() == 1,
@@ -1230,14 +1269,18 @@ pub fn run(
         return Ok(weekly::cancelled());
     }
     let (mut left, mut all) = (options.limit, vec![]);
-    for repo in &options.repos {
-        let out = visit(options, (repo, &login), left, pool, state, &helpers)?;
-        left -= out["attempted"].as_u64().unwrap_or(0) as u32;
-        all.push(out);
-        if left == 0 {
-            break;
+    let mut helpers = Helpers::new(helpers);
+    transport::takes_back(|| {
+        for repo in &options.repos {
+            let out = visit(options, (repo, &login), left, pool, state, &mut helpers)?;
+            left -= out["attempted"].as_u64().unwrap_or(0) as u32;
+            all.push(out);
+            if left == 0 || transport::interrupted() {
+                break;
+            }
         }
-    }
+        anyhow::Ok(())
+    })?;
     let last = all.last().context("a project")?;
     Ok(if options.repos.len() == 1 {
         last.clone()
@@ -1246,14 +1289,39 @@ pub fn run(
     })
 }
 
+/// What is known of issues and projects.
+fn tried(state: &Path) -> Result<Map<String>> {
+    let kept = state.join(TRIED);
+    if kept.exists() {
+        return spec::read(&kept);
+    }
+    Ok(Map::new())
+}
+
+/// Keep something about one of them, or forget it. Another round can do so meanwhile.
+fn keep_tried(state: &Path, key: &str, now: Option<String>) -> Result<()> {
+    let _turn = turn(state)?;
+    let mut all = tried(state)?;
+    match now {
+        Some(now) => all.insert(key.into(), now),
+        None => all.remove(key),
+    };
+    store::save(&state.join(TRIED), &all)
+}
+
+/// Held while a file of the contributions is read and written.
+fn turn(state: &Path) -> Result<fs::File> {
+    store::lock_within(&state.join("contribute.lock"), Duration::from_secs(10))
+}
+
 /// Do so many jobs for one project.
-fn visit(
+fn visit<'a>(
     options: &Options,
     (repo, login): (&str, &str),
     limit: u32,
     pool: &Pool,
     state: &Path,
-    helpers: &[&String],
+    helpers: &mut Helpers<'a>,
 ) -> Result<Value> {
     let session = tempfile::tempdir()?;
     let gh = &GitHub::new(session.path(), repo);
@@ -1269,16 +1337,20 @@ fn visit(
     sandbox::prove(pool)?;
     fs::create_dir_all(state)?;
     look(pool, state)?;
-    let spent = "No agent has room for a job. Of a plan this takes only what the forecast in `spool usage` expects to expire unused, unless you add --use-plan.";
-    if free(pool, state, helpers, options)?.is_none() {
-        return report.end("limit_reached", spent);
+    if helpers.next(pool, state, options)?.is_none() {
+        return report.end("limit_reached", helpers.why(pool, state, options)?);
     }
     gh.gh(
         &["repo", "clone", repo, "project", "--", "--template="],
         "could not copy the project",
     )?;
     let clone = session.path().join("project");
-    let names = files(&clone)?;
+    let names = match files(&clone)? {
+        Ok(names) => names,
+        // A lasting yes asks again and again, and need not copy it each time.
+        Err(why) if options.standing => return report.end("cannot_copy", why),
+        Err(why) => bail!(why),
+    };
     if refuses(&clone) {
         return report.end(
             "agents_not_allowed",
@@ -1300,12 +1372,6 @@ fn visit(
         check,
     };
 
-    let kept = state.join(TRIED);
-    let mut tried: Map<String> = if kept.exists() {
-        spec::read(&kept)?
-    } else {
-        Map::new()
-    };
     let mut sound = false;
     for issue in gh.issues(&options.label)? {
         let number = issue.number;
@@ -1313,13 +1379,17 @@ fn visit(
             issue: number,
             reason,
         };
+        if transport::interrupted() {
+            return report.end(STOPPED, "You stopped it.");
+        }
         if report.attempted >= limit {
             break;
         }
         // Another try makes sense once the issue says something else.
         let key = format!("{}#{number}", repo.to_ascii_lowercase());
         let text = hash(&(&issue.title, &issue.body))?;
-        if tried.get(&key) == Some(&text) {
+        let before = tried(state)?.remove(&key);
+        if before.as_ref() == Some(&text) {
             report.skipped.push(skip("tried_before"));
             continue;
         }
@@ -1333,8 +1403,8 @@ fn visit(
             report.skipped.push(skip("taken"));
             continue;
         }
-        let Some((worker, end)) = free(pool, state, helpers, options)? else {
-            return report.end("limit_reached", spent);
+        let Some((mut worker, mut end)) = helpers.next(pool, state, options)? else {
+            return report.end("limit_reached", helpers.why(pool, state, options)?);
         };
         git(
             &job.clone,
@@ -1363,20 +1433,34 @@ fn visit(
         // Something else than the issue can go wrong once. The second time it is over too,
         // because each try asks an agent.
         let again = format!("again {text}");
-        let last = tried.insert(key.clone(), text).as_ref() == Some(&again);
+        let last = before.as_ref() == Some(&again);
+        let mut before = weekly::left(pool, state, &pool.resources[worker].group);
+        let done = loop {
+            let done = keep_tried(state, &key, Some(text.clone()));
+            let done = done.and_then(|()| job.work(&issue, worker, end));
+            let Ok(Err(miss)) = &done else { break done };
+            if miss.away {
+                helpers.leaves(worker);
+            }
+            // Its provider took no call, so nobody has seen the issue yet.
+            let next =
+                (miss.reason == REFUSED).then(|| helpers.next(pool, state, options).ok().flatten());
+            let Some((id, until)) = next.flatten() else {
+                break done;
+            };
+            (worker, end) = (id, until);
+            before = weekly::left(pool, state, &pool.resources[worker].group);
+        };
         let account = &pool.resources[worker].group;
-        let before = weekly::left(pool, state, account);
-        let done = store::save(&kept, &tried).and_then(|()| job.work(&issue, worker, end));
         if !matches!(done, Ok(Ok(_))) {
             gh.release(claim);
         }
         // This says nothing about the issue, so it can have another try.
-        match &done {
-            Ok(Err(LIMIT | OPEN_PR_LIMIT)) => drop(tried.remove(&key)),
-            Err(_) if !last => drop(tried.insert(key, again)),
-            _ => {}
-        }
-        let _ = store::save(&kept, &tried);
+        let _ = match &done {
+            Ok(Err(miss)) if !miss.tried => keep_tried(state, &key, None),
+            Err(_) if !last => keep_tried(state, &key, Some(again)),
+            _ => Ok(()),
+        };
         // What it took shows only once the plan is read again.
         let read = look(pool, state);
         let after = weekly::left(pool, state, account);
@@ -1398,7 +1482,7 @@ fn visit(
                 },
                 state: match &done {
                     Ok(Ok(_)) => "open",
-                    Ok(Err(reason)) => reason,
+                    Ok(Err(miss)) => miss.reason,
                     Err(_) => "failed",
                 }
                 .into(),
@@ -1407,11 +1491,13 @@ fn visit(
         )?;
         match done {
             Ok(Ok(opened)) => report.opened.push(opened),
-            Ok(Err(OPEN_PR_LIMIT)) => {
-                report.skipped.push(skip(OPEN_PR_LIMIT));
-                return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
-            }
-            Ok(Err(reason)) => report.failed.push(skip(reason)),
+            Ok(Err(miss)) => match miss.reason {
+                OPEN_PR_LIMIT => {
+                    report.skipped.push(skip(OPEN_PR_LIMIT));
+                    return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
+                }
+                reason => report.failed.push(skip(reason)),
+            },
             // Say what was opened before, whatever went wrong now.
             Err(error) if report.opened.is_empty() => return Err(error),
             Err(error) => return report.end("failed", &format!("{error:#}")),
@@ -1505,6 +1591,13 @@ mod tests {
             "CMakeLists.txt",
             "test_added.py",
             "added_test.py",
+            "tests.py",
+            "src/more.test.js",
+            "src/more-spec.ts",
+            "src/MoreTest.java",
+            "src/more_spec.rb",
+            "jest.config.js",
+            "src/main.rs",
         ] {
             assert!(!allowed(name, &names, &writable), "{name}");
         }
@@ -1518,6 +1611,19 @@ mod tests {
         assert!(!allowed("conftest.py", &names, &["src/c.py".into()]));
         assert!(!allowed("added", &names, &["src/c.py".into()]));
         assert!(allowed("src/added.rs", &names, &["src/c.py".into()]));
+        // `cargo test` and `node --test` take what is in these folders, whatever its name is.
+        for (there, new, ok) in [
+            ("tests/c.rs", "tests/more.rs", false),
+            ("src/bin/c.rs", "src/bin/more.rs", false),
+            ("test/c.js", "test/more.mjs", false),
+            ("tests/c.rs", "tests/more.json", true),
+            ("tests/test_c.py", "tests/helper.py", true),
+            ("src/c.js", "src/latest.js", true),
+            ("src/c.js", "src/config.js", true),
+            ("src/c.js", "src/inspect.js", true),
+        ] {
+            assert_eq!(allowed(new, &[there.into()], &[there.into()]), ok, "{new}");
+        }
     }
 
     #[test]

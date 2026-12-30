@@ -64,7 +64,8 @@ somewhere or to approve an update, somebody has to be at the computer.
 
 In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
 can watch, write notes and pause, but starts and answers nothing until you allow the new
-version in the app. If only limits went down, it goes on as before. When this factory rests while
+version in the app. To turn phone access off or remove a phone there, you need not allow it
+first. If only limits went down, it goes on as before. When this factory rests while
 another one on the computer works, the first page says so.
 
 ## On the phone
@@ -76,7 +77,8 @@ how old everything is. It goes on by itself once there is a connection again.
   waits in **Inbox**. Open the inbox to answer it. A stale reading shows what was last seen, not
   what is working now. Coming back to the page keeps the view you chose.
 - The host groups describe worker configuration, not where a call ran. Jobs lists up to 60
-  jobs belonging to this pool; Home queue totals can include other eligible work.
+  jobs of this pool, and what is open goes on after an edit of it. What runs comes first,
+  then what is stuck, what waits and the latest results. Home queue totals can include more.
 - **Persistent agents** have a list of their own, with the age of the last sign of each. A dashed
   mark in the loop is a [report from your computer](team.md#current-activity-reported-by-the-owner)
   that one works now. It ends after two minutes unless it is renewed, also between two looks, and
@@ -119,7 +121,8 @@ takes the page off your network.
 
 A [chat app](chat.md) needs no private network. Or use your own reverse proxy. It has
 to give you a private HTTPS address, pass on the `Host` header and forward to
-`http://127.0.0.1:8470`:
+`http://127.0.0.1:8470` with HTTP/1.1. Many versions of nginx need `proxy_http_version 1.1;`
+for that. With HTTP/1.0 the page only says "Request refused".
 
 ```sh
 spool remote pair --url https://spool.internal.example

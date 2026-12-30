@@ -10,6 +10,8 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
+from functools import cache
+import io
 import json
 import os
 from pathlib import Path
@@ -33,6 +35,7 @@ if not globals().get("READY"):
 
 LIMIT = 16 * 1024 * 1024
 MAX_ITEMS = 128
+MAX_LABEL_LENGTH = 128
 MAX_ROWS = 1024
 MAX_PAGES = 16
 LIVE_TIMEOUT = 72
@@ -68,7 +71,6 @@ ALIASES.update(
         "openai-developer-docs": "openai-docs",
         "openaideveloperdocs": "openai-docs",
         "post-hog": "posthog",
-        "microsoftteams": "microsoft-teams",
         "chrome-dev-tools": "chrome-devtools",
         "teams": "microsoft-teams",
         "sharepoint": "microsoft-sharepoint",
@@ -81,10 +83,11 @@ ALIASES.update(
     }
 )
 ALIASES.update(
-    ("google" + name, "google-" + name)
-    for name in "calendar contacts docs drive sheets slides workspace".split()
+    (name.replace("-", ""), name)
+    for name in LABELS
+    if name.startswith(("google-", "microsoft-"))
 )
-NORMALIZE = str.maketrans(" _", "--")
+NORMALIZE = str.maketrans(" _ABCDEFGHIJKLMNOPQRSTUVWXYZ", "--abcdefghijklmnopqrstuvwxyz")
 PYTHON = {
     "anthropic": "anthropic",
     "claude_agent_sdk": "claude-agent",
@@ -95,6 +98,28 @@ PYTHON = {
     "openai_agents": "openai-agents",
     "xai_sdk": "xai",
 }
+
+
+def python_spellings(name):
+    parts = name.split("_")
+    variants = [parts[0]]
+    for part in parts[1:]:
+        variants = [
+            variant + separator + part
+            for variant in variants
+            for separator in ("-", "_")
+        ]
+    return tuple(variants)
+
+
+# SDK names may use hyphens or underscores after the first component.
+PYTHON_PREFIXES = tuple(
+    spelling + "-" + digit
+    for name in PYTHON
+    for spelling in python_spellings(name)
+    for digit in "0123456789"
+)
+
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
     "@anthropic-ai/claude-agent-sdk": "claude-agent",
@@ -133,9 +158,9 @@ def decode(raw):
 
 
 def label(name):
-    if not isinstance(name, str) or not name.isascii() or len(name) > 128:
+    if not isinstance(name, str) or not name.isascii() or len(name) > MAX_LABEL_LENGTH:
         return None
-    return ALIASES.get(name) or ALIASES.get(name.lower().translate(NORMALIZE))
+    return ALIASES.get(name) or ALIASES.get(name.translate(NORMALIZE))
 
 
 def item(key, *, enabled=None, reachable=None, callable=None, auth="unknown", tools=None):
@@ -153,15 +178,13 @@ def source(state):
 def merge(known, record):
     if not record or not record["id"]:
         return 1
-    key = record["id"]
-    if key not in known:
-        known[key] = record
-    else:
+    current = known.setdefault(record["id"], record)
+    if current is not record:
         # Multiple scopes may disagree. Never mix positive evidence from
         # distinct installations to invent a single working connection.
         for field, value in record.items():
-            if known[key][field] != value:
-                known[key][field] = "unknown" if field == "auth" else None
+            if current[field] != value:
+                current[field] = "unknown" if field == "auth" else None
     return 0
 
 
@@ -222,8 +245,11 @@ def plugin(name, row):
 
 def claude_plugins(raw):
     def project(row):
-        require(isinstance(row["id"], str))
-        return plugin(row["id"].partition("@")[0], row)
+        name = row["id"]
+        require(isinstance(name, str))
+        # A longer prefix cannot match a public label.
+        end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
+        return plugin(name[:end] if end >= 0 else name, row)
 
     return collect(decode(raw), project)
 
@@ -255,7 +281,12 @@ def sdks(labels):
 
 def real_directory(path):
     try:
-        return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
+        info = os.stat(path, follow_symlinks=False)
+        # Windows reparse points can still have directory mode.
+        tag = getattr(info, "st_reparse_tag", 0)
+        if tag:
+            return False
+        return stat.S_ISDIR(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
 
@@ -277,9 +308,10 @@ def python_sdks():
         site.getusersitepackages(),
         *(site.getsitepackages() or ()), 
     ):
-        if root and os.path.isabs(root):
-            # Without trailing separators or ".", islink sees the link; ".." stays.
-            roots.add(str(Path(root)))
+        root = Path(root or "")
+        if root.is_absolute():
+            # Keep ".." intact in case it follows a symlink.
+            roots.add(str(root))
 
     def scan(root):
         try:
@@ -288,23 +320,30 @@ def python_sdks():
             return
         with entries:
             for entry in entries:
-                lower = entry.name.lower()
-                if not lower.endswith(".dist-info"):
+                if entry.name[-10:].lower() != ".dist-info":
                     continue
-                name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
-                name = name.replace("-", "_")
+                lower = entry.name.lower()
+                if not lower.startswith(PYTHON_PREFIXES):
+                    continue
+                version = re.search(r"-[0-9]", lower)
+                if not version:
+                    continue
+                name = lower[:version.start()].replace("-", "_")
+                sdk = PYTHON.get(name)
+                if sdk is None:
+                    continue
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
-                        name in PYTHON
-                        and "0" <= version[:1] <= "9"
-                        and entry.is_dir(follow_symlinks=False)
+                        real_directory(entry.path)
+                        if WINDOWS
+                        else entry.is_dir(follow_symlinks=False)
                     ):
-                        yield PYTHON[name]
+                        yield sdk
 
     return sdks(
         label
         for root in roots
-        if not os.path.islink(root)
+        if (real_directory(root) if WINDOWS else not os.path.islink(root))
         for label in scan(root)
     )
 
@@ -312,8 +351,13 @@ def python_sdks():
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(filter(os.path.isabs, entries))
-    return filtered or os.pathsep.join(filter(os.path.isabs, os.defpath.split(os.pathsep)))
+
+    def absolute(entry):
+        # Before Python 3.13, Windows isabs accepted \bin on the current drive.
+        return os.path.isabs(entry) and (not WINDOWS or Path(entry).is_absolute())
+
+    filtered = os.pathsep.join(filter(absolute, entries))
+    return filtered or os.pathsep.join(filter(absolute, os.defpath.split(os.pathsep)))
 
 
 def executable(name, path=None):
@@ -332,21 +376,15 @@ def node_sdks(path=None):
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
-    roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
-        appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata):
-            appdata_dir = Path(appdata)
-            if real_directory(appdata_dir):
-                roots.add(appdata_dir / "npm")
-    prefix = "node_modules" if WINDOWS else "lib/node_modules"
-    dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
-    scopes = {}
-
-    def scope_directory(path):
-        if path not in scopes:
-            scopes[path] = real_directory(path)
-        return scopes[path]
+        roots = {Path(binary).parent}
+        appdata = Path(os.environ.get("APPDATA", ""))
+        if appdata.is_absolute() and real_directory(appdata):
+            roots.add(appdata / "npm")
+    else:
+        roots = {Path(node).parent.parent / "lib" for node in (binary, os.path.realpath(binary))}
+    dirs = (root / "node_modules" for root in roots)
+    scope_directory = cache(real_directory)
 
     return sdks(
         label
@@ -363,6 +401,7 @@ def server(child, found):
     budget, index = LIMIT, 0
 
     def send(method, **extra):
+        require(budget > 0)
         child.stdin.write(json.dumps(dict(method=method, **extra)).encode() + b"\n")
         child.stdin.flush()
 
@@ -371,22 +410,23 @@ def server(child, found):
         index += 1
         send(method, id=index, params=params)
         for _ in range(128):
-            raw = child.stdout.readline(budget + 1)
+            raw = child.stdout.readline(budget)
             budget -= len(raw)
             require(budget >= 0 and raw.endswith(b"\n"))
             frame = decode(raw)
             require(isinstance(frame, dict))
             if "id" not in frame and isinstance(frame.get("method"), str):
+                require(budget > 0)
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
-            if "error" in frame:
-                require("result" not in frame and isinstance(frame["error"], dict))
-                if frame["error"].get("code") == -32601:
-                    raise Unsupported()
-                raise MethodFailed()
-            require(isinstance(frame["result"], dict))
-            return frame["result"]
+            result = frame.get("result")
+            if isinstance(result, dict) and "error" not in frame:
+                return result
+            error = frame.get("error")
+            if isinstance(error, dict) and "result" not in frame and error.get("code") == -32601:
+                raise Unsupported()
+            raise MethodFailed()
         raise ValueError()
 
     client = dict(name="spool", title="Spool", version="1")
@@ -419,14 +459,18 @@ def server(child, found):
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
         total += len(page["data"])
         require(total <= MAX_ROWS)
+        cursor = page["nextCursor"]
+        if cursor is not None:
+            # Each earlier page supplied one distinct cursor.
+            if not budget or len(seen) + 1 == MAX_PAGES:
+                break
+            require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         # One bad row fails the whole listing, so check before asking for more.
         for row in page["data"]:
             other += merge(known, mcp(row))
-        cursor = page["nextCursor"]
         if cursor is None:
             found["codex_mcp"] = finish(known, other)
             return
-        require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         seen.add(cursor)
         params["cursor"] = cursor
     raise ValueError()
@@ -451,15 +495,17 @@ def run_cli(command, cwd, env, deadline, found=None):
             if found is not None:
                 with child.stdin:
                     return server(child, found)
-            # read(n) reserves all n bytes first, so ask for a little at a time.
-            raw = bytearray()
-            while len(raw) <= LIMIT:
-                chunk = child.stdout.read1(min(65536, LIMIT + 1 - len(raw)))
-                if not chunk:
+            # Buffered reads reserve the requested size even for short help text.
+            output, budget = io.BytesIO(), LIMIT
+            while True:
+                raw = child.stdout.read(min(64 * 1024, budget + 1))
+                if not raw:
                     break
-                raw += chunk
-            require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
-            return bytes(raw)
+                budget -= len(raw)
+                require(budget >= 0)
+                output.write(raw)
+            require(exited.result(timeout=1) == 0)
+            return output.getvalue()
 
     def kill():
         with suppress(OSError):
@@ -492,20 +538,22 @@ def scan(cli, binary, keys, deadline, path=None):
     try:
         # Background services may start without HOME; use the account's own.
         home = os.environ.get("HOME", os.path.expanduser("~"))
-        if not home or not os.path.isabs(home):
+        if not home or not Path(home).is_absolute():
             if WINDOWS:
                 home = os.environ.get("USERPROFILE")
             else:
                 import pwd
 
                 home = pwd.getpwuid(os.getuid()).pw_dir
-        require(home and os.path.isabs(home))
+            require(home and Path(home).is_absolute())
         # Relative or empty entries resolve against the scratch directory below.
         env = {"HOME": home, "PATH": path or search_path()}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
+            require(Path(env["SYSTEMROOT"]).is_absolute())
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
             # Scratch files must not land in the shared system temp directory.
+            cwd = os.path.abspath(cwd)
             env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)
@@ -518,14 +566,14 @@ def scan(cli, binary, keys, deadline, path=None):
                 cmd = [binary, "plugin", "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                except (FileNotFoundError, FutureTimeout):
+                except (OSError, FutureTimeout):
                     raise
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without
                     # --json from a broken one. Each start of the CLI is the slow step.
                     help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
                     if not re.search(
-                        rb"(?m)^[ \t]+(?:-[a-zA-Z],[ \t]+)?--json(?:[ \t,]|\r?$)", help_text
+                        rb"(?m)^[ \t]+(?:-[a-zA-Z][, \t]+)?--json(?:[ \t,]|\r?$)", help_text
                     ):
                         raise Unsupported()
                     raise
@@ -543,6 +591,13 @@ def scan(cli, binary, keys, deadline, path=None):
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
     path = search_path()
+
+    def probe(cli, keys):
+        binary = executable(cli, path)
+        if refresh and binary:
+            return scan(cli, binary, keys, deadline, path)
+        return {key: source("offline" if binary else "missing") for key in keys}
+
     sources = {}
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
@@ -552,12 +607,7 @@ def inventory(refresh):
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        binary = executable(cli, path)
-        if refresh and binary:
-            jobs[keys] = background(scan, cli, binary, keys, deadline, path)
-        else:
-            for key in keys:
-                sources[key] = source("offline" if binary else "missing")
+        jobs[keys] = background(probe, cli, keys)
 
     wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
     for keys, job in jobs.items():
@@ -571,21 +621,38 @@ def inventory(refresh):
 def main(args):
     if args not in ([], ["--refresh"]):
         print(
-            "Unknown arguments. Run integrations.py with no arguments or with --refresh.",
+            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
+            "Add --refresh to also ask local CLIs for metadata.",
             file=sys.stderr,
         )
         return 2
+
+    def write_error():
+        print(
+            "Could not write the integration inventory. "
+            "Redirect stdout to a writable file and retry.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if sys.stdout is None:
+        return write_error()
     try:
-        print(json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True))
-        return 0
+        result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
     except Exception:
         hint = (
             "Retry without --refresh to check local SDKs only."
             if args
-            else "Check local environment and retry."
+            else "From the adapters directory, run python3 -I -S integrations.py "
+            "to retry the local SDK check in isolated mode."
         )
         print("Integration inventory unavailable. " + hint, file=sys.stderr)
         return 1
+    try:
+        print(result, flush=True)
+        return 0
+    except Exception:
+        return write_error()
 
 
 if __name__ == "__main__":

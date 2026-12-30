@@ -1090,7 +1090,7 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
 
 /// This program again, just as a person would start it.
 pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(crate::upkeep::program()?);
     command
         .current_dir(path.parent().context("pool folder")?)
         .arg("--pool")
@@ -1594,6 +1594,34 @@ fn fit(text: &str, most: usize) -> String {
     text[..end].trim_end().into()
 }
 
+/// Whether an agent only filled in the line, as in "None." or "N/A - all is done". A real
+/// question can begin like that too, as in "None of the names fit". So up to the first stop
+/// there may be no other words, and no question after it. `adapters/worker.py` does the same.
+fn asks_nothing(text: &str) -> bool {
+    let text = text.to_lowercase().replace(" -", ". ");
+    let text = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let stops = ['.', '!', ';', ':', '(', '\n', '–', '—'];
+    let (first, rest) = text.split_once(stops).unwrap_or((text, ""));
+    let words = first.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let among = |all: &str| {
+        let is = |word: &&&str| all.split(' ').any(|one| one == **word);
+        words.iter().filter(is).count()
+    };
+    let enough =
+        among("none nothing n na question questions need needed required necessary applicable");
+    let more = among(
+        "no not a input action change further more other open at this the time moment for now so far from you operator to ask is are thanks",
+    );
+    match words[..] {
+        [] | ["no"] => !rest.contains(char::is_alphanumeric),
+        ["no" | "not" | "none" | "nothing" | "n" | "na", ..] => {
+            enough > 0 && enough + more == words.len() && !text.contains('?')
+        }
+        _ => false,
+    }
+}
+
 impl Question {
     fn new(from: &str, text: &str, choices: &[impl AsRef<str>]) -> Self {
         let choices = choices.iter().map(|c| fit(c.as_ref(), MAX_CHOICE));
@@ -1669,7 +1697,8 @@ impl Question {
             }
         }
         let found = Self::new(from, &words.join("\n"), &choices);
-        (!found.text.is_empty()).then(|| (found, text[..start].trim_end()))
+        let asks = !found.text.is_empty() && (!choices.is_empty() || !asks_nothing(&found.text));
+        asks.then(|| (found, text[..start].trim_end()))
     }
 
     /// Its choices, and one more. A choice has its number for a name. What it says
@@ -2341,6 +2370,64 @@ mod tests {
         let (question, _) =
             Question::find("a\u{1b}[2J", "Ask the operator: \u{1b}[31mRed?").unwrap();
         assert!(!question.text.contains('\u{1b}') && !question.from.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn an_agent_that_needs_nothing_asks_nothing() {
+        let asks = |text: &str| {
+            let text = format!("Done.\n\n**Ask the operator:** {text}");
+            Question::find("a", &text).map(|(question, _)| question.text)
+        };
+        // The same lines are in `adapters/test_worker.py`.
+        for text in [
+            "None",
+            "none.",
+            "N/A",
+            "n/a.",
+            "Nothing",
+            "no",
+            "No.",
+            "-",
+            "...",
+            "None at this time.",
+            "None at the moment",
+            "None needed.",
+            "No questions",
+            "No questions at this time.",
+            "No further input needed from the operator.",
+            "No need to ask.",
+            "Not applicable.",
+            "**None.**",
+            "\"None.\"",
+            "(none)",
+            "`N/A`",
+            "None, thanks!",
+            "**None.** The change is complete.",
+            "None. I would merge it as it is.",
+            "N/A - the fix is complete",
+            "Nothing — all tests pass.",
+            "No questions: the names are clear.",
+        ] {
+            assert_eq!(asks(text), None, "{text}");
+        }
+        for text in [
+            "None of the names fit. I would take quiet.",
+            "None. Or should I drop the old name?",
+            "Nothing says which name to use. I would take quiet.",
+            "No test covers this. I would add one.",
+            "No. 5 is broken. I would leave it out.",
+            "No input for this task. I would skip it.",
+            "No key is set, so I need one.",
+            "No? I would keep it.",
+            "No further action needed, but I need a key.",
+            "Not sure which name. I would take quiet.",
+            "N of the names is free. I would take it.",
+        ] {
+            assert_eq!(asks(text).as_deref(), Some(text));
+        }
+        assert!(asks("None of them?\n- yes\n- no").is_some());
+        assert!(asks("Nothing\n- one\n- two").is_some());
+        assert!(asks("None.\n\nWhich file did you mean by it?").is_none());
     }
 
     #[test]

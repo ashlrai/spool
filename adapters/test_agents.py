@@ -125,6 +125,21 @@ class LinesTests(Desk):
         return [dict(type="step_start", part=dict(id="1")), dict(type="text", part=dict(id="t", text=said)),
                 dict(type="step_finish", part=dict(id="f", reason=reason, tokens=tokens))]
 
+    def test_a_list_of_all_messages_is_read_to_its_last_words(self):
+        """Mistral Vibe 3.2.8 printed this, but for what was said."""
+        def message(role, text):
+            return dict(id=role, turnId="turn-1", inputEntryId=None, createdAt=1797998639971, generationStatus="completed", type="message", role=role,
+                        content=[dict(type="text", text=text)], source="harness", userDisplayContent=None, outcome=None)
+        said = "I looked at both.\n\nAsk the operator: Which of the two names?\n- old\n- new"
+        messages = [message("user", "Fix the sum."), message("assistant", "First I look around."), message("assistant", said)]
+        for spaces in 2, None:
+            # The question reaches the person only as a line of its own.
+            code, reply = self.told(json.dumps(messages, indent=spaces))
+            self.assertEqual((code, reply), (0, dict(brief=said, edits={"sum.py": "a + b\n"})))
+        # An answer in words can begin with the same letter.
+        code, reply = self.told("[x] Fixed the sum.")
+        self.assertEqual((code, reply["brief"]), (0, "[x] Fixed the sum."))
+
     def test_a_plain_line_beside_the_events_changes_nothing(self):
         fixed = {"sum.py": "a + b\n"}
         for at in range(4):

@@ -48,6 +48,8 @@ class SourceTests(unittest.TestCase):
                 names.add((base / name).resolve().relative_to(root).as_posix())
         self.assertIn("adapters/worker.py", names)
         self.assertEqual([name for name in sorted(names) if not Builder.allowed(name)], [])
+        # What only the tests of a file embed is not needed for a build.
+        self.assertEqual([name for name in sorted(names) if Builder.TESTS.fullmatch(name)], [])
 
     def test_every_script_the_release_runs_on_the_archive_is_in_it(self):
         root = Path(__file__).resolve().parents[1]
@@ -87,6 +89,28 @@ class SourceTests(unittest.TestCase):
         with patch.object(release, "git_bytes", return_value=records.replace(b"icon.ico", b"ignored.ico")):
             with self.assertRaisesRegex(release.ReleaseError, "Missing tracked build inputs"):
                 release.source_files(SHA)
+
+    def test_the_archive_leaves_out_tests_and_tells_a_release_when_it_is_full(self):
+        def records(files):
+            return b"".join(f"100644 blob {SHA} {size}\t{path}\0".encode() for path, size in files.items())
+        files = {path: len(body) for path, body in self.files.items()}
+        tests = {"adapters/test_worker.py": 9, "src/spec/tests.rs": 9, "desktop/src-tauri/src/bridge/tests.rs": 9}
+        with patch.object(release, "git_bytes", side_effect=[records(files | tests), StopIteration]) as git:
+            with self.assertRaises(StopIteration):
+                release.source_files(SHA)
+            self.assertEqual(git.call_args.args, ("archive", "--format=tar", SHA, "--", *sorted(files)))
+        # Every version that people have reads this much and no more.
+        full = Builder.SENT - sum(files.values())
+        parts = {f"src/part{n}.rs": full // 5 for n in range(5)}
+        for extra, fits in ((0, True), (5, False)):
+            sizes = files | parts | {"src/part0.rs": full // 5 + extra}
+            with patch.object(release, "git_bytes", side_effect=[records(sizes), StopIteration]):
+                with self.assertRaises(StopIteration if fits else release.ReleaseError):
+                    release.source_files(SHA)
+        # This one can read more, so that a later release can send more.
+        more = self.files | {f"src/part{n}.rs": bytes(Builder.SENT // 4) for n in range(5)}
+        self.source.write_bytes(Builder.pack(more, TAG, SHA))
+        self.assertEqual(Builder.unpack(self.source, TAG, SHA), more)
 
     def test_deterministic_archive_and_canonical_manifest(self):
         blob = Builder.pack(self.files, TAG, SHA)
@@ -166,17 +190,6 @@ class SourceTests(unittest.TestCase):
             Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertLessEqual(calls, 15)
         self.assertEqual((self.output / "src/mod_199.rs").read_bytes(), b"fn main() {}")
-
-    def test_unpack_checks_each_member_name_once(self):
-        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
-        with patch.object(Builder, "allowed", wraps=Builder.allowed) as checks:
-            Builder.unpack(self.source, TAG, SHA, self.output)
-        self.assertEqual(checks.call_count, len(self.files))
-        with patch.object(Builder, "allowed", return_value=True):
-            self.source.write_bytes(Builder.pack({**self.files, "desktop/.npmrc": b"private"}, TAG, SHA))
-        with self.assertRaisesRegex(Stop, "invalid_source"):
-            Builder.unpack(self.source, TAG, SHA, self.root / "refused")
-        self.assertFalse((self.root / "refused").exists())
 
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",

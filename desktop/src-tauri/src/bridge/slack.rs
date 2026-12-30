@@ -8,7 +8,7 @@ pub(super) use send::{Approval, confirm, review};
 
 // A single-use fingerprint of the private review, cleared on workspace or
 // access changes. No body, service identity or permanent approval is saved.
-pub(super) type Gate = Mutex<Option<[u8; 32]>>;
+pub(super) type Gate = super::Gate<Option<[u8; 32]>>;
 
 fn validate(pool: &str, id: &str) -> Result<()> {
     ensure!(digest(pool), "Invalid team pool");
@@ -235,7 +235,7 @@ mod tests {
             "id":"one","expect":hash,"sender":"U12345678","timestamp":null}))
             .is_err()
         );
-        let pages = Mutex::default();
+        let pages = Gate::default();
         for id in ["-flag", "_", "abc,def", "../foo", &"z".repeat(65)] {
             assert!(replies(&pages, &hash, id, |_| panic!()).is_err());
         }
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn each_page_requires_the_same_shared_delivered_thread() -> Result<()> {
         let hash = "a".repeat(64);
-        let pages = Mutex::default();
+        let pages = Gate::default();
         for id in ["three", "four", "child", "missing"] {
             let row = replies(&pages, &hash, id, |args| {
                 assert_eq!(args, ["bus", "--expect-pool", &hash, "status"]);
@@ -263,7 +263,7 @@ mod tests {
             })?;
             assert_eq!(out["state"], "pool_changed");
         }
-        let _active = pages.lock().unwrap();
+        let _active = pages.try_lock().unwrap();
         assert_eq!(
             replies(&pages, &hash, "one", |_| panic!())?["state"],
             "busy"
@@ -276,7 +276,7 @@ mod tests {
         let hash = "b".repeat(64);
         let read = |result: Value| {
             // A fresh bridge must also continue from the saved position.
-            replies(&Mutex::new(None), &hash, "one", |args| {
+            replies(&Gate::default(), &hash, "one", |args| {
                 if args.last() == Some(&"status") {
                     return Ok(status(&hash));
                 }
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn errors_project_only_allowed_states() -> Result<()> {
         let hash = "c".repeat(64);
-        let pages = Mutex::default();
+        let pages = Gate::default();
         for state in ["missing_oauth", "invalid_auth", "private-diagnostics"] {
             let out = replies(&pages, &hash, "two", |args| {
                 if args.last() == Some(&"status") {

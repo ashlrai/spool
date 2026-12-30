@@ -47,7 +47,8 @@ Mac and `bwrap` on Linux. If neither works, it stops.
 
 A comment, `Taking this.`, under the issue, and a pull request in your name, from a fork if you
 cannot write to the project. It says that nobody has read the change yet. Read it yourself,
-because your name is on it. If nothing comes of a job, the comment goes away again.
+because your name is on it. If nothing comes of a job, the comment goes away again, also when
+you end it with Ctrl-C.
 
 Below that stand the agent, its model and effort, the minutes, the tokens, the tries and the
 check. They help everybody to pick the right agent for a job. There is no path, no command and
@@ -106,4 +107,8 @@ no network and 30 minutes.
 
 `status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`
 or `CONTRIBUTING.md` that it wants no agents gets nothing. An issue that was tried waits until
-its text changes, and a project without jobs is looked at again after an hour.
+its text changes, and a project without jobs is looked at again after an hour. One that Spool
+cannot copy is looked at once a day, and `--results` says so.
+
+An agent that is at its limit, signed out or broken is no try. The next agent of yours gets the
+issue, and without one it stays open for the next time.

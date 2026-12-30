@@ -862,24 +862,26 @@ class WatchTests(unittest.TestCase):
                     [json.loads(x)["event"] for x in output.getvalue().splitlines()], expected
                 )
 
-    def test_spool_path_drops_relative_command_directories(self):
+    def test_the_queue_gets_the_programs_and_the_home_of_the_person_and_no_secret(self):
+        # A mission for a public project asks GitHub whether that is true, as this person.
         real = subprocess.run
-        paths = []
+        said = []
 
         def run(*args, **kwargs):
-            paths.append(kwargs["env"]["PATH"])
+            said.append(kwargs["env"])
             return real(*args, **kwargs)
 
         path = os.pathsep.join(("relative", str(self.root), ""))
+        given = {"PATH": path, "HOME": str(self.root), "WATCH_SECRET": "PRIVATE"}
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
-            with patch.object(watch.os, "defpath", path), patch.object(
+            with patch.dict(watch.os.environ, given, clear=True), patch.object(
                 subprocess, "run", run
             ):
                 self.assertEqual(watch.main(), 0)
-        self.assertTrue(paths)
-        for value in paths:
-            self.assertEqual(value.split(os.pathsep), [str(self.root)])
+        self.assertTrue(said)
+        for env in said:
+            self.assertEqual(env, {"PATH": str(self.root), "HOME": str(self.root)})
 
     def test_closed_output_exits_cleanly_and_keeps_the_job(self):
         reader, writer = os.pipe()

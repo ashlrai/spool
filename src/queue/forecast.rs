@@ -178,7 +178,7 @@ fn plans(engine: &Engine<'_>, ledger: &Ledger, at: u64) -> Value {
         let (jobs, since) = history.of(&ids, at);
         let times: Vec<_> = jobs.iter().map(|job| job.worked()).collect();
         let size = levels.get(window).and_then(|levels| {
-            let (bps, seen) = leftover::took(levels, since, &times);
+            let (bps, seen) = leftover::took(levels, holdings::length(pool, window), since, &times);
             (seen >= cost::ENOUGH && bps > 0.0).then_some(bps / seen)
         });
         let row = &usage["windows"][window];

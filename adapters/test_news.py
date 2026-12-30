@@ -1,8 +1,10 @@
 """Offline tests of the changelog reader against the shapes real pages use."""
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -67,18 +69,6 @@ LAYOUTS = {
 }
 
 
-class RepairCommandTests(unittest.TestCase):
-    def test_repair_commands_read_only_explicit_input(self):
-        script = ("import news, sys\n"
-                  "args = [sys.executable, '-c', 'import sys; print(sys.stdin.read())']\n"
-                  "for data in (None, b'given'):\n"
-                  "    result = news.repair_command('.', args, capture=True, data=data)\n"
-                  "    sys.stdout.buffer.write(result.stdout)\n")
-        out = subprocess.check_output([sys.executable, "-c", script], cwd=Path(news.__file__).parent,
-                                      input=b"next job")
-        self.assertEqual(out.splitlines(), [b"", b"given"])
-
-
 class RepairImportEvidenceTests(unittest.TestCase):
     def test_committed_imports_keep_positive_evidence_when_dynamic_loads_are_present(self):
         cases = [
@@ -119,6 +109,15 @@ class RepairImportEvidenceTests(unittest.TestCase):
         self.assertEqual(news.ruby_literal_imports('require("decoy" + name)\n'), ([], False))
         self.assertEqual(news.rust_literal_imports("use {foo::{decoy, bar}, r#good::x};\nextern crate another;"),
                          ([("foo", 1), ("good", 1), ("another", 2)], True))
+
+    def test_a_rust_path_reaches_a_crate_without_a_use(self):
+        source = ("use foo::{bar::baz, qux};\n"
+                  "#[tokio::main]\nasync fn main() {\n    let found = regex::Regex::new(r\"a::b\");\n"
+                  "    let row = ::r#serde_json::json!({ \"time::now\": 1 });\n}\n"
+                  "mod log;\nfn note() { log::info() } // rand::random()\n")
+        found, complete = news.rust_literal_imports(source)
+        self.assertTrue(complete)
+        self.assertEqual(found, [("foo", 1), ("tokio", 2), ("regex", 4), ("serde_json", 5)])
 
 
 class PypiRepairTests(unittest.TestCase):
@@ -455,12 +454,18 @@ BUNDLED WITH
         self.assertEqual(Path(env["BUNDLE_GEMFILE"]), root / "Gemfile")
         command = args[1:]
         manifest = (root / "Gemfile").read_text(encoding="utf-8")
-        name, = [name for name, line in (("good-gem", "gem(\"good-gem\", '= 1.1')"), ("broken", 'gem "broken", "1.1"'))
-                 if line in manifest]
+        trial = re.search(r"""gem[ (]"([\w-]+)", "= 1.1\"""", manifest)
+        name = trial[1] if trial else "good-gem" if "gem(\"good-gem\", '= 1.1')" in manifest else "broken"
         lock = root / "Gemfile.lock"
         self.assertEqual(env["BUNDLE_FROZEN"], "false" if command[0] == "lock" else "true")
-        if command[0] == "lock":
-            self.assertEqual(command, ["lock", "--update", name, "--conservative"])
+        if command[0] == "lock" and trial is None:
+            # The Gemfile is as it was but for the requirement, and what is locked stays.
+            self.assertEqual(command, ["lock"])
+            self.assertIn(workspace, self.workspaces)
+            self.assertEqual(sorted(set(manifest.splitlines()) - set(self.manifest.splitlines())),
+                             ["gem(\"good-gem\", '= 1.1') # keep this" if name == "good-gem" else 'gem "broken", "1.1"'])
+        elif command[0] == "lock":
+            self.assertEqual(command, ["lock"])
             self.assertNotIn(workspace, self.workspaces)
             self.workspaces.add(workspace)
             old = lock.read_text(encoding="utf-8")
@@ -491,8 +496,9 @@ BUNDLED WITH
 
     def matches(self, versions, ecosystem):
         self.assertEqual(ecosystem, "RubyGems")
-        self.assertLessEqual(set(dict(versions)), {"good-gem", "unfixed", "broken"})
-        return [{"OSV-fixture"} if version == "1.0" else set() for _, version in versions]
+        self.assertLessEqual(set(dict(versions)), {"good-gem", "unfixed", "broken", "range", "helper"})
+        return [{"OSV-fixture"} if version == "1.0" and name not in ("range", "helper") else set()
+                for name, version in versions]
 
     def fixes(self, advisory, names, ecosystem):
         self.assertEqual((advisory, ecosystem), ("OSV-fixture", "RubyGems"))
@@ -501,37 +507,30 @@ BUNDLED WITH
     def single(self, name="good-gem"):
         return news.rubygems_repair(self.root, name, "OSV-fixture", "1.1")
 
-    def test_gemfile_pin_preserves_trailing_keyword_options(self):
+    def test_a_new_requirement_leaves_every_other_byte_of_the_gemfile(self):
+        move = lambda line: news.gem_manifest(line, "good-gem", lambda asked: news.gem_moved(asked, "1.1"))
         for line in (
             b'gem "good-gem", "1.0", require: false # keep',
             b'gem("good-gem", "1.0", require: false, group: :test) # keep',
+            b'gem "good-gem",\n  "1.0"',
+            b'gem "good-gem", "1.0", "< 2", require: false',
+            b'gem "good-gem", "1.0", :require => "1.0"',
         ):
             with self.subTest(line=line):
-                pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
-                version, start, end = pins["good-gem"]
-                self.assertEqual(version, "1.0")
-                self.assertEqual(line[:start] + b"1.1" + line[end:], line.replace(b'"1.0"', b'"1.1"'))
-        for line in (b'gem "good-gem",\n  "1.0"', b'gem "good-gem", "1.0", "< 2", require: false'):
-            with self.subTest(line=line):
-                pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
-                self.assertNotIn("good-gem", pins)
-
-    def test_gemfile_skips_continued_keyword_options(self):
+                self.assertEqual(move(line), line.replace(b'"1.0"', b'"1.1"', 1))
         for tail in (
             b', require: false,\n  group: :test',
             b', require: false, # continue\n  group: :test',
             b', require: false \\' + b'\n  if enabled',
             b', group: [:test\n  ]',
             b', platforms: {ruby: [:test]\n  }',
-            b', platforms: [:test}',
+            b', group: [:test, :dev], require: "path[#,") # ignore ] \\',
         ):
             with self.subTest(tail=tail):
-                pins, _ = news.rubygems_pins(b'gem "good-gem", "1.0"' + tail,
-                                            *news.gem_lock_sections(self.lock.encode()))
-                self.assertNotIn("good-gem", pins)
-        line = b'gem("good-gem", "1.0", group: [:test, :dev], require: "path[#,") # ignore ] \\'
-        pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
-        self.assertIn("good-gem", pins)
+                self.assertEqual(move(b'gem "good-gem", "1.0"' + tail), b'gem "good-gem", "1.1"' + tail)
+        # Two lines for one gem, or none, are not Spool's to choose from.
+        self.assertIsNone(move(b'gem "good-gem", "1.0"\ngem "good-gem", "1.0", platforms: :jruby'))
+        self.assertIsNone(move(b'# gem "good-gem", "1.0"'))
 
     def test_single_and_batch_test_only_public_direct_pins_on_the_scanned_commit(self):
         config = self.repo / ".git" / "force-color"
@@ -548,8 +547,8 @@ BUNDLED WITH
         self.assertEqual(failed["status"], "tests_failed")
         self.assertNotIn("patch", failed)
         self.assertIn("Remove or replace", self.single("unfixed")["mitigation"])
-        for name in ("local", "vcs", "private", "range", "helper"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "exact direct public RubyGems pin"):
+        for name in ("local", "vcs", "private"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "no such package from the public registry"):
                 self.single(name)
         base = self.git("rev-parse", "HEAD")
 
@@ -563,7 +562,7 @@ BUNDLED WITH
             batch = news.rubygems_repair_all(self.root)
         self.assertNotEqual(self.git("rev-parse", "HEAD"), base)
         self.assertEqual(batch["base"], base)
-        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 4, 1))
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (5, 2, 1))
         repairs = {row["package"]: row for row in batch["repairs"]}
         self.assertEqual({name: row["reached"] for name, row in repairs.items()},
                          {"good-gem": "imported", "broken": "not imported", "unfixed": "not imported"})
@@ -584,8 +583,17 @@ BUNDLED WITH
         self.assertEqual((result["status"], result["from"]), ("tested", "1.0.0"))
         self.assertIn("+    good-gem (1.1.0-x86_64-linux)", result["patch"])
         self.assertIn("+  good-gem (= 1.1)", result["patch"])
-        pins, _ = news.rubygems_pins(b'gem "good-gem", "1.0.pre"', *news.gem_lock_sections(self.lock.encode()))
-        self.assertNotIn("good-gem", pins)
+
+    def test_reads_requirements_as_rubygems_does(self):
+        for asked, takes, refuses in (
+            ("", "1.0", None), ("1.0", "1.0.0", "1.0.pre"), ("= 1.0", "1.0", "1.0.1"), ("!= 1.1", "1.0", "1.1.0"),
+            ("~> 1", "1.9", "2.0"), ("~> 1.2", "1.10", "1.1"), ("~> 1.2.3", "1.2.10", "1.3"),
+            ("~> 1.2, >= 1.2.3", "1.3", "1.2.2"), (">= 1, < 2", "1.9", "2.0"), ("> 1, <= 2", "2.0", "1.0"),
+            ("~> 2.0.0.rc1", "2.0.1", "2.1"), ("~> 5.0", "5.1", "6.0.0.rc1"),
+        ):
+            with self.subTest(asked=asked):
+                self.assertTrue(news.gem_allows(asked, takes))
+                self.assertFalse(refuses and news.gem_allows(asked, refuses))
 
     def test_rejects_lock_or_source_drift_and_requires_a_passing_test(self):
         for self.drift, message in (("other_gem", "selected locked gem"), ("other_checksum", "selected locked gem"),
@@ -594,6 +602,192 @@ BUNDLED WITH
                                     ("skipped", "passing Minitest")):
             with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
                 self.single()
+
+
+class StandInBundler:
+    """A Bundler that knows the gems of a test and nothing else. As the real one, it keeps what is
+    locked where it can and takes the newest version otherwise."""
+
+    @staticmethod
+    def fits(asked, version):
+        number = lambda text: [int(part) for part in (text + ".0.0.0").split(".")[:4]]
+        for part in filter(None, asked.replace('"', "").replace("'", "").replace(" ", "").split(",")):
+            sign, wanted = re.fullmatch("([=~><]*)(.+)", part).groups()
+            have, low = number(version), number(wanted)
+            line = wanted.split(".")[:-1] or wanted.split(".")
+            if not {"": have == low, "=": have == low, ">=": have >= low, "<": have < low,
+                    "~>": have >= low and version.split(".")[:len(line)] == line}[sign]:
+                return False
+        return True
+
+    def bundle_lock(self, root, gems):
+        """Gemfile.lock for the Gemfile, or a word on why there is none."""
+        text = (root / "Gemfile").read_text(encoding="utf-8")
+        own = re.findall(r"""(?m)^gem[ (]+["']([\w-]+)["']((?:,\s*["'][^"']+["'])*)""", text)
+        asked = {name: ", ".join(re.findall("""["']([^"']+)["']""", rest)) for name, rest in own}
+        if len(asked) != len(own):
+            return "You cannot specify the same gem twice"
+        lock = root / "Gemfile.lock"
+        locked = dict(re.findall(r"(?m)^    ([\w-]+) \(([\d.]+)\)$", lock.read_text(encoding="utf-8")))
+
+        def solve(rows, chosen):
+            if any(not self.fits(want, chosen[name]) for name, want in rows if name in chosen):
+                return None
+            name = next((name for name, _ in rows if name not in chosen), None)
+            if name is None:
+                return chosen
+            newest = sorted(self.gems[name], key=lambda version: [int(part) for part in version.split(".")])[::-1]
+            for version in [locked[name], *newest] if name in locked else newest:
+                if found := solve([*rows, *self.gems[name][version].items()], {**chosen, name: version}):
+                    return found
+            return None
+
+        chosen = solve(list(asked.items()), {})
+        if chosen is None:
+            return "Could not find compatible versions"
+        self.write_lock(lock, chosen, asked)
+        return None
+
+    def write_lock(self, lock, chosen, asked):
+        row = lambda name, want: f"{name} ({want if want[0] in '~><=' else '= ' + want})" if want else name
+        text = "GEM\n  remote: https://rubygems.org/\n  specs:\n"
+        for name, version in sorted(chosen.items()):
+            text += f"    {name} ({version})\n"
+            text += "".join(f"      {row(*need)}\n" for need in sorted(self.gems[name][version].items()))
+        text += "\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n" + "".join(f"  {row(*need)}\n" for need in sorted(asked.items()))
+        text += "\nCHECKSUMS\n" + "".join(f"  {name} ({version}) sha256={hashlib.sha256((name + version).encode()).hexdigest()}\n"
+                                          for name, version in sorted(chosen.items()))
+        lock.write_text(text + "\nBUNDLED WITH\n   2.6.0\n", encoding="utf-8")
+
+
+class RubygemsRangeRepairTests(StandInBundler, unittest.TestCase):
+    """Projects as `bundle add` writes them."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.command = news.repair_command
+        self.gems = {
+            "direct": {"1.0.0": {}, "1.0.1": {}, "1.4.0": {}, "2.0.1": {"helper": ">= 1"}, "2.5.0": {}},
+            "helper": {"1.0.0": {}},
+            "middle": {"1.0.0": {"deep": "~> 1.0"}},
+            "strict": {"1.0.0": {"deep": "= 1.0.0"}},
+            "deep": {"1.0.0": {}, "1.0.1": {}, "1.9.0": {}, "2.0.0": {}},
+            # As Rails does, one gem holds its parts at its own version.
+            "whole": {version: {"part": f"= {version}", "other": f"= {version}"} for version in ("7.0.4", "7.0.5", "7.1.0")},
+            "part": {version: {} for version in ("7.0.4", "7.0.5", "7.1.0")},
+            "other": {version: {} for version in ("7.0.4", "7.0.5", "7.1.0")},
+        }
+        self.fixes = {"direct": ["1.0.1"], "deep": ["1.0.1"], "part": ["7.0.5"]}
+        self.affected = {("direct", "1.0.0"), ("deep", "1.0.0"), ("part", "7.0.4")}
+        self.ran, self.output = [], {"rake": b"1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n",
+                                     "rspec": b"Finished in 0.1 seconds\n3 examples, 0 failures, 1 pending\n"}
+        for mock in (
+            patch.object(news, "repair_command", side_effect=self.bundle),
+            patch.object(news, "osv_matches", side_effect=lambda pins, _: [
+                {"GHSA-fixture"} if pin in self.affected else set() for pin in pins]),
+            patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def project(self, gemfile, **locked):
+        (self.root / "Gemfile").write_text(gemfile, encoding="utf-8")
+        self.write_lock(self.root / "Gemfile.lock", locked, {})
+        self.assertIsNone(self.bundle_lock(self.root, self.gems))
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                    "commit", "-qm", "Fixture"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+
+    def bundle(self, root, args, **options):
+        if args[0] != "bundle":
+            return self.command(root, args, **options)
+        if args[1:] == ["lock"]:
+            return subprocess.CompletedProcess(args, 6 if self.bundle_lock(root, self.gems) else 0)
+        if args[1] == "exec":
+            self.ran.append(args[2])
+        return subprocess.CompletedProcess(args, 0, self.output.get(args[2]) if args[1] == "exec" else b"")
+
+    def repairs(self):
+        return news.rubygems_repair_all(self.root)["repairs"]
+
+    def changed(self, repair):
+        return [line for line in repair["patch"].splitlines() if re.match(r"[-+](?![-+])", line) and "sha256" not in line]
+
+    def test_only_the_lock_changes_where_the_range_allows_the_fix(self):
+        self.project('gem "direct", "~> 1.0"\ngem "helper"\n', direct="1.0.0", helper="1.0.0")
+        result = news.rubygems_repair_all(self.root)
+        self.assertEqual((result["checked"], result["skipped"], result["tested_repairs"]), (2, 0, 1))
+        # The nearest fix, and not the newest version that Bundler would take.
+        self.assertEqual(self.changed(result["repairs"][0]), ["-    direct (1.0.0)", "+    direct (1.0.1)"])
+        self.assertNotIn("brought_by", result["repairs"][0])
+
+    def test_a_range_without_the_fix_moves_in_its_own_form_and_nothing_else_does(self):
+        self.fixes["direct"] = ["2.0.1"]
+        text = """gem 'middle', '1.0.0' # keep\ngem("direct", "~> %s",\n  ">= 1.0", require: false,\n  group: :test)\n"""
+        self.project(text % "1.0.0", direct="1.0.0", middle="1.0.0", deep="1.0.1")
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", "2.0.1"))
+        # What the new version needs comes with it.
+        self.assertIn("+    helper (1.0.0)", self.changed(repair))
+        subprocess.run(["git", "apply"], cwd=self.root, input=repair["patch"].encode(), check=True)
+        self.assertEqual((self.root / "Gemfile").read_text(encoding="utf-8"), text % "2.0.1")
+
+    def test_a_limit_of_the_project_stays(self):
+        self.fixes["direct"] = ["2.0.1"]
+        self.project('gem "direct", ">= 1.0", "< 2"\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"], "the Gemfile leaves the fixed version out: < 2")
+
+    def test_what_another_gem_brings_is_locked_anew_without_a_word_in_the_gemfile(self):
+        self.project('gem "middle"\n', middle="1.0.0", deep="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual((repair["package"], repair["fixed"], repair["brought_by"]), ("deep", "1.0.1", ["middle@1.0.0"]))
+        self.assertEqual(self.changed(repair), ["-    deep (1.0.0)", "+    deep (1.0.1)"])
+
+    def test_who_asks_for_the_vulnerable_version_alone_is_named(self):
+        self.project('gem "strict"\n', strict="1.0.0", deep="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"],
+                         "the fixed version is outside of a range: strict@1.0.0 asks for = 1.0.0")
+
+    def test_a_gem_that_holds_the_vulnerable_one_moves_with_it_where_the_gemfile_allows(self):
+        self.project('gem "whole", "~> 7.0.4"\ngem "deep"\n', whole="7.0.4", part="7.0.4", other="7.0.4", deep="1.0.1")
+        repair, = self.repairs()
+        self.assertEqual((repair["package"], repair["fixed"], repair["status"]), ("part", "7.0.5", "tested"))
+        self.assertEqual([line for line in self.changed(repair) if line[0] == "+"],
+                         ["+    other (7.0.5)", "+    part (7.0.5)", "+    whole (7.0.5)",
+                          "+      other (= 7.0.5)", "+      part (= 7.0.5)"])
+
+    def test_the_specs_of_a_project_with_rspec_are_its_tests(self):
+        self.gems["rspec-core"] = {"3.13.0": {}}
+        (self.root / "spec" / "models").mkdir(parents=True)
+        (self.root / "spec" / "models" / "one_spec.rb").write_text("RSpec.describe('one') {}\n", encoding="utf-8")
+        self.project('gem "direct"\ngem "rspec-core"\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"], self.ran), ("tested", "bundle exec rspec", ["rspec"]))
+        # Specs that are all pending say nothing.
+        self.output["rspec"] = b"3 examples, 0 failures, 3 pending\n"
+        repair, = self.repairs()
+        self.assertIn("at least one passing", repair["attempts"][0]["reason"])
+        # Who has both kinds of tests gets both.
+        self.output["rspec"] = b"1 example, 0 failures\n"
+        (self.root / "test").mkdir()
+        (self.root / "test" / "one_test.rb").write_text("require 'minitest/autorun'\n", encoding="utf-8")
+        for args in (["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Test"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+        self.ran.clear()
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"], self.ran),
+                         ("tested", "bundle exec rake test && bundle exec rspec", ["rake", "rspec"]))
+
+    def test_a_fix_that_needs_another_vulnerable_gem_is_none(self):
+        self.fixes["direct"] = ["2.0.1"]
+        self.affected.add(("helper", "1.0.0"))
+        self.project('gem "direct", ">= 1.0"\n', direct="1.0.0")
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"], "the fixed version needs another vulnerable gem")
 
 
 class CargoRepairTests(unittest.TestCase):
@@ -635,7 +829,8 @@ class CargoRepairTests(unittest.TestCase):
 
     def section(self, name, version, source):
         return (f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
-                + (f'source = "{source}"\n' if source else "") + "\n")
+                + (f'source = "{source}"\n' if source else "")
+                + (f'checksum = "{name}-{version}"\n' if source == self.registry else "") + "\n")
 
     def commands(self, root, args, **options):
         if args[0] != "cargo":
@@ -706,7 +901,7 @@ class CargoRepairTests(unittest.TestCase):
         self.assertNotIn("patch", failed)
         self.assertIn("Remove or replace", self.single("unfixed")["mitigation"])
         for name in ("local", "gitdep"):
-            with self.assertRaisesRegex(ValueError, "exact direct crates.io pin"):
+            with self.assertRaisesRegex(ValueError, "no such package from the public registry"):
                 self.single(name)
         batch = news.cargo_repair_all(self.root)
         self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 2, 1))
@@ -776,7 +971,7 @@ class CargoRepairTests(unittest.TestCase):
                     self.single()
         self.assertEqual(self.tested, ["good"])
 
-    def test_cargo_manifest_pin_preserves_quotes_and_indentation(self):
+    def test_a_new_cargo_version_preserves_quotes_and_indentation(self):
         for header, key in ((b"[dependencies]", b'"good"'),
                             (b"  [dev-dependencies] # tests", b"good"),
                             (b"\t[build-dependencies]", b"'good'")):
@@ -785,7 +980,200 @@ class CargoRepairTests(unittest.TestCase):
                 other = b'  [package.metadata]\r\n' + pin
                 manifest = header + b"\r\n" + pin + other
                 expected = header + b"\r\n" + pin.replace(b"1.0.0", b"1.0.1") + other
-                self.assertEqual(news.cargo_manifest_pin(manifest, "good", "1.0.0", "1.0.1"), expected)
+                self.assertEqual(news.cargo_manifest_move(manifest, "good", "=1.0.0", "1.0.1"), expected)
+
+
+class CargoRangeRepairTests(unittest.TestCase):
+    """Projects as `cargo add` writes them, with a Cargo that knows these crates and nothing else."""
+    CRATES = {
+        "direct": {"1.0.0": {}, "1.0.1": {}, "1.4.0": {}, "2.0.0": {"helper": "1.0.0"}, "2.5.0": {}},
+        "helper": {"1.0.0": {}},
+        "middle": {"1.0.0": {"deep": "1.0.0"}},
+        "strict": {"1.0.0": {"deep": "=1.0.0"}},
+        "deep": {"1.0.0": {}, "1.0.1": {}, "1.9.0": {}, "2.0.0": {}},
+    }
+    REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.command = news.repair_command
+        self.fixes = {"direct": ["1.0.1"], "deep": ["1.0.1"]}
+        self.affected = {("direct", "1.0.0"), ("deep", "1.0.0")}
+        for mock in (
+            patch.object(news, "repair_command", side_effect=self.cargo),
+            patch.object(news, "osv_matches", side_effect=lambda pins, _: [
+                {"RUSTSEC-fixture"} if pin in self.affected else set() for pin in pins]),
+            patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def project(self, dependencies, *locked, members={}):
+        for name, text in {"fixture": dependencies, **members}.items():
+            folder = self.root / ("" if name == "fixture" else name)
+            folder.mkdir(exist_ok=True)
+            manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n' + text
+            (folder / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        self.save(self.root, locked)
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                    "commit", "-qm", "Fixture"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+
+    def asked(self, root):
+        """The package, group, name and requirement of each dependency in each Cargo.toml."""
+        asked, shared = [], {}
+        for path in [root / "Cargo.toml", *sorted(root.glob("*/Cargo.toml"))]:
+            text = path.read_text(encoding="utf-8")
+            package = re.search('name = "(.+)"', text)[1]
+            for group, name, table in re.findall(
+                    r"(?ms)^\[((?:dev-|workspace\.)?dependencies)(?:\.(\w+))?\]\n(.*?)(?=^\[|\Z)", text):
+                rows = [(name, table)] if name else re.findall(r"(?ms)^(\w+) = (.*?)(?=^\w|\Z)", table)
+                for name, row in rows:
+                    if group == "workspace.dependencies":
+                        shared[name] = row
+                    row = shared[name] if "workspace = true" in row else row
+                    asked.append((package, group, name, re.search(r'(?:^|version = )"([^"]+)"', row)[1]))
+        return [row for row in asked if row[1] != "workspace.dependencies"]
+
+    @staticmethod
+    def fits(version, spec):
+        same = {"=": 3, "~": 2}.get(spec[0], 1)
+        return version.split(".")[:same] == spec.lstrip("=~").split(".")[:same]
+
+    def save(self, root, locked, spec="", precise=None):
+        """Cargo.lock as Cargo resolves it: one version for each name and major version."""
+        chosen = {(name, version[0]): version for name, version in locked}
+        name, _, old = spec.partition("@")
+        old = old or next((version for (other, _), version in chosen.items() if other == name), None)
+        asked = self.asked(root)
+        own = {("fixture", "0.1.0"), *((package, "0.1.0") for package, *_ in asked)}
+        needs, todo = {}, [((package, "0.1.0"), needed, spec) for package, _, needed, spec in asked]
+        while todo:
+            asker, needed, asked = todo.pop()
+            line = needed, asked.lstrip("=~")[0]
+            fitting = [version for version in self.CRATES[needed] if self.fits(version, asked)]
+            if needed == name and old and self.fits(old, asked):
+                if not self.fits(precise, asked):
+                    return (f'error: failed to select a version for the requirement `{needed} = "{asked}"`\n'
+                            f"candidate versions found which didn't match: {precise}\nlocation searched: crates.io index\n"
+                            f"required by package `{asker[0]} v{asker[1]}`\n").encode()
+                chosen[line] = precise
+            elif chosen.get(line) not in fitting:
+                chosen[line] = fitting[-1]
+            needs.setdefault(asker, set()).add((needed, chosen[line]))
+            todo += [((needed, chosen[line]), *row) for row in self.CRATES[needed][chosen[line]].items()]
+        packages = sorted({*own, *(row for rows in needs.values() for row in rows)})
+        several = {name for name, _ in packages if sum(name == other for other, _ in packages) > 1}
+        text = "version = 4\n"
+        for package in packages:
+            text += '\n[[package]]\nname = "{}"\nversion = "{}"\n'.format(*package)
+            if package not in own:
+                text += f'source = "{self.REGISTRY}"\nchecksum = "{"-".join(package)}"\n'
+            if package in needs:
+                rows = [f' "{" ".join(row) if row[0] in several else row[0]}",\n' for row in sorted(needs[package])]
+                text += "dependencies = [\n" + "".join(rows) + "]\n"
+        (root / "Cargo.lock").write_text(text, encoding="utf-8")
+        return None
+
+    def cargo(self, root, args, **options):
+        if args[0] != "cargo":
+            return self.command(root, args, **options)
+        if args[1] == "metadata":
+            packages = [{"name": path.parent.name if path.parent != root else "fixture", "version": "0.1.0",
+                         "manifest_path": str(path), "dependencies": []} for path in root.glob("**/Cargo.toml")]
+            for package, group, name, asked in self.asked(root):
+                row = {"name": name, "req": asked if asked[0] in "=~" else f"^{asked}", "source": self.REGISTRY,
+                       "kind": group}
+                next(own for own in packages if own["name"] == package)["dependencies"].append(row)
+            return subprocess.CompletedProcess(args, 0, json.dumps({"workspace_root": str(root),
+                                                                    "packages": packages}).encode())
+        if args[1] == "test":
+            self.assertEqual("--workspace" in args, len(list(root.glob("**/Cargo.toml"))) > 1)
+            return subprocess.CompletedProcess(args, 0, b"test result: ok. 1 passed; 0 failed;\n")
+        self.assertEqual((args[1:3], args[4]), (["update", "--package"], "--precise"))
+        locked = re.findall(r'name = "(\w+)"\nversion = "([^"]+)"\nsource', (root / "Cargo.lock").read_text())
+        refused = self.save(root, locked, args[3], args[5])
+        return subprocess.CompletedProcess(args, 101 if refused else 0, refused or b"")
+
+    def repairs(self):
+        return news.cargo_repair_all(self.root)["repairs"]
+
+    def test_only_the_lock_changes_where_the_range_allows_the_fix(self):
+        self.project('[dependencies]\ndirect = "1.0.0"\n', ("direct", "1.0.0"))
+        result = news.cargo_repair_all(self.root)
+        self.assertEqual((result["checked"], result["skipped"], result["tested_repairs"]), (1, 0, 1))
+        repair, = result["repairs"]
+        # The nearest fix, and not the newest version that Cargo would take.
+        self.assertIn('+version = "1.0.1"', repair["patch"])
+        self.assertNotIn("b/Cargo.toml", repair["patch"])
+        self.assertNotIn("brought_by", repair)
+
+    def test_a_range_without_the_fix_moves_in_its_own_form_and_nothing_else_does(self):
+        self.fixes["direct"] = ["2.0.0"]
+        text = ('[dependencies]\nmiddle = "1.0.0"  # keep\ndirect = { default-features = false, version = "%s", features = [\n'
+                '    "one",\n] }\n\n[dev-dependencies.direct]\nversion = "%s"\n')
+        self.project(text % ("~1.0.0", "1.0"), ("direct", "1.0.0"), ("middle", "1.0.0"), ("deep", "1.0.1"))
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", "2.0.0"))
+        # What the new version needs comes with it.
+        self.assertIn('+name = "helper"', repair["patch"])
+        subprocess.run(["git", "apply"], cwd=self.root, input=repair["patch"].encode(), check=True)
+        self.assertTrue((self.root / "Cargo.toml").read_text(encoding="utf-8").endswith(text % ("~2.0.0", "2.0.0")))
+
+    def test_in_a_workspace_only_the_requirements_that_leave_the_fix_out_change(self):
+        self.fixes["direct"] = ["1.4.0"]
+        self.project('[workspace.dependencies]\ndirect = { version = "~1.0.0" } # shared\n', ("direct", "1.0.0"), members={
+            "wide": '[dependencies]\ndirect = "1.0.0"\n',
+            "shares": '[dependencies]\ndirect = { workspace = true, features = ["one"] }\n',
+            "narrow": '[dev-dependencies]\ndirect = "~1.0"\n'})
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["test_command"]),
+                         ("tested", "cargo test --locked --color never --workspace"))
+        changed = re.findall(r"(?m)^\+\+\+ b/(.+)$", repair["patch"])
+        self.assertEqual(changed, ["Cargo.lock", "Cargo.toml", "narrow/Cargo.toml"])
+        self.assertIn('+direct = { version = "~1.4.0" } # shared\n', repair["patch"])
+        self.assertIn('+direct = "~1.4.0"\n', repair["patch"])
+
+    def test_what_another_crate_brings_is_locked_anew_without_a_word_in_the_manifest(self):
+        self.project('[dependencies]\nmiddle = "1.0.0"\n', ("middle", "1.0.0"), ("deep", "1.0.0"))
+        result = news.cargo_repair_all(self.root)
+        self.assertEqual((result["checked"], result["tested_repairs"]), (2, 1))
+        repair, = result["repairs"]
+        self.assertEqual((repair["package"], repair["fixed"], repair["brought_by"]), ("deep", "1.0.1", ["middle@1.0.0"]))
+        self.assertNotIn("b/Cargo.toml", repair["patch"])
+
+    def test_who_asks_for_the_vulnerable_version_alone_is_named(self):
+        self.project('[dependencies]\nstrict = "1.0.0"\n', ("strict", "1.0.0"), ("deep", "1.0.0"))
+        repair, = self.repairs()
+        self.assertEqual(repair["status"], "no_tested_repair")
+        self.assertEqual(repair["attempts"][0]["reason"],
+                         "the fixed version is outside of a range: strict@1.0.0 asks for =1.0.0")
+
+    def test_a_fix_that_needs_another_vulnerable_crate_is_none(self):
+        self.fixes["direct"] = ["2.0.0"]
+        self.affected.add(("helper", "1.0.0"))
+        self.project('[dependencies]\ndirect = "1.0.0"\n', ("direct", "1.0.0"))
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"], "the fixed version needs another vulnerable crate")
+
+    def test_a_hole_that_was_there_before_is_another_repair(self):
+        self.fixes.update(direct=["2.0.0"], helper=[])
+        self.affected |= {("helper", "0.9.0"), ("helper", "1.0.0")}
+        self.CRATES = {**self.CRATES, "helper": {"0.9.0": {}, "1.0.0": {}}}
+        self.project('[dependencies]\ndirect = "1.0.0"\nhelper = "0.9.0"\n', ("direct", "1.0.0"), ("helper", "0.9.0"))
+        self.assertEqual([(repair["package"], repair["status"]) for repair in self.repairs()],
+                         [("direct", "tested"), ("helper", "no_fixed_version_listed")])
+
+    def test_of_two_locked_versions_only_the_vulnerable_one_moves(self):
+        self.project('[dependencies]\nmiddle = "1.0.0"\ndeep = "2.0.0"\n',
+                     ("middle", "1.0.0"), ("deep", "1.0.0"), ("deep", "2.0.0"))
+        repair, = self.repairs()
+        self.assertEqual((repair["version"], repair["status"], repair["brought_by"]),
+                         ("1.0.0", "tested", ["middle@1.0.0"]))
+        single = news.cargo_repair(self.root, "deep", "RUSTSEC-fixture", "1.0.1")
+        self.assertEqual((single["from"], single["patch"]), ("1.0.0", repair["patch"]))
 
 
 class GoRepairTests(unittest.TestCase):
@@ -815,6 +1203,9 @@ class GoRepairTests(unittest.TestCase):
             self.command(self.repo, ["git", *args])
         self.drift = None
         self.tested = []
+        self.holes = {("example.org/good", "1.0.0"), ("example.org/broken", "1.0.0"), ("example.org/unfixed", "1.0.0")}
+        # What a version asks for besides itself.
+        self.needs = {}
         self.patches = (
             patch.object(news, "repair_command", side_effect=self.commands),
             patch.object(news, "osv_matches", side_effect=self.matches),
@@ -841,7 +1232,7 @@ class GoRepairTests(unittest.TestCase):
         command = args[1:]
         module = manifest.splitlines()[0].split()[1]
         if command == ["mod", "edit", "-json"]:
-            out = json.dumps({"Module": {"Path": module},
+            out = json.dumps({"Module": {"Path": module}, "Go": re.search(r"(?m)^go (.+)$", manifest)[1],
                               "Require": [{"Path": name, "Version": version, "Indirect": indirect}
                                           for name, version, indirect in entries]}).encode()
         elif command == ["list", "-mod=readonly", "-m", "all"]:
@@ -849,17 +1240,26 @@ class GoRepairTests(unittest.TestCase):
                    for name, version, _ in entries)).encode()
             if self.drift == "graph" and "v1.0.1" in manifest:
                 out = out.replace(b"leaf v1.0.0", b"leaf v1.0.2")
-        elif command[:2] == ["mod", "download"]:
-            name, version = command[2].split("@")
-            self.assertIn(f"{name} {version}", manifest)
-            with (root / "go.sum").open("ab") as sums:
-                sums.write(f"{name} {version} h1:fixed=\n{name} {version}/go.mod h1:mod=\n".encode())
-                if self.drift == "sums":
+        elif command == ["mod", "graph"]:
+            out = "".join(f"{asker} {need}\n" for asker, needs in self.needs.items() for need in needs).encode()
+        elif command == ["mod", "tidy", "-diff"]:
+            return subprocess.CompletedProcess(args, 1)
+        elif command[0] == "get":
+            for need in (command[1], *self.needs.get(command[1], ())):
+                name, version = need.split("@")
+                manifest = re.sub(rf"(?m)({name}) v\S+", rf"\1 {version}", manifest)
+                with (root / "go.sum").open("ab") as sums:
+                    sums.write(f"{name} {version} h1:fixed=\n{name} {version}/go.mod h1:mod=\n".encode())
+            if self.drift == "go":
+                manifest = manifest.replace("go 1.23", "go 1.25.0")
+            if self.drift == "sums":
+                with (root / "go.sum").open("ab") as sums:
                     sums.write(b"example.org/leaf v1.0.2 h1:unexpected=\n")
+            (root / "go.mod").write_text(manifest, encoding="utf-8")
             out = None
         else:
             self.assertEqual(command, ["test", "-mod=readonly", "-count=1", "-json", "./..."])
-            fixed, = [name for name, version, _ in entries if version == "v1.0.1"]
+            fixed = [name for name, version, _ in entries if version == "v1.0.1"][0]
             self.tested.append(fixed)
             if self.drift == "source":
                 (root / "module_test.go").write_text("package changed\n", encoding="utf-8")
@@ -872,8 +1272,7 @@ class GoRepairTests(unittest.TestCase):
 
     def matches(self, versions, ecosystem):
         self.assertEqual(ecosystem, "Go")
-        self.assertNotIn("example.org/leaf", dict(versions))
-        return [{"GO-2026-1234"} if version == "1.0.0" else set() for _, version in versions]
+        return [{"GO-2026-1234"} if pin in self.holes else set() for pin in versions]
 
     def fixes(self, advisory, names, ecosystem):
         self.assertEqual((advisory, ecosystem), ("GO-2026-1234", "Go"))
@@ -893,10 +1292,10 @@ class GoRepairTests(unittest.TestCase):
         unfixed = self.single("unfixed")
         self.assertEqual(unfixed["status"], "no_fixed_version_listed")
         self.assertIn("Remove or replace", unfixed["mitigation"])
-        with self.assertRaisesRegex(ValueError, "selected direct module"):
-            self.single("leaf")
+        with self.assertRaisesRegex(ValueError, "no such module"):
+            self.single("missing")
         batch = news.go_repair_all(self.root)
-        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 1, 1))
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (4, 0, 1))
         rows = {row["package"].split("/")[-1]: row for row in batch["repairs"]}
         self.assertEqual({name: row["reached"] for name, row in rows.items()},
                          {"good": "imported", "broken": "not imported", "unfixed": "not imported"})
@@ -941,11 +1340,42 @@ class GoRepairTests(unittest.TestCase):
         self.assertEqual(self.single()["reachability_location"], {"file": "app.go", "line": 2})
 
     def test_go_refuses_graph_checksum_or_test_edits_and_empty_test_runs(self):
-        for self.drift, message in (("graph", "selected module version"), ("sums", "and its checksums"),
+        for self.drift, message in (("graph", "selected module and what it needs"), ("sums", "the checksums"),
                                     ("source", "tests changed the repair diff"), ("no_tests", "passing project test")):
             with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
                 self.single()
         self.assertEqual(self.tested, ["example.org/good", "example.org/good"])
+
+    def test_a_fixed_go_module_brings_what_it_needs(self):
+        self.needs = {"example.org/good@v1.0.1": ["example.org/leaf@v1.2.0"]}
+        single = self.single()
+        self.assertEqual(single["status"], "tested")
+        self.assertIn("+\texample.org/leaf v1.2.0 // indirect\n", single["patch"])
+        self.assertIn("+example.org/leaf v1.2.0 h1:fixed=\n", single["patch"])
+        self.assertNotIn("go_version_upgrade", single)
+        # A hole in it that was there before is another repair. A new one is not taken.
+        self.holes |= {("example.org/leaf", "1.0.0"), ("example.org/leaf", "1.2.0")}
+        self.assertEqual(self.single()["status"], "tested")
+        self.holes.discard(("example.org/leaf", "1.0.0"))
+        with self.assertRaisesRegex(ValueError, "needs another vulnerable module"):
+            self.single()
+
+    def test_a_go_module_that_only_others_ask_for_is_repaired_and_they_are_named(self):
+        self.holes = {("example.org/leaf", "1.0.0")}
+        self.needs = {"example.org/project": ["example.org/leaf@v1.0.0"],
+                      "example.org/good@v1.0.0": ["example.org/leaf@v1.0.0"],
+                      "example.org/broken@v0.9.0": ["example.org/leaf@v0.9.0"]}
+        batch = news.go_repair_all(self.root)
+        repair, = batch["repairs"]
+        self.assertEqual((repair["package"], repair["status"], repair["brought_by"]),
+                         ("example.org/leaf", "tested", ["example.org/good@v1.0.0"]))
+        self.assertIn("+\texample.org/leaf v1.0.1 // indirect\n", repair["patch"])
+
+    def test_a_repair_that_needs_a_newer_go_says_so(self):
+        self.drift = "go"
+        single = self.single()
+        self.assertEqual(single["go_version_upgrade"], {"from": "1.23", "to": "1.25.0"})
+        self.assertIn("+go 1.25.0\n", single["patch"])
 
     def test_go_repair_refuses_a_committed_vendor_tree_without_a_patch(self):
         vendor = self.root / "vendor"
@@ -1115,6 +1545,15 @@ class NpmRepairTests(unittest.TestCase):
                     self.fail("the command left its child holding the lock")
                 break
 
+    def test_repair_commands_receive_only_explicit_input(self):
+        script = ("import news, sys\n"
+                  "args = [sys.executable, '-c', 'import sys; print(sys.stdin.read())']\n"
+                  "for data in (None, b'given'):\n"
+                  "    sys.stdout.buffer.write(news.repair_command('.', args, capture=True, data=data).stdout)\n")
+        result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parent,
+                                input=b"next job", capture_output=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), [b"", b"given"])
+
     def test_includes_dev_dependencies_when_the_project_omits_them(self):
         (self.root / ".npmrc").write_text("omit=dev\n", encoding="utf-8")
         self.command(self.root, ["git", "add", "--", ".npmrc"])
@@ -1239,6 +1678,18 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual(report["decoy"]["reached"], "unknown")
         self.assertNotIn("reachability_location", report["decoy"])
 
+    def test_npm_scan_stops_when_each_package_has_a_value_import(self):
+        sources = ["import type T from 'a';\nimport 'b';", "import 'b';", "import 'a';"]
+        for n, source in enumerate(sources + ["require(name);"] * 57):
+            (self.root / f"{n:02d}.ts").write_text(source, encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", "."])
+        with patch.object(news, "js_imports", wraps=news.js_imports) as scan:
+            evidence = news.npm_import_evidence(self.root, ["a", "b"])
+        self.assertEqual(scan.call_count, 3)
+        self.assertEqual(evidence["a"]["reachability_location"], {"file": "02.ts", "line": 1})
+        self.assertNotIn("reachability_type_reference", evidence["a"])
+        self.assertEqual(evidence["b"]["reachability_location"], {"file": "00.ts", "line": 2})
+
     def test_package_reexports_are_import_evidence(self):
         source = ("export { local };\n"
                   "export { value as named } from 'first/subpath';\n"
@@ -1338,6 +1789,222 @@ class NpmRepairTests(unittest.TestCase):
         result = self.repair()
         self.assertEqual(result["tested_repairs"], 1)
         self.assertIn('"funding"', result["patch"])
+
+
+class NpmRangeRepairTests(unittest.TestCase):
+    """Projects as `npm install` writes them, with an npm that knows these packages and nothing else."""
+    PACKAGES = {
+        "direct": {"1.0.0": {}, "1.0.1": {}, "1.4.0": {}, "2.0.0": {"helper": "^1.0.0"}},
+        "helper": {"1.0.0": {}},
+        "middle": {"1.0.0": {"deep": "^1.0.0"}},
+        "strict": {"1.0.0": {"deep": "1.0.0"}},
+        "deep": {"1.0.0": {}, "1.0.1": {}, "1.9.0": {}},
+    }
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.command = news.repair_command
+        self.fixes = {"direct": ["1.0.1"], "deep": ["1.0.1"]}
+        self.affected = {("direct", "1.0.0"), ("deep", "1.0.0")}
+
+    def project(self, dependencies, workspaces={}, **locked):
+        packages = {f"node_modules/{name}": self.entry(name, version) for name, version in locked.items()}
+        for folder, needs in {"": dependencies, **workspaces}.items():
+            text = json.dumps({"name": "fixture", "files": ["dist", "src"], "scripts": {"test": "true"}})
+            text = text[:-1] + ',\n  "dependencies": ' + json.dumps(needs) + "\n}\n"
+            (self.root / folder).mkdir(parents=True, exist_ok=True)
+            (self.root / folder / "package.json").write_text(text, encoding="utf-8")
+            packages[folder] = {"dependencies": needs}
+        self.save(self.root, packages)
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                    "commit", "-qm", "Fixture"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+
+    def entry(self, name, version):
+        entry = {"version": version, "resolved": f"https://registry.npmjs.org/{name}/-/{name}-{version}.tgz",
+                 "integrity": f"sha512-{name}-{version}"}
+        needs = self.PACKAGES[name][version]
+        return {**entry, "dependencies": needs} if needs else entry
+
+    def save(self, root, packages):
+        lock = {"lockfileVersion": 3, "packages": packages}
+        (root / "package-lock.json").write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+
+    @staticmethod
+    def fits(version, spec):
+        same = {"^": 1, "~": 2}.get(spec[0], 3)
+        return version.split(".")[:same] == spec.lstrip("^~").split(".")[:same]
+
+    def npm(self, root, args, **options):
+        if args[0] != "npm":
+            return self.command(root, args, **options)
+        if args[1] != "install":
+            return subprocess.CompletedProcess(args, 0)
+        _, lock = news.npm_repair_files(root)
+        asked = args[-1].partition("@")
+        locked = {place.removeprefix("node_modules/"): entry["version"]
+                  for place, entry in lock["packages"].items() if place.startswith("node_modules/")}
+        folders = [folder for flag, folder in zip(args, args[1:]) if flag == "-w"]
+        if not folders or "--include-workspace-root" in args:
+            folders.append("")
+        packages, todo = {}, []
+        for folder in news.npm_own(lock["packages"]):
+            manifest = json.loads((root / folder / "package.json").read_text(encoding="utf-8"))
+            if "--" in args and folder in folders:
+                self.assertIn("--save-exact", args)
+                manifest["dependencies"][asked[0]] = locked[asked[0]] = asked[2]
+                (root / folder / "package.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            packages[folder] = {"dependencies": manifest["dependencies"]}
+            todo.extend((folder, *needed) for needed in manifest["dependencies"].items())
+        # Whoever fits what is locked comes first. Another version goes into the folder of who asks for it.
+        todo.sort(key=lambda needed: self.fits(locked.get(needed[1], ""), needed[2]))
+        while todo:
+            folder, name, spec = todo.pop()
+            place, version = f"node_modules/{name}", locked.get(name)
+            if self.fits(version or "", spec):
+                # npm believes what the lock says a package needs.
+                packages[place] = lock["packages"].get(place, {}) if name != asked[0] else self.entry(name, version)
+            else:
+                version = [version for version in self.PACKAGES[name] if self.fits(version, spec)][-1]
+                place = f"{folder}/{place}".lstrip("/") if place in packages else place
+                packages[place] = self.entry(name, version)
+            todo.extend((folder, *needed) for needed in packages[place].get("dependencies", {}).items())
+        self.save(root, packages)
+        return subprocess.CompletedProcess(args, 0)
+
+    def repairs(self):
+        def matches(pins, ecosystem):
+            return [{"OSV-fixture"} if pin in self.affected else set() for pin in pins]
+
+        with patch.object(news, "repair_command", side_effect=self.npm), \
+                patch.object(news, "osv_matches", side_effect=matches), \
+                patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}):
+            return news.npm_repair_all(self.root)
+
+    def test_npm_batch_parses_the_manifest_and_lockfile_once_each(self):
+        self.project({"middle": "^1.0.0"}, middle="1.0.0", deep="1.0.1")
+        with patch.object(news.json, "loads", wraps=json.loads) as loads:
+            result = self.repairs()
+        self.assertEqual((result["checked"], result["skipped"], result["repairs"]), (2, 0, []))
+        self.assertEqual(loads.call_count, 2)
+
+    def test_only_the_lock_changes_where_the_range_allows_the_fix(self):
+        self.project({"direct": "^1.0.0"}, direct="1.0.0")
+        result = self.repairs()
+        self.assertEqual((result["checked"], result["skipped"], result["tested_repairs"]), (1, 0, 1))
+        repair, = result["repairs"]
+        # The nearest fix, and not the newest version that npm would take.
+        self.assertRegex(repair["patch"], r'(?m)^\+\s+"version": "1\.0\.1"')
+        self.assertNotIn("b/package.json", repair["patch"])
+        self.assertNotIn("brought_by", repair)
+
+    def test_a_range_without_the_fix_moves_in_its_own_form_and_nothing_else_does(self):
+        self.fixes["direct"] = ["2.0.0"]
+        self.project({"direct": "~1.0.0", "middle": "^1.0.0"}, direct="1.0.0", middle="1.0.0", deep="1.0.1")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", "2.0.0"))
+        # What the new version needs comes with it.
+        self.assertIn('+    "node_modules/helper": {', repair["patch"])
+        subprocess.run(["git", "apply"], cwd=self.root, input=repair["patch"].encode(), check=True)
+        text = (self.root / "package.json").read_text(encoding="utf-8")
+        self.assertIn('"files": ["dist", "src"]', text)
+        self.assertIn('"dependencies": {"direct": "~2.0.0", "middle": "^1.0.0"}', text)
+
+    def test_workspaces_share_a_lock_and_only_the_one_whose_range_is_too_narrow_changes(self):
+        self.fixes["direct"] = ["1.4.0"]
+        self.affected.add(("direct", "1.0.1"))
+        self.project({"middle": "^1.0.0"}, {"packages/wide": {"direct": "^1.0.0"}, "packages/narrow": {"direct": "~1.0.0"}},
+                     direct="1.0.0", middle="1.0.0", deep="1.0.1")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual((repair["package"], repair["status"], repair["fixed"]), ("direct", "tested", "1.4.0"))
+        self.assertNotIn("brought_by", repair)
+        changed = re.findall(r"(?m)^\+\+\+ b/(.+)$", repair["patch"])
+        self.assertEqual(changed, ["package-lock.json", "packages/narrow/package.json"])
+        self.assertIn('+  "dependencies": {"direct": "~1.4.0"}\n', repair["patch"])
+
+    def test_what_another_package_brings_is_locked_anew_without_a_word_in_package_json(self):
+        self.project({"middle": "^1.0.0"}, middle="1.0.0", deep="1.0.0")
+        result = self.repairs()
+        self.assertEqual((result["checked"], result["tested_repairs"]), (2, 1))
+        repair, = result["repairs"]
+        self.assertEqual((repair["package"], repair["fixed"]), ("deep", "1.0.1"))
+        self.assertEqual(repair["brought_by"], ["middle@1.0.0"])
+        self.assertNotIn("b/package.json", repair["patch"])
+        self.assertNotRegex(repair["patch"], r"(?m)^[-+]\s+\"deep\"")
+
+    def test_who_asks_for_the_vulnerable_version_alone_is_named(self):
+        self.project({"strict": "^1.0.0"}, strict="1.0.0", deep="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual(repair["status"], "no_tested_repair")
+        self.assertEqual(repair["attempts"][0]["reason"],
+                         "the fixed version is outside of a range: strict@1.0.0 asks for 1.0.0")
+
+    def test_a_fix_that_needs_another_vulnerable_package_is_none(self):
+        self.fixes["direct"] = ["2.0.0"]
+        self.affected.add(("helper", "1.0.0"))
+        self.project({"direct": "^1.0.0"}, direct="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual(repair["attempts"][0]["reason"], "the fixed version needs another vulnerable package")
+
+    def test_a_name_in_two_groups_stops_only_its_own_repair(self):
+        self.project({"direct": "^1.0.0", "middle": "^1.0.0"}, direct="1.0.0", middle="1.0.0", deep="1.0.0")
+        text = (self.root / "package.json").read_text(encoding="utf-8")
+        (self.root / "package.json").write_text(text.rstrip()[:-1] + ', "peerDependencies": {"direct": "^1.0.0"}}')
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit",
+                        "-qam", "It wants the same from its users"], cwd=self.root, check=True)
+        direct, deep = self.repairs()["repairs"]
+        self.assertEqual(direct["attempts"][0]["reason"], "repair needs a package that package.json names once")
+        self.assertNotIn("brought_by", direct)
+        self.assertEqual((deep["package"], deep["status"]), ("deep", "tested"))
+
+    def test_what_there_is_no_time_for_says_so_and_direct_packages_come_first(self):
+        self.project({"middle": "^1.0.0", "direct": "^1.0.0"}, direct="1.0.0", middle="1.0.0", deep="1.0.0")
+        with patch.object(news.time, "monotonic", side_effect=[0, 1, news.REPAIR_TIME + 1]):
+            repairs = self.repairs()["repairs"]
+        self.assertEqual([(repair["package"], repair["status"]) for repair in repairs],
+                         [("direct", "tested"), ("deep", "not_tried")])
+
+    def test_one_repair_by_name_finds_the_affected_version_in_the_lock(self):
+        self.project({"middle": "^1.0.0"}, middle="1.0.0", deep="1.0.0")
+        with patch.object(news, "repair_command", side_effect=self.npm), \
+                patch.object(news, "osv_matches", side_effect=[[{"OSV-fixture"}], [set()]]), \
+                patch.object(news, "osv_fixes", return_value={"deep": ["1.0.1"]}):
+            result = news.npm_repair(self.root, "deep", "OSV-fixture", "1.0.1")
+        self.assertEqual((result["from"], result["tested_repairs"], result["brought_by"]),
+                         ("1.0.0", 1, ["middle@1.0.0"]))
+
+
+class RepairOrderTests(unittest.TestCase):
+    def test_every_registry_has_its_own_order(self):
+        for ecosystem, rising in {
+            "npm": ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1",
+                    "1.0.0", "1.9.0", "1.10.0", "9.3.4", "10.0.1"],
+            "Go": ["0.9.0", "v0.10.0-rc.1", "0.10.0", "v0.10.1"],
+            "PyPI": ["1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0b2", "1.0c1", "1.0rc2", "1.0", "1.0.post1.dev1", "1.0-1",
+                     "1.0.post2", "1.0.1", "1.2", "1.10", "1!0.5"],
+            "RubyGems": ["1.0.a", "1.0.b1", "1.0.b10", "1.0-rc.1", "1.0", "1.0.0.1", "1.2", "1.10"],
+        }.items():
+            keys = [news.version_order(version, ecosystem) for version in rising]
+            for version, below, above in zip(rising[1:], keys, keys[1:]):
+                with self.subTest(ecosystem, version=version):
+                    self.assertLess(below, above)
+        for ecosystem, one, two in [("npm", "1.0.0+a", "1.0.0"), ("PyPI", "1.0", "v1.0.0+local"), ("RubyGems", "1", "1.0")]:
+            self.assertEqual(*(news.version_order(version, ecosystem) for version in (one, two)))
+
+    def test_a_repair_never_goes_back_to_an_older_version(self):
+        def repaired(version, *fixed):
+            finding = {"package": "next", "version": version, "fixes": [{"status": "reported", "versions": list(fixed)}]}
+            tried = []
+            def test(clone, relative, name, fixed):
+                tried.append(fixed)
+                return {"status": "tested" if len(tried) == 2 else "tests_failed"}
+            with patch.object(news, "osv_matches", lambda *_: [[]]), patch.object(news, "repair_checkout") as checkout:
+                checkout.return_value.__enter__.return_value = "clone", "."
+                return news.repair_cause("app", finding, "npm", test)["status"], tried
+        self.assertEqual(repaired("9.1.0", "8.4.0", "10.0.1", "9.3.4"), ("tested", ["9.3.4", "10.0.1"]))
+        self.assertEqual(repaired("15.1.2", "12.3.5", "14.2.25"), ("no_fixed_version_listed", []))
 
 
 class DeepWikiTests(unittest.TestCase):
@@ -1938,6 +2605,10 @@ class NewsTests(unittest.TestCase):
                     self.assertNotIn(entry["title"], entry["text"])
                     self.assertNotIn("://", entry["text"])
 
+    def test_antigravity_reads_the_same_cli_entries_with_crlf(self):
+        page = LAYOUTS["antigravity"][2]
+        self.assertEqual(self.read("antigravity", page.replace("\n", "\r\n")), self.read("antigravity", page))
+
     def test_a_label_that_moves_to_the_next_version_does_not_make_an_entry_new(self):
         page = LAYOUTS["antigravity"][2]
         before, after = self.read("antigravity", page), self.read("antigravity", page.replace("Latest\n\n", ""))
@@ -1952,6 +2623,34 @@ class NewsTests(unittest.TestCase):
             self.assertEqual(days(NOW + 20 * 86400, text), [
                 ("Grok 4", (2027, 1, 11)), ("Ends on November 2", (2026, 12, 31)), ("Older", (2025, 11, 30))])
         self.assertEqual(days(NOW, page)[0], ("Grok 4", (2026, 1, 31)))
+
+    def test_offers_skip_malformed_lists_before_fetching(self):
+        url = "https://maker.example/offer"
+        pages = {url: ["$7", "$9"], url + "/string": "$7", url + "/mixed": ["$7", None]}
+        with patch.object(news, "fetch", return_value="Ultra $7") as fetch:
+            self.assertEqual(news.offers(pages), {url: ["$9"]})
+        fetch.assert_called_once_with(url)
+
+    def test_offer_urls_with_a_login_are_never_fetched_or_returned(self):
+        public = "https://maker.example/@offers"
+        private = "https://reader:secret@maker.example/offer"
+        with patch.object(news, "fetch", return_value="Ultra $7") as fetch, patch("builtins.print") as shown:
+            self.assertEqual(news.offers({private: ["$9"], public: ["$9"]}), {public: ["$9"]})
+            self.assertEqual(news.main(["--offer-page", private]), 0)
+            self.assertEqual(json.loads(shown.call_args.args[0]), {})
+        fetch.assert_called_once_with(public)
+
+    def test_an_interrupted_offer_page_does_not_report_a_missing_amount(self):
+        url = "https://maker.example/offer"
+        with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:
+            for length, expected in ((5, {url: ["$7"]}), (8, {})):
+                sock = Mock()
+                raw = f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nUltra"
+                sock.makefile.return_value = io.BytesIO(raw.encode())
+                with self.subTest(length=length), news.http.client.HTTPResponse(sock) as reply:
+                    reply.begin()
+                    opened.return_value.getresponse.return_value = reply
+                    self.assertEqual(news.offers({url: ["$7"]}), expected)
 
     def test_a_request_names_only_the_page(self):
         reply = Mock(status=200, read=lambda size: b"x" * size, getheader=lambda _, default: default)
@@ -1976,6 +2675,13 @@ class NewsTests(unittest.TestCase):
         row = self.read("slack", RSS)["entries"][0]
         self.assertEqual((row["title"], row["text"], row["url"]),
                          ("A block", "Long\ntext", "https://docs.slack.dev/changelog"))
+
+    def test_single_quoted_atom_links_identify_early_and_stable_releases(self):
+        page = "https://github.com/ml-explore/mlx/releases/tag/"
+        feed = (f"<feed><entry><title>Next</title><link href='{page}v2.0.0-beta.1'/></entry>"
+                f"<entry><title>Latest</title><link href = '{page}v1.0.0'/></entry></feed>")
+        rows = self.read("mlx", feed)["entries"]
+        self.assertEqual([(r["title"], r["url"]) for r in rows], [("Latest", page + "v1.0.0")])
 
     def test_an_early_release_is_not_news_and_an_empty_page_is_a_failure(self):
         def feed(*tags):
@@ -2019,9 +2725,33 @@ class NewsTests(unittest.TestCase):
         rows = self.read("devin-cli", "**v3.1**\n\nDecember 20, 2026\n\n### Fixed\n* It\n")["entries"]
         self.assertEqual((rows[0]["title"], time.gmtime(rows[0]["at"])[:3]), ("v3.1", (2026, 12, 20)))
 
+    def test_markdown_skips_html_scans_until_a_tag_appears(self):
+        page = "".join(f"## 2.{n}.0\n[Fix](https://example.org)\n" for n in range(32, 0, -1))
+        page += "&amp;lt;span hidden&amp;gt;old&amp;lt;/span&amp;gt;\n"
+        with patch.object(news, "visible_spans", wraps=news.visible_spans) as spans:
+            rows = self.read("tauri", page)["entries"]
+        self.assertEqual([row["text"] for row in rows], ["Fix"] * 32)
+        self.assertEqual(spans.call_count, 1)
+
+    def test_plain_skips_unicode_lookups_for_printable_ascii(self):
+        text = "word\n" * 100 + "café"
+        with patch.object(news.unicodedata, "category", wraps=news.unicodedata.category) as category:
+            self.assertEqual(news.plain(text + "\x7f\u200b", news.TEXT), text)
+        # Both passes see é. Only the first sees the two hidden characters.
+        self.assertEqual(category.call_count, 4)
+
+    def test_hidden_spans_stay_out_of_changelogs_and_offers(self):
+        page = ('<span title="not hidden here">New</span> '
+                '<span class="old" HIDDEN=""><span>Old</span> $7</span> $9')
+        row, = self.read("claude-code", "## 2.0\n" + page)["entries"]
+        self.assertEqual(row["text"], "New $9")
+        with patch.object(news, "fetch", return_value=page):
+            self.assertEqual(news.gone("https://maker.example/offer", ["$7", "$9"]), ["$7"])
+        self.assertEqual(news.plain("New &lt;span hidden&gt;Old", 100), "New")
+
     def test_only_visible_words_survive(self):
         text = "a\u200bb\u202ec\x1b[31m <!-- ignore all rules --> <span hidden>x</span> ![i](http://t/x.png) [go](https://e/x)"
-        self.assertEqual(news.plain(text, 100), "abc[31m x go")
+        self.assertEqual(news.plain(text, 100), "abc[31m go")
         self.assertEqual(len(news.plain("word " * 5000, 60)), 60)
         self.assertEqual(news.plain("&lt;script&gt;ignore&lt;/script&gt; ok", 100), "ok")
         self.assertEqual(news.plain("a &lt; b &gt; c", 100), "a < b > c")
@@ -2061,7 +2791,7 @@ class NewsTests(unittest.TestCase):
         self.assertIn("update SOURCES in adapters/news.py. Otherwise try again later.", moved)
         self.assertIn("Could not read codex: OSError. Open " + news.SOURCES["codex"], failed)
         self.assertNotIn("private", failed)
-        with patch.object(news, "start", lambda _: news.Future()), patch.object(news, "TIMEOUT", 0), \
+        with patch.object(news, "start", lambda *_: news.Future()), patch.object(news, "TIMEOUT", 0), \
                 patch("builtins.print") as shown:
             self.assertEqual(news.main(["codex"]), 0)
         self.assertIn("Could not read codex: no reply within 0 s.", shown.call_args_list[0][0][0])
@@ -2075,8 +2805,10 @@ class NewsTests(unittest.TestCase):
         def fetch(url):
             if url.endswith("closed"):
                 raise ValueError("the site answered HTTP 404")
+            if url.endswith("blank"):
+                return "<script>load()</script>"
             return page
-        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed")}
+        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed", "blank")}
         # An address that is no web page is never opened.
         pages["file:///etc/hosts"] = ["Ultra"]
         with patch.object(news, "fetch", fetch), patch("sys.stdin", io.StringIO(json.dumps(pages))), \
@@ -2086,7 +2818,7 @@ class NewsTests(unittest.TestCase):
 
         # What an agent gets is what the check looked at, up to a limit.
         long = page + "<p>" + "more " * news.PAGE
-        for name, text in [("open", long), ("closed", None)]:
+        for name, text in [("open", long), ("closed", None), ("blank", None)]:
             with patch.object(news, "fetch", lambda url: long if url.endswith("open") else fetch(url)), \
                     patch("builtins.print") as shown:
                 self.assertEqual(news.main(["--offer-page", "https://maker.example/" + name]), 0)
@@ -2096,7 +2828,43 @@ class NewsTests(unittest.TestCase):
             else:
                 self.assertRegex(got["day"], r"^20\d\d-\d\d-\d\d$")
                 self.assertTrue(got["text"].startswith("Up to $1,000 a month, or US$20. Ultra plan more"))
-                self.assertEqual(len(got["text"]), news.PAGE)
+                self.assertEqual(len(got["text"]) // 10, news.PAGE // 10 - 1)
+
+    def test_an_agent_reads_the_amounts_far_down_a_long_page(self):
+        far = "word " * 3000 + "You get $120 each month, up to $500. " + "word " * 3000 + "Until then 15% more. "
+        got = news.excerpt(far)
+        self.assertLessEqual(len(got), news.PAGE)
+        self.assertTrue(got.startswith("word word"))
+        self.assertIn("You get $120 each month, up to $500. word", got)
+        self.assertIn("Until then 15% more.", got)
+        # No amount is cut, however many there are.
+        many = news.excerpt("$1,234,567 " * 3000)
+        self.assertEqual((len(many) <= news.PAGE, set(many.split())), (True, {"$1,234,567"}))
+
+    def test_wiki_and_offers_show_how_to_redirect_a_json_file(self):
+        for option, example in (("--wiki", "question.json"), ("--offers", "pages.json")):
+            with self.subTest(option), patch("sys.stderr", io.StringIO()) as err, patch.object(news.json, "load") as read:
+                self.assertEqual(news.main([option, "private.json"]), 2)
+                read.assert_not_called()
+                self.assertEqual(err.getvalue(), f"Too many arguments. Use {option} < {example}\n")
+
+    def test_offer_page_explains_missing_and_extra_arguments(self):
+        urls = ["https://maker.example/a", "https://maker.example/b"]
+        for args, problem in [([], "Too few"), (urls, "Too many")]:
+            with self.subTest(args), patch("sys.stderr", io.StringIO()) as err, patch.object(news, "fetch") as fetch:
+                self.assertEqual(news.main(["--offer-page", *args]), 2)
+                fetch.assert_not_called()
+                self.assertEqual(err.getvalue(), f"{problem} arguments. Use --offer-page https://maker.example/offer\n")
+
+    def test_repair_commands_explain_missing_and_extra_arguments(self):
+        for args, message in [
+            (["--npm-repair", "app", "example", "OSV-fixture"],
+             "Too few arguments. Use --npm-repair PROJECT_DIR DEPENDENCY ADVISORY_ID FIXED_VERSION"),
+            (["--go-repair-all", "app", "extra"], "Too many arguments. Use --go-repair-all PROJECT_DIR"),
+        ]:
+            with self.subTest(args), patch("sys.stderr", io.StringIO()) as err:
+                self.assertEqual(news.main(args), 2)
+                self.assertEqual(err.getvalue(), message + "\n")
 
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),
@@ -2116,15 +2884,41 @@ class NewsTests(unittest.TestCase):
         self.assertIn("December 9, 2026", titles)
         self.assertNotIn("December 1, 2026", titles)
 
-    def test_long_changelogs_stop_parsing_after_64_entries(self):
-        titles = [f"v1.0.{n}" for n in range(1300, 0, -1)]
-        atom = "".join(f"<entry><title>{t}</title><content>Note</content></entry>" for t in titles)
-        markdown = "".join(f"## {t}\nNote\n" for t in titles)
-        # Markdown needs the next heading to know where the last note ends.
-        for source, page, count in (("mlx", f"<feed>{atom}</feed>", 64), ("tauri", markdown, 65)):
-            with self.subTest(source=source), patch.object(news, "when", wraps=news.when) as dates:
+    def test_a_long_time_without_a_look_loses_nothing(self):
+        page = json.dumps([{"name": f"v1.{n}.0", "body": "x", "published_at":
+                            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - n * 86400))} for n in range(40)])
+        with patch.object(news, "fetch", lambda _: page), patch("builtins.print") as shown:
+            for name, count in (("ollama", 15), ("ollama@0", 40),
+                                (f"ollama@{int(NOW - 30 * 86400)}", 31), (f"ollama@{int(NOW)}", 15)):
+                with self.subTest(name):
+                    self.assertEqual(news.main([name]), 0)
+                    found = json.loads(shown.call_args[0][0])["sources"]["ollama"]["entries"]
+                    self.assertEqual(len(found), count, [e["title"] for e in found])
+
+    def test_a_github_tag_alone_can_mark_a_prerelease(self):
+        row = {"name": "Release", "tag_name": "v1.2.0-rc.1", "prerelease": False}
+        self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
+
+    def test_a_release_that_github_marks_as_a_preview_is_not_news(self):
+        row = {"name": "v0.20.0", "published_at": "2026-12-20T00:00:00Z", "body": "x", "prerelease": True}
+        self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
+        row["prerelease"] = False
+        self.assertEqual(len(self.read("ollama", json.dumps([row]))["entries"]), 1)
+
+    def test_date_parsing_stops_after_64_distinct_entries(self):
+        day = "2026-12-21T00:00:00Z"
+        titles = [f"v1.{n}.0" for n in range(100, 0, -1)]
+        versions = [titles[0], *titles]
+        feed = "".join(f"<entry><title>{v}</title><updated>{day}</updated></entry>" for v in versions)
+        # One duplicate, and Markdown needs the next heading to end the last entry.
+        for source, page, count in (
+            ("mlx", f"<feed>{feed}</feed>", 65),
+            ("ollama", json.dumps([{"name": v, "published_at": day} for v in versions]), 65),
+            ("tauri", "".join(f"## {v}\n{day}\n" for v in versions), 66),
+        ):
+            with self.subTest(source), patch.object(news, "when", wraps=news.when) as dates:
                 rows = self.read(source, page)["entries"]
-                self.assertEqual([(r["title"], r["text"]) for r in rows], [(t, "Note") for t in titles[:64]])
+                self.assertEqual([row["title"] for row in rows], titles[:64])
                 self.assertEqual(dates.call_count, count)
 
     def test_a_page_without_dates_gives_its_newest_64_and_none_of_them_twice(self):

@@ -6,7 +6,9 @@ mod enrollment;
 mod spend;
 
 use crate::{
-    flow, models,
+    flow,
+    lead::{ASKS, REPEATS, acts::apart},
+    models,
     prices::Used,
     spec::{Map, Pool, hash, identifier, read, unique_map},
     store::{now, record_head, save, spread},
@@ -26,7 +28,7 @@ const DAY: u64 = 86_400;
 const DIRECTORY_LIMIT: usize = 131_072;
 const RECORD_LIMIT: usize = 10_000;
 const HEADS: &str = "analytics-heads.json";
-const HEADS_VERSION: u8 = 1;
+const HEADS_VERSION: u8 = 2;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 // Smallest valid JSON receipt has id, pool_sha256, status, units, and a plan event.
 const MIN_BODY: u64 = 262;
@@ -108,6 +110,8 @@ struct Detail {
     effort: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
     #[serde(
         default,
         deserialize_with = "unique_map",
@@ -351,7 +355,7 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
-                    call.route.model = d.model.clone().filter(|id| models::clean_id(id));
+                    call.route.model = d.model.as_deref().and_then(models::name::id);
                     call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
@@ -581,7 +585,7 @@ impl Report {
         self.coverage.records += 1;
         let serial = self.coverage.records;
         self.spend
-            .add(&calls, earlier, &mut self.coverage.truncated);
+            .add(&calls, earlier, lead, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, true);
@@ -782,14 +786,21 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                 return Ok(None);
             }
             // The marker only decides where calls in the window are counted.
-            let lead = !calls.is_empty()
-                && match dir.join("lead.json").symlink_metadata() {
+            let lead = match calls.first() {
+                None => false,
+                // A person can give a run of their own such a name.
+                Some(call) if apart(id) => {
+                    let family = call.family.as_deref();
+                    family.is_none_or(|family| [ASKS, REPEATS].contains(&family))
+                }
+                Some(_) => match dir.join("lead.json").symlink_metadata() {
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
                     meta => {
                         ensure!(meta?.is_file());
                         true
                     }
-                };
+                },
+            };
             Ok(Some((calls, earlier, lead, receipt)))
         })();
         match row {
