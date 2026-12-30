@@ -51,7 +51,7 @@ FIELDS = {
     "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
     "reply_to": dict(type="string", pattern=KEY, description="ID of the handoff being answered, never this call's own id."),
     "text": dict(type="string", minLength=1, maxLength=4096, description="Plain text up to 4096 UTF-8 bytes."),
-    "expect": dict(type="string", pattern=DIGEST, description="Required prior content SHA-256 for an edit."),
+    "expect": dict(type="string", pattern=DIGEST, description="Edits need `sha256` from spool_team_brief."),
     "find": dict(type="string", minLength=1, maxLength=256, description="A question, such as: use two accounts"),
     "page": dict(type="string", maxLength=128, pattern=r"^[a-z][a-z-]*(\.md)?(#[a-z0-9_-]+)?$"),
     "version": dict(type="string", pattern=r"^v?[0-9]{1,4}(\.[0-9]{1,4}){2}$"),
@@ -100,8 +100,12 @@ class Told(ValueError):
     pass
 
 
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
 def encode(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf8")
+    return json_text(value).encode("utf8")
 
 
 def decode(raw):
@@ -169,19 +173,17 @@ def source_map(files):
 
 
 def arguments(name, fields, actor, proposal=None):
+    op, _, required, optional = (TOOLS if proposal is None else PROPOSAL)[name]
+    require(set(required) <= fields.keys() <= set(required + optional))
     if proposal is not None:
-        op = PROPOSAL[name][0]
         argv = ["proposal", op, "--agent", actor, "--id", proposal]
         if op == "request":
-            require(not fields)
             return argv, b""
-        require(fields.keys() == {"request_sha256", "edits"} and matches(fields["request_sha256"], DIGEST))
+        require(matches(fields["request_sha256"], DIGEST))
         source_map(fields["edits"])
         body = encode(dict(version=1, **fields))
         require(len(body) <= FRAME_LIMIT)
         return argv + ["--mcp"], body
-    op, _, required, optional = TOOLS[name]
-    require(set(required) <= fields.keys() <= set(required + optional))
     for key, value in fields.items():
         if key in ("offset", "revision") and isinstance(value, float) and value.is_integer():
             # JSON Schema counts 16.0 as an integer. The CLI needs plain digits.
@@ -447,7 +449,7 @@ class Server:
             try:
                 if not cancelled.is_set() and not self.disconnected:
                     view = self.native.call(name, fields, cancelled, checked)
-                    text = view if isinstance(view, str) else encode(view).decode("utf8")
+                    text = view if isinstance(view, str) else json_text(view)
                     value = dict(isError=False, content=[dict(type="text", text=text)])
                     if self.structured and text is not view:
                         value["structuredContent"] = view
@@ -601,7 +603,10 @@ def main():
         return 2
     try:
         Server(native, sys.stdout.buffer, args.structured).serve(sys.stdin.buffer)
-    except (BrokenPipeError, KeyboardInterrupt):
+    except (OSError, ValueError):
+        print("Cannot read MCP input.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
         return 1
     return 0
 

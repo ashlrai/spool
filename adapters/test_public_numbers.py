@@ -27,7 +27,8 @@ def run(name, conclusion="SUCCESS", at=PASSED, workflow=True):
 
 def request(number, merge, merged, checks, body="", login="ann"):
     return {"number": number, "updatedAt": merged, "mergedAt": merged, "body": body, "author": login and {"login": login}, "mergeCommit": {"oid": merge},
-            "commits": {"nodes": [{"commit": {"oid": f"head{number}", "statusCheckRollup": checks and {"contexts": {"nodes": checks}}}}]}}
+            "commits": {"nodes": [{"commit": {"oid": f"head{number}", "statusCheckRollup": checks and {"contexts": {
+                "pageInfo": {"hasNextPage": len(checks) > 100}, "nodes": checks[:100]}}}}]}}
 
 
 def release(tag, published, prerelease=False):
@@ -78,7 +79,7 @@ class Project:
                 {"type": "Anonymous", "name": "Bob", "email": "bob@example.com"}, {"type": "Anonymous", "name": "Spool", "email": "spool@localhost"}],
             f"repos/{REPO}/releases?per_page=100": [release("v2", None), release("v1", "2026-01-02T15:00:00Z")],
             f"repos/{REPO}/issues?state=all&per_page=100": [],
-            "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}],
+            "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}] * 7,
         }
         self.git("tag", "v1", first)
         self.git("clone", "--quiet", str(self.home), str(self.clone), cwd=self.room)
@@ -108,8 +109,10 @@ class Project:
         if words[0] != "gh":
             return REAL(*words, **more)
         self.asked.append(words)
-        if words[2] != "graphql":
+        if words[2] == "--paginate":
             return "".join(json.dumps(row) + "\n" for row in self.answers[words[3]])
+        if words[2] != "graphql":
+            return json.dumps(self.answers[words[2]][0])
         # Two on each page, the last changed first.
         at = int(next((word[6:] for word in words if word.startswith("after=")), 0))
         return json.dumps({"data": {"repository": {"pullRequests": {
@@ -545,7 +548,10 @@ class Parts(unittest.TestCase):
                 ([run("A"), run("B", "NEUTRAL")], (), ["A"]), ([run("A"), run("B", "FAILURE")], (), []), ([run("A"), run("B", None, None)], (), []),
                 ([run("A", "SKIPPED")], (), []), ([run("A", at="2026-01-02T12:00:01Z")], (), []), ([], (), []), (None, (), []),
                 ([old], (), []), ([old], ("ci/other",), ["ci/other"]), ([run("A", workflow=False)], (), []),
-                ([run("A"), run("B", "FAILURE")], ("A",), ["A"]), ([run("A"), run("B")], ("B", "C"), ["B"])):
+                ([run("A"), run("B", "FAILURE")], ("A",), ["A"]), ([run("A"), run("B")], ("B", "C"), ["B"]),
+                # GitHub shows a hundred of them. One that nobody read can have failed.
+                ([run("A")] * 99 + [run("B")], ("B",), ["B"]), ([run("A")] * 99 + [run("B"), run("B", "FAILURE")], ("B",), []),
+                ([run("A")] * 100 + [run("B", "FAILURE")], ("B",), [])):
             self.assertEqual(numbers.passed(request(1, "m", merged, checks), set(required)), names, (checks, required))
 
     def test_a_worker_has_the_name_of_its_agent(self):

@@ -167,7 +167,7 @@ fn project(
     let last = r.events.last().context("missing leader event")?;
     let at = last["at"].as_u64().context("missing leader time")?;
     ensure!(
-        units <= u64::from(s.budget)
+        units.saturating_sub(r.refused()) <= u64::from(s.budget)
             && writer.is_none_or(|w| s.resources.iter().any(|id| id == w))
             && ((state == "verified") == r.candidate_sha256.is_some()),
         "invalid leader result"
@@ -295,9 +295,11 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
                 Err(_) => unreadable += 1,
                 Ok(None) => {}
                 Ok(Some((at, modified, mut row))) => {
-                    let steps = acts::of(&steps, &id);
-                    if include_text && !steps.is_empty() {
-                        row["steps"] = json!(steps);
+                    if include_text {
+                        let steps = acts::shown(state, &steps, &id);
+                        if !steps.is_empty() {
+                            row["steps"] = json!(steps);
+                        }
                     }
                     turns.insert((at, modified, id), row);
                     if turns.len() > limit {

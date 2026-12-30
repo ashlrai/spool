@@ -6,7 +6,7 @@
 use crate::{
     contribute, queue,
     queue::improve::Hub,
-    spec::read,
+    spec::{digest, read},
     store::{lock, save},
     team::bus::slack_next,
     transport, vault,
@@ -180,17 +180,26 @@ fn absolute(path: &Path) -> Result<String> {
 impl Place {
     fn ask(&self, folder: &Path) -> Result<Ask> {
         let out = folder.to_str().context("expected a UTF-8 path")?;
+        let jobs = folder.with_file_name("queue").join("jobs");
+        let jobs = jobs.to_str().context("expected a UTF-8 path")?;
         let tracker = |tool: &str, own: &[&str], with: &Labelled, key: (String, String)| {
             let mission = absolute(&with.mission)?;
+            // Several labels, sites and keys can go on side by side. The same label of the same
+            // place cannot, whatever the mission and the address, as each look would undo what
+            // the other did.
+            let place = own.iter().take(4).copied();
+            let place: Vec<_> = place.chain([with.label.trim(), &key.0]).collect();
+            let place = digest(place.join(" ").to_lowercase().as_bytes());
             let shared = [
                 ["--fetch", tool],
                 ["--label", &with.label],
                 ["--template", &mission],
                 ["--out", out],
+                ["--jobs", jobs],
                 ["--token-env", &key.0],
             ];
             Ok(Ask {
-                name: format!("{tool}-{}", own[1].to_lowercase()),
+                name: format!("{tool}-{}", &place[..12]),
                 script: TRACKER,
                 args: shared
                     .concat()
@@ -281,8 +290,9 @@ impl Ask {
         child.envs(self.key.clone());
         let out = transport::run(child, b"", 600_000, 16 << 20)
             .context("there was no answer after ten minutes")?;
-        let mut report: Value =
-            transport::object(&out.stdout).context("Python 3.9 or later is required")?;
+        let mut report: Value = transport::object(&out.stdout).context(
+            "the program that looks there ended without an answer. It needs Python 3.9 or later",
+        )?;
         if let Some(error) = report["error"].as_str() {
             bail!("{error}");
         }
@@ -302,28 +312,13 @@ impl Ask {
             };
             bail!("{next} ({why})");
         }
-        let new = report["written"].as_u64();
-        let new = new.or_else(|| Some(report["drafts"].as_array()?.len() as u64));
-        let summary = match new {
-            _ if report["primed"] == true => {
-                "Spool asks you about what comes from now on.".to_owned()
-            }
-            Some(0) | None => "Nobody asked for anything new.".to_owned(),
-            Some(1) => "1 new request waits for you. `spool inbox` shows it.".to_owned(),
-            Some(n) => format!("{n} new requests wait for you. `spool inbox` shows them."),
-        };
-        report["summary"] = match (new, missed(&report)) {
-            (Some(0) | None, Some(missed)) => missed,
-            (_, Some(missed)) => format!("{summary} {missed}"),
-            (_, None) => summary,
-        }
-        .into();
+        report["summary"] = summary(&report).into();
         Ok(report)
     }
 }
 
 /// Messages that asked for something and cannot become a job.
-fn missed(report: &Value) -> Option<String> {
+fn missed(report: &Value) -> Vec<String> {
     let rows = |key: &str| report[key].as_array().into_iter().flatten();
     let mut lines: Vec<_> = rows("unknown_templates")
         .filter_map(|row| row["template"].as_str())
@@ -336,7 +331,57 @@ fn missed(report: &Value) -> Option<String> {
         };
         format!("A message {why}.")
     }));
-    (!lines.is_empty()).then(|| lines.join(" "))
+    lines
+}
+
+/// What a look came to, in words.
+fn summary(report: &Value) -> String {
+    if report["primed"] == true {
+        return "Spool asks you about what comes from now on.".into();
+    }
+    let new = report["written"].as_u64();
+    let new = new.or_else(|| Some(report["drafts"].as_array()?.len() as u64));
+    let count = |name: &str| report[name].as_u64().unwrap_or(0);
+    let mut says = vec![];
+    match new.unwrap_or(0) {
+        0 => {}
+        1 => says.push("1 new request waits for you. `spool inbox` shows it.".into()),
+        n => says.push(format!(
+            "{n} new requests wait for you. `spool inbox` shows them."
+        )),
+    }
+    match count("changed") {
+        0 => {}
+        1 => says.push("1 request changed with its issue or with your mission.".into()),
+        n => says.push(format!(
+            "{n} requests changed with their issues or with your mission."
+        )),
+    }
+    match count("removed") {
+        0 => {}
+        1 => says.push("1 request is gone, because its issue is closed or lost the label.".into()),
+        n => says.push(format!(
+            "{n} requests are gone, because their issues are closed or lost the label."
+        )),
+    }
+    let kept = report["kept"].as_array().map_or(&[][..], Vec::as_slice);
+    if let Some(file) = kept.first().and_then(Value::as_str) {
+        let which = match kept.len() {
+            1 => format!("{file} no longer says what its issue says."),
+            n => format!("{n} drafts no longer say what their issues say, such as {file}."),
+        };
+        says.push(format!(
+            "{which} Spool leaves that, because you may have changed it. Delete the file, and \
+             the next look asks you anew if the issue is still open."
+        ));
+    }
+    says.extend(missed(report));
+    if says.is_empty() {
+        // Where nothing was found, what was there instead shows a wrong name.
+        let note = report["note"].as_str();
+        says.push(note.unwrap_or("Nobody asked for anything new.").into());
+    }
+    says.join(" ")
 }
 
 /// Something that somebody asked for, and that is no job yet.

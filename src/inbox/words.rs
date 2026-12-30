@@ -464,7 +464,7 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, it gets no work from Spool. All others go on." },
     Words { of: "mate.silent", several: "",
         ask: "", why: "",
-        answers: &[way("resume", "", "Spool hands it the next issue with your label, in Messages.", "It gets work again.")],
+        answers: &[way("resume", "", "Spool hands it the next issue with your label.", "It gets work again.")],
         best: "",
         nothing: "If you do nothing, it gets no work before it leaves a sign on GitHub." },
     Words { of: "mate.asks", several: "",

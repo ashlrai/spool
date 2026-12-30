@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+from functools import cached_property
 from pathlib import Path
 import sys
 import threading
@@ -173,8 +174,11 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
+    r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
-    r"serial|uuid|udid|asset.?tag|user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
+    r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
+    r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
+    r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
@@ -224,8 +228,8 @@ def linux_processor(raw):
 def linux_identity(root=Path("/")):
     # product_name is the model. Serial, UUID and asset tags stay unread.
     model = read_label(root / "sys/class/dmi/id/product_name")
-    vendor = read_label(root / "sys/class/dmi/id/sys_vendor")
-    if vendor and model and vendor.lower() not in model.lower() and vendor.lower() not in (
+    vendor = read_label(root / "sys/class/dmi/id/sys_vendor") if model else None
+    if vendor and vendor.lower() not in model.lower() and vendor.lower() not in (
             "qemu", "bochs", "xen", "innotek gmbh", "vmware, inc.", "microsoft corporation"):
         model = label(vendor + " " + model) or model
     processor = None
@@ -269,9 +273,9 @@ def windows_identity(read=None):
     bios = r"HARDWARE\DESCRIPTION\System\BIOS"
     cpu = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
     model = value(bios, "SystemProductName")
-    maker = value(bios, "SystemManufacturer")
+    maker = value(bios, "SystemManufacturer") if model else None
     processor = value(cpu, "ProcessorNameString")
-    if maker and model and maker.lower() not in model.lower() and maker.lower() not in (
+    if maker and maker.lower() not in model.lower() and maker.lower() not in (
             "microsoft corporation", "o.e.m.", "to be filled by o.e.m."):
         model = label(maker + " " + model) or model
     return dict(model=named(model, processor), processor=processor)
@@ -290,12 +294,15 @@ def model_servers(programs):
     # Only names from the list above leave this computer, never a command. One
     # that holds little is not worth a word.
     found = {}
+    match = None
     for memory, seconds, command in programs:
-        match = SERVER.match(command)
-        if match:
+        if match is None or command != match.string:
+            match = SERVER.match(command)
+            if not match:
+                continue
             row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
-            row[0] += memory
-            row[1] += seconds * 1000
+        row[0] += memory
+        row[1] += seconds * 1000
     return [dict(name=name, memory_bytes=memory, cpu_ms=round(ms))
             for name, (memory, ms) in sorted(found.items()) if memory >= GIB]
 
@@ -344,13 +351,17 @@ def proc(name):
     def lines():
         read = 0
         with file:
-            while line := file.readline(1024 * 1024 + 1 - read):
+            while line := optional(file.readline, 1024 * 1024 + 1 - read):
                 read += len(line)
                 if read > 1024 * 1024:
                     raise ValueError
-                yield line.decode("ascii")
+                yield line.decode("ascii", "replace")
 
     return lines()
+
+
+def linux_lines(raw):
+    return io.StringIO(raw) if isinstance(raw, str) else (raw or ())
 
 
 FIRST_FIELD = re.compile(r"\S+")
@@ -363,8 +374,7 @@ def linux_cpu(raw, selected=None):
     if not wanted:
         return None
     work = idle = 0
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         # A small affinity mask can leave most CPUs outside the sample.
         match = FIRST_FIELD.search(line)
         if not match or match[0] not in wanted:
@@ -373,8 +383,7 @@ def linux_cpu(raw, selected=None):
         numbers = list(map(int, parts[1:9]))
         if len(numbers) < 4 or min(numbers) < 0:
             return None
-        wait = numbers[4] if len(numbers) > 4 else 0
-        idle += numbers[3] + wait
+        idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
         wanted.remove(parts[0])
         if not wanted:
@@ -386,8 +395,7 @@ def linux_counters(raw, names, unit, size):
     # Bytes for each name, in order. Stop reading once all are found.
     values = {}
     names = tuple(names)
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         if not line.lstrip().startswith(names):
             continue
         parts = line.split()
@@ -409,8 +417,7 @@ def linux_memory(raw):
 def linux_stalls(raw):
     # Use the kernel's 10-second PSI averages, not its cumulative stall time.
     levels = {}
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         parts = line.split()
         if len(parts) >= 2 and parts[1].startswith("avg10="):
             percentage = optional(float, parts[1][6:])
@@ -435,6 +442,8 @@ class Linux:
 
     def snapshot(self):
         cpu = optional(lambda: linux_cpu(proc("stat"), self.selected))
+        if self.page is None or self.page <= 0:
+            return cpu, None, None
         swap = optional(lambda: linux_counters(proc("vmstat"), ("pswpin", "pswpout"), [], self.page))
         return (cpu, *(swap or [None, None]))
 
@@ -604,8 +613,7 @@ def windows_memory(stats, pagefiles):
         signal = strongest(signal, memory_signal(limit, max(0, limit - used)))
     # A dynamic commit limit can change during the read. Preserve the
     # remaining observations if the pair is temporarily inconsistent.
-    if used is not None and (limit is None or used > limit):
-        used = None
+    used = within(used, limit)
     swap_total, swap_used = (pages(count, stats.page_size) for count in pagefiles or (None, None))
     return dict(ram_total_bytes=total, ram_available_bytes=available,
                 swap_total_bytes=swap_total, swap_used_bytes=swap_used,
@@ -617,7 +625,10 @@ class Windows:
 
     def __init__(self):
         self.kernel = c.WinDLL("kernel32")
-        self.threads = optional(lambda: self.kernel.GetActiveProcessorCount(0xFFFF)) or os.cpu_count()
+
+    @cached_property
+    def threads(self):
+        return optional(lambda: self.kernel.GetActiveProcessorCount(0xFFFF)) or os.cpu_count()
 
     def snapshot(self):
         # GetSystemTimes includes idle in kernel and reports just one
@@ -740,21 +751,26 @@ class ReportedOSError(OSError):
 
 
 def sample(machine):
-    before = machine.snapshot()
-    # Time only the gap between the readings. A slow first reading must not
-    # shorten it, or one tick of work would look like a saturated machine.
-    # Nor may it count as part of the gap, or the rates would be too low.
-    start = time.monotonic()
-    time.sleep(SAMPLE_SECONDS)
-    end = time.monotonic()
-    after = machine.snapshot()
-    elapsed = end - start
-    memory = machine.memory()
-    total = memory.get("ram_total_bytes") or optional(
-        lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
     missing = []
     if not machine.threads or machine.threads < 1:
         missing.append("CPU thread count")
+    else:
+        before = machine.snapshot()
+        # Time only the gap between the readings. A slow first reading must not
+        # shorten it, or one tick of work would look like a saturated machine.
+        # Nor may it count as part of the gap, or the rates would be too low.
+        start = time.monotonic()
+        time.sleep(SAMPLE_SECONDS)
+        elapsed = time.monotonic() - start
+        # A sleep/wake boundary can make a short sample stale. Keep current
+        # memory, discard rates outside the observation window. A saturated
+        # machine wakes this process late, so leave room to still report it.
+        timely = 0.2 <= elapsed <= 2
+        # The Mac also gets current memory counts from the second snapshot.
+        after = machine.snapshot() if timely or machine.platform == "macos" else None
+    memory = machine.memory()
+    total = memory.get("ram_total_bytes") or optional(
+        lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
     if not total or total < 1:
         missing.append("total memory")
     if missing:
@@ -770,10 +786,6 @@ def sample(machine):
     load = optional(lambda: os.getloadavg()[0]) if machine.platform != "windows" else None
     if load is not None and (not math.isfinite(load) or load < 0):
         load = None
-    # A sleep/wake boundary can make a short sample stale. Keep current
-    # memory, discard rates outside the observation window. A saturated
-    # machine wakes this process late, so leave room to still report it.
-    timely = 0.2 <= elapsed <= 2
     cpu = busy(before[0], after[0]) if timely else None
     disk = disk_fields(machine)
     storage = disk["disk_pressure"]
@@ -840,9 +852,15 @@ def main(argv=()):
         explain("Compute sampling has no standard output. "
                 "Redirect stdout to a writable file or pipe and try again.")
         return 1
+    if getattr(sys.stdout, "closed", False):
+        explain("Compute sampling could not write its report because the output is not writable.")
+        return 1
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
+            if report["disk_pressure"] == "unknown":
+                explain("Compute sampling could not measure space on the home volume. "
+                        "Check that the home directory path is absolute and accessible, then try again.")
         elif argv:
             explain("Compute sampling does not understand its arguments. "
                     "Run it with no arguments, or with --disk-only for only disk data.")
@@ -860,9 +878,11 @@ def main(argv=()):
         sys.stdout.flush()
     except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
-            reason = "the reader closed the pipe"
+            reason = ("the reader closed the pipe. "
+                      "Redirect stdout to a writable file and try again")
         elif getattr(error, "errno", None) == errno.ENOSPC:
-            reason = "the output device is full"
+            reason = ("the output device is full. "
+                      "Redirect stdout to a volume with free space and try again")
         else:
             reason = "the output is not writable"
         explain(f"Compute sampling could not write its report because {reason}.")

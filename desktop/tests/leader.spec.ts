@@ -289,12 +289,12 @@ test('a mouse finds each effort too, and older models wait behind one line',asyn
   await expect(list(page)).toHaveCount(0)
   await who(page).click()
   await row(page,'Sonnet 5.6').click()
-  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6')
+  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6, medium')
   // A click beside it leaves all as it was.
   await who(page).click()
   await page.mouse.click(300,300)
   await expect(list(page)).toHaveCount(0)
-  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6')
+  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6, medium')
 })
 
 test('a model that its tool has no more gives way to its successor, and a new one is there at once',async({page,native})=>{

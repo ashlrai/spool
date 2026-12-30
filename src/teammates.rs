@@ -569,11 +569,11 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         });
         // Without an answer to this one, GitHub still counts.
         seen.closed = heard.closed && of.answers;
-        if let Some((at, asks)) = heard.last.get(name) {
+        if let Some(last) = heard.last.get(name) {
             seen.heard([Sign {
-                at: *at,
-                what: "Answered in Messages".into(),
-                asks: asks.clone(),
+                at: last.at,
+                what: format!("Answered in {}", last.place),
+                asks: last.asks.clone(),
                 ..Sign::default()
             }]);
         }

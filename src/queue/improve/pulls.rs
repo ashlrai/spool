@@ -702,10 +702,10 @@ impl Desk<'_, '_> {
                 && let Some(ended) = self.p.over(job, false)?
             {
                 let said = match ended {
-                    Ok(entry) => {
-                        let (before, after, _) = self.p.q.verified(&entry)?;
-                        verdict(after[VERDICT].as_bytes(), &before[DIFF])
-                    }
+                    Ok(entry) => match self.p.q.verified(&entry) {
+                        Ok((before, after, _)) => verdict(after[VERDICT].as_bytes(), &before[DIFF]),
+                        Err(_) => None,
+                    },
                     Err(_) => None,
                 };
                 pull.verdict = match said {

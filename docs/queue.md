@@ -258,14 +258,15 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
   After every change of the file you approve it again. A schedule is off until `enabled` is
   `true`.
 - **When.** `kind` is `hourly` with a `minute`, `daily` or `weekdays` with `at`, or `weekly`
-  with a `weekday` and `at`. `offset` is how far your clock is from UTC. It does not
-  follow summer time.
+  with a `weekday` and `at`. `offset` is how far your clock is from UTC, also for the
+  `minute` of an hour. It does not follow summer time.
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
   your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
-  day. If the computer slept at that time, the job is added late, but no later than an
-  hour, or as long as `grace_seconds` says.
+  day. If the computer slept at that time or the queue did not answer, the job is added
+  late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
+  still counts for the day before.
 
 `spool queue stop` ends this for good too, like every kept `queue`.
 
@@ -432,13 +433,20 @@ aside and goes on with the others.
 | An agent whose calls only break off | 20 minutes | 4 hours |
 | The shift | 3 minutes | 15 minutes |
 | A shift or a loop that ended without being told to | at once | 10 minutes |
+| One that goes on without a key of its former terminal | at once | never |
 
-A shift is told to end by its time, by `spool queue stop` and by whoever works in its
-terminal. When one without a terminal ends in another way, for example with an error, a
-loop that still runs starts it again within ten seconds. A shift does the same for a loop.
-It gets the options and the time it had. If it fails again, the next tries come after one
-minute, then later, up to ten minutes apart. When neither runs, nobody can do that. Then
-`spool queue again` starts what ended. A linked chat hears of it after one minute.
+A shift is told to end by its time, by `spool queue stop`, by `spool service stop` if that
+kept it, and by whoever works in its terminal. Ctrl-C there ends it for good, also when
+`tee` or a file gets what it says. When one without a terminal ends in another way, for
+example with an error, a loop that still runs starts it again within ten seconds. A shift
+does the same for a loop. It gets the options and the time it had. If it fails again, the
+next tries come after one minute, then later, up to ten minutes apart. When neither runs,
+nobody can do that. Then `spool queue again` starts what ended. A linked chat hears of it
+after one minute.
+
+What starts it again may not know the keys that were set in your terminal. Spool remembers
+only their names and says which of them are missing. Keep them in
+[the vault](vault.md#one-vault-for-everything), and the next call has them again.
 
 A crash of Spool, or of a program that Spool started, counts at once, for an hour. macOS
 writes down where it happened, and Linux too if it has `coredumpctl`. Spool reads only
@@ -554,7 +562,8 @@ None of this moves a job past a limit, to a paid API you did not allow or from a
 [model of your own](all-in.md#models-of-your-own). Spool leaves out what says nothing about
 an agent: a used-up plan, a refusal, an unknown end, a job with a note or one you sent
 back, and an attempt that already had help from a failed check. An agent counts by its name
-and model. A new model begins anew, another limit in the pool changes nothing. An agent
+and model, and a model that Spool picked for a job counts as picked, whatever its tool says
+it used. A new model begins anew, another limit in the pool changes nothing. An agent
 that got the longer jobs of a `family` still looks slower than it is.
 
 **Why** in `spool queue status ID` says what decided, with the model and its effort: what

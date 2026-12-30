@@ -52,6 +52,17 @@ spool requests linear --team ENG --label spool --mission fix.json
 spool requests jira --site example.atlassian.net --project APP --email you@example.com --label spool --mission fix.json
 ```
 
+The question follows its issue. The next look gives it the new words of an issue that somebody
+edited, and takes it away once the issue is closed or has lost the label. A job goes on with what it
+began with. A draft in `.spool/requests` that you changed by hand stays as you wrote it, and Spool
+says so when its issue says something else by now.
+
+Several labels, teams, projects and sites can go on side by side, each with a mission of its own. An
+issue with two of your labels is asked about once.
+
+When no issue has the label, Spool says so, and for Linear also whether the team has any open issue
+that your key can see. A name with a mistake in it shows that way.
+
 The key is in the variable `LINEAR_API_KEY` or `JIRA_API_TOKEN`, or in the [vault](vault.md) under
 the same name. `--key` names another one:
 
@@ -86,5 +97,5 @@ spool service stop github
 ```
 
 [`spool service`](queue.md#keep-it-running) looks again every five minutes, also after a restart.
-Give each place a name, so that several can go on side by side. After a restart no variable of your
+Give each place and label a name, so that several can go on side by side. After a restart no variable of your
 terminal is there, so keep the keys in the vault then.

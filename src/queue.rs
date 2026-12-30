@@ -2015,6 +2015,12 @@ pub(crate) fn is_first(state: &Path, id: &str) -> bool {
     job.is_ok_and(|entry| entry.first.is_some())
 }
 
+/// Whether a job still has a place in line.
+pub(crate) fn in_line(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.waits())
+}
+
 /// A job that was queued for an answer waits for the person again.
 pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
     let queue = Queue::new(state);
@@ -2059,19 +2065,19 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     thread::sleep(Duration::from_millis(20));
                 }
                 let free = !waits()?;
-                let inventory = queue.finishing();
-                let safe = free && inventory.is_known();
+                let jobs = queue.known_finishing();
+                let safe = free && jobs.is_ok();
                 result["handed_over"] = json!(safe);
-                if !inventory.is_known() {
+                if jobs.is_err() {
                     result["finishing_unknown"] = json!(true);
                 }
-                result["summary"] = json!(match (free, inventory) {
-                    (true, finishing::Inventory::Known(jobs)) => {
+                result["summary"] = json!(match (free, jobs) {
+                    (true, Ok(jobs)) => {
                         let jobs = crate::trace::many(jobs.len() as u64, "job");
                         format!("You can start the queue again now. The old shift finishes {jobs}.")
                     }
-                    (true, finishing::Inventory::Unknown) => {
-                        "The old shift let go of the queue, but its finishing inventory could not be verified.".into()
+                    (true, Err(why)) => {
+                        format!("The old shift let go of the queue, but {why}.")
                     }
                     (false, _) => "The queue lets go once its look for new work is over.".into(),
                 });

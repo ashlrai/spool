@@ -2,7 +2,7 @@
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
 use super::{
-    Idea, Progress, Round, State, line,
+    Change, Flight, Idea, Progress, Round, State, Status, line,
     offer::{self, DAY},
     ship::Hub,
     solo,
@@ -10,7 +10,7 @@ use super::{
 use crate::{
     show,
     spec::{Map, digest, read},
-    store::now,
+    store::{Record, now},
     teammates, transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -66,6 +66,7 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
 /// How the status of an issue begins that a worker could have now.
 const SORTS: &str = "A worker has to find its area first.";
 const LINES_UP: &str = "In line for ";
+pub const WITHDRAWN: &str = "Its issue was closed or lost its label.";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Tracker {
@@ -107,6 +108,14 @@ impl Tracker {
     pub fn asked(&mut self, issue: Option<u64>, job: &str) {
         if let Some(issue) = issue.and_then(|n| self.issues.get_mut(&n)) {
             issue.change = Some(job.into());
+        }
+    }
+
+    /// That job ended before anybody answered, so its issue is as ready as before.
+    pub fn again(&mut self, issue: Option<u64>, job: &str) {
+        let issue = issue.and_then(|n| self.issues.get_mut(&n));
+        if let Some(issue) = issue.filter(|i| i.change.as_deref() == Some(job)) {
+            (issue.change, issue.state) = (None, None);
         }
     }
 
@@ -517,6 +526,56 @@ fn look(
     watch.next = Some(Instant::now() + delay);
 }
 
+/// Whoever takes the label away or closes the issue takes the approval back. What is being
+/// made for it stops, and what has landed but not gone out closes it no more.
+fn withdraw(p: &mut Round, watch: &Watch) -> Result<()> {
+    let gone = |c: &Change| c.issue.filter(|issue| !watch.found.contains_key(issue));
+    let landed = |c: &Change| c.state == State::Landed && gone(c).is_some();
+    if let Some(ship) = &p.program.ship
+        && p.progress.log.iter().any(landed)
+    {
+        let there = Hub::new(ship, &p.tree, &p.dir).there();
+        let here = p.tree.text(&["rev-list", &format!("{there}..HEAD")])?;
+        let here: Vec<_> = here.lines().collect();
+        for change in p.progress.log.iter_mut().filter(|c| landed(c)) {
+            if change.commit.as_deref().is_some_and(|c| here.contains(&c)) {
+                change.issue = None;
+            }
+        }
+    }
+    for index in 0..p.progress.log.len() {
+        let change = p.progress.log[index].clone();
+        // What is in a landing now is there before anybody can stop it.
+        let lands = |flight: &Flight| flight.changes.iter().any(|(job, _)| *job == change.job);
+        let Some(issue) = gone(&change).filter(|_| change.state.open()) else {
+            continue;
+        };
+        if p.flight.as_ref().is_some_and(lands) {
+            continue;
+        }
+        // The same words can be approved again.
+        if let Some(issue) = p.progress.tracker.issues.get_mut(&issue) {
+            (issue.change, issue.state) = (None, None);
+        }
+        let job = match change.state {
+            State::Writing => Some(&change.job),
+            State::Judging => change.judge.as_ref(),
+            _ => None,
+        };
+        // It fails for one that has just ended, and then there is nothing to stop.
+        let stopped = job.is_some_and(|job| p.q.control(job, false).is_ok());
+        let change = &mut p.progress.log[index];
+        change.why = Some(WITHDRAWN.into());
+        // Its agent can need a moment. `collect` waits for the end of the job.
+        if change.state != State::Writing || !stopped {
+            let job = change.job.clone();
+            change.turn(State::Overtaken);
+            p.drop_room(&job);
+        }
+    }
+    p.save()
+}
+
 /// Make an idea of each issue that is ready, and note how all of them stand.
 /// Returns the first one without an area.
 pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
@@ -682,25 +741,47 @@ pub fn answered() -> Result<bool> {
     Ok(area.is_some_and(|a| a == NONE || areas.contains_key(&a)))
 }
 
-/// Take in its answer. A job that gave none is not repeated either.
+/// Whether an agent gave any answer in this run, also one that was refused.
+fn spoken(run: Record) -> bool {
+    const KINDS: [&str; 4] = ["reply", "asked", "edit_rejected", "proposal_rejected"];
+    run.events
+        .iter()
+        .any(|e| KINDS.iter().any(|kind| e["event"] == *kind))
+}
+
+/// Take in its answer. A job that gave none is not repeated either. One whose call broke
+/// off goes on by itself.
 fn hear(p: &mut Round) -> Result<bool> {
     let mut issues = p.progress.tracker.issues.iter();
     let out = issues.find_map(|(n, i)| Some((*n, i.sorting.clone()?)));
     let Some((number, job)) = out else {
         return Ok(false);
     };
-    let Some(ended) = p.over(&job, false)? else {
+    let Some(ended) = p.over(&job, true)? else {
         return Ok(false);
     };
-    let area = match ended {
-        Ok(entry) => named(p.q.verified(&entry)?.1[AREA].as_bytes()),
+    let made = match &ended {
+        Ok(entry) => p.q.verified(entry).ok(),
         Err(_) => None,
+    };
+    let area = made
+        .as_ref()
+        .and_then(|(_, after, _)| named(after[AREA].as_bytes()));
+    // Nobody has looked at the issue if somebody took the job back, if it began with other
+    // options or if all its calls broke off. Then another one asks again.
+    let unseen = match ended {
+        Ok(_) => made.is_none(),
+        Err(Some(why)) => why == "requires_original_mode",
+        Err(None) => !p.q.get(&job).is_ok_and(|e| {
+            e.status != Status::Cancelled && (e.units == 0 || p.q.record(&e).is_some_and(spoken))
+        }),
     };
     let issue = p.progress.tracker.issues.entry(number).or_default();
     issue.sorting = None;
-    issue
-        .sorted
-        .insert(issue.text.clone(), area.unwrap_or_else(|| NONE.into()));
+    if !unseen {
+        let area = area.unwrap_or_else(|| NONE.into());
+        issue.sorted.insert(issue.text.clone(), area);
+    }
     Ok(true)
 }
 
@@ -708,6 +789,7 @@ fn hear(p: &mut Round) -> Result<bool> {
 /// the loop. Returns true when something moved.
 pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
     let mut moved = hear(p)?;
+    let last = watch.at;
     look(&mut p.progress.tracker, watch, || match &p.program.issues {
         Some(label) => {
             let mut found = ask(&p.tree.dir, label)?;
@@ -718,6 +800,9 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         }
         None => Ok(BTreeMap::new()),
     });
+    if watch.at > last && p.program.issues.is_some() {
+        withdraw(p, watch)?;
+    }
     let unsorted = line_up(p, watch)?;
     if p.program.offer > 0 {
         take(p);

@@ -16,8 +16,8 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 
 import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import ExitStack
 from decimal import Decimal
-from fractions import Fraction
 from functools import lru_cache
 import http.client
 import json
@@ -67,7 +67,8 @@ def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
-    pending = background(lambda: fetch(connections))
+    key = plan_key()  # A delayed worker must not read another job's key.
+    pending = background(lambda: fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
@@ -94,22 +95,31 @@ def refuse(status):
     raise QuotaError(NO_READING)
 
 
-def fetch(connections=None):
-    key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+def plan_key():
+    return os.environ.get("ZAI_CODING_PLAN_KEY", "")
+
+
+def fetch(connections=None, key=None):
+    if key is None:
+        key = plan_key()
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
-            "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
+            "ZAI_CODING_PLAN_KEY is missing or invalid. Use the personal Coding Plan key "
+            "(1 to 1024 printable ASCII characters) without a prefix, spaces or line breaks."
         )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
     if connections is not None:
         connections.append(connection)
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(connection.close)
         connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
+        # With Connection: close, the response owns the socket.
+        cleanup.callback(response.close)
         if response.status != 200:
             refuse(response.status)
         size = response.length
@@ -127,8 +137,6 @@ def fetch(connections=None):
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
         return raw
-    finally:
-        connection.close()
 
 
 def unique(pairs):
@@ -138,6 +146,7 @@ def unique(pairs):
     return obj
 
 
+@lru_cache(maxsize=32)
 def integer(text):
     if len(text) > 64:
         raise ValueError()
@@ -155,6 +164,7 @@ def constant(_):
     raise QuotaError(INVALID_JSON)
 
 
+@lru_cache(maxsize=32)
 def number(text):
     require(len(text) <= 64)
     value = Decimal(text)
@@ -182,13 +192,16 @@ def limits(raw):
         require(type(code) is int)
         if code not in (0, 200):
             refuse(code)
-    if data.get("success") is False:
+    success = data.get("success", True)
+    if success is False:
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    require(data.get("success", True) is True)
-    rows = data["data"]["limits"]
-    require(isinstance(rows, list) and len(rows) <= 32)
+    require(success is True)
+    payload = data.get("data")
+    rows = payload.get("limits") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or len(rows) > 32:
+        raise QuotaError("The quota response must contain a data.limits list with at most 32 entries.")
     return rows
 
 
@@ -202,13 +215,16 @@ def reset_time(milliseconds, now, period):
     return None
 
 
-def summary_state(row, used, reset, now, period):
+def summary_state(milliseconds, used, reset, now, period):
     if reset is not None:
         return "exhausted" if used == 100 else "reported"
-    milliseconds = row.get("nextResetTime")
     if milliseconds is None:
-        return "reset_missing"
-    if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
+        return "reported" if used == 0 else "reset_missing"
+    if (
+        type(milliseconds) is int
+        and (now - DURATIONS[period]) * 1000 <= milliseconds
+        and milliseconds // 1000 <= now
+    ):
         return "reset_elapsed"
     return "reset_invalid"
 
@@ -221,13 +237,11 @@ def readings(rows, now, *, summary=False, mapped=False):
         require(isinstance(kind, str))
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
-        unit = row["unit"]
-        require(type(unit) is int)
+        unit = row.get("unit")
+        # Only a weekly row may omit its count.
+        count = row.get("number", 1 if unit == 6 else None)
         period = None
-        if unit in (3, 6):
-            # Only a weekly row may omit its count.
-            count = row["number"] if unit == 3 else row.get("number", 1)
-            require(type(count) is int)
+        if type(unit) is int and type(count) is int:
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
             raise QuotaError(
@@ -244,19 +258,18 @@ def readings(rows, now, *, summary=False, mapped=False):
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        if type(used) is int:
-            remaining = (100 - used) * 100
-        else:
-            remaining = int((100 - Fraction(used)) * 100)
-        reset = reset_time(row.get("nextResetTime"), now, period)
-        if mapped and used == 0 and row.get("nextResetTime") is None:
+        numerator, denominator = used.as_integer_ratio()
+        remaining = (100 * denominator - numerator) * 100 // denominator
+        milliseconds = row.get("nextResetTime")
+        reset = reset_time(milliseconds, now, period)
+        if mapped and used == 0 and milliseconds is None:
             # Keep this. Z.ai names a reset only after the first use. Without a reading Spool
             # gives the plan no job, so nothing uses it, and no reading would ever come.
             # It claims no reset. It stands in until the next reading.
-            reset = now + 300
+            reset = int(now) + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, used, reset, now, period)
+            windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
@@ -292,6 +305,7 @@ def _parser():
 PARSER = _parser()
 
 
+@lru_cache(maxsize=8)
 def parse_arguments(argv):
     args = PARSER.parse_args(argv)
     mappings = {}
@@ -305,20 +319,15 @@ def parse_arguments(argv):
         ):
             raise QuotaError(
                 "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
-                "with each period and window once. Name windows with 1 to 96 letters, digits, "
+                "with each period and window once. Name windows with 1 to 96 ASCII letters, digits, "
                 "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
-    args.mappings = mappings
-    return args
-
-
-parse_arguments = lru_cache(maxsize=8)(parse_arguments)
+    return args, mappings
 
 
 def observe(argv):
-    args = parse_arguments(tuple(argv))
-    mappings = args.mappings
+    args, mappings = parse_arguments(tuple(argv))
 
     if args.fetch and (WINDOWS or alarm_in_use()):
         raw = windows_fetch(10)
@@ -359,9 +368,9 @@ def observe(argv):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
             raise QuotaError(problem + suffix)
-    now = int(time.time())
+    now = time.time()  # Keep milliseconds when checking the end of the window.
     windows = readings(limits(raw), now, summary=args.summary, mapped=bool(mappings))
-    sample = {"version": 1, "observed_at": now}
+    sample = {"version": 1, "observed_at": int(now)}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.
         return dict(sample, source="glm-coding-plan", periods=windows)
@@ -379,13 +388,16 @@ def observe(argv):
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
-def show(line):
+def show(line, out, err):
     try:
-        require(sys.stdout is not None)
-        print(line, flush=True)
+        require(out is not None)
+        line += "\n"
+        require(out.write(line) == len(line))
+        out.flush()
     except (OSError, ValueError):
         try:
-            print("Could not write the quota result to standard output.", file=sys.stderr)
+            if err is not None:  # print(file=None) would write to stdout.
+                print("Could not write the quota result to standard output.", file=err)
         except (OSError, ValueError):
             pass
         return False
@@ -393,12 +405,16 @@ def show(line):
 
 
 def main(argv):
+    # Another job may redirect either stream while we wait for a response.
+    out, err = sys.stdout, sys.stderr
     try:
         output = ENCODER.encode(observe(argv))
     except QuotaError as error:
         reason = str(error)
     except (TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
+    except socket.gaierror:
+        reason = "Could not resolve api.z.ai. Check DNS settings and try again."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -406,9 +422,9 @@ def main(argv):
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     else:
-        return 0 if show(output) else 1
+        return 0 if show(output, out, err) else 1
     # Spool shows this to the person.
-    show(ENCODER.encode({"version": 1, "reason": reason}))
+    show(ENCODER.encode({"version": 1, "reason": reason}), out, err)
     return 1
 
 

@@ -50,9 +50,6 @@ const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
 pub(super) const CAMPAIGNS: &str = "discovery";
 /// Where a factory keeps what it took from another one last.
 const COMMON: &str = "common.json";
-/// How the names of files begin that are not finished yet. A crash can leave one behind.
-const UNFINISHED: &str = ".tmp";
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
@@ -487,7 +484,7 @@ fn job_names(root: &Path) -> Result<Vec<String>> {
     if !exists_dir(root, &jobs)? {
         return Ok(Vec::new());
     }
-    names(root, &jobs)
+    finished(root, &jobs)
 }
 
 /// A job, and its run once it has one.
@@ -514,7 +511,7 @@ fn rest(root: &Path) -> Result<Checkpoint> {
     let mut active = Vec::new();
     let active_dir = root.join("queue").join("active");
     if exists_dir(root, &active_dir)? {
-        for id in names(root, &active_dir)? {
+        for id in finished(root, &active_dir)? {
             job_id(&id)?;
             let path = active_dir.join(&id);
             ensure!(is_file(root, &path)?, "active marker {id} is not a file");
@@ -680,8 +677,8 @@ fn named_json(root: &Path, dir: &Path) -> Result<Vec<Named>> {
         return Ok(out);
     }
     for name in finished(root, dir)? {
-        if name.ends_with(".lock") || name.ends_with(".part") || PLAN_LISTS.contains(&name.as_str())
-        {
+        let half = [".lock", ".part", ".tmp"];
+        if half.iter().any(|end| name.ends_with(end)) || PLAN_LISTS.contains(&name.as_str()) {
             continue;
         }
         let Some(id) = name.strip_suffix(".json") else {
@@ -697,10 +694,11 @@ fn named_json(root: &Path, dir: &Path) -> Result<Vec<Named>> {
     Ok(out)
 }
 
-/// The names in a folder that only Spool writes to.
+/// The names in a folder that only Spool writes to. Only a file that is not finished yet begins
+/// with a dot there, and what the Finder leaves beside them.
 fn finished(root: &Path, dir: &Path) -> Result<Vec<String>> {
     let mut names = names(root, dir)?;
-    names.retain(|name| !name.starts_with(UNFINISHED));
+    names.retain(|name| !name.starts_with('.'));
     Ok(names)
 }
 
