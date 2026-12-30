@@ -639,7 +639,8 @@ pathlib.Path('new.py').write_text('x')
         self.assertEqual((self.home / "older").read_text(), ".gitignore sum.py")
 
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
-        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2", "SPOOL_KEYS": "2"}
+        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2",
+                 "REDISCLI_AUTH": "hunter2", "npm_config__auth": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
         given["SPOOL_PROJECT"] = str(self.home / "other")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
