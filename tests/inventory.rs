@@ -2123,6 +2123,50 @@ fn new_capability_readings_are_reported_when_they_cannot_be_saved() {
 
 #[cfg(unix)]
 #[test]
+fn a_tool_that_is_slow_once_stays_on_the_map_with_the_time_it_was_read() {
+    let p = Pool::new();
+    let refresh = ["topology", "--host", PEER, "--refresh"];
+    write(
+        &p.cache("cloud-inventory", PEER),
+        client_caps(p.now - 100).to_string(),
+    );
+    let mut busy = client_caps(p.now);
+    let mut unread = busy["providers"]["devin"].clone();
+    unread["state"] = json!("failed");
+    busy["providers"]["claude"] = unread.clone();
+    busy["providers"]["devin"] = unread.clone();
+    unread["state"] = json!("unrecognized");
+    busy["providers"]["codex"] = unread;
+    p.stub("ssh", &busy);
+    let has = |n: &Value, words: &str| {
+        let all = n["evidence"].as_array().unwrap();
+        all.iter().any(|e| e.as_str().unwrap().contains(words))
+    };
+    // Also when it fails once more, and from what is kept.
+    for args in [&refresh[..], &refresh[..], &refresh[..3]] {
+        let map = p.ok(args);
+        let tool = |name: &str| node(&map, &format!("tool:{PEER}:{name}"));
+        let claude = tool("claude");
+        assert_eq!(claude["state"], "detected", "{claude}");
+        assert_eq!(claude["observed_at"], p.now - 100);
+        assert!(has(claude, "CLI 2.2.0") && has(claude, "Last look at its features failed"));
+        // One that nobody knew before, and one that is another program now.
+        assert_eq!(tool("devin")["state"], "unverified");
+        assert!(has(tool("devin"), "Last look at its features failed"));
+        assert_eq!(tool("codex")["state"], "unverified");
+        assert!(has(tool("codex"), "are not known here"));
+        assert!(!has(tool("codex"), "CLI"));
+        assert!(tool("grok").is_null(), "it is not there");
+    }
+    p.stub("ssh", &client_caps(p.now));
+    let map = p.ok(&refresh);
+    let claude = node(&map, &format!("tool:{PEER}:claude"));
+    assert_eq!(claude["observed_at"], p.now);
+    assert!(!has(claude, "Last look"));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_capability_reading_from_the_future_keeps_the_saved_one() {
     let p = Pool::new();
     let path = p.cache("cloud-inventory", PEER);
