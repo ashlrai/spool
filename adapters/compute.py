@@ -224,8 +224,8 @@ def linux_processor(raw):
 def linux_identity(root=Path("/")):
     # product_name is the model. Serial, UUID and asset tags stay unread.
     model = read_label(root / "sys/class/dmi/id/product_name")
-    vendor = read_label(root / "sys/class/dmi/id/sys_vendor")
-    if vendor and model and vendor.lower() not in model.lower() and vendor.lower() not in (
+    vendor = read_label(root / "sys/class/dmi/id/sys_vendor") if model else None
+    if vendor and vendor.lower() not in model.lower() and vendor.lower() not in (
             "qemu", "bochs", "xen", "innotek gmbh", "vmware, inc.", "microsoft corporation"):
         model = label(vendor + " " + model) or model
     processor = None
@@ -269,9 +269,9 @@ def windows_identity(read=None):
     bios = r"HARDWARE\DESCRIPTION\System\BIOS"
     cpu = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
     model = value(bios, "SystemProductName")
-    maker = value(bios, "SystemManufacturer")
+    maker = value(bios, "SystemManufacturer") if model else None
     processor = value(cpu, "ProcessorNameString")
-    if maker and model and maker.lower() not in model.lower() and maker.lower() not in (
+    if maker and maker.lower() not in model.lower() and maker.lower() not in (
             "microsoft corporation", "o.e.m.", "to be filled by o.e.m."):
         model = label(maker + " " + model) or model
     return dict(model=named(model, processor), processor=processor)

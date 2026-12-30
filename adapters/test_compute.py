@@ -1542,6 +1542,18 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(row["model"])
         self.assertIsNone(row["processor"])
 
+    def test_missing_product_names_skip_vendor_reads_and_keep_the_processor(self):
+        expected = {"model": "Example CPU", "processor": "Example CPU"}
+        with patch.object(m, "read_label", return_value=None) as read, \
+                patch.object(m.Path, "open", return_value=io.StringIO("model name: Example CPU\n")):
+            self.assertEqual(m.linux_identity(), expected)
+        read.assert_called_once_with(Path("/sys/class/dmi/id/product_name"))
+
+        values = {"SystemProductName": "System Product Name", "ProcessorNameString": "Example CPU"}
+        read = Mock(side_effect=lambda _path, name: values.get(name))
+        self.assertEqual(m.windows_identity(read), expected)
+        self.assertEqual([call.args[1] for call in read.call_args_list], ["SystemProductName", "ProcessorNameString"])
+
     def test_windows_identity_ignores_non_text_registry_values(self):
         values = {"SystemProductName": "Surface Laptop 7", "SystemManufacturer": b"\x00private",
                   "ProcessorNameString": ["private", "data"]}
