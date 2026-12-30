@@ -33,8 +33,9 @@ COMMANDS = {
     # The first line of its list of models tells it, and asks no model.
     "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
-# Nested shells often repeat PATH entries. Every provider would search them again.
-SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+# Nested shells often repeat PATH entries. Parse each spelling once.
+SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
+SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
                              if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
 # A link target can contain a separator that adds directories to a probe's PATH.
