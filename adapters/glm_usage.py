@@ -46,6 +46,7 @@ WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
 INVALID_JSON = "The quota response is not valid JSON."
+MISSING = object()
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -200,21 +201,24 @@ def limits(raw):
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
     require(isinstance(data, dict))
+    has_code = True
     try:
         code = data["code"]
     except KeyError:
-        require("success" in data or "error" in data)
+        has_code = False
     else:
         if type(code) is not int:
             raise QuotaError("The code field in the quota response must be an integer.")
         if code not in (0, 200):
             refuse(code)
-    success = data.get("success", True)
+    success = data.get("success", MISSING)
     if success is False:
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    if success is not True:
+    if not has_code:
+        require(success is not MISSING)
+    if success is not True and success is not MISSING:
         raise QuotaError(
             "The success field in the quota response must be true or false without quotes."
         )

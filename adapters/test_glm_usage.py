@@ -1249,6 +1249,32 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
         self.assertEqual(decoded.reads, 2)
 
+    def test_envelope_success_and_error_are_read_once_without_code(self):
+        class CountingDict(dict):
+            def __contains__(self, key):
+                if key in self.reads:
+                    self.reads[key] += 1
+                return super().__contains__(key)
+
+            def get(self, key, default=None):
+                if key in self.reads:
+                    self.reads[key] += 1
+                return super().get(key, default)
+
+        decoded = CountingDict({"success": True, "data": {"limits": [SHORT]}})
+        decoded.reads = {"success": 0, "error": 0}
+        self.mock("glm_usage.DECODER.decode", return_value=decoded)
+        for _ in range(10):
+            self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
+        self.assertEqual(decoded.reads, {"success": 10, "error": 10})
+
+        failed = CountingDict({"error": PRIVATE})
+        failed.reads = {"success": 0, "error": 0}
+        self.mock("glm_usage.DECODER.decode", return_value=failed)
+        with self.assertRaises(glm_usage.QuotaError):
+            glm_usage.limits(b"{}")
+        self.assertEqual(failed.reads, {"success": 1, "error": 1})
+
     def test_envelope_code_is_read_once_per_observation(self):
         class CountingDict(dict):
             def __contains__(self, key):
