@@ -36,8 +36,8 @@ function browse(){
 }
 
 /** A new context in which every other computer is out of reach. */
-async function room(browser,options){
-  const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block',...options})
+async function room(browser){
+  const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'})
   context.setDefaultTimeout(STEP)
   const away=url=>!/^(data|blob|about):$/.test(url.protocol)&&!local(url)
   await context.route(away,route=>route.abort())
