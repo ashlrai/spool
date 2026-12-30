@@ -202,21 +202,20 @@ def codex_look(args, job):
         with path.open("rb") as log:
             log.seek(seen)
             fresh = log.read()
-    if fresh and fresh.splitlines() != [fresh]:
-        data = fresh
-        if at < seen:
-            with path.open("rb") as log:
-                log.seek(at)
-                data = log.read(seen - at) + fresh
-        lines = data.splitlines(True)
-        if lines and not lines[-1].endswith((b"\n", b"\r")):
-            data = data[:-len(lines.pop())]
-        last = next(codex_events(reversed(lines), "turn.completed", "turn.failed"), None)
-        ended = last is not None
-        if ended and last["type"] == "turn.failed":
-            error = last.get("error")
-            more = failure(error.get("message") if isinstance(error, dict) else None)
-        at += len(data)
+            if fresh and fresh.splitlines() != [fresh]:
+                data = fresh
+                if at < seen:
+                    log.seek(at)
+                    data = log.read(seen - at) + fresh
+                lines = data.splitlines(True)
+                if lines and not lines[-1].endswith((b"\n", b"\r")):
+                    data = data[:-len(lines.pop())]
+                last = next(codex_events(reversed(lines), "turn.completed", "turn.failed"), None)
+                ended = last is not None
+                if ended and last["type"] == "turn.failed":
+                    error = last.get("error")
+                    more = failure(error.get("message") if isinstance(error, dict) else None)
+                at += len(data)
     try:
         mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh), more=more)))
     except OSError:

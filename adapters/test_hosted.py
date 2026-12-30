@@ -240,6 +240,26 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
+    def test_codex_look_opens_the_log_once_when_an_unfinished_line_ends(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"item.started"')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        opens, real = 0, Path.open
+
+        def opened(target, *args, **options):
+            nonlocal opens
+            if target == path and "r" in (args[0] if args else "r"):
+                opens += 1
+            return real(target, *args, **options)
+
+        with patch.object(Path, "open", opened):
+            for _ in range(10):
+                with real(path, "ab") as log:
+                    log.write(b'}\n{"type":"item.started"')
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        self.assertEqual(opens, 10)
+
     def test_codex_says_why_a_session_failed_each_time_it_is_asked(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
