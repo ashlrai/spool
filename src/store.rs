@@ -106,11 +106,34 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     // One write. Straight to the file would be a system call per JSON token,
     // which was once nine tenths of the time a run took.
     let raw = serde_json::to_vec_pretty(value)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut temp, &raw)?;
-    crate::io_counts::written(raw.len());
-    replace(temp, path)?;
-    sync_directory(dir)
+    let write = || {
+        #[cfg(debug_assertions)]
+        crate::storage::pretend()?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        std::io::Write::write_all(&mut temp, &raw)?;
+        crate::io_counts::written(raw.len());
+        replace(temp, path)?;
+        sync_directory(dir)
+    };
+    // What an agent did is lost if it is not written down, and room can come back at any
+    // moment. So a shift and a loop wait for it with all that they have in hand.
+    loop {
+        match write() {
+            Err(error)
+                if no_room(&error) && OWN.get().is_some_and(|state| waits(state, &error)) => {}
+            said => return said,
+        }
+    }
+}
+
+/// Whether this went wrong because a disk is full.
+pub(crate) fn no_room(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    let of = |error: &(dyn std::error::Error + 'static)| {
+        let error = error.downcast_ref::<std::io::Error>().map(|e| e.kind());
+        error.is_some_and(|kind| [StorageFull, QuotaExceeded].contains(&kind))
+    };
+    error.chain().any(of)
 }
 
 /// Put a finished file in the place of an older one.
@@ -1113,12 +1136,16 @@ fn keep(all: &Value, known: &Value, new: &mut Value) -> bool {
     found
 }
 
-/// Until when this process waits for a ledger that it cannot read.
+/// Until when this process waits for a ledger that it cannot read, or for room on a disk.
 static PATIENT: AtomicU64 = AtomicU64::new(0);
+/// The state of the shift or the loop that this process is.
+static OWN: OnceLock<PathBuf> = OnceLock::new();
 
-/// A shift goes on with what it has until then. One file that another version wrote
-/// would otherwise end it, with all the calls that it waits for.
-pub(crate) fn patient(seconds: u64) {
+/// A shift goes on with what it has until then. One file that another version wrote, or a
+/// disk that is full for a moment, would otherwise end it, with all the calls that it waits
+/// for.
+pub(crate) fn patient(state: &Path, seconds: u64) {
+    let _ = OWN.set(state.to_owned());
     PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
 }
 
@@ -1133,7 +1160,10 @@ fn waits(state: &Path, err: &anyhow::Error) -> bool {
     }
     // Every thread comes here every few seconds.
     if SAID.fetch_max(now() + 60, Ordering::AcqRel) < now() {
-        eprintln!("spool: {err:#}. Everything waits here until that works again");
+        // Its log can be on the same disk, and a program that cannot print would end.
+        use std::io::Write;
+        let said = format!("spool: {err:#}. Everything waits here until that works again");
+        let _ = writeln!(std::io::stderr(), "{said}");
     }
     std::thread::sleep(Duration::from_secs(2));
     true

@@ -3177,7 +3177,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut next_repair = repairs::enabled(&p.program).then(Instant::now);
     let mut repair_report = None;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
-    crate::store::patient(opts.for_seconds);
+    crate::store::patient(state, opts.for_seconds);
     let stops = queue.stop_generation()?;
     let generation = opts.stops_before.unwrap_or(stops);
     crate::again::begin((state, pool), &name, opts.for_seconds, None, generation);
