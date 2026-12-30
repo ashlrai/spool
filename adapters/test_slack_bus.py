@@ -407,6 +407,18 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 conn.close.assert_called_once()
 
+    def test_a_response_cut_off_mid_body_holds_as_service_unavailable(self):
+        head = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n"
+        for sent in (b"", b'{"ok"'):
+            sock = SimpleNamespace(makefile=lambda *args, sent=sent: io.BytesIO(head + sent))
+            response = bus.http.client.HTTPResponse(sock)
+            response.begin()
+            with self.subTest(sent=sent), patch.object(bus.http.client, "HTTPSConnection") as http:
+                http.return_value.getresponse.return_value = response
+                with self.assertRaisesRegex(bus.Hold, "service_unavailable"):
+                    bus.api(TOKEN, "auth.test", {})
+                http.return_value.close.assert_called_once()
+
     def test_api_reuses_one_tls_context_across_calls(self):
         with patch.object(bus, "_CONTEXT", None, create=True), \
                 patch.object(bus, "trust", wraps=bus.trust) as trust, \

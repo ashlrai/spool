@@ -113,7 +113,11 @@ def api(token, method, params):
         if response.status == 429:
             raise Hold("rate_limited", **_retry_details(response))
         check(response.status == 200, "service_unavailable")
-        data = decode(response.read(LIMIT + 1))
+        body = response.read(LIMIT + 1)
+        # read(n) does not raise when the connection closes before Content-Length is met.
+        left = getattr(response, "length", None)
+        check(len(body) > LIMIT or type(left) is not int or left == 0, "service_unavailable")
+        data = decode(body)
         if data.get("ok") is not True:
             code = data.get("error")
             # Each of these needs a new token, so name the credential as the cause.
