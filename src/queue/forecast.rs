@@ -177,7 +177,7 @@ fn plans(engine: &Engine<'_>, ledger: &Ledger, at: u64) -> Value {
         let times: Vec<_> = jobs.iter().map(|job| (job.at, job.ms)).collect();
         let size = levels.get(window).and_then(|levels| {
             let (bps, seen) = leftover::took(levels, since, &times);
-            (seen >= cost::ENOUGH && bps > 0.0).then(|| bps / seen)
+            (seen >= cost::ENOUGH && bps > 0.0).then_some(bps / seen)
         });
         let row = &usage["windows"][window];
         let left = row["forecast"]["left_bps"].as_u64();
