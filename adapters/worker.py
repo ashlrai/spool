@@ -341,6 +341,7 @@ class Steps:
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
         self.spent, self.said, self.recount = {}, [], False
+        self.sums = None
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -360,7 +361,11 @@ class Steps:
             self.changed.append(step)
 
     def record(self, key, row):
-        if row and self.spent.get(key) != row:
+        if row and (old := self.spent.get(key)) != row:
+            if old is not None:  # A correction can change the model or remove a count.
+                self.sums = None
+            elif self.sums is not None:
+                self.add(row)
             self.spent[key] = row
             self.recount = True
 
@@ -377,6 +382,7 @@ class Steps:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
             self.spent = dict(enumerate(rows))
+            self.sums = None
             self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
@@ -387,14 +393,19 @@ class Steps:
         elif change.get("usage"):
             self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
 
+    def add(self, row):
+        sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
+        for part, n in row.items():
+            sums[part] = sums.get(part, 0) + n if type(n) is int else n
+
     def used(self):
         """One row for each model, with the most tokens first."""
-        rows = {}
-        for row in filter(None, self.spent.values()):
-            sums = rows.setdefault((row.get("model"), row.get("fast")), {})
-            for part, n in row.items():
-                sums[part] = sums.get(part, 0) + n if type(n) is int else n
-        return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
+        if self.sums is None:
+            self.sums = {}
+            for row in filter(None, self.spent.values()):
+                self.add(row)
+        # Later messages must leave what the trace already said as it was.
+        return sorted(map(dict.copy, self.sums.values()), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
         if self.on and self.recount and (used := self.used()) != self.said:
