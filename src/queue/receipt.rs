@@ -1,5 +1,35 @@
 //! Opens a receipt only if it is a file of its own, under this one name.
+//! A proof diagnostic is kept only when it is this program's own short stage.
 use super::*;
+
+/// What a trusted proof may say when it cannot run. Other output is ignored.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Held {
+    version: u8,
+    status: String,
+    stage: String,
+}
+
+/// The stage of a held proof, and only from this program's own `prove`.
+pub(crate) fn proof_stage(command: &[String], raw: &[u8]) -> Option<&'static str> {
+    let own = std::env::current_exe().ok()?;
+    if Path::new(command.first()?) != own || command.get(1).map(String::as_str) != Some("prove") {
+        return None;
+    }
+    let said: Held = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
+    (said.version == 1 && said.status == "held")
+        .then(|| crate::prove::stage_name(&said.stage))
+        .flatten()
+}
+
+/// The held receipt text. A recognized stage is named; anything else stays generic.
+pub(crate) fn held_why(code: Option<i32>, stage: Option<&str>) -> String {
+    match stage.filter(|stage| crate::prove::known_stage(stage)) {
+        Some(stage) => format!("verifier infrastructure failure: {code:?} {stage}"),
+        None => format!("verifier infrastructure failure: {code:?}"),
+    }
+}
 
 #[cfg(unix)]
 pub(crate) fn open_receipt(path: &Path) -> Result<File> {
@@ -55,4 +85,48 @@ fn a_receipt_with_another_name_is_not_opened() -> Result<()> {
     assert!(open_receipt(&receipt).is_err());
     assert!(open_receipt(&alias).is_err());
     Ok(())
+}
+
+#[test]
+fn a_proof_stage_is_taken_only_from_a_short_exact_receipt() {
+    let spool = std::env::current_exe().unwrap();
+    let own = [spool.to_string_lossy().into_owned(), "prove".into()];
+    let told = |raw: &[u8]| proof_stage(&own, raw);
+    for stage in ["prerequisites", "source", "cache", "setup"] {
+        let raw = serde_json::to_vec(&serde_json::json!({
+            "version":1,"status":"held","stage":stage
+        }))
+        .unwrap();
+        assert_eq!(told(&raw), Some(stage));
+        assert!(told(&[&[b' '; 256][..], &raw].concat()).is_none());
+    }
+    for bad in [
+        r#"[1,"held","source"]"#,
+        r#"{"version":1,"status":"held"}"#,
+        r#"{"version":1,"status":"held","stage":"private"}"#,
+        r#"{"version":1,"status":"held","stage":{"source":null}}"#,
+        r#"{"version":1,"status":"held","stage":"source","stage":"cache"}"#,
+        r#"{"version":1,"status":"held","stage":"source","error":"secret"}"#,
+        r#"{"version":1,"status":"proven","stage":"source"}"#,
+        r#"{"version":1,"status":"held","stage":"source"}{}"#,
+        r#"{"version":2,"status":"held","stage":"source"}"#,
+        r#"{"version":1,"failed":["tests-fail"]}"#,
+    ] {
+        assert!(told(bad.as_bytes()).is_none(), "{bad}");
+    }
+    let good = br#"{"version":1,"status":"held","stage":"source"}"#;
+    assert!(proof_stage(&["sh".into(), "prove".into()], good).is_none());
+    assert!(proof_stage(&[own[0].clone(), "check".into()], good).is_none());
+    assert_eq!(
+        held_why(Some(2), Some("source")),
+        "verifier infrastructure failure: Some(2) source"
+    );
+    assert_eq!(
+        held_why(Some(2), Some("private")),
+        "verifier infrastructure failure: Some(2)"
+    );
+    assert_eq!(
+        held_why(Some(2), None),
+        "verifier infrastructure failure: Some(2)"
+    );
 }

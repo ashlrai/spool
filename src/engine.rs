@@ -2071,10 +2071,12 @@ impl Engine<'_> {
         if crash.is_some() {
             (dir, out) = once()?;
         }
+        // Exit 2 stays held. Only this program's own proof may name a stage.
+        let held = crate::queue::proof_stage(command, &out.stdout);
         ensure!(
             matches!(out.code, Some(0 | 1)) || out.crash().is_some(),
-            "verifier infrastructure failure: {:?}",
-            out.code
+            "{}",
+            crate::queue::held_why(out.code, held)
         );
         self.verify_inputs()?;
         for (name, body) in files {

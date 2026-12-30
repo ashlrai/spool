@@ -13,11 +13,49 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    error::Error,
+    fmt, fs,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+/// A proof infrastructure failure names only one of these. Never a path or error text.
+const STAGES: [&str; 4] = ["prerequisites", "source", "cache", "setup"];
+
+#[derive(Debug)]
+struct Stage(&'static str);
+
+impl fmt::Display for Stage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl Error for Stage {}
+
+fn tagged<T, E: Into<anyhow::Error>>(
+    stage: &'static str,
+    result: std::result::Result<T, E>,
+) -> Result<T> {
+    result.map_err(|err| err.into().context(Stage(stage)))
+}
+
+pub(crate) fn known_stage(stage: &str) -> bool {
+    stage_name(stage).is_some()
+}
+
+pub(crate) fn stage_name(stage: &str) -> Option<&'static str> {
+    STAGES.iter().copied().find(|known| *known == stage)
+}
+
+fn stage(err: &anyhow::Error) -> &'static str {
+    // anyhow's chain displays a tagged stage, but does not downcast to it.
+    err.chain()
+        .filter_map(|cause| stage_name(&cause.to_string()))
+        .last()
+        .unwrap_or("setup")
+}
 
 /// Seconds that a build from nothing on a busy computer can add to a test run.
 const SPARE: u64 = if cfg!(test) { 1 } else { 300 };
@@ -150,7 +188,7 @@ fn passes(
     // stops that group at the limit, including what a finished test left behind.
     if let Some(seconds) = seconds {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        let log = fs::File::options().write(true).open(null)?;
+        let log = tagged("setup", fs::File::options().write(true).open(null))?;
         return match transport::run_logged(run, seconds.saturating_mul(1000), log) {
             Ok(success) => Ok(Some(success)),
             Err(err)
@@ -160,7 +198,7 @@ fn passes(
             {
                 Ok(None)
             }
-            Err(err) => Err(err),
+            Err(err) => tagged("setup", Err(err)),
         };
     }
     // Without --seconds the test stays in the group of whoever began the proof,
@@ -169,13 +207,18 @@ fn passes(
     run.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = run
-        .spawn()
-        .with_context(|| format!("cannot run {}", command[0]))?;
+    let mut child = tagged(
+        "setup",
+        run.spawn()
+            .with_context(|| format!("cannot run {}", command[0])),
+    )?;
     let Some(limit) = limit else {
-        let status = child
-            .wait()
-            .with_context(|| format!("cannot run {}", command[0]))?;
+        let status = tagged(
+            "setup",
+            child
+                .wait()
+                .with_context(|| format!("cannot run {}", command[0])),
+        )?;
         return Ok(Some(status.success()));
     };
     let end = Instant::now() + Duration::from_secs(limit);
@@ -312,13 +355,16 @@ pub(crate) struct Proof {
 
 impl Proof {
     pub(crate) fn new(source: &Source, opts: &Options, here: &Path) -> Result<Self> {
-        let commit = opts.at.as_ref().context("missing commit")?;
-        let files = source.files(&format!("{commit}^{{tree}}"))?;
-        let plan = checks::committed_plan(source, &files)?;
-        let own = gather(here)?;
+        let commit = tagged("prerequisites", opts.at.as_ref().context("missing commit"))?;
+        let files = tagged("source", source.files(&format!("{commit}^{{tree}}")))?;
+        let plan = tagged("source", checks::committed_plan(source, &files))?;
+        let own = tagged("prerequisites", gather(here))?;
         let at = |top: &Path, name: &String| (name.clone(), top.join(name));
         let mut proof = Self {
-            with: source.with(&files, &own.keys().map(|name| at(here, name)).collect())?,
+            with: tagged(
+                "source",
+                source.with(&files, &own.keys().map(|name| at(here, name)).collect()),
+            )?,
             command: opts.command.clone(),
             keep: plan
                 .as_ref()
@@ -329,10 +375,10 @@ impl Proof {
             ..Self::default()
         };
         if !opts.shorter {
-            let was = gather(&opts.original)?;
+            let was = tagged("prerequisites", gather(&opts.original))?;
             let mut paths: BTreeMap<_, _> = was.keys().map(|n| at(&opts.original, n)).collect();
             paths.extend(opts.test_file.iter().map(|name| at(here, name)));
-            proof.without = Some(source.with(&files, &paths)?);
+            proof.without = Some(tagged("source", source.with(&files, &paths))?);
             proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
         }
         Ok(proof)
@@ -340,7 +386,7 @@ impl Proof {
 
     /// Cached packages are copied into separate trees.
     pub(crate) fn run(&self, source: &Source, memory: &Path) -> Result<Option<&'static str>> {
-        let mut kept = checks::Kept::take_proof(memory, &self.keep)?;
+        let mut kept = tagged("cache", checks::Kept::take_proof(memory, &self.keep))?;
         let cached = self.packages.as_ref().and_then(|packages| {
             let trees = std::iter::once(&self.with).chain(self.without.iter());
             Some((&packages.test, packages.stage(source, &kept, trees)?))
@@ -348,10 +394,10 @@ impl Proof {
         let (command, here) = if let Some((test, folders)) = &cached {
             (*test, folders[0].path())
         } else {
-            kept.lay(source, &self.with)?;
+            tagged("source", kept.lay(source, &self.with))?;
             (&self.command, kept.dir.as_path())
         };
-        let known = kept.proof_time(hash(command)?);
+        let known = kept.proof_time(tagged("setup", hash(command))?);
         let last = fs::read_to_string(&known).ok();
         let last = last.and_then(|s| s.parse().ok());
         let last = last.filter(|s| *s < 86_400);
@@ -365,7 +411,7 @@ impl Proof {
             let there = if let Some((_, folders)) = &cached {
                 folders[1].path()
             } else {
-                staged = kept.stage_proof(source, without)?;
+                staged = tagged("source", kept.stage_proof(source, without))?;
                 staged.path()
             };
             let (changed, unchanged) = std::thread::scope(|scope| {
@@ -375,9 +421,11 @@ impl Proof {
             });
             return match changed? {
                 Ok(took) => {
-                    fs::write(&known, took.to_string())?;
-                    let passed = unchanged
-                        .map_err(|_| anyhow::anyhow!("the unchanged proof panicked"))??;
+                    tagged("cache", fs::write(&known, took.to_string()))?;
+                    let passed = tagged(
+                        "setup",
+                        unchanged.map_err(|_| anyhow::anyhow!("the unchanged proof panicked")),
+                    )??;
                     Ok(Self::verdict(passed, true))
                 }
                 Err(why) => Ok(Some(why)),
@@ -387,14 +435,14 @@ impl Proof {
             Ok(took) => took,
             Err(why) => return Ok(Some(why)),
         };
-        fs::write(&known, took.to_string())?;
+        tagged("cache", fs::write(&known, took.to_string()))?;
         let Some(without) = &self.without else {
             return Ok(None);
         };
         let there = if let Some((_, folders)) = &cached {
             folders[1].path()
         } else {
-            kept.lay(source, without)?;
+            tagged("source", kept.lay(source, without))?;
             &kept.dir
         };
         Ok(Self::verdict(
@@ -460,28 +508,45 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     let mut changed = false;
     for name in &opts.test_file {
         let path = Path::new(name);
-        ensure!(
-            path.components().all(|c| matches!(c, Component::Normal(_))),
-            "name test files relative to the source"
-        );
-        let new = fs::read(here.join(path)).context("missing test file")?;
+        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+            return tagged(
+                "prerequisites",
+                Err(anyhow::anyhow!("name test files relative to the source")),
+            );
+        }
+        let new = tagged(
+            "prerequisites",
+            fs::read(here.join(path)).context("missing test file"),
+        )?;
         changed |= fs::read(opts.original.join(path)).ok().as_ref() != Some(&new);
     }
     if opts.shorter {
-        let (was, is) = (size(&gather(&opts.original)?), size(&gather(here)?));
+        let was = tagged("prerequisites", gather(&opts.original))?;
+        let is = tagged("prerequisites", gather(here))?;
+        let (was, is) = (size(&was), size(&is));
         return Ok((is.0 >= was.0 || is.1 >= was.1).then_some("not-shorter"));
     }
     Ok((!changed).then_some("no-new-test"))
 }
 
 fn refusal(opts: &Options) -> Result<Option<&'static str>> {
-    let here = std::env::current_dir()?;
+    let here = tagged("setup", std::env::current_dir())?;
     if let Some(why) = refused(opts, &here)? {
         return Ok(Some(why));
     }
     let _turn = cores::take_proof(opts.parallel);
     if let (Some(repo), Some(memory)) = (&opts.project, &opts.memory) {
-        let source = checks::source(repo, memory)?;
+        let source = match checks::source(repo, memory) {
+            Ok(source) => source,
+            Err(err) => {
+                let held = if memory.exists() && !memory.is_dir() {
+                    "cache"
+                } else {
+                    "source"
+                };
+                return Err(err.context(Stage(held)));
+            }
+        };
         return Proof::new(&source, opts, &here)?.run(&source, memory);
     }
     let took = match with(opts.seconds, &opts.command, &here, None, None)? {
@@ -492,12 +557,15 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         return Ok(None);
     }
     // Everything as it was, except the tests.
-    let without = Folder::new()?;
-    copy(&opts.original, without.path())?;
+    let without = tagged("setup", Folder::new())?;
+    tagged("prerequisites", copy(&opts.original, without.path()))?;
     for name in &opts.test_file {
         let to = without.path().join(name);
-        fs::create_dir_all(to.parent().context("missing test directory")?)?;
-        place(&here.join(name), &to)?;
+        tagged(
+            "setup",
+            fs::create_dir_all(to.parent().context("missing test directory")?),
+        )?;
+        tagged("setup", place(&here.join(name), &to))?;
     }
     let also = passes(
         opts.seconds,
@@ -510,12 +578,22 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
 }
 
 pub fn run(opts: &Options) -> Result<Value> {
-    if let Some(id) = refusal(opts)? {
-        // The fixed form a mission's verify_hints can select from.
-        println!("{}", json!({"version":1,"failed":[id]}));
-        std::process::exit(1);
+    match refusal(opts) {
+        Ok(Some(id)) => {
+            // The fixed form a mission's verify_hints can select from.
+            println!("{}", json!({"version":1,"failed":[id]}));
+            std::process::exit(1);
+        }
+        Ok(None) => Ok(json!({"version":1,"status":"proven"})),
+        Err(err) => {
+            // Bound the diagnostic. The receipt must never keep the error text.
+            println!(
+                "{}",
+                json!({"version":1,"status":"held","stage":stage(&err)})
+            );
+            Err(err)
+        }
     }
-    Ok(json!({"version":1,"status":"proven"}))
 }
 
 #[cfg(test)]
