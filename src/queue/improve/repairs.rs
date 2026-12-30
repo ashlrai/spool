@@ -105,7 +105,10 @@ impl Ecosystem {
         // Where its range allows the fixed version, only the lock changes.
         let alone = self.locks()[0];
         let python = matches!(self, Self::Pypi)
-            && [UV_FILES, POETRY_FILES, &POETRY_FILES[..1], &[PIP_FILE]].contains(&&*files);
+            && (files == UV_FILES
+                || files == POETRY_FILES
+                || files == ["poetry.lock"]
+                || files == [PIP_FILE]);
         let more = |file: &String| ![PNPM_FILES[0], PNPM_SHARED].contains(&file.as_str());
         let pnpm =
             matches!(self, Self::Npm) && files.iter().filter(|file| more(file)).eq([PNPM_FILES[1]]);
@@ -119,7 +122,7 @@ impl Ecosystem {
             Self::Cargo => &["Cargo.lock"],
             Self::Rubygems => &["Gemfile.lock"],
             Self::Go => &["go.mod"],
-            Self::Pypi => &["uv.lock", "Pipfile.lock", POETRY_FILES[0], PIP_FILE],
+            Self::Pypi => &["uv.lock", "Pipfile.lock", "poetry.lock", PIP_FILE],
         }
     }
 
@@ -144,7 +147,7 @@ fn every_project(repo: &Path, commit: &str) -> Result<Area> {
         .iter()
         .flat_map(|eco| eco.files())
         .chain(UV_FILES)
-        .chain(&POETRY_FILES[..1])
+        .chain(["poetry.lock"].iter())
         .chain(PNPM_FILES);
     let known: Vec<&str> = known.copied().chain([PIP_FILE, PNPM_SHARED]).collect();
     let git = |args: &[&str]| transport::project_git(repo, args, &[], None);
