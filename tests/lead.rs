@@ -644,7 +644,11 @@ fn a_leader_does_what_it_can_at_once_and_a_person_can_take_it_back() {
     let steps = &turns["turns"][0]["steps"];
     assert_eq!(
         (&steps[0]["state"], &steps[2]["state"], &steps[2]["says"]),
-        (&json!("undone"), &json!("done"), &json!("Turned api on"))
+        (
+            &json!("undone"),
+            &json!("done"),
+            &json!("Turned api on, as it was already")
+        )
     );
     assert_eq!(f.cli(&["inbox"], "", 0)["entries"], json!([]));
 }
