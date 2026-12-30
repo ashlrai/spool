@@ -127,6 +127,18 @@ class Import(unittest.TestCase):
             with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
                 converter.chatgpt(b"", args)
 
+    def test_missing_conversation_says_to_check_id_and_file(self):
+        other = self.root / "conversations-002.json"
+        row = conversation()
+        row["id"] = row["conversation_id"] = "PRIVATE_OTHER"
+        other.write_bytes(converter.encode([row]))
+        args = self.args("chatgpt", other, *SCOPE)
+        reason = "conversation_not_found_check_id_and_file"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
