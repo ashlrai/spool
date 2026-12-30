@@ -5,8 +5,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { pick } from '../scripts/page-element.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const script = fileURLToPath(new URL('../scripts/page-element.mjs', import.meta.url))
 const page = `<!doctype html><title>Form</title>
@@ -91,6 +90,8 @@ test('other computers, redirects to them and unclear selectors are refused', asy
 
 test('a click picks one element and does nothing else', async ({page: view}) => {
   await view.setContent(`<button onclick="document.title='pressed'">Press</button>`)
+  // Loaded by its path, as the type check sees `tests` without `scripts`.
+  const {pick} = await import(pathToFileURL(script).href)
   const chosen = pick(view)
   await view.locator('html[data-spool-picking]').waitFor()
   await view.getByRole('button').click()
