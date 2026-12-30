@@ -210,7 +210,9 @@ def archive_member(stream, name, limit):
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")
-        item = only([entry for entry in members if entry.filename == name], "select_one_member")
+        matches = [entry for entry in members if entry.filename == name]
+        require(matches, "member_not_found_check_full_path_in_zip")
+        item = only(matches, "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)

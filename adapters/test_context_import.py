@@ -163,6 +163,11 @@ class Import(unittest.TestCase):
         bundle.write_bytes(archive([("history/conversations-001.json", self.chat.read_bytes()),
                                     ("index.html", "<script>PRIVATE_HTML</script>"),
                                     ("conversations-002.json", b"PRIVATE_OTHER")]))
+        args = self.args("chatgpt", bundle, *SCOPE, "--member", "conversations-001.json")
+        reason = "member_not_found_check_full_path_in_zip"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
         note = self.write(self.args("chatgpt", bundle, *SCOPE, "--member", "history/conversations-001.json"))
         self.assertEqual(note["text"], ANS)
         self.assertFalse((self.root / "history").exists())
