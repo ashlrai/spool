@@ -209,6 +209,13 @@ def shell():
     return dict(kept, PATH=os.pathsep.join(filter(os.path.isabs, path)))
 
 
+def same_content(left, right):
+    """A touch changes a file's stamp without changing its content."""
+    return left is not None and right is not None and (
+        left == right or [digest for _, digest in left] == [digest for _, digest in right]
+    )
+
+
 class Mission:
     def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
@@ -304,7 +311,8 @@ class Mission:
     def poll(self, app, pins, index, seen):
         current = self.sample(seen)
         previous, self.previous = self.previous, current
-        if current is None or (app.once and current != previous):
+        stable = same_content(current, previous)
+        if current is None or (app.once and not stable):
             try:
                 require(all(directory(d, False) for d in self.dirs))
                 marks = [stamp(path) for path in self.sources]
@@ -315,7 +323,7 @@ class Mission:
             except (OSError, ValueError):
                 large = False
             return "unstable", 1, "input_too_large" if large else "input_unstable"
-        if current != previous or current == self.settled:
+        if not stable or current == self.settled:
             return None, 0, None
         contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
         if contents in self.sent:
@@ -371,7 +379,7 @@ class Mission:
         pins.pool_hash, self.definition = pool, definition
         # Rust hashed content, so a touch during inspection is not a change.
         after = current if cached else self.sample({})
-        if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
+        if not same_content(after, current):
             self.previous = None
             return "unstable", 1, "input_unstable"
         self.previous = after

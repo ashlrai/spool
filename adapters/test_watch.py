@@ -248,6 +248,19 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(result, ("unstable", 1, "input_unstable"))
         self.assertFalse(self.calls.exists())
 
+    def test_once_compares_content_between_samples(self):
+        for edit, code, event in (
+            (lambda _: os.utime(self.source, (1, 1)), 0, "queued"),
+            (lambda _: self.source.write_text("PRIVATE edit"), 1, "unstable"),
+        ):
+            with self.subTest(event=event):
+                output = io.StringIO()
+                argv = self.command("--once")
+                with patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                    with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                        self.assertEqual(watch.main(), code)
+                self.assertEqual(json.loads(output.getvalue())["event"], event)
+
     def test_touch_during_inspection_still_submits(self):
         self.mock_spool(after="if action == 'inspect': source.touch()")
         (first,) = self.once()
