@@ -3,6 +3,7 @@ import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
+import { closed } from './changed'
 import { toolOf, why } from './inventory'
 import type { Place } from './layout'
 import { agentColor, calledOn, effortSays, jobName, jobNumber, jobState, meterName, ownName, plain, pretty, usesOf, workerName, workerState, workerTitle, worksWith } from './model'
@@ -69,7 +70,7 @@ export function jobWorkerEvidence(job:Job){
   if(calling?.workers.length)return calling.workers.map(id=>({
     id,source:'Selected' as const,uses:calling.uses&&Object.hasOwn(calling.uses,id)?calling.uses[id]:undefined
   }))
-  const reported=job.pending===false&&!job.away&&['verified','failed','already_passing','abandoned','cancelled','unanswered'].includes(job.status)
+  const reported=job.pending===false&&!job.away&&[...closed,'abandoned'].includes(job.status)
   return job.writer?[{id:job.writer,source:'Reported' as const,uses:reported?job.uses:undefined}]:[]
 }
 /** A job's worker identity is not proof of the model that worker used. */
