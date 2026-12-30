@@ -28,7 +28,11 @@ class HttpLease:
         request = urllib.request.Request(
             self.url,
             data=json.dumps(body).encode(),
-            headers={"authorization": "Bearer " + self.token, "content-type": "application/json"},
+            headers={
+                "authorization": "Bearer " + self.token,
+                "content-type": "application/json",
+                "user-agent": "spool-cloud-brain",
+            },
             method="POST",
         )
         try:
@@ -37,7 +41,11 @@ class HttpLease:
                 payload["ok"] = True
                 return payload
         except urllib.error.HTTPError as error:
-            payload = json.loads(error.read().decode() or "{}")
+            raw = error.read().decode()
+            try:
+                payload = json.loads(raw or "{}")
+            except json.JSONDecodeError:
+                payload = {"error": "the lease did not answer with JSON"}
             payload["ok"] = False
             return payload
 

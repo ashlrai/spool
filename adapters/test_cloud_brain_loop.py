@@ -51,6 +51,8 @@ class CloudBrainLoopTests(unittest.TestCase):
         self.assertEqual(result["ran"], ["fix"])
         self.assertTrue((receipts / "fix.json").is_file())
         self.assertNotIn("SPOOL_LEASE_TOKEN", (receipts / "fix.json").read_text())
+        source = Path(__file__).resolve().parent.joinpath("cloud_brain_loop.py").read_text()
+        self.assertIn("user-agent", source)
 
 
 if __name__ == "__main__":
