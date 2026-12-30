@@ -1,3 +1,4 @@
+import {sha256} from '../../lib/cloud.mjs'
 import {json, route} from './device.mjs'
 import {ownedFactory} from './state.mjs'
 
@@ -57,25 +58,64 @@ function filtered(checkpoint) {
   return {checkpoint, dropped}
 }
 
-/** For the standby that takes over, or the computer that comes back. */
-export const GET = route('GET', async ({user: {user_id}, store, query}) => {
+/** A content version is the hash of the filtered checkpoint as it is sent. */
+const versionOf = checkpoint => sha256(JSON.stringify(checkpoint))
+const tagOf = version => `"${version}"`
+
+/** A json answer that also names its version. */
+function tagged(body, version, status = 200) {
+  const response = json(body, status)
+  response.headers.set('etag', tagOf(version))
+  return response
+}
+
+/** Whether If-None-Match holds the tag: alone, in a list, weak or as a star. */
+function hasTag(header, tag) {
+  return (header ?? '').split(',').some(part => {
+    const value = part.trim().replace(/^W\//, '')
+    return value === '*' || value === tag
+  })
+}
+
+async function get(request, {user: {user_id}, store, query}) {
   const factory_id = query.get('factory_id')
   if (!factory_id) return json({error: 'missing'}, 400)
   if (!await ownedFactory(store, user_id, factory_id)) return json({error: 'unlinked'}, 400)
   const row = await store.checkpointOf(user_id, factory_id)
   if (!row) return json({error: 'missing'}, 404)
   const result = filtered(JSON.parse(row.body))
-  return result.error ? json(result, 400) : json(result.checkpoint)
-})
+  if (result.error) return json(result, 400)
+  const version = versionOf(result.checkpoint)
+  if (hasTag(request.headers.get('if-none-match'), tagOf(version))) {
+    return new Response(null, {
+      status: 304, headers: {'cache-control': 'no-store', etag: tagOf(version)},
+    })
+  }
+  const since = query.get('since')
+  if (since !== null) {
+    if (!/^[0-9a-f]{64}$/.test(since)) return json({error: 'since'}, 400)
+    const body = since === version
+      ? {kind: 'unchanged', version}
+      : {kind: 'snapshot', version, checkpoint: result.checkpoint}
+    return tagged(body, version)
+  }
+  return tagged(result.checkpoint, version)
+}
 
-export const POST = route('POST', async ({user: {user_id}, store, body}) => {
+/** For the standby that takes over, or the computer that comes back. */
+export const GET = request => route('GET', context => get(request, context))(request)
+
+export const POST = route('POST', async ({user: {user_id}, store, body, query}) => {
   const result = filtered(body)
   if (result.error) return json(result, 400)
   const {factory_id} = body
   if (!factory_id) return json({error: 'missing'}, 400)
   if (!await ownedFactory(store, user_id, factory_id)) return json({error: 'unlinked'}, 400)
-  await store.saveCheckpoint({user_id, factory_id, body: JSON.stringify(result.checkpoint)})
+  const stored = JSON.stringify(result.checkpoint)
+  await store.saveCheckpoint({user_id, factory_id, body: stored})
+  const version = sha256(stored)
   const response = {stored: true, factory_id}
   if (result.dropped.length) response.dropped = result.dropped
-  return json(response)
+  if (query.get('versioned') === '1') response.version = version
+  return tagged(response, version)
 })

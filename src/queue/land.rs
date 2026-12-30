@@ -20,7 +20,7 @@ pub struct Options {
     /// Build on this branch or commit instead of the one you have checked out.
     #[arg(long, value_name = "COMMIT")]
     onto: Option<String>,
-    /// Only say which jobs change the same files.
+    /// Show which jobs share files and how their changes compare with the base.
     #[arg(long)]
     plan: bool,
 }
@@ -92,6 +92,28 @@ impl Job {
             prefix,
             brief,
         })
+    }
+
+    fn base_check(&self, base: &BTreeMap<&str, Vec<u8>>) -> Value {
+        let (mut present, mut review) = (vec![], vec![]);
+        for (name, after) in &self.after {
+            let content = base.get(name.as_str()).map(Vec::as_slice);
+            if content == Some(after.as_bytes()) {
+                present.push(name);
+            } else if content != Some(self.before[name].as_bytes()) {
+                review.push(name);
+            }
+        }
+        let id = &self.entry.id;
+        if present.len() == self.after.len() {
+            return json!({"id":id,"status":"already_present"});
+        }
+        if present.is_empty() && review.is_empty() {
+            return json!({"id":id,"status":"matches_base"});
+        }
+        // When only part of the job is already there, name that part.
+        let files = if review.is_empty() { present } else { review };
+        json!({"id":id,"status":"review","files":files})
     }
 
     fn message(&self) -> String {
@@ -209,14 +231,23 @@ fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Which jobs change the same files. No others can be in conflict.
-fn plan(jobs: &[Job], left_out: Vec<Value>) -> Value {
+fn plan(repo: &Path, base: &str, jobs: &[Job], left_out: Vec<Value>) -> Result<Value> {
     let mut files = BTreeMap::<_, Vec<_>>::new();
     for job in jobs {
         for name in job.after.keys() {
             files.entry(name).or_default().push(&job.entry.id);
         }
     }
+    // Read shared files once. A missing blob differs from an empty file.
+    let mut contents = BTreeMap::new();
+    for name in files.keys() {
+        let args = ["cat-file", "blob", &format!("{base}:{name}")];
+        let blob = transport::project_git(repo, &args, &[], None)?;
+        if blob.success {
+            contents.insert(name.as_str(), blob.stdout);
+        }
+    }
+    let base_check: Vec<_> = jobs.iter().map(|job| job.base_check(&contents)).collect();
     files.retain(|_, ids| ids.len() > 1);
     let alone = jobs.iter().map(|job| &job.entry.id);
     let alone: Vec<_> = alone
@@ -226,7 +257,10 @@ fn plan(jobs: &[Job], left_out: Vec<Value>) -> Value {
         .iter()
         .map(|(file, jobs)| json!({"file":file,"jobs":jobs}))
         .collect();
-    json!({"version":1,"status":"plan","alone":alone,"shared":shared,"left_out":left_out})
+    Ok(json!({
+        "version":1, "status":"plan", "base":base, "base_check":base_check,
+        "alone":alone, "shared":shared, "left_out":left_out
+    }))
 }
 
 pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
@@ -247,9 +281,6 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
             other.entry.id
         );
     }
-    if opts.plan {
-        return Ok(plan(&jobs, left_out));
-    }
     // What is checked out here counts, also for a job from another worktree.
     // Outside of the repository it is what the first job came from.
     let here = Path::new(".");
@@ -260,6 +291,9 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
     let base = transport::project_git(repo, &args, &[], None)?;
     ensure!(base.success, "there is no commit called {name}");
     let base = String::from_utf8(base.stdout)?.trim().to_owned();
+    if opts.plan {
+        return plan(repo, &base, &jobs, left_out);
+    }
 
     let place = hash(&(&first.home, &opts.branch))?;
     let dir = queue.state.join("land").join(&place[..16]);
