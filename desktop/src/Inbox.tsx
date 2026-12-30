@@ -4,7 +4,7 @@ import { helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
-import { draftsOf } from './lasting'
+import { draftsOf, late } from './lasting'
 import { absolute, count, duration, elapsed, named, workerName } from './model'
 import { Slide } from './motion'
 import { nameOf, services } from './names'
@@ -229,7 +229,10 @@ export function Inbox({app,first=false,compact=false,children}:{app:App;first?:b
     mine.current=!!section.current?.contains(document.activeElement)
     note({says})
     let failed
-    try{await app.call({op:'answer',ids:all.map(e=>e.id).join(),...said});for(const e of all)delete draft[e.id]}catch(e){failed=e instanceof Error?e.message:String(e)}
+    try{
+      const answered=await app.call<{pending?:boolean}|null>({op:'answer',ids:all.map(e=>e.id).join(),...said})
+      for(const e of all)if(answered?.pending)late.set(e.id,draft);else delete draft[e.id]
+    }catch(e){failed=e instanceof Error?e.message:String(e)}
     await app.pull();note(failed===undefined?undefined:{failed})
   }
   const pick=(id:string)=>{setAt(id);section.current?.focus()}

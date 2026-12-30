@@ -28,6 +28,13 @@ export function useLasting<T>(name:string,first:T){
 
 /** What somebody has written in this factory and not sent. It stays while they look at another page or factory, and through a restart. */
 export const draftsOf=(file='')=>drafts[file]??={}
+/** Questions with an answer that takes longer than the app waits, and where its words are kept. */
+export const late=new Map<string,Record<string,string>>()
+/** Such an answer is there once its question no longer waits. Only then nobody needs its words. */
+export function arrived(file:string|undefined,waiting:{id:string}[]){
+  const known=draftsOf(file)
+  for(const [id,of] of late)if(of===known&&!waiting.some(e=>e.id===id)){delete of[id];late.delete(id)}
+}
 /** The text of one field, kept there. */
 export function useDraft(file:string|undefined,name:string){
   const known=draftsOf(file),[text,set]=useLasting(name,known[name]??'')

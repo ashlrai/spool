@@ -1628,6 +1628,50 @@ fn what_waits_is_answered_with_a_button_or_words_once_the_pool_is_trusted() -> R
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn an_answer_that_takes_long_is_on_its_way_until_it_is_there_or_failed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let id = app
+        .engine
+        .json(Some(&ws.file), &["ask", "What now?"], None)?["id"]
+        .clone();
+    // It ends as the file `go` says, on a full disk with no word of that in the list.
+    let script = r#"case "$*" in *"inbox answer"*)
+    until [ -e go ]; do sleep 0.02; done
+    [ -s go ] || { cat > /dev/null; echo '{"error":"No space left on device"}' >&2; exit 2; };;
+esac"#;
+    wrap(root.path(), &mut app, script)?;
+    app.patience = Duration::from_millis(100);
+    let send = |data: Value| app.handle(&ws.token, request(data));
+    let entry = || {
+        let report = send(json!({"op":"snapshot","refresh":false})).unwrap();
+        report["inbox"]["entries"][0].clone()
+    };
+    let words = json!({"op":"answer","ids":id,"text":"All that I typed"});
+    let restart = || send(json!({"op":"restart","page":null,"seen":true}));
+    assert_eq!(send(words.clone())?["pending"], true);
+    assert_eq!(entry()["doing"]["says"], "Your answer is on its way.");
+    // Who asked would hear it twice, and nobody would hear how it went.
+    assert!(send(words.clone()).is_err() && restart().is_err());
+
+    let go = root.path().join("go");
+    fs::write(&go, "")?;
+    until(|| entry()["failed"] == "No space left on device");
+    assert_eq!(entry()["doing"], Value::Null);
+    restart()?;
+    fs::remove_file(&go)?;
+    assert_eq!(send(words)?["pending"], true);
+    assert_eq!(entry()["failed"], Value::Null);
+    fs::write(root.path().join("went"), "yes")?;
+    fs::rename(root.path().join("went"), &go)?;
+    until(|| entry().is_null());
+    assert!(app.answers.lock().unwrap().is_empty());
+    Ok(())
+}
+
 #[test]
 fn maintenance_approved_again_from_the_inbox_goes_on_in_the_app() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { textSizes, type TextSize, type Theme } from './layout'
 import { dispatch } from './dispatch'
-import { chosenIn, forget, stood, useLasting } from './lasting'
+import { arrived, chosenIn, forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
 import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Outside, ReportedCloud, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
@@ -134,6 +134,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const lastLive=useRef(0)
   const latest=useRef(snapshot)
   useEffect(()=>{latest.current=snapshot},[snapshot])
+  useEffect(()=>{if(snapshot?.inbox)arrived(session?.file,snapshot.inbox.entries)},[snapshot,session?.file])
   const token=session?.token??''
   const leaders=useMemo(()=>snapshot?leaderRouting(snapshot,chosen):[],[snapshot,chosen])
   const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])

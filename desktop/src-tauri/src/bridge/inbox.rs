@@ -2,7 +2,21 @@
 //! makes the list, says when to tell somebody and in what words, and runs the
 //! command that an answer stands for.
 use super::*;
-use std::sync::mpsc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, mpsc},
+};
+
+/// How an answer goes that the engine has not finished, by its factory and entry.
+pub(super) enum Goes {
+    /// The page waits for it.
+    Asked,
+    /// It took too long for that.
+    Late,
+    /// It failed after that.
+    Failed(String),
+}
+pub(super) type Answers = Arc<Mutex<BTreeMap<(PathBuf, String), Goes>>>;
 
 impl Bridge {
     /// The same answer for each of these. What takes longer, such as a sign-in,
@@ -18,16 +32,47 @@ impl Bridge {
         ensure!(answer.is_some() != text.is_some(), "Choose one answer");
         let approved = ids.starts_with("policy-") && answer.as_deref() == Some("approve");
         let (engine, file) = (self.engine.clone(), ws.file.clone());
+        let keys = ids
+            .split(',')
+            .map(|id| (file.clone(), id.trim().to_owned()));
+        let keys: Vec<_> = keys.collect();
+        let mut goes = self.answers.lock().unwrap();
+        // An agent would hear the same words twice.
+        ensure!(
+            !keys
+                .iter()
+                .any(|key| matches!(goes.get(key), Some(Goes::Asked | Goes::Late))),
+            "Your answer is still on its way"
+        );
+        goes.extend(keys.iter().map(|key| (key.clone(), Goes::Asked)));
+        drop(goes);
         let (done, answered) = mpsc::channel();
+        let (answers, own) = (self.answers.clone(), keys.clone());
         thread::spawn(move || {
             // "--" keeps a leading dash from looking like a flag.
             let mut args = vec!["inbox", "answer", "--", &ids];
             args.extend(answer.as_deref());
             let text = text.map(|text| json!({"text":text}));
-            let _ = done.send(engine.json(Some(&file), &args, text));
+            let said = engine.json(Some(&file), &args, text);
+            let mut goes = answers.lock().unwrap();
+            for key in own {
+                let late = matches!(goes.remove(&key), Some(Goes::Late));
+                if late && let Err(why) = &said {
+                    goes.insert(key, Goes::Failed(why.to_string()));
+                }
+            }
+            let _ = done.send(said);
         });
-        let answered = answered.recv_timeout(Duration::from_secs(20));
-        let said = answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))?;
+        let mut said = answered.recv_timeout(self.patience);
+        if said.is_err() {
+            let mut goes = self.answers.lock().unwrap();
+            // It can have come at the last moment.
+            said = answered.try_recv().or_else(|_| {
+                goes.extend(keys.into_iter().map(|key| (key, Goes::Late)));
+                Ok(Ok(json!({"version":1,"answered":[],"pending":true})))
+            });
+        }
+        let said = said??;
         if approved {
             // What this person approved here again, the app may do again.
             let status = self
@@ -38,6 +83,29 @@ impl Bridge {
             self.select(ws)?;
         }
         Ok(said)
+    }
+
+    /// The list says how an answer goes that took long. The engine knows nothing of one in
+    /// words before its end, and with a full disk nothing of one that failed.
+    pub(super) fn goes(&self, ws: &Workspace, report: &mut Value) {
+        let mut goes = self.answers.lock().unwrap();
+        let since = report["as_of"].clone();
+        let entries = report["inbox"]["entries"].as_array_mut();
+        let entries = entries.map(Vec::as_mut_slice).unwrap_or_default();
+        goes.retain(|(file, id), how| {
+            let entry = entries.iter_mut().find(|entry| entry["id"] == *id);
+            let Some(entry) = entry.filter(|_| *file == ws.file) else {
+                return *file != ws.file || !matches!(how, Goes::Failed(_));
+            };
+            match how {
+                Goes::Late if entry["doing"].is_null() => {
+                    entry["doing"] = json!({"says":"Your answer is on its way.","since":since});
+                }
+                Goes::Failed(why) if entry["failed"].is_null() => entry["failed"] = json!(why),
+                _ => {}
+            }
+            true
+        });
     }
 
     /// See or change what this person is told. `mac` says whether macOS shows it.

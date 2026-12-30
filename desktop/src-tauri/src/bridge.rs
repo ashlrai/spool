@@ -102,6 +102,9 @@ pub struct Bridge {
     /// The factory that a pass of maintenance began in. Another one can be open.
     maintained: Mutex<Option<PathBuf>>,
     compute: Mutex<()>,
+    answers: inbox::Answers,
+    /// How long the page waits for an answer that somebody gave.
+    patience: Duration,
     peer: peer::Gate,
     proposal: proposal::Gate,
     slack: slack::Gate,
@@ -175,6 +178,8 @@ impl Bridge {
             maintenance: Mutex::new(()),
             maintained: Mutex::default(),
             compute: Mutex::new(()),
+            answers: inbox::Answers::default(),
+            patience: Duration::from_secs(20),
             peer: peer::Gate::default(),
             proposal: proposal::Gate::default(),
             slack: Mutex::default(),
@@ -1372,10 +1377,11 @@ impl Bridge {
                     (look.asked, look.alone) = (Instant::now(), false);
                 }
                 let mut report = call(&args);
-                if let Ok(report) = &mut report
-                    && report["queue"]["consumer_active"] != true
-                {
-                    report["elsewhere"] = self.elsewhere();
+                if let Ok(report) = &mut report {
+                    if report["queue"]["consumer_active"] != true {
+                        report["elsewhere"] = self.elsewhere();
+                    }
+                    self.goes(&ws, report);
                 }
                 self.tell(&report, refresh, &ws);
                 report
