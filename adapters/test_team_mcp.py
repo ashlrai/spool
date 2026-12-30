@@ -418,6 +418,18 @@ print(json.dumps(packet))
         self.assertEqual(packets[-1]["id"], 99)
         self.native.call.assert_not_called()
 
+    def test_frame_errors_distinguish_size_from_missing_newline(self):
+        ping = m.encode(request(1, "ping"))
+        wire = frames(ping.ljust(m.FRAME_LIMIT), ping.ljust(m.FRAME_LIMIT + 1),
+                      ping.ljust(m.FRAME_LIMIT - 1)) + ping
+        stream = io.BytesIO()
+        m.Server(self.native, stream).serve(io.BytesIO(wire))
+        large, split, good, partial = map(json.loads, stream.getvalue().splitlines())
+        self.assertEqual(large, m.error(None, -32700, f"Message exceeds {m.FRAME_LIMIT} bytes including newline"))
+        self.assertEqual(split, large)
+        self.assertEqual(good["result"]["resultType"], "complete")
+        self.assertEqual(partial, m.error(None, -32700, "Missing newline"))
+
     def test_cancellation_does_not_send_any_late_reply(self):
         def await_cancelled(name, fields, cancelled, checked=None):
             if not cancelled.wait(timeout=1):

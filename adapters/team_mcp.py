@@ -559,11 +559,13 @@ class Server:
                 raw = source.readline(FRAME_LIMIT + 1)
                 if not raw:
                     break
-                if len(raw) > FRAME_LIMIT or not raw.endswith(b"\n"):
+                oversized = len(raw) > FRAME_LIMIT
+                if oversized or not raw.endswith(b"\n"):
+                    why = f"Message exceeds {FRAME_LIMIT} bytes including newline" if oversized else "Missing newline"
                     while raw and not raw.endswith(b"\n"):
                         raw = source.readline(FRAME_LIMIT + 1)
                     with self.lock:
-                        self.write(error(None, -32700, "Invalid message framing"))
+                        self.write(error(None, -32700, why))
                     continue
                 with self.lock:
                     if self.disconnected:
