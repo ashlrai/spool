@@ -73,6 +73,10 @@ pub struct Options {
     /// One share of the checks, such as `2/3`, for computers that split them.
     #[arg(long, value_name = "K/N", value_parser = share)]
     part: Option<(usize, usize)>,
+    /// The slowest checks, the longest first. `--part` deals them out in turn, so that no
+    /// computer gets most of them. The others go by their name. Give each computer the same list.
+    #[arg(long, value_name = "CHECK", requires = "part", value_delimiter = ',')]
+    long: Vec<String>,
     /// Processor cores to use, whatever else runs here. Without this, checks that nobody
     /// watches in a terminal take turns with the other Spool programs here. With it, and
     /// without `--pool`, none goes to another computer.
@@ -105,6 +109,8 @@ pub(crate) struct Choice<'a> {
     pub(crate) only: &'a [String],
     pub(crate) except: &'a [String],
     pub(crate) part: Option<(usize, usize)>,
+    /// What `part` deals out in turn, the longest first.
+    pub(crate) long: &'a [String],
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
     /// A named check may only run on another platform or on GitHub.
@@ -1682,8 +1688,16 @@ fn run_on(
     // remembers it.
     if let Some((k, n)) = choice.part {
         checks.retain(|c| {
-            let name = hash(&c.id).expect("a name is text");
-            name.bytes().map(usize::from).sum::<usize>() % n == k - 1
+            let share = match choice.long.iter().position(|id| *id == c.id) {
+                // There and back again. Otherwise the first would get the longer one each time.
+                Some(at) if at / n % 2 == 1 => n - 1 - at % n,
+                Some(at) => at % n,
+                None => {
+                    let name = hash(&c.id).expect("a name is text");
+                    name.bytes().map(usize::from).sum::<usize>() % n
+                }
+            };
+            share == k - 1
         });
     }
     if let Some(end) = until {
@@ -2200,6 +2214,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         only: &opts.only,
         except: &opts.except,
         part: opts.part,
+        long: &opts.long,
         ..Choice::default()
     };
     if opts.fix {
