@@ -280,7 +280,8 @@ function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
       return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':
         j.reason==='no_agent_allowed'?'for an agent that may do this work':'for an unknown reason'}
     }
-    case 'uncertain':return {says:'since a call broke off'}
+    // Nothing broke off there. Its provider has only not said yet that it began.
+    case 'uncertain':return {says:j.away?'for a cloud session to start':'since a call broke off'}
     case 'interrupted':return {says:'since the queue stopped in the middle'}
   }
   if(s.queue.paused||!running(s))return {says:s.queue.paused?'until you allow new work':'until the queue runs'}
