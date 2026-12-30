@@ -2057,3 +2057,43 @@ fn status_names_the_older_process_a_kept_command_waits_on() {
     });
     place.end();
 }
+
+#[test]
+fn an_update_starts_the_other_commands_once_while_a_job_still_runs() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    place.start("remote serve --port 0");
+    place.until_status("remote", "running");
+    let remote = place.pid("remote");
+    place.update();
+    // The job runs on, so the queue of the old program stays for now. The other
+    // command goes on as the new program, and is not started again and again.
+    place.until("remote on the new program", || {
+        place.pid("remote") != remote
+    });
+    thread::sleep(Duration::from_secs(15));
+    let starts = place
+        .events("started")
+        .iter()
+        .filter(|row| row["name"] == "remote")
+        .count();
+    assert_eq!(starts, 2, "remote was started again and again: {starts}");
+    assert_eq!(place.status()["commands"]["remote"]["status"], "running");
+    assert_eq!(place.job(), "running");
+
+    // Once the job is done, the update ends as before.
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the job", || place.job() == "verified");
+    thread::sleep(Duration::from_secs(5));
+    let starts = place
+        .events("started")
+        .iter()
+        .filter(|row| row["name"] == "remote")
+        .count();
+    assert_eq!(starts, 2, "remote was started again and again: {starts}");
+    place.until_status("queue", "running");
+    place.until_status("remote", "running");
+    place.end();
+}

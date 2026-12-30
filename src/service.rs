@@ -1107,6 +1107,7 @@ impl<'a> Keeper<'a> {
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
         let mut finishing: Map<Run> = Map::new();
+        let mut before_update: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         loop {
             let over = |(name, run): (&String, &mut Run)| {
                 let status = run.child.try_wait().ok()??;
@@ -1145,6 +1146,13 @@ impl<'a> Keeper<'a> {
             if !self.handing && changed.is_some() && changed != self.own {
                 handover::ask(self.state)?;
                 self.handing = true;
+                // Only the runs of the program before the update are asked to end.
+                // One that starts later already is the new program.
+                before_update = runs
+                    .iter()
+                    .filter(|(name, _)| !self.book.commands.get(*name).is_some_and(Kept::is_queue))
+                    .map(|(_, run)| run.child.id())
+                    .collect();
                 self.log(json!({"event":"handover"}));
             }
             if self.handing {
@@ -1156,7 +1164,7 @@ impl<'a> Keeper<'a> {
                         if !held {
                             handed.push(name.clone());
                         }
-                    } else {
+                    } else if before_update.remove(&run.child.id()) {
                         run.child.stdin = None;
                     }
                 }
