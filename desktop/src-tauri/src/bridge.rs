@@ -542,7 +542,9 @@ impl Bridge {
             | Request::SaveCheckedCase { .. }
             // A pass can wait a quarter of an hour for the agents. It goes on in the
             // factory and with the access that it began with, whatever changes here.
-            | Request::Maintain { .. } => self.dispatch(token, request),
+            | Request::Maintain { .. }
+            // Spool can take minutes to load on a slow line.
+            | Request::Upkeep { refresh: true } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
                     anyhow::anyhow!("Wait for the factory or access change to finish")
@@ -1264,23 +1266,25 @@ impl Bridge {
             Request::Models => call(&["models"]),
             Request::Upkeep { refresh } => {
                 ws.trusted()?;
-                let mut args = vec!["upkeep", "status"];
-                if ws.access.all_in {
-                    args.push("--fleet")
-                }
+                let with = |what: &str, access: &Access| {
+                    let fleet = access.all_in.then_some("--fleet");
+                    let args: Vec<_> = ["upkeep", what].into_iter().chain(fleet).collect();
+                    call(&args)
+                };
+                let mut access = ws.access.clone();
                 let checked = if refresh {
                     // Spool itself is made ready at once. Of the others it only
                     // reads the versions.
                     let done = call(&["upkeep", "self", "update", "--unasked"])?;
-                    let mut check = vec!["upkeep", "check"];
-                    if ws.access.all_in {
-                        check.push("--fleet")
-                    }
-                    Some((done, call(&check)?))
+                    // Its access can be gone by now, or another factory is open.
+                    let now = self.workspace(token)?;
+                    now.trusted()?;
+                    access = now.access;
+                    Some((done, with("check", &access)?))
                 } else {
                     None
                 };
-                let mut status = call(&args)?;
+                let mut status = with("status", &access)?;
                 let maintained = self.maintained.lock().unwrap().clone();
                 status["maintaining"] = json!(maintained.as_ref() == Some(&ws.file));
                 status["authorized"] = json!(

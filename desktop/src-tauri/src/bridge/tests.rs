@@ -934,6 +934,40 @@ fn a_review_at_work_keeps_nobody_from_a_new_version_nor_from_a_pause() -> Result
     })
 }
 
+#[cfg(unix)]
+#[test]
+fn a_slow_download_of_spool_holds_up_no_change_of_factory_or_access() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let (_, other) = neighbour(&app, "other")?;
+    let script = r#"case "$*" in
+*"self update --unasked"*) touch loads; until [ -e go ]; do sleep 0.02; done; echo '{}'; exit;;
+*"upkeep check"*) touch checked;;
+esac"#;
+    wrap(root.path(), &mut app, script)?;
+    thread::scope(|s| {
+        let check = request(json!({"op":"upkeep","refresh":true}));
+        let check = s.spawn(|| app.handle(&ws.token, check));
+        until(|| root.path().join("loads").exists());
+        let access = Access::default();
+        let (sent, changed) = std::sync::mpsc::channel();
+        let (app, token) = (&app, &ws.token);
+        s.spawn(move || {
+            let none = app.handle(token, Request::Settings { access });
+            let _ =
+                sent.send(none.and_then(|_| app.handle("", Request::OpenFactory { id: other })));
+        });
+        let changed = changed.recv_timeout(Duration::from_secs(5));
+        fs::write(root.path().join("go"), "")?;
+        assert_ne!(changed??["file"], json!(ws.file));
+        // Nobody allows the rest of it any more.
+        assert!(check.join().unwrap().is_err());
+        assert!(!root.path().join("checked").exists());
+        Ok(())
+    })
+}
+
 #[test]
 fn what_an_operation_leaves_after_a_change_counts_no_more() {
     let gate = Gate::<Option<u8>>::default();
