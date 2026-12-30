@@ -81,7 +81,7 @@ the whole queue, not only these jobs.
 | `missions` | Up to 32 complete [missions](protocol.md#the-mission), from this file |
 | `mission` | In place of `missions`: one mission that becomes a job per writable file. In its check, `{file}` stands for the name and `{original}` for the absolute path |
 | `max_jobs`, `budget` | The most this campaign may ever hand in, over all restarts. Each job takes its mission's whole `budget` from it, used or not |
-| `backlog` | Hand in no more while this many jobs wait or run |
+| `backlog` | Hand in no more while this many jobs wait or run. Those of this campaign that no agent can take now count too |
 | `priority` | As in the queue |
 
 Use the same `--id` or `--campaign` name after a restart, and a new one when you
