@@ -63,10 +63,21 @@ pub struct Choice {
     pub usage: Usage,
 }
 
+#[cfg(test)]
+thread_local! {
+    static MARK_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `known` are the marks that both once had. What changed on one side only is taken from there.
 pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Result<Choice> {
     let (here, there) = (Common::of(ours)?, Common::of(theirs)?);
-    let old = |key: &String, mark: &String| known.iter().any(|c| c.marks.get(key) == Some(mark));
+    let old = |key: &String, mark: &String| {
+        known.iter().any(|c| {
+            #[cfg(test)]
+            MARK_CHECKS.set(MARK_CHECKS.get() + 1);
+            c.marks.get(key) == Some(mark)
+        })
+    };
     let mut taken = BTreeSet::new();
     let mut both = Vec::new();
     for (key, new) in &there.marks {
@@ -130,4 +141,48 @@ fn further(id: &str, ours: &Checkpoint, theirs: &Checkpoint) -> Result<bool> {
         _ => 0,
     };
     Ok(end(&new) > end(&own))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reconciles_many_changed_plans_with_one_index() -> Result<()> {
+        let checkpoint = |step: fn(usize) -> u8| -> serde_json::Result<Checkpoint> {
+            let plans: Vec<_> = (0..200)
+                .map(|id| json!({"id": id.to_string(), "body": {"step": step(id)}}))
+                .collect();
+            serde_json::from_value(json!({
+                "version": 1, "paused": false, "jobs": [], "active": [],
+                "plans": plans, "registered": [], "runs": []
+            }))
+        };
+        let ours = checkpoint(|_| 1)?;
+        let theirs = checkpoint(|_| 2)?;
+        let earlier = Common::of(&checkpoint(|id| if id < 100 { 1 } else { 2 })?)?;
+        // Each earlier checkpoint remembers a different plan.
+        let history: Vec<_> = earlier
+            .marks
+            .into_iter()
+            .map(|pair| Common {
+                marks: BTreeMap::from([pair]),
+                ..Common::default()
+            })
+            .collect();
+        let known: Vec<_> = history.iter().collect();
+
+        MARK_CHECKS.set(0);
+        let choice = choose(&ours, &theirs, &known)?;
+        let expected = (0..100).map(|id| format!("plans/{id}")).collect();
+        assert_eq!(choice.taken, expected);
+        let checks = MARK_CHECKS.get();
+        let limit = known.len() + theirs.plans.len();
+        assert!(
+            (1..=limit).contains(&checks),
+            "{checks} mark checks, limit {limit}"
+        );
+        Ok(())
+    }
 }
