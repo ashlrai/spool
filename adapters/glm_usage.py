@@ -17,7 +17,6 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
 from decimal import Decimal
-from fractions import Fraction
 from functools import lru_cache
 import http.client
 import json
@@ -247,7 +246,8 @@ def readings(rows, now, *, summary=False, mapped=False):
         if type(used) is int:
             remaining = (100 - used) * 100
         else:
-            remaining = int((100 - Fraction(used)) * 100)
+            numerator, denominator = used.as_integer_ratio()
+            remaining = (100 * denominator - numerator) * 100 // denominator
         reset = reset_time(row.get("nextResetTime"), now, period)
         if mapped and used == 0 and row.get("nextResetTime") is None:
             # Keep this. Z.ai names a reset only after the first use. Without a reading Spool
