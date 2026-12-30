@@ -1410,7 +1410,17 @@ class ComputeTests(unittest.TestCase):
                 patch.object(m, "collect", return_value={"version": 1}):
             self.assertEqual(m.main(), 1)
         self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
-                                         "because the output device is full.\n")
+                                         "because the output device is full. "
+                                         "Redirect stdout to a volume with free space and try again.\n")
+
+    def test_a_full_disk_on_flush_explains_how_to_retry(self):
+        out, err = Mock(closed=False), io.StringIO()
+        out.flush.side_effect = OSError(errno.ENOSPC, "private path")
+        with patch.object(m, "collect", return_value={"disk_pressure": "normal"}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(m.main(["--disk-only"]), 1)
+        self.assertIn("Redirect stdout to a volume with free space and try again.", err.getvalue())
+        self.assertNotIn("private", err.getvalue())
 
     def test_an_unsupported_system_says_where_sampling_works(self):
         for platform in ("freebsd14", "cygwin"):
