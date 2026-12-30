@@ -147,7 +147,7 @@ def tools(contribute, proposal=None):
 
 
 def visible(text):
-    # Mirror the native text review. Tabs, LF and CRLF are ordinary.
+    # Mirror the native text review.
     return isinstance(text, str) and not re.search(
         f"[{CONTROL}{TURNS}\u061c\u200e\u200f]|\r(?!\n)", text)
 
@@ -158,7 +158,7 @@ def source_map(files):
     for path, text in files.items():
         lowered = path.lower()
         require(visible(text) and visible(path) and lowered not in seen
-                and not re.search(r'[\\:*?"<>|\r\n\t]', path))
+                and not re.search(r'[\\:*?"<>|\r\n\t\u200c\u200d\u206a-\u206f\ufeff]', path))
         for part, lowered_part in zip(path.split("/"), lowered.split("/")):
             stem = part.split(".", 1)[0].rstrip(" ").translate(ASCII_LOWER)
             require(part and not part.endswith((" ", ".")) and lowered_part != ".git"
