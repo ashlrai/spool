@@ -3,9 +3,17 @@
 
     python3 -B adapters/hybrid_invoice_preview.py < input.json
 
-Read one JSON object from standard input:
+Read one JSON object from standard input. The pricing value has the shape
+of site/pricing.json:
 
-    {"pricing": { ... same shape as site/pricing.json ... },
+    {"pricing": {"plans": [{"id": "pro", "monthly_usd": 29,
+                            "annual_usd": 290, "per_seat": false,
+                            "included": {"agent_runs": 200},
+                            "billing": {"plan": true, "usage": true,
+                                        "outcome": true}}],
+                 "overage_usd": {"agent_run": 0.12},
+                 "payg_usd": {"agent_run": 0.15},
+                 "outcome": {"price_usd": 2, "monthly_cap": 50}},
      "user_id": "u1",
      "plan_id": "pro",
      "seats": 2,
