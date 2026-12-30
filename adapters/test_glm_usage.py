@@ -657,6 +657,15 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_missing_stdout_does_not_report_success(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        err = io.StringIO()
+        with redirect_stdout(None), redirect_stderr(err):
+            code = glm_usage.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("standard output", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_closed_text_streams_do_not_raise(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         out, err = io.StringIO(), io.StringIO()

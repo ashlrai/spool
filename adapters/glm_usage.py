@@ -378,6 +378,7 @@ def observe(argv):
 
 def show(line):
     try:
+        require(sys.stdout is not None)
         print(line, flush=True)
     except (OSError, ValueError):
         try:
