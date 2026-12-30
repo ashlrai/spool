@@ -314,6 +314,7 @@ def running():
     command = ["ps", "-A", "-ww", "-o", "rss=", "-o", "time=", "-o", "args="]
     # Every command line of the computer can be long. Never hold them all.
     timer = None
+    previous, seconds = None, 0
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
@@ -328,12 +329,14 @@ def running():
                     continue
                 try:
                     memory_bytes = int(memory) * 1024
-                    days, sep, clock = clock.rpartition("-")
-                    seconds = 0
-                    for part in clock.split(":"):
-                        seconds = seconds * 60 + float(part)
-                    if sep:
-                        seconds += int(days) * 86400
+                    if clock != previous:
+                        days, sep, rest = clock.rpartition("-")
+                        value = 0
+                        for part in rest.split(":"):
+                            value = value * 60 + float(part)
+                        if sep:
+                            value += int(days) * 86400
+                        previous, seconds = clock, value
                 except (ValueError, OverflowError):
                     continue
                 if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:

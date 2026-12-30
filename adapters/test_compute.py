@@ -318,6 +318,18 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
 
+    def test_running_reuses_repeated_cpu_times_for_each_process(self):
+        text = b"524288 00:00:01 ollama serve\n1048576 00:00:01 vllm serve\n" * 20
+        text += (b"1048576 00:bad:01 ollama serve\n"
+                 b"1048576 00:00:01 ollama serve\n"
+                 b"1048576 00:00:02 vllm serve\n")
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "float", wraps=float, create=True) as number:
+            rows = m.model_servers(m.running())
+        self.assertEqual(number.call_count, 8)
+        self.assertEqual(rows, [dict(name="Ollama", memory_bytes=11 * m.GIB, cpu_ms=21000),
+                                dict(name="vLLM", memory_bytes=21 * m.GIB, cpu_ms=22000)])
+
     def test_running_decodes_only_lines_that_can_name_a_model_server(self):
         decodes = []
 
