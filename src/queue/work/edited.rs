@@ -1,6 +1,11 @@
 //! A shift takes up an edit of its pool by itself. What runs keeps what it began with.
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    static PARSES: Cell<usize> = const { Cell::new(0) };
+}
+
 /// The pool file as the shift read it last.
 pub(super) struct Source<'a> {
     pub(super) path: &'a Path,
@@ -84,6 +89,8 @@ impl<'a> Source<'a> {
     fn load(&self, raw: &[u8]) -> Result<Pool> {
         self.allowed(raw)?;
         // Not from the file again: that may be another version by now.
+        #[cfg(test)]
+        PARSES.set(PARSES.get() + 1);
         let pool: Pool = crate::spec::parse(self.path, raw)?;
         pool.validate()?;
         Ok(pool)
@@ -103,6 +110,74 @@ impl<'a> Source<'a> {
             answer["access"]["trusted"] == true && answer["token"] == digest(&version),
             "The pool changed. Allow the new version in the app"
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::{Args, FromArgMatches};
+
+    #[test]
+    fn rewriting_the_same_pool_skips_parsing_but_not_approval() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pool.json");
+        let mut pool = json!({
+            "version":1,"default":"work",
+            "groups":{"local":{"slots":1,"billing":"local"}},
+            "resources":{"a":{"group":"local","command":["unused"],"units":1,"context_bytes":4096}},
+            "actions":{"work":{"writer":"a"}}
+        });
+        let raw = serde_json::to_vec(&pool)?;
+        fs::write(&path, &raw)?;
+        let initial: Pool = read(&path)?;
+        initial.validate()?;
+        let args =
+            Options::augment_args(clap::Command::new("work")).try_get_matches_from(["work"])?;
+        let opts = Options::from_arg_matches(&args)?;
+        let mut source = Source::new(&path, &opts, &initial)?;
+        assert!(source.current());
+        PARSES.set(0);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_modified(UNIX_EPOCH)?;
+        assert!(!source.current());
+        assert!(source.edited()?.is_none());
+        assert!(source.current());
+        assert_eq!(PARSES.get(), 0);
+
+        let answer = dir.path().join("allowed.json");
+        let place = path.canonicalize()?;
+        let version = [place.as_os_str().as_encoded_bytes(), &[0], &raw].concat();
+        let approve = |trusted: bool| {
+            let workspace = json!({"token":digest(&version),"access":{"trusted":trusted}});
+            save(&answer, &json!({"workspace":workspace}))
+        };
+        approve(true)?;
+        let mut app = Options::from_arg_matches(&args)?;
+        app.allowed_pool = Some(answer.clone());
+        let mut guarded = Source::new(&path, &app, &initial)?;
+        approve(false)?;
+        assert!(guarded.edited()?.is_none());
+        assert!(guarded.waits.is_some());
+        assert!(!guarded.current());
+        guarded.waits = Some(Instant::now() - Duration::from_secs(5));
+        assert_eq!(
+            guarded.edited().unwrap_err().to_string(),
+            "The pool changed. Allow the new version in the app"
+        );
+        approve(true)?;
+        assert!(guarded.edited()?.is_none());
+        assert!(guarded.current());
+        assert_eq!(PARSES.get(), 0);
+
+        pool["groups"]["local"]["slots"] = json!(2);
+        fs::write(&path, serde_json::to_vec(&pool)?)?;
+        assert_eq!(source.edited()?.unwrap().groups["local"].slots, 2);
+        assert!(source.edited()?.is_none());
+        assert_eq!(PARSES.get(), 1);
         Ok(())
     }
 }
