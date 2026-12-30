@@ -418,6 +418,18 @@ print(json.dumps(packet))
         self.assertEqual(packets[-1]["id"], 99)
         self.native.call.assert_not_called()
 
+    def test_frame_errors_distinguish_size_from_missing_newline(self):
+        ping = m.encode(request(1, "ping"))
+        wire = frames(ping.ljust(m.FRAME_LIMIT), ping.ljust(m.FRAME_LIMIT + 1),
+                      ping.ljust(m.FRAME_LIMIT - 1)) + ping
+        stream = io.BytesIO()
+        m.Server(self.native, stream).serve(io.BytesIO(wire))
+        large, split, good, partial = map(json.loads, stream.getvalue().splitlines())
+        self.assertEqual(large, m.error(None, -32700, f"Message exceeds {m.FRAME_LIMIT} bytes including newline"))
+        self.assertEqual(split, large)
+        self.assertEqual(good["result"]["resultType"], "complete")
+        self.assertEqual(partial, m.error(None, -32700, "Missing newline"))
+
     def test_cancellation_does_not_send_any_late_reply(self):
         def await_cancelled(name, fields, cancelled, checked=None):
             if not cancelled.wait(timeout=1):
@@ -439,6 +451,24 @@ print(json.dumps(packet))
         self.assertEqual(packet["result"]["content"][0]["text"],
                          "Local team queue is full. No call started. Try again when a pending call finishes.")
         self.native.call.assert_not_called()
+
+    def test_tool_text_skips_the_utf8_round_trip(self):
+        view = {"messages": [{"text": "é" * 2048} for _ in range(16)]}
+        self.native.call.return_value = view
+        encode = m.encode
+        copied = []
+
+        def counted(value):
+            raw = encode(value)
+            if value is view:
+                copied.append(len(raw))
+            return raw
+
+        with patch.object(m, "encode", counted):
+            [reply] = self.exchange(call(1, "inbox"), structured=True)
+        self.assertEqual(reply["result"]["content"][0]["text"], encode(view).decode("utf8"))
+        self.assertEqual(reply["result"]["structuredContent"], view)
+        self.assertEqual(sum(copied), 0)
 
     def test_short_writes_preserve_the_whole_reply(self):
         class Short(io.BytesIO):
@@ -617,6 +647,13 @@ print(json.dumps(packet))
                       submit["inputSchema"]["properties"]["edits"]["description"])
         self.native.call.assert_not_called()
 
+    def test_remember_names_the_source_of_the_edit_digest(self):
+        self.native.contribute = True
+        [listing] = self.exchange(request(1, "tools/list"))
+        [remember] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_remember"]
+        self.assertIn("`sha256` from spool_team_brief",
+                      remember["inputSchema"]["properties"]["expect"]["description"])
+
     def test_brief_publishes_how_to_continue_a_ranked_page(self):
         [listing] = self.exchange(request(1, "tools/list"))
         [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]
@@ -651,6 +688,25 @@ print(json.dumps(packet))
         for packet in (send, submit):
             self.assertTrue(packet["result"]["isError"])
             self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
+
+    def test_handoff_can_finish_after_stdout_closes(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        receipt = dict(version=1, pool_sha256=SCOPE, agent="alice", revision=2, enabled=True, share_all=True)
+
+        def wait(timeout=None):
+            if timeout is not None and timeout < 2:
+                raise subprocess.TimeoutExpired("spool", timeout)
+            return 0
+
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = m.encode(receipt)
+            child.wait.side_effect = wait
+            child.poll.return_value = 0
+            [reply] = self.exchange(call(1, "send", id="x", to="bob", text="hi"), structured=True)
+        self.assertFalse(reply["result"]["isError"])
+        self.assertEqual(reply["result"]["structuredContent"], {"ok": True, "revision": 2})
 
     def test_slow_reads_say_to_try_again_and_slow_writes_stay_unconfirmed(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
@@ -703,6 +759,23 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(dict(brief, agent="other", enabled=True, share_all=True),
                       "send", "alice", SCOPE, 0)
+
+    def test_ascii_handoffs_skip_encoding_for_the_byte_limit(self):
+        class Counted(str):
+            encodes = 0
+
+            def encode(self, *args, **kwargs):
+                self.encodes += 1
+                return super().encode(*args, **kwargs)
+
+        text = Counted("x" * 4096)
+        for i in range(16):
+            row = {"id": f"h{i}", "from": "bob", "to": "alice", "at": 1, "text": text}
+            self.assertEqual(m.message(row, "alice"), row)
+        self.assertEqual(text.encodes, 0)
+        self.assertFalse(m.plain("x" * 4097))
+        self.assertTrue(m.plain("é" * 2048))
+        self.assertFalse(m.plain("é" * 2049))
 
     def test_inbox_checks_for_blank_text_without_trimming_handoffs(self):
         copied = []

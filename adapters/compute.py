@@ -173,7 +173,10 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
-    r"serial|uuid|udid|user.?name|host.?name|computer.?name|registered.?owner|logon|account.?name",
+    r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
+    r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
+    r"serial|uuid|udid|(?:asset|service).?tag|"
+    r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
@@ -223,8 +226,8 @@ def linux_processor(raw):
 def linux_identity(root=Path("/")):
     # product_name is the model. Serial, UUID and asset tags stay unread.
     model = read_label(root / "sys/class/dmi/id/product_name")
-    vendor = read_label(root / "sys/class/dmi/id/sys_vendor")
-    if vendor and model and vendor.lower() not in model.lower() and vendor.lower() not in (
+    vendor = read_label(root / "sys/class/dmi/id/sys_vendor") if model else None
+    if vendor and vendor.lower() not in model.lower() and vendor.lower() not in (
             "qemu", "bochs", "xen", "innotek gmbh", "vmware, inc.", "microsoft corporation"):
         model = label(vendor + " " + model) or model
     processor = None
@@ -268,9 +271,9 @@ def windows_identity(read=None):
     bios = r"HARDWARE\DESCRIPTION\System\BIOS"
     cpu = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
     model = value(bios, "SystemProductName")
-    maker = value(bios, "SystemManufacturer")
+    maker = value(bios, "SystemManufacturer") if model else None
     processor = value(cpu, "ProcessorNameString")
-    if maker and model and maker.lower() not in model.lower() and maker.lower() not in (
+    if maker and maker.lower() not in model.lower() and maker.lower() not in (
             "microsoft corporation", "o.e.m.", "to be filled by o.e.m."):
         model = label(maker + " " + model) or model
     return dict(model=named(model, processor), processor=processor)
@@ -347,9 +350,12 @@ def proc(name):
                 read += len(line)
                 if read > 1024 * 1024:
                     raise ValueError
-                yield line.decode("ascii")
+                yield line.decode("ascii", "replace")
 
     return lines()
+
+
+FIRST_FIELD = re.compile(r"\S+")
 
 
 def linux_cpu(raw, selected=None):
@@ -361,9 +367,11 @@ def linux_cpu(raw, selected=None):
     work = idle = 0
     lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
     for line in lines:
-        parts = line.split()
-        if not parts or parts[0] not in wanted:
+        # A small affinity mask can leave most CPUs outside the sample.
+        match = FIRST_FIELD.search(line)
+        if not match or match[0] not in wanted:
             continue
+        parts = line.split()
         numbers = list(map(int, parts[1:9]))
         if len(numbers) < 4 or min(numbers) < 0:
             return None
@@ -429,6 +437,8 @@ class Linux:
 
     def snapshot(self):
         cpu = optional(lambda: linux_cpu(proc("stat"), self.selected))
+        if self.page is None or self.page <= 0:
+            return cpu, None, None
         swap = optional(lambda: linux_counters(proc("vmstat"), ("pswpin", "pswpout"), [], self.page))
         return (cpu, *(swap or [None, None]))
 
@@ -445,8 +455,17 @@ class Linux:
         def told(supply, name):
             return optional(lambda: (supply / name).read_text().strip())
         # The battery of a mouse has the scope Device.
-        return any(told(supply, "type") == "Battery" and told(supply, "status") == "Discharging"
-                   and told(supply, "scope") != "Device" for supply in self.supplies.iterdir())
+        result = False
+        for supply in self.supplies.iterdir():
+            if told(supply, "type") != "Battery":
+                continue
+            status = told(supply, "status")
+            if status in ("Charging", "Full", "Not charging") or told(supply, "scope") == "Device":
+                continue
+            if status == "Discharging":
+                return True
+            result = None
+        return result
 
     def identity(self):
         return linux_identity()
@@ -589,8 +608,7 @@ def windows_memory(stats, pagefiles):
         signal = strongest(signal, memory_signal(limit, max(0, limit - used)))
     # A dynamic commit limit can change during the read. Preserve the
     # remaining observations if the pair is temporarily inconsistent.
-    if used is not None and (limit is None or used > limit):
-        used = None
+    used = within(used, limit)
     swap_total, swap_used = (pages(count, stats.page_size) for count in pagefiles or (None, None))
     return dict(ram_total_bytes=total, ram_available_bytes=available,
                 swap_total_bytes=swap_total, swap_used_bytes=swap_used,
@@ -639,12 +657,11 @@ class Windows:
             return windows_memory(stats, optional(self.pagefiles))
         fallback = MemoryStatus()
         fallback.length = c.sizeof(fallback)
-        if not optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback)):
-            return dict(ram_total_bytes=None, ram_available_bytes=None,
-                        swap_total_bytes=None, swap_used_bytes=None, memory_pressure="unknown")
-        return dict(ram_total_bytes=fallback.physical, ram_available_bytes=fallback.available,
+        ok = optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback))
+        total, available = (fallback.physical, fallback.available) if ok else (None, None)
+        return dict(ram_total_bytes=total, ram_available_bytes=available,
                     swap_total_bytes=None, swap_used_bytes=None,
-                    memory_pressure=memory_signal(fallback.physical, fallback.available))
+                    memory_pressure=memory_signal(total, available))
 
     def on_battery(self):
         status = (c.c_ubyte * 12)()  # SYSTEM_POWER_STATUS starts with ACLineStatus.
@@ -747,10 +764,11 @@ def sample(machine):
         explain(f"Compute sampling could not read {' or '.join(missing)}. "
                 "Check that system counters are readable (such as /proc on Linux) and try again.")
         raise ReportedValueError
-    memory["ram_total_bytes"] = total
     available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
-    if memory.get("memory_pressure") == "unknown":
-        memory["memory_pressure"] = memory_signal(total, available)
+    if memory.get("memory_pressure") == "unknown" or (
+            machine.platform == "linux" and not memory.get("ram_total_bytes")):
+        memory["memory_pressure"] = strongest(memory["memory_pressure"], memory_signal(total, available))
+    memory["ram_total_bytes"] = total
     memory["swap_used_bytes"] = within(memory.get("swap_used_bytes"), memory.get("swap_total_bytes"))
     load = optional(lambda: os.getloadavg()[0]) if machine.platform != "windows" else None
     if load is not None and (not math.isfinite(load) or load < 0):
@@ -785,12 +803,13 @@ def sample(machine):
 
 
 def collect(disk_only=False):
+    # Only Windows needs an instance to read the disk.
     if sys.platform == "darwin":
-        machine = Mac()
+        machine = Mac if disk_only else Mac()
     elif sys.platform == "win32":
         machine = Windows()
     elif sys.platform.startswith("linux"):
-        machine = Linux()
+        machine = Linux if disk_only else Linux()
     else:
         # The fixed reply looks like a failed reading, which invites a retry.
         explain(f"Compute sampling does not support the {sys.platform} system. "
@@ -820,9 +839,19 @@ def spool():
 
 
 def main(argv=()):
+    if sys.stdout is None:
+        explain("Compute sampling has no standard output. "
+                "Redirect stdout to a writable file or pipe and try again.")
+        return 1
+    if getattr(sys.stdout, "closed", False):
+        explain("Compute sampling could not write its report because the output is not writable.")
+        return 1
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
+            if report["disk_pressure"] == "unknown":
+                explain("Compute sampling could not measure space on the home volume. "
+                        "Check that the home directory path is absolute and accessible, then try again.")
         elif argv:
             explain("Compute sampling does not understand its arguments. "
                     "Run it with no arguments, or with --disk-only for only disk data.")

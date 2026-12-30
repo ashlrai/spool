@@ -51,7 +51,7 @@ FIELDS = {
     "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
     "reply_to": dict(type="string", pattern=KEY, description="ID of the handoff being answered, never this call's own id."),
     "text": dict(type="string", minLength=1, maxLength=4096, description="Plain text up to 4096 UTF-8 bytes."),
-    "expect": dict(type="string", pattern=DIGEST, description="Required prior content SHA-256 for an edit."),
+    "expect": dict(type="string", pattern=DIGEST, description="Edits need `sha256` from spool_team_brief."),
     "find": dict(type="string", minLength=1, maxLength=256, description="A question, such as: use two accounts"),
     "page": dict(type="string", maxLength=128, pattern=r"^[a-z][a-z-]*(\.md)?(#[a-z0-9_-]+)?$"),
     "version": dict(type="string", pattern=r"^v?[0-9]{1,4}(\.[0-9]{1,4}){2}$"),
@@ -100,8 +100,12 @@ class Told(ValueError):
     pass
 
 
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
 def encode(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf8")
+    return json_text(value).encode("utf8")
 
 
 def decode(raw):
@@ -126,7 +130,8 @@ def number(n, low=0, high=2**63 - 1):
 
 def plain(text, new=True):
     # Hebrew has marks for its direction. One in a saved note must not close the whole page.
-    return (isinstance(text, str) and 0 < len(text.encode("utf8")) <= 4096 and not text.isspace()
+    return (isinstance(text, str) and 0 < len(text if text.isascii() else text.encode("utf8")) <= 4096
+            and not text.isspace()
             and not re.search(f"[{CONTROL}{TURNS}]|\r(?!\n)" if new else f"[{CONTROL}]", text))
 
 
@@ -168,19 +173,17 @@ def source_map(files):
 
 
 def arguments(name, fields, actor, proposal=None):
+    op, _, required, optional = (TOOLS if proposal is None else PROPOSAL)[name]
+    require(set(required) <= fields.keys() <= set(required + optional))
     if proposal is not None:
-        op = PROPOSAL[name][0]
         argv = ["proposal", op, "--agent", actor, "--id", proposal]
         if op == "request":
-            require(not fields)
             return argv, b""
-        require(fields.keys() == {"request_sha256", "edits"} and matches(fields["request_sha256"], DIGEST))
+        require(matches(fields["request_sha256"], DIGEST))
         source_map(fields["edits"])
         body = encode(dict(version=1, **fields))
         require(len(body) <= FRAME_LIMIT)
         return argv + ["--mcp"], body
-    op, _, required, optional = TOOLS[name]
-    require(set(required) <= fields.keys() <= set(required + optional))
     for key, value in fields.items():
         if key in ("offset", "revision") and isinstance(value, float) and value.is_integer():
             # JSON Schema counts 16.0 as an integer. The CLI needs plain digits.
@@ -355,8 +358,8 @@ class Native:
                         child.stdin.write(body)
                     raw = child.stdout.read(OUTPUT_LIMIT + 1)
                     if len(raw) <= OUTPUT_LIMIT:
-                        output.append(raw if child.wait(timeout=1) == 0 else None)
-            except (OSError, subprocess.TimeoutExpired):
+                        output.append(raw if child.wait() == 0 else None)
+            except OSError:
                 pass
 
         thread = threading.Thread(target=exchange, daemon=True)
@@ -446,7 +449,7 @@ class Server:
             try:
                 if not cancelled.is_set() and not self.disconnected:
                     view = self.native.call(name, fields, cancelled, checked)
-                    text = view if isinstance(view, str) else encode(view).decode("utf8")
+                    text = view if isinstance(view, str) else json_text(view)
                     value = dict(isError=False, content=[dict(type="text", text=text)])
                     if self.structured and text is not view:
                         value["structuredContent"] = view
@@ -558,11 +561,13 @@ class Server:
                 raw = source.readline(FRAME_LIMIT + 1)
                 if not raw:
                     break
-                if len(raw) > FRAME_LIMIT or not raw.endswith(b"\n"):
+                oversized = len(raw) > FRAME_LIMIT
+                if oversized or not raw.endswith(b"\n"):
+                    why = f"Message exceeds {FRAME_LIMIT} bytes including newline" if oversized else "Missing newline"
                     while raw and not raw.endswith(b"\n"):
                         raw = source.readline(FRAME_LIMIT + 1)
                     with self.lock:
-                        self.write(error(None, -32700, "Invalid message framing"))
+                        self.write(error(None, -32700, why))
                     continue
                 with self.lock:
                     if self.disconnected:

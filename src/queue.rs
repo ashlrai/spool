@@ -1311,12 +1311,12 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // Allow two attempts with the change and one without it, even in serial fallback.
+        // Allow two attempts with the change and two without it, even in serial fallback.
         let parallel = project.as_ref().and_then(|(_, _, seconds)| *seconds);
-        let proof_ms = parallel.map_or(0, |seconds| 3000 * seconds + PROOF_SETUP_MS);
+        let proof_ms = parallel.map_or(0, |seconds| 4000 * seconds + PROOF_SETUP_MS);
         mission.timeout_ms = mission
             .timeout_ms
-            .saturating_mul(3)
+            .saturating_mul(4)
             .max(proof_ms)
             .min(3_600_000);
         // Only the loop supplies optional history. A news job needs its whole note.
@@ -1732,14 +1732,24 @@ impl Queue<'_> {
     }
 }
 
+/// The same for a job in a report, where its state can say more than its receipt.
+pub(crate) fn finished(job: &Value) -> bool {
+    serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished)
+}
+
+/// Whether a job in a report belongs to this version of the pool. The next shift takes
+/// every open one along, but for those that were approved for the pool as it was.
+pub(crate) fn of_pool(job: &Value, pool: &Value) -> bool {
+    let pins = ["plan", "grant_sha256", "team_sha256"];
+    job["pool_sha256"] == *pool || !finished(job) && pins.iter().all(|pin| job[*pin].is_null())
+}
+
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
 fn brief(report: &mut Value, omitted: usize) {
     let Value::Array(mut jobs) = report["jobs"].take() else {
         return;
     };
-    let finished =
-        |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
     let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
     let older = omitted + show::latest(&mut jobs, ended);
     if older > 0 {
@@ -2049,19 +2059,19 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     thread::sleep(Duration::from_millis(20));
                 }
                 let free = !waits()?;
-                let inventory = queue.finishing();
-                let safe = free && inventory.is_known();
+                let jobs = queue.known_finishing();
+                let safe = free && jobs.is_ok();
                 result["handed_over"] = json!(safe);
-                if !inventory.is_known() {
+                if jobs.is_err() {
                     result["finishing_unknown"] = json!(true);
                 }
-                result["summary"] = json!(match (free, inventory) {
-                    (true, finishing::Inventory::Known(jobs)) => {
+                result["summary"] = json!(match (free, jobs) {
+                    (true, Ok(jobs)) => {
                         let jobs = crate::trace::many(jobs.len() as u64, "job");
                         format!("You can start the queue again now. The old shift finishes {jobs}.")
                     }
-                    (true, finishing::Inventory::Unknown) => {
-                        "The old shift let go of the queue, but its finishing inventory could not be verified.".into()
+                    (true, Err(why)) => {
+                        format!("The old shift let go of the queue, but {why}.")
                     }
                     (false, _) => "The queue lets go once its look for new work is over.".into(),
                 });
@@ -2164,14 +2174,15 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     repo,
                     text,
                 } => {
-                    let text = text.unwrap_or_default();
+                    let text = crate::words::heard(&text.unwrap_or_default(), state);
                     let asked = queue.asked(&job, number, repo.as_deref(), &text)?;
                     let mut row = queue.revise(&job, id, &asked.text, &pool)?;
                     row["pull"] = asked.told;
                     Ok(row)
                 }
                 Command::Revise { job, id, text, .. } => {
-                    let text = text.map_or_else(|| queue.said(&job), Ok)?;
+                    let heard = |text: String| Ok(crate::words::heard(&text, state));
+                    let text = text.map_or_else(|| queue.said(&job), heard)?;
                     queue.revise(&job, id, &text, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(

@@ -98,6 +98,26 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(disk, dict(disk_total_bytes=1000 * m.GIB, disk_free_bytes=500 * m.GIB,
                                     disk_available_bytes=500 * m.GIB, disk_pressure="normal"))
 
+    def test_disk_only_explains_a_relative_home_path(self):
+        hint = ("Compute sampling could not measure space on the home volume. "
+                "Check that the home directory path is absolute and accessible, then try again.\n")
+        for folder, pressure, message in ((Path("private"), "unknown", hint), (Path.cwd(), "normal", "")):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(m.sys, "platform", "linux"), patch.object(m.Path, "home", return_value=folder), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(["--disk-only"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["disk_pressure"], pressure)
+            self.assertEqual(err.getvalue(), message)
+
+    def test_disk_only_skips_compute_setup_on_linux_and_macos(self):
+        for platform, kind, room in (("linux", m.Linux, 500), ("darwin", m.Mac, 600)):
+            with patch.object(m.sys, "platform", platform), \
+                    patch.object(kind, "__init__", return_value=None) as init, \
+                    patch.object(m, "mac_available", return_value=600 * m.GIB):
+                disk = m.collect(disk_only=True)
+            init.assert_not_called()
+            self.assertEqual(disk["disk_available_bytes"], room * m.GIB)
+
     def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
         with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
             row = sample(Fixture())
@@ -453,7 +473,12 @@ class ComputeTests(unittest.TestCase):
             for name, said, battery in (
                 ("AC", dict(type="Mains", online="0"), False),
                 ("mouse", dict(type="Battery", status="Discharging", scope="Device"), False),
+                ("BAT0", dict(type="Battery"), None),
+                ("BAT0", dict(type="Battery", status="Unknown"), None),
+                ("BAT0", dict(type="Battery", status="Full"), False),
+                ("BAT0", dict(type="Battery", status="Not charging"), False),
                 ("BAT0", dict(type="Battery", status="Charging"), False),
+                ("BAT1", dict(type="Battery"), None),
                 ("BAT0", dict(type="Battery", status="Discharging"), True),
             ):
                 (Path(root) / name).mkdir(exist_ok=True)
@@ -639,6 +664,19 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(m.linux_cpu("cpu 1 2"))
         self.assertEqual(m.linux_cpu("cpu 1 2 3 4"), (6, 4))
 
+    def test_linux_cpu_splits_only_rows_in_the_affinity_mask(self):
+        splits = []
+
+        class Line(str):
+            def split(self, *args, **kwargs):
+                splits.append(self)
+                return super().split(*args, **kwargs)
+
+        lines = [Line("cpu 2016 0 0 64\n")]
+        lines += [Line(f"  cpu{n}\t{n} 0 0 1\n") for n in range(64)]
+        self.assertEqual(m.linux_cpu(lines, {1, 63}), (64, 2))
+        self.assertEqual(len(splits), 2)
+
     def test_linux_cpu_does_not_scan_stat_for_an_empty_selection(self):
         visited = []
 
@@ -732,6 +770,28 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_counters(lines, ("pswpin", "pswpout"), [], 4096), [16384, 49152])
         self.assertLessEqual(len(splits), 3)
 
+    def test_linux_snapshot_skips_vmstat_without_a_valid_page_size(self):
+        files = {"stat": ["cpu 1 2 3 4\n"],
+                 "vmstat": [f"nr_pages_{n} 0\n" for n in range(100)] + ["pswpin 4\n", "pswpout 12\n"]}
+        read = []
+
+        def lines(name):
+            for line in files[name]:
+                read.append(name)
+                yield line
+
+        host = m.Linux.__new__(m.Linux)
+        host.selected = None
+        with patch.object(m, "proc", side_effect=lines):
+            for page in (None, 0, -1):
+                host.page = page
+                self.assertEqual(host.snapshot(), ((6, 4), None, None))
+                self.assertEqual(read, ["stat"])
+                read.clear()
+            host.page = 4096
+            self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
+            self.assertEqual(len(read), 103)
+
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
 
@@ -796,6 +856,13 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.io, "StringIO", counted):
             self.assertEqual(m.linux_memory(raw)["swap_used_bytes"], 3072)
         self.assertEqual(scanned, needed)
+
+    def test_a_bad_byte_in_meminfo_leaves_other_counters_readable(self):
+        raw = b"MemTotal: 10 kB\nMemAvailable: 1\xff kB\nSwapTotal: 4 kB\nSwapFree: 1 kB\n"
+        with patch.object(m.Path, "open", return_value=io.BytesIO(raw)):
+            values = m.linux_memory(m.proc("meminfo"))
+        self.assertEqual(values, dict(ram_total_bytes=10240, ram_available_bytes=None,
+                                      swap_total_bytes=4096, swap_used_bytes=3072))
 
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
@@ -1276,16 +1343,27 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(["--diskonly"]), 1)
             self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
 
+    def test_missing_stdout_skips_sampling_and_explains_how_to_retry(self):
+        for argv in ([], ["--disk-only"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(None), contextlib.redirect_stderr(err), \
+                    patch.object(m, "collect", return_value={}) as collect:
+                self.assertEqual(m.main(argv), 1)
+            collect.assert_not_called()
+            self.assertEqual(err.getvalue(), "Compute sampling has no standard output. "
+                                             "Redirect stdout to a writable file or pipe and try again.\n")
+
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
         closed.close()
-        err = io.StringIO()
-        with patch.object(m.sys, "stdout", closed), \
-                contextlib.redirect_stderr(err), \
-                patch.object(m, "collect", return_value={"version": 1}):
-            self.assertEqual(m.main(), 1)
-        self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
-                                         "because the output is not writable.\n")
+        for argv in ([], ["--disk-only"]):
+            err = io.StringIO()
+            with patch.object(m.sys, "stdout", closed), contextlib.redirect_stderr(err), \
+                    patch.object(m, "collect", return_value={"disk_pressure": "normal"}) as collect:
+                self.assertEqual(m.main(argv), 1)
+            collect.assert_not_called()
+            self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                             "because the output is not writable.\n")
 
     def test_a_closed_pipe_is_explained_instead_of_crashing(self):
         class Closed:
@@ -1377,6 +1455,18 @@ class ComputeTests(unittest.TestCase):
                 f"Compute sampling could not read {expected}. "
                 "Check that system counters are readable (such as /proc on Linux) and try again.\n",
             )
+
+    def test_linux_ram_fallback_keeps_the_stronger_pressure_signal(self):
+        linux = m.Linux.__new__(m.Linux)
+        for available, expected in ((0, "critical"), (4 * 1024**2, "elevated")):
+            host = Fixture()
+            host.memory = linux.memory
+            files = {"meminfo": f"MemAvailable: {available} kB\n", "pressure/memory": "some avg10=1.50\n"}
+            with patch.object(m, "proc", side_effect=lambda name: files[name]), \
+                    patch.object(m.os, "sysconf", side_effect=[2 * 1024 * 1024, 4096], create=True):
+                row = sample(host)
+            self.assertEqual(row["memory_pressure"], expected)
+            self.assertEqual(row["pressure"], expected)
 
     def test_sysconf_ram_fallback_computes_memory_pressure(self):
         host = Fixture()
@@ -1493,6 +1583,18 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(row["model"])
         self.assertIsNone(row["processor"])
 
+    def test_missing_product_names_skip_vendor_reads_and_keep_the_processor(self):
+        expected = {"model": "Example CPU", "processor": "Example CPU"}
+        with patch.object(m, "read_label", return_value=None) as read, \
+                patch.object(m.Path, "open", return_value=io.StringIO("model name: Example CPU\n")):
+            self.assertEqual(m.linux_identity(), expected)
+        read.assert_called_once_with(Path("/sys/class/dmi/id/product_name"))
+
+        values = {"SystemProductName": "System Product Name", "ProcessorNameString": "Example CPU"}
+        read = Mock(side_effect=lambda _path, name: values.get(name))
+        self.assertEqual(m.windows_identity(read), expected)
+        self.assertEqual([call.args[1] for call in read.call_args_list], ["SystemProductName", "ProcessorNameString"])
+
     def test_windows_identity_ignores_non_text_registry_values(self):
         values = {"SystemProductName": "Surface Laptop 7", "SystemManufacturer": b"\x00private",
                   "ProcessorNameString": ["private", "data"]}
@@ -1528,9 +1630,34 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
 
+    def test_label_drops_formatted_mac_addresses(self):
+        for address in ("02:AB:cd:12:34:56", "02-AB-cd-12-34-56", "02AB.cd12.3456"):
+            self.assertIsNone(m.label(f"Model X ({address})"), address)
+        self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
+
+    def test_label_drops_uuids_without_a_key(self):
+        value = "01234567-89AB-4cde-8F01-23456789abcd"
+        for text in (value, f"Model X ({value})", value.replace("-", "")):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
+
+    def test_label_drops_login_and_logon_names(self):
+        for text in ("login-of-alex", "Model X (Login: alex)", "Model X (Logon: alex)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Model X"), "Model X")
+
     def test_label_drops_host_names_with_or_without_a_separator(self):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
+
+    def test_label_drops_asset_tags_with_or_without_a_separator(self):
+        for key in ("AssetTag", "Asset Tag", "asset_tag", "asset-tag"):
+            self.assertIsNone(m.label(f"Model X ({key}: IT-2048)"), key)
+
+    def test_label_drops_service_tags_with_or_without_a_separator(self):
+        for key in ("ServiceTag", "Service Tag", "service_tag", "service-tag"):
+            self.assertIsNone(m.label(f"Model X ({key}: AB12CD3)"), key)
+        self.assertEqual(m.label("Model X"), "Model X")
 
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")

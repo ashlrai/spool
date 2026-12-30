@@ -6,6 +6,10 @@ account/rateLimits/read result, agy usage --json output, or the usage/refresh
 result of muse serve. Feed fresh events directly. These formats do not establish when a saved copy was
 captured. Every mapping is required. By default read stdin only. With
 --fetch use a trusted, already signed-in Codex, Antigravity or Muse Code.
+
+Reset times must be in the future. Claude Code (resets_at) and Codex
+(resetsAt) use Unix seconds. Muse Code (resetsAtMs) uses Unix milliseconds.
+Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset.
 """
 
 import argparse
@@ -14,7 +18,6 @@ from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
-from io import BytesIO
 import json
 import os
 from os import pathsep
@@ -219,19 +222,14 @@ def codex_inventory(data, now):
     # Starter profiles always select this exact bucket. No account fields or
     # top-level windows are emitted, so this report cannot authorize work.
     limits, alias = codex_limits(data, "codex")
-    sources = codex_sources(limits, alias)
-    report = {
-        "version": 1,
-        "source": "codex",
-        "observed_at": now,
-    }
-    for source in sources:
+    report = {}
+    for source in codex_sources(limits, alias):
         remaining, reset, duration = codex_reading(limits, alias, source, now)
         report[source] = {"remaining_bps": remaining, "reset_at": reset}
         if duration is not None:
             report[source]["duration_minutes"] = duration
-    require_codex_reason(data, (limits, alias), [report[source] for source in sources])
-    return report
+    require_codex_reason(data, (limits, alias), report.values())
+    return {"version": 1, "source": "codex", "observed_at": now, **report}
 
 
 def agy_groups(data, wanted=None):
@@ -239,8 +237,11 @@ def agy_groups(data, wanted=None):
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
+    require("error" not in command["data"])
     groups = command["data"]["groups"]
     require(isinstance(groups, list))
+    if wanted is None:  # Only inventory has a group limit.
+        require(1 <= len(groups) <= 32)
     # Select by exact name only after ruling out ambiguous labels.
     names = set()
     selected = None
@@ -261,7 +262,7 @@ def agy_limits(data, group):
     if selected is None:
         raise Reason("The configured agy group is not in the usage report. List the exact "
                      "group names with --inventory.")
-    require(selected.get("disabled", False) is False)
+    require("error" not in selected and selected.get("disabled", False) is False)
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
     return unique([(item["window"], item) for item in buckets])
@@ -275,6 +276,8 @@ def agy_reading(bucket, disabled, now):
     try:
         require(bucket.get("disabled", False) is False)
         fraction = bucket.get("remaining_fraction")
+        if fraction is None or "error" in bucket:
+            return {"state": "unknown"}
         bps = remaining_bps(fraction, fraction=True)
         result = {"remaining_bps": bps}
         if bucket.get("reset_time") is not None:
@@ -296,7 +299,6 @@ _GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}")
 
 def agy_inventory(data, now):
     groups = agy_groups(data)
-    require(1 <= len(groups) <= 32)
     rows = []
     for group in groups:
         name = group["name"]
@@ -309,6 +311,8 @@ def agy_inventory(data, now):
         selected = unique(
             [(b["window"], b) for b in buckets if b.get("window") in ("5h", "weekly")]
         )
+        if "error" in group:
+            selected = {}
         row = {"name": name}
         for period in ("5h", "weekly"):
             row[period] = agy_reading(selected.get(period, {}), disabled, now)
@@ -371,14 +375,14 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         require(0 < observed <= now)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
-    require(isinstance(limits, dict))
+        require(isinstance(limits, dict) and "error" not in limits)
 
     windows = {}
     disabled = []
     exhausted = False
     for source, target in mappings.items():
         window = limits[source]
-        require(isinstance(window, dict))
+        require(isinstance(window, dict) and "error" not in window)
         if provider == "agy" and window.get("disabled") is True:
             # When weekly quota is gone the CLI can omit the shorter
             # reset and still show a positive, unusable fraction.
@@ -471,6 +475,7 @@ def read_codex(child, *, want_models=True):
                 if effort in ("ultra", "persistent"):
                     levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
                     if "max" not in levels:
+                        require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
@@ -512,7 +517,7 @@ def spawn(command, cwd, env, *, pipe=False):
     )
 
 
-_AGY_MODEL = re.compile(r"[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+_AGY_MODEL = re.compile(rb"^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+", re.MULTILINE)
 _MODEL_ROWS = 2000
 
 
@@ -539,11 +544,13 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.join()
         stop(child)
     models = {}
-    for line in BytesIO(said):
-        match = _AGY_MODEL.match(line.decode(errors="replace"))
-        if match is None:
+    for match in _AGY_MODEL.finditer(said):
+        # The first character of the label takes at most four UTF-8 bytes.
+        start = match.end()
+        label = said[start:start + 4].decode(errors="replace")
+        if not label or label[0].isspace():
             continue
-        name = match.group(1)
+        name = match.group(1).decode()
         if "orchestrator" in name or name in models:
             continue
         models[name] = {"model": name, "place": len(models)}
@@ -658,7 +665,8 @@ def fetch(provider, timeout, *, want_models=True):
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     with suppress(Exception):  # The limits count without it.
-                        models = agy_models(command[0], cwd, env, min(10, remaining))
+                        with tempfile.TemporaryDirectory(prefix="spool-usage-") as model_cwd:
+                            models = agy_models(command[0], model_cwd, env, min(10, remaining))
                     # Its timer can end the list at the deadline before the alarm fires.
                     if time.monotonic() >= deadline:
                         raise TimeoutError()
@@ -691,7 +699,9 @@ def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy", "muse"))
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append")
+    mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append",
+                      help="map a provider limit to a Spool window. To map both Codex "
+                           "limits, use --map primary=short --map secondary=week")
     mode.add_argument("--inventory", action="store_true", help="show Codex profile or agy group quotas")
     parser.add_argument("--limit-id", action="append", help="select a Codex rate limit bucket")
     parser.add_argument("--require-complete", action="store_true",
@@ -722,7 +732,7 @@ def main():
         data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
-        if not raw.strip():
+        if not raw or raw.isspace():
             raise Reason("No snapshot arrived on standard input. Pipe a fresh provider snapshot "
                          "into this command.")
         data, models = decode(raw), {}

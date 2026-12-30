@@ -26,6 +26,7 @@ pub struct Options {
 }
 
 /// A verified change, with its files named from the top of the repository.
+#[derive(Clone)]
 struct Job {
     entry: Entry,
     mission: Mission,
@@ -110,6 +111,22 @@ impl Job {
             prefix,
             brief,
         })
+    }
+
+    /// The same job, for a branch that has the change it was made instead of. What is
+    /// there then is that change, and not the files that both started from.
+    fn instead_of(&self, old: Self) -> Self {
+        let (mut before, mut after) = (self.before.clone(), old.before);
+        // A file that only the old one changed goes back to how it was.
+        before.extend(old.after);
+        after.extend(self.after.clone());
+        after.retain(|name, text| before[name] != *text);
+        before.retain(|name, _| after.contains_key(name));
+        Self {
+            before,
+            after,
+            ..self.clone()
+        }
     }
 
     fn base_check(&self, base: &BTreeMap<&str, Vec<u8>>) -> Value {
@@ -355,6 +372,32 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
     Ok(answer)
 }
 
+/// The jobs that this one was made instead of, the last one first.
+fn replaced<'a>(queue: &'a Queue, entry: &Entry) -> impl Iterator<Item = Entry> + 'a {
+    let before = |entry: &Entry| queue.get(entry.identity.revises.as_deref()?).ok();
+    // A damaged queue must not go round in a circle.
+    std::iter::successors(before(entry), before).take(100)
+}
+
+/// The change on the branch that this job was made instead of.
+fn older(queue: &Queue, there: &BTreeSet<(String, String)>, entry: &Entry) -> Option<Job> {
+    replaced(queue, entry).find_map(|old| {
+        there.iter().any(|(id, _)| *id == old.id).then_some(())?;
+        let job = Job::load(queue, old).ok()?;
+        let this = (job.entry.id.clone(), job.mark().ok()?);
+        there.contains(&this).then_some(job)
+    })
+}
+
+/// The job on the branch that was made instead of this one.
+fn newer<'a>(queue: &Queue, there: &'a BTreeSet<(String, String)>, id: &str) -> Option<&'a String> {
+    let made = |other: &&(String, String)| {
+        let entry = queue.get(&other.0);
+        entry.is_ok_and(|entry| replaced(queue, &entry).any(|old| old.id == id))
+    };
+    there.iter().find(made).map(|(id, _)| id)
+}
+
 fn land(
     queue: &Queue,
     pool: &Pool,
@@ -376,23 +419,33 @@ fn land(
         }
     }
     known.retain(|commit, _| !gone.contains(commit));
+    let mut there: BTreeSet<_> = known.into_values().collect();
     let mut out = json!({"version":1,"branch":tree.branch,"onto":base,"landed":[],
         "already_there":[],"left_out":left_out,"left_out_by_checks":[],"left_out_by_conflict":[]});
     for (n, job) in jobs.iter().enumerate() {
         let id = &job.entry.id;
         // Without a mark only a try can tell whether it was this job.
         let this = (id.clone(), job.mark()?);
-        let (list, row) = if known.values().any(|there| *there == this) {
+        let (list, row) = if there.contains(&this) {
             ("already_there", json!(id))
+        } else if let Some(newer) = newer(queue, &there, id) {
+            let reason = format!("{newer} was made instead of it and is on the branch");
+            ("left_out", json!({"id":id,"reason":reason}))
         } else {
             eprintln!("Landing {id}, {} of {}", n + 1, jobs.len());
             // One that cannot be tried says nothing about the others.
-            let row = job.land(queue, pool, tree, base, &gone);
+            let row = match older(queue, &there, &job.entry) {
+                Some(old) => job.instead_of(old).land(queue, pool, tree, base, &gone),
+                None => job.land(queue, pool, tree, base, &gone),
+            };
             row.unwrap_or_else(|error| {
                 let reason = format!("{error:#}");
                 ("left_out", json!({"id":id,"reason":reason}))
             })
         };
+        if list == "landed" {
+            there.insert(this);
+        }
         out[list].as_array_mut().expect("a list").push(row);
     }
     let head = tree.head()?;

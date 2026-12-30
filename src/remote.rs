@@ -46,6 +46,8 @@ const PAIR_SECONDS: u64 = 600;
 const PAIR_ATTEMPTS: u8 = 5;
 // No 0, 1, I, L, O or U. A code may be typed from a screen.
 const ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// So many jobs a phone lists at most.
+const LISTED: usize = 60;
 const FRESH: Duration = Duration::from_millis(900);
 /// The improvement loop the app shows, and `spool improve` runs by default.
 const LOOP: &str = "main";
@@ -1014,7 +1016,7 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|j| j["pool_sha256"] == report["pool_sha256"])
+            .filter(|j| queue::of_pool(j, &report["pool_sha256"]))
             .map(|j| {
                 pick(
                     j,
@@ -1035,13 +1037,19 @@ impl Server {
                 )
             })
             .collect();
-        jobs.sort_by_key(|j| {
-            (
-                j["status"] != "running",
-                std::cmp::Reverse(j["updated_at"].as_u64()),
-            )
-        });
-        jobs.truncate(60);
+        // What somebody may have to look at must not drop out behind what is newer.
+        let place = |j: &Value| match j["status"].as_str() {
+            Some("running") => 0,
+            Some("queued") => 2,
+            _ if queue::finished(j) => 3,
+            _ => 1,
+        };
+        jobs.sort_by_key(|j| (place(j), std::cmp::Reverse(j["updated_at"].as_u64())));
+        // A long queue leaves room for the latest results.
+        let open = jobs.partition_point(|j| !queue::finished(j));
+        let results = (jobs.len() - open).min(LISTED / 3);
+        jobs.drain(open.min(LISTED - results)..open);
+        jobs.truncate(LISTED);
         let mut allowances = rows(
             "windows",
             &[
@@ -1114,9 +1122,27 @@ impl Server {
             });
         let still: Vec<_> = still.collect();
         let (name, elsewhere) = factories::beside(&self.pool);
+        let mut totals = pick(
+            queue,
+            &[
+                "counts",
+                "all_counts",
+                "units",
+                "paused",
+                "stopping",
+                "consumer_active",
+                "awake",
+                "storage",
+                "hold",
+            ],
+        );
+        // An edit of the pool undoes no change.
+        if let Some(verified) = queue["all_counts"].get("verified") {
+            totals["counts"]["verified"] = verified.clone();
+        }
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
+            "queue":totals,
             "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),

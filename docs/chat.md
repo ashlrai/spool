@@ -104,7 +104,8 @@ spool words
 It knows the names you add, the folder of your pool and its repository, and those in
 [Lexicon](https://github.com/ashlrai/lexicon) if you use it. In a chat it knows your
 jobs too. It only replaces up to four words that, written as one, are a name it knows
-or something you said is heard for one. Code, paths and links stay as they are.
+or something you said is heard for one. Code, paths, links and what stands in quotation marks stay as they
+are.
 
 ## How it stays yours
 

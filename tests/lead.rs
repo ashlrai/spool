@@ -1247,6 +1247,19 @@ fn handoff_bills_both_writers_and_keeps_the_same_input() {
     assert!(!f.calls().contains("local"));
 }
 
+/// It counts on no budget, so the turn is one like any other afterwards.
+#[test]
+fn a_turn_whose_first_call_was_refused_stays_in_the_history() {
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    let result = f.cli(&[LEAD, &["--budget", "1"]].concat(), TURN, 0);
+    assert_eq!(result["units"], 2);
+    let history = f.cli(HISTORY, "", 0);
+    assert_eq!(history["unreadable"], 0, "{history}");
+    assert_eq!(history["turns"][0]["status"], "verified");
+    assert_eq!(history["turns"][0]["units"], 2);
+}
+
 #[test]
 fn paused_turn_resumes_bound_to_original_request_pool_and_permissions() {
     let mut f = Fixture::new();
@@ -3930,8 +3943,8 @@ fn one_turn_can_have_another_model_of_the_account_on_its_own_limit() {
                 {"worker":"primary","pick":{"model":"opus"},"usual":true,"effort":"medium"},
                 {"worker":"primary","pick":{"model":"opus","effort":"max"},"effort":"max"}]},
             {"name":"Fable 5.2","mark":"claude","window":"fable","ways":[
-                {"worker":"primary","pick":{"model":"fable"},"usual":true},
                 {"worker":"primary","pick":{"model":"fable","effort":"low"},"effort":"low"},
+                {"worker":"primary","pick":{"model":"fable"},"usual":true,"effort":"medium"},
                 {"worker":"primary","pick":{"model":"fable","effort":"max"},"effort":"max"}]},
         ])
     );

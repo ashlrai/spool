@@ -1026,6 +1026,12 @@ pub fn ready(pool: &Path) {
     let _ = POOL.set(pool.into());
 }
 
+/// The pool file of this command. It can have any name.
+pub(crate) fn pool_file(state: &Path) -> PathBuf {
+    let beside = || state.parent().unwrap_or(state).join("pool.json");
+    POOL.get().cloned().unwrap_or_else(beside)
+}
+
 /// The command that gives a worker its hands in one run, as JSON. The worker
 /// adds `--in DIR serve`.
 pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
@@ -1323,20 +1329,15 @@ pub fn talk_to(
 
 pub(crate) use teammates::went_out;
 
-/// Open the app in the background if needed and read its window as text.
+/// What stands in the window of an app that runs, but for what somebody writes there. An app
+/// or a window that the person closed stays closed.
 pub fn read_app(pool: &Path, state: &Path, worker: &str, app: &str) -> Result<String> {
     let mut hands = Hands::new(&for_worker(worker), pool, state)?;
     let listed = hands.app(app)?;
-    if !hands.desk()?.attach(&listed.path, listed.built)? {
-        hands.call(&Verb::Open {
-            app: app.into(),
-            shown: false,
-        })?;
-    }
-    let mut view = hands.look(Read::Full, 200)?;
-    if view.windows() == 0 {
-        hands.desk()?.start(&listed.path, listed.built, false)?;
-        view = hands.look(Read::Full, 200)?;
-    }
-    Ok(view.show(None))
+    hands.running()?;
+    let open = hands.desk()?.attach(&listed.path, listed.built)?;
+    ensure!(open, "{} is not open", listed.name);
+    let view = hands.look(Read::Full, 200)?;
+    ensure!(view.windows() > 0, "{} has no window", listed.name);
+    Ok(teammates::texts(&view).join("\n"))
 }

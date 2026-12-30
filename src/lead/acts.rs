@@ -419,11 +419,15 @@ pub(super) fn take(
 /// What waits for a person: what the leader may not decide, and what it proposed in a turn
 /// that nobody asked for. That one is not in the conversation, so nobody sees it there.
 pub(crate) fn waiting(state: &Path) -> Vec<Row> {
-    let apart = |id: &str| [super::REPEATS, super::ASKS].iter().any(|f| of_turn(id, f));
     let mut rows: Vec<_> = rows(state).into_values().collect();
     rows.retain(|row| row.state == State::Offered && row.at + DAY > now());
     rows.retain(|row| row.asks.is_some() || apart(&row.id));
     rows
+}
+
+/// A turn that nobody asked for. It is a mission of its own, without a `lead.json`.
+pub(crate) fn apart(id: &str) -> bool {
+    [super::REPEATS, super::ASKS].iter().any(|f| of_turn(id, f))
 }
 
 fn of_turn(id: &str, family: &str) -> bool {

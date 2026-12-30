@@ -669,13 +669,9 @@ impl Desk<'_, '_> {
         command.push("--".into());
         command.extend(area.test.clone());
         let pool = p.pool.clone();
-        // Leave room for a changed-side retry, fallback to serial, and checkout setup.
-        let runs = if area.parallel_proof_seconds.is_some() {
-            3
-        } else {
-            2
-        };
-        let most = 1000 * (runs * seconds + 600);
+        // Leave room for a retry with the change and without it, one after the other, and for
+        // checkout setup.
+        let most = 1000 * (4 * seconds + 600);
         let run = spawn(move || {
             sandbox::prove(&pool)?;
             let out = sandbox::run(&pool, &command, &with, most)?;
@@ -706,10 +702,10 @@ impl Desk<'_, '_> {
                 && let Some(ended) = self.p.over(job, false)?
             {
                 let said = match ended {
-                    Ok(entry) => {
-                        let (before, after, _) = self.p.q.verified(&entry)?;
-                        verdict(after[VERDICT].as_bytes(), &before[DIFF])
-                    }
+                    Ok(entry) => match self.p.q.verified(&entry) {
+                        Ok((before, after, _)) => verdict(after[VERDICT].as_bytes(), &before[DIFF]),
+                        Err(_) => None,
+                    },
                     Err(_) => None,
                 };
                 pull.verdict = match said {

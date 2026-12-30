@@ -34,11 +34,11 @@ ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # a match or offer to bypass the guard. A human must still inspect the note.
 SENSITIVE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|\b(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|whsec_|xox[abcdprs]-|xapp-|AIza|AKIA|ASIA|gl(?:pat|rt|dt|ft|ptt|cbt)-|xai-|hf_)[a-z0-9_-]{10,}"
+    r"|(?:\b|_)(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|whsec_|xox[abcdprs]-|xapp-|AIza|AKIA|ASIA|gl(?:pat|rt|dt|ft|ptt|cbt)-|xai-|hf_)[a-z0-9_-]{10,}"
     r"|\b[0-9]{8,10}:[a-z0-9_-]{35}(?![a-z0-9_-])"
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
-    r"|[a-z][a-z0-9+.-]{1,20}://[^\s/]*:[^\s/]+@"
+    r"|//[^\s/]*:[^\s/]+@"
     r"|(?:authorization|set.cookie|cookie|password|passwd|passphrase|credentials?|private[ _-]?key|"
     r"api[ _-]?key|access[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
     r"signing[ _-]?key|client[ _-]?secret|recovery[ _-]?codes?|seed[ _-]?phrase)"
@@ -48,10 +48,10 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^[ \t]*(?:#{1,6}[ \t]+)?[*_]{0,2}"
+    r"^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?(?P<heading>#{1,6}[ \t]+)?[*_]{0,2}"
     r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
-    r"(?:[*_]{1,2})?(?:[ \t]*:|[ \t]*$)", re.IGNORECASE | re.MULTILINE,
+    r"(?:[*_]{1,2})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -131,14 +131,13 @@ def resolve_exact(path, reason):
         raise Refused(reason)
 
 
-def open_source(path, limit):
+def source_file(path, limit, member=None):
     resolve_exact(path, "source_path")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
-    require(0 < info.st_size <= limit, "source_size")
+    require(0 < info.st_size <= (ARCHIVE_LIMIT if member else limit), "source_size")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    stream = os.fdopen(os.open(path, flags), "rb")
-    try:
+    with os.fdopen(os.open(path, flags), "rb") as stream:
         current = os.fstat(stream.fileno())
         # On Windows, path stat can expose creation time as ctime while
         # descriptor stat exposes change time. Compare creation time at
@@ -149,28 +148,17 @@ def open_source(path, limit):
                 and info.st_mtime_ns == current.st_mtime_ns
                 and getattr(info, stamp, info.st_ctime_ns) == getattr(current, stamp, current.st_ctime_ns),
                 "source_changed")
-    except BaseException:
-        stream.close()
-        raise
-    return stream, current
-
-
-def source_file(path, limit, member=None):
-    stream, info = open_source(path, ARCHIVE_LIMIT if member else limit)
-    with stream:
         raw = archive_member(stream, member, limit) if member else stream.read(limit + 1)
         after = os.fstat(stream.fileno())
-    require((member or len(raw) == info.st_size) and info.st_size == after.st_size
-            and info.st_mtime_ns == after.st_mtime_ns and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
+    require((member or len(raw) == current.st_size) and current.st_size == after.st_size
+            and current.st_mtime_ns == after.st_mtime_ns and current.st_ctime_ns == after.st_ctime_ns, "source_changed")
     return raw
 
 
 def archive_entries(stream):
-    stream.seek(0, os.SEEK_END)
-    size = stream.tell()
+    size = stream.seek(0, os.SEEK_END)
     width = min(size, 65535 + 22)
-    base = size - width
-    stream.seek(base)
+    base = stream.seek(size - width)
     tail = stream.read(width)
     start, span = 0, size
     entries = None
@@ -184,6 +172,8 @@ def archive_entries(stream):
             offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
             comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
             if pos + 22 + comment == len(tail) and offset + directory == base + pos:
+                # The current disk and the disk where the directory starts must both be zero.
+                require(tail[pos + 4:pos + 8] == b"\x00" * 4)
                 disk_entries = int.from_bytes(tail[pos + 8:pos + 10], "little")
                 entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
                 require(disk_entries == entries)
@@ -220,7 +210,9 @@ def archive_member(stream, name, limit):
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")
-        item = only([entry for entry in members if entry.filename == name], "select_one_member")
+        matches = [entry for entry in members if entry.filename == name]
+        require(matches, "member_not_found_check_full_path_in_zip")
+        item = only(matches, "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)
@@ -263,9 +255,13 @@ def chatgpt(raw, args):
     # Support the exported conversation mapping, never HTML, archived
     # assistant state, tool payloads, hidden branches or session stores.
     rows = decode(raw)
-    require(isinstance(rows, list) and 0 < len(rows) <= 8192 and all(isinstance(r, dict) for r in rows))
-    row = only([r for r in rows if args.conversation in (r.get("id"), r.get("conversation_id"))],
-               "select_one_conversation")
+    require(isinstance(rows, list) and 0 < len(rows) <= 8192)
+    matches = []
+    for r in rows:
+        require(isinstance(r, dict))
+        if args.conversation in (r.get("id"), r.get("conversation_id")):
+            matches.append(r)
+    row = only(matches, "select_one_conversation")
     require(all(row.get(key) in (None, args.conversation) for key in ("id", "conversation_id")),
             "ambiguous_conversation")
     project = row.get("project_id")
@@ -307,42 +303,53 @@ def chatgpt(raw, args):
 
 def section(lines, title):
     require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
-    headings = []
+    matches = []
+    end, depth = None, 0
     fence = None
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
+        # Headings and fences allow at most three leading spaces.
+        if line.startswith("    "):
+            continue
         stripped = line.lstrip(" ")
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(("```", "~~~")) else None
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(fence or ("```", "~~~")) else None
         if marker:
             mark = marker[1]
             if fence is None:
                 # Backticks closed on the same line are inline code, not a fence.
                 if mark[0] == "~" or "`" not in marker[2]:
                     fence = mark
-            elif mark.startswith(fence) and not marker[2].strip():
+            elif not marker[2].strip():
                 fence = None
             continue
         if fence is not None:
             continue
         if stripped.startswith("#"):
+            # Outside the section, look only for the title and its duplicates.
+            if not depth and title not in stripped:
+                continue
             match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
                 label = (match[2] or "").strip()
                 if label.endswith("#"):
                     label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip()
-                headings.append((i, len(match[1]), label or None))
-        elif i and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
+                if label == title:
+                    matches.append(i)
+                    depth = len(match[1])
+                elif len(match[1]) <= depth:
+                    end, depth = i, 0
+        elif depth and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
-            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3}|~{3})[^ \t]"
-            if underline and re.match(text, lines[i - 1]):
+            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3,}[^`]*$|~{3})[^ \t]"
+            if underline and (depth >= 2 or underline[1][0] == "=") and re.match(text, lines[i - 1]):
                 first = i - 1
                 while first and re.match(text, lines[first - 1]):
                     first -= 1
-                headings.append((first, 1 if underline[1][0] == "=" else 2, None))
-    start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
-    end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
+                end, depth = first, 0
+    require(matches, "select_one_heading")
+    start = only(matches, "duplicate_heading_use_lines")
     return lines[start:end]
 
 
