@@ -283,13 +283,17 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
 
     def test_a_plan_that_nobody_used_yet_has_all_of_it(self):
-        """Its times start with the first use, so there is no end to read before."""
+        """Its times start with the first use, so there is no end to read before. A
+        collector has to name one, or the plan would never get its first job."""
         row = dict(SHORT, percentage=0)
         del row["nextResetTime"]
         full = {"remaining_bps": 10000, "reset_at": None}
         self.invoke(envelope(row), expected={"5h": full})
         self.invoke(envelope(dict(row, nextResetTime=None)), expected={"5h": full})
-        self.invoke(envelope(row), "--map", "5h=short", reason="future reset")
+        soon = {"remaining_bps": 10000, "reset_at": NOW + 300}
+        self.invoke(envelope(row), "--map", "5h=short", expected={"short": soon})
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        self.invoke(envelope(row, WEEK), *MAPS, expected={"short": soon, "week": week})
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
 

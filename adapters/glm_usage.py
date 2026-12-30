@@ -211,7 +211,7 @@ def summary_state(row, used, reset, now, period):
     return "reset_invalid"
 
 
-def readings(rows, now, *, summary=False):
+def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
         require(isinstance(row, dict))
@@ -243,6 +243,10 @@ def readings(rows, now, *, summary=False):
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
+        if mapped and remaining == 10000 and row.get("nextResetTime") is None:
+            # Its time starts with the first use, and a collector has to name one. This
+            # reading counts for its five minutes, or nobody would ever use the plan.
+            reset = now + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(row, used, reset, now, period)
@@ -342,7 +346,7 @@ def observe(argv):
         if problem:
             raise QuotaError(problem + suffix)
     now = int(time.time())
-    windows = readings(limits(raw), now, summary=args.summary)
+    windows = readings(limits(raw), now, summary=args.summary, mapped=bool(mappings))
     sample = {"version": 1, "observed_at": now}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.

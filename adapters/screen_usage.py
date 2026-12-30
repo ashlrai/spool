@@ -132,7 +132,7 @@ def grok(text, now):
     """The box of /usage: "Weekly limit (SuperGrok Heavy)", "8%", "Resets: December 27, 20:21"."""
     if re.search(r"Couldn't load usage|No billing data available", text):
         raise Reason("Grok Build could not load its usage. Try again later.")
-    limit = re.search(r"Weekly limit\b.*?(\d{1,3})%.*?Resets: ([A-Z][a-z]+ \d{1,2}), (\d{1,2}:\d{2})(?!\d| ?[AP]M)", text, re.S)
+    limit = re.search(r"Weekly limit\b[^%]*?(?<![\d.,])(\d{1,3})%.*?Resets: ([A-Z][a-z]+ \d{1,2}), (\d{1,2}:\d{2})(?!\d| ?[AP]M)", text, re.S)
     if not limit:
         return None
     # It names no year. A week can end in the next one.
