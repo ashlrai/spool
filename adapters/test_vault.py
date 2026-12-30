@@ -680,6 +680,22 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/upgrade", Authorization=TICKET)
         self.assertEqual((reply.status, b"protocol" in reply.read()), (502, True))
 
+    def test_a_websocket_upgrade_in_a_second_header_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"GET /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Upgrade: h2c\r\n"
+                "Upgrade: websocket\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"WebSockets" in reply.read()), (501, True))
+        self.assertFalse(self.mark.exists())
+
     def test_programs_that_offer_http_2_or_plain_letters_are_served(self):
         # Java offers to change to HTTP/2, and an offer may be ignored.
         reply = self.ask(Upgrade="h2c", Connection="Upgrade, HTTP2-Settings", HTTP2_Settings="AA", Authorization=TICKET)
