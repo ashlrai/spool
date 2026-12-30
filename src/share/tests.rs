@@ -108,6 +108,43 @@ fn a_route_checks_the_kept_share_across_its_readers_and_writer() {
 }
 
 #[test]
+fn what_a_person_chose_for_good_holds_again_after_a_choice_with_an_end() {
+    let pool = pool();
+    let mut l = ledger(&pool, &[("claude-week", 100), ("codex-week", 100)]);
+    let count = |l: &Ledger, worker, at| calls(&pool, l, worker, at).0;
+    let end = NOW + 60;
+    chosen(&pool, &mut l, "50% codex=20%", None);
+    for temporary in ["80% codex=all", "all codex=leftover", "leftover codex=90%"] {
+        // Also after two of them, one after the other.
+        chosen(&pool, &mut l, temporary, Some(end));
+        assert_eq!(count(&l, "opus", end), 5, "{temporary}");
+        assert_eq!(count(&l, "codex", end), 2, "{temporary}");
+        assert_eq!(l.for_all(end), json!({"how":"share","percent":50}));
+    }
+    chosen(&pool, &mut l, "all codex=80%", Some(end));
+    assert_eq!(count(&l, "opus", NOW), 10);
+    assert_eq!(count(&l, "codex", NOW), 8);
+    let says = |l: &Ledger, account| l.told(&pool, account, NOW).unwrap()["says"].clone();
+    let until = leftover::told(end, NOW);
+    let codex = format!("Up to 80%, until {until}, then up to 20%");
+    assert_eq!(says(&l, "codex"), codex);
+    let claude = format!("Everything, until {until}, then up to 50%");
+    assert_eq!(says(&l, "claude"), claude);
+    // What is chosen for good now takes the place of both.
+    chosen(&pool, &mut l, "90% codex=pool", None);
+    assert_eq!(count(&l, "opus", end), 9);
+    assert_eq!(count(&l, "codex", end), 9);
+    chosen(&pool, &mut l, "all", None);
+    assert_eq!(count(&l, "opus", end), 10);
+    // With an end an account cannot give up its own choice for a while.
+    chosen(&pool, &mut l, "codex=20%", None);
+    let order = ["codex=pool".parse().unwrap()];
+    let why = choose(&pool, &mut l, &order, Some(end)).unwrap_err();
+    assert!(why.to_string().contains("without --until"), "{why}");
+    assert_eq!(count(&l, "codex", NOW), 2);
+}
+
+#[test]
 fn a_choice_ends_by_itself() {
     let pool = pool();
     let mut l = ledger(&pool, &[("claude-week", 100)]);

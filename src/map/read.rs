@@ -7,7 +7,7 @@ use super::{broken::broken, words::Relation};
 use crate::{
     Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
     models::{name, pick},
-    queue::{self, Entry, improve},
+    queue::{self, Entry, Status, improve},
     sign_ins,
     spec::{Map, Pool},
     store::{Ledger, Record, now, record_head, run_dir, spread},
@@ -541,9 +541,12 @@ impl<'a> World<'a> {
         }
     }
 
-    /// Who takes the credit or the blame: who answered, or else who was asked.
+    /// Who takes the credit or the blame: who answered, or else who was asked. Nobody was
+    /// where the check passed before.
     fn who<'b>(&'b self, e: &'b Entry) -> Option<&'b str> {
-        let asked = || Some(self.pool.actions.get(e.action.as_ref()?)?.writer.as_str());
+        let action = e.action.as_ref();
+        let action = action.filter(|_| e.status != Status::AlreadyPassing);
+        let asked = || Some(self.pool.actions.get(action?)?.writer.as_str());
         e.writer.as_deref().or_else(asked)
     }
 
@@ -647,7 +650,7 @@ impl<'a> World<'a> {
                     return;
                 }
                 sum.jobs += 1;
-                sum.good += u64::from(state != "failed");
+                sum.good += u64::from(state == "verified");
                 sum.failed += u64::from(state == "failed");
             });
             for (way, spent) in &e.spent {

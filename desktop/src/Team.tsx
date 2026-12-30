@@ -346,6 +346,8 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   const seen=mail?team.messages.find(m=>m.id===mail.id&&m.to===mail.to&&m.from===mail.from):null
   const stale=shared!==team.share_all||!same||!!mail&&!seen||slackDraft&&!team.messages.some(m=>
     m.id===reply&&m.from===to&&m.to===operator&&m.reply_to===threadRoot&&m.transport==='slack')
+  // The text of an entry goes when it is old, but not what this person has written since.
+  const wrote=!!entry&&edit&&!forget&&text!==panel.text&&shared===team.share_all
   const duplicate=!entry&&memory&&team.memories.some(m=>m.id===id)
   const recorded=!memory&&!mail&&team.messages.some(m=>m.id===id)
   const ready=!stale&&!recorded&&validId(id)&&!duplicate&&!tooLong&&validText(text)&&(memory||team.share_all&&known)&&(!entry||text!==panel.text)
@@ -371,8 +373,9 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   return <DialogFrame box={dialog} label={title} className="tmDialog" close={close} closeText="Close private detail" disabled={working||waiting} title={title}>
       {recorded?<p role="status" className="hint">Message ID {id} is already in the local mailbox. Close this draft to review its receipt.</p>:
         issue&&<div role="alert" className="errorBox">{issue}</div>}
-      {stale?<div role="alert" className="errorBox">This entry changed or expired. Reopen it to read the latest version.</div>:
-      draft&&seen?<HandoffDraft mail={seen} text={text} back={()=>setDraft(false)}/>:
+      {stale&&<div role="alert" className="errorBox">{wrote?'This entry changed or expired while you wrote. Copy your text, then reopen the entry to read the latest version.':
+        'This entry changed or expired. Reopen it to read the latest version.'}</div>}
+      {stale&&!wrote?null:draft&&seen?<HandoffDraft mail={seen} text={text} back={()=>setDraft(false)}/>:
       <div className="body">
         {forget&&entry?<><h3>{entry.id}</h3>
           <p>Remove revision {entry.revision} from this team’s project memory? Previously dispatched work and frozen requests retain their copies.</p>

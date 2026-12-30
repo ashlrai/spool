@@ -183,7 +183,7 @@ Spool starts each of them again when it ends, after a crash and when you sign in
 works for every command that can run for long, `remote serve` too. A command goes by its
 first word, and `queue schedule` by `schedule`. To keep two of a kind, name one: `spool
 service start --name nights` and then the command. The same name again replaces what it
-stood for.
+stood for. A queue takes its new options at once, and jobs that run already finish beside it.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
 of a round each agent finishes the call it is at, and the next round goes on with its job.
@@ -310,10 +310,11 @@ without words of your own:
 spool queue revise empty-mean --id empty-mean-3 --pull 12
 ```
 
-The agent hears which checks failed on its newest commit, and each review comment that is
-still open, with the file and line. Only comments on files of the job count, and only by
-owners, members and collaborators of the project. `pull` in the answer says how many went
-along and how many did not. Spool reads this with GitHub's `gh`. It answers nobody there.
+The agent hears which checks failed on its newest commit, what a reviewer who still asks for
+changes says about the whole change, and each review comment that is still open, with the file
+and line. Only comments on files of the job count, and only owners, members and collaborators
+of the project are heard. `pull` in the answer says how many went along and how many did not.
+Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
 note. There, it can also have notes on lines of the change, on the `new` side or the `old`:
@@ -359,6 +360,9 @@ pass there.
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
+
+A change that you [sent back](#send-a-patch-back) needs no other branch. The new job takes
+the place of the first one there, and what only the first one changed goes back to how it was.
 
 When more jobs are done, run it again. It takes in your newest commits first and
 skips what is there. `--onto` names another branch or commit to start from. A job

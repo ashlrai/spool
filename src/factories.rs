@@ -237,11 +237,15 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
             };
             // Moving the pool does not end its jobs. Keep their registration
             // until both locks are clear, even while the pool is off the list.
-            let gone = || pool.try_exists().is_ok_and(|there| !there);
-            if check && gone() {
+            // A disk that is away comes back, and its empty folder can stay meanwhile.
+            // So only something beside the pool shows that the pool itself is gone.
+            let missing = || pool.try_exists().is_ok_and(|there| !there);
+            let beside = || fs::read_dir(pool.parent()?).ok()?.next();
+            if check && missing() {
                 let state = pool.with_file_name(".spool");
-                if let Ok(_held) = crate::upkeep::factory_locks(&state, true)
-                    && gone()
+                if beside().is_some()
+                    && let Ok(_held) = crate::upkeep::factory_locks(&state, true)
+                    && missing()
                 {
                     let _ = fs::remove_file(file);
                 }

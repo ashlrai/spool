@@ -119,19 +119,48 @@ pub fn hints() -> Map<String> {
     .into()
 }
 
+/// What makes a comment in a file with this name: what begins one that ends with its line,
+/// and what begins and ends one that can go on. Most languages have those of C, where `#`,
+/// `--` and `*` begin code.
+fn marks(name: &str) -> [&'static str; 3] {
+    // No line has this.
+    const NONE: &str = "\n";
+    let ending = Path::new(name).extension().unwrap_or_default();
+    match &*ending.to_string_lossy().to_ascii_lowercase() {
+        // Without an ending it is a script or a file such as `Makefile`.
+        "" | "awk" | "bash" | "bzl" | "cfg" | "cmake" | "conf" | "cr" | "ex" | "exs" | "fish"
+        | "gd" | "ini" | "jl" | "ksh" | "mk" | "nim" | "nix" | "nu" | "pl" | "pm" | "ps1"
+        | "py" | "pyi" | "r" | "rb" | "sh" | "tcl" | "tf" | "toml" | "yaml" | "yml" | "zsh" => {
+            ["#", NONE, NONE]
+        }
+        "adb" | "ads" | "elm" | "hs" | "lua" | "vhd" | "vhdl" => ["--", NONE, NONE],
+        "sql" => ["--", "/*", "*/"],
+        "css" => [NONE, "/*", "*/"],
+        "htm" | "html" | "md" | "svg" | "xml" => [NONE, "<!--", "-->"],
+        "csv" | "json" | "txt" => [NONE; 3],
+        _ => ["//", "/*", "*/"],
+    }
+}
+
 /// How much code there is, in lines and in characters. Dropping comments or
 /// squeezing lines together makes no difference to at least one of them.
 pub(crate) fn size<T: AsRef<[u8]>>(files: &BTreeMap<String, T>) -> (usize, usize) {
-    let note = |l: &str| {
-        ["//", "#", "/*", "*", "--"]
-            .iter()
-            .any(|c| l.starts_with(c))
-    };
     let mut size = (0, 0);
-    for text in files.values() {
+    for (name, text) in files {
+        let [note, begins, ends] = marks(name);
+        let mut within = false;
         for line in String::from_utf8_lossy(text.as_ref()).lines() {
-            let line = line.trim();
-            if !line.is_empty() && !note(line) {
+            let mut line = line.trim();
+            // One that begins behind code counts as code. It can stand in a text.
+            while within || line.starts_with(begins) {
+                let rest = if within { line } else { &line[begins.len()..] };
+                let code = rest.split_once(ends).map(|(_, code)| code.trim());
+                (line, within) = (code.unwrap_or_default(), code.is_none());
+                if within {
+                    break;
+                }
+            }
+            if !line.is_empty() && !line.starts_with(note) {
                 size.0 += 1;
                 size.1 += line.split_whitespace().map(str::len).sum::<usize>();
             }
@@ -324,6 +353,29 @@ fn alone(
     Some(short.into_iter().map(str::to_owned).chain(names).collect())
 }
 
+/// Whether the tests pass at the first or a second try, and how many seconds the longer
+/// one took. An unsteady test can fail once, so that says nothing about the change.
+fn tried(
+    seconds: Option<u64>,
+    command: &[String],
+    dir: &Path,
+    last: Option<u64>,
+    share: Option<usize>,
+) -> Result<(Option<bool>, u64)> {
+    let mut took = 0;
+    let mut again = || {
+        let began = Instant::now();
+        let passed = passes(seconds, command, dir, last, share);
+        took = took.max(began.elapsed().as_secs());
+        passed
+    };
+    let mut passed = again()?;
+    if passed == Some(false) {
+        passed = again()?;
+    }
+    Ok((passed, took))
+}
+
 /// Run the tests with the change. Says how many seconds they took, or why they
 /// refuse it.
 fn with(
@@ -333,15 +385,7 @@ fn with(
     last: Option<u64>,
     share: Option<usize>,
 ) -> Result<std::result::Result<u64, &'static str>> {
-    let began = Instant::now();
-    let mut passed = passes(seconds, command, dir, last, share)?;
-    let first = began.elapsed().as_secs();
-    let mut took = first;
-    if passed == Some(false) {
-        let retry = Instant::now();
-        passed = passes(seconds, command, dir, last, share)?;
-        took = first.max(retry.elapsed().as_secs());
-    }
+    let (passed, took) = tried(seconds, command, dir, last, share)?;
     Ok(match passed {
         Some(true) => Ok(took),
         Some(false) => Err("tests-fail"),
@@ -481,7 +525,7 @@ impl Proof {
     ) -> Result<Option<bool>> {
         // They can pass where an older test fails that uses a changed helper.
         for command in self.alone.as_deref().into_iter().chain([command]) {
-            let passed = passes(self.seconds, command, there, took, share)?;
+            let (passed, _) = tried(self.seconds, command, there, took, share)?;
             if passed != Some(true) {
                 return Ok(passed);
             }
@@ -588,7 +632,7 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         )?;
         tagged("setup", place(&here.join(name), &to))?;
     }
-    let also = passes(
+    let (also, _) = tried(
         opts.seconds,
         &opts.command,
         without.path(),
@@ -609,10 +653,11 @@ pub(crate) fn on_base(
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
     let seconds = Some((timeout_ms / 1000).clamp(1, 3600));
-    let mut passed = passes(seconds, command, dir, None, None)?;
-    if twice && passed == Some(false) {
-        passed = passes(seconds, command, dir, None, None)?;
-    }
+    let passed = if twice {
+        tried(seconds, command, dir, None, None)?.0
+    } else {
+        passes(seconds, command, dir, None, None)?
+    };
     Ok(passed == Some(true))
 }
 
@@ -638,6 +683,41 @@ pub fn run(opts: &Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_count_by_the_language_of_a_file() {
+        for (name, code, notes) in [
+            (
+                "a.c",
+                "#include <a.h>\n*p = 0;\n--n;",
+                "// a\n/* b\n * c\n d */",
+            ),
+            (
+                "a.CSS",
+                "#id {\n* { top: 0 }\n--gap: 1px;",
+                "/* a */\n/*\nb\n*/",
+            ),
+            ("a.rs", "#[test]\n*n += 1;\n* 2", "/// a\n//! b\n/* c\n\n*/"),
+            ("a.py", "--x\n*a, b = c\n// 2", "# a\n#b"),
+            ("Makefile", "all: a\n*.o: b", "# a"),
+            ("a.sql", "select a\n* 2\n# 1", "-- a\n/* b\nc */"),
+            ("a.lua", "#t\n* 2", "-- a"),
+            ("a.md", "# A\n* b\n-- c", "<!-- d\ne -->"),
+            ("a.json", "[\n1]", ""),
+            ("a.unknown", "#x\n*y\n--z", "// a\n/* b */"),
+        ] {
+            let of = |text: String| size(&BTreeMap::from([(name.to_owned(), text)]));
+            let lines = code.lines().count();
+            assert_eq!(of(code.into()).0, lines, "{name}");
+            assert_eq!(of(notes.into()), (0, 0), "{name}");
+            let both = format!("{notes}\n{code}\n  {}\n", notes.replace('\n', "\n  "));
+            assert_eq!(of(both), of(code.into()), "{name}");
+        }
+        // Code behind the end of a comment is code.
+        let of = |text: &str| size(&BTreeMap::from([("a.c".to_owned(), text)]));
+        assert_eq!(of("/* a */ b; /* c */\n/* d */ /* e\nf */ g;"), (2, 9));
+        assert_eq!(of("s = \"/* a\";\nb;"), (2, 10));
+    }
 
     #[cfg(unix)]
     #[test]

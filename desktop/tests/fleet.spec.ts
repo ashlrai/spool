@@ -221,7 +221,7 @@ test('compact app keeps navigation, dialogs and leader keyboard access',async({p
   }
   await nav(page,'Home').click()
   await capture(page,'compact')
-  await page.keyboard.press('Control+l')
+  await page.keyboard.press('ControlOrMeta+l')
   await expect(page.getByLabel('Message the leader')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('complementary')).toHaveCount(0)

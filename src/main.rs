@@ -1237,6 +1237,7 @@ fn serve() -> std::process::ExitCode {
                 | Command::Run { .. }
                 | Command::Resume { .. }
                 | Command::Batch(_)
+                | Command::Contribute(_)
                 | Command::Experiment { .. }
                 | Command::Cycle { .. }
                 | Command::Queue {

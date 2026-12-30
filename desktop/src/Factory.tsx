@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
+import { chosenIn } from './lasting'
 import { commandLine, count, displayName, running, soloWriters, waitingJobs, workerName } from './model'
 import { TextSizes } from './Customize'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
@@ -292,9 +293,9 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
 }
 
 export function WorkControls({app}:{app:App}){
-  const jobKey='queueJobs:'+app.session?.token
+  const of=app.session!,jobKey='queueJobs:'+of.file
   const [jobs,setJobs]=useState<number|null>(()=>{
-    try{const saved=Number(localStorage.getItem(jobKey));return Number.isInteger(saved)&&saved>=1&&saved<=16?saved:null}catch{return null}
+    try{const saved=Number(chosenIn('queueJobs',of));return Number.isInteger(saved)&&saved>=1&&saved<=16?saved:null}catch{return null}
   })
   const [time,setTime]=useState('0'), keep=time==='keep'
   const s=app.snapshot!, q=s.queue, busy=app.working||running(s)

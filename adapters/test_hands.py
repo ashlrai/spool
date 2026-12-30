@@ -142,7 +142,10 @@ exec {shutil.which("git")} "$@"
             with self.subTest(trusts):
                 (self.home / ".gitconfig").write_text(f"[safe]\n\tdirectory = {trusts}\n")
                 # The computers of GitHub trust everything in the settings of the system.
-                done = self.start("pathlib.Path('sum.py').write_text('a + b\\n')", env={"GIT_CONFIG_NOSYSTEM": "1"})
+                env = {"GIT_CONFIG_NOSYSTEM": "1"}
+                probe = self.start("pass", options=("--probe",), env=env)
+                self.assertEqual(json.loads(probe.stdout)["evidence"], "cli_present" if copied else "project_invalid")
+                done = self.start("pathlib.Path('sum.py').write_text('a + b\\n')", env=env)
                 self.assertEqual(done.returncode == 0, copied, done.stderr)
                 self.assertEqual(bool(self.seen), copied)
 
@@ -610,6 +613,11 @@ pathlib.Path('new.py').write_text('x')
                 done = self.start("pass", agent, options=("--no-subagents", "--", "not-an-agent"))
                 self.assertEqual((done.returncode, done.stderr), (1, why))
                 self.assertIsNone(self.seen)
+
+    def test_a_project_probe_rejects_a_range_of_commits(self):
+        done = self.start("pass", options=("--at", "HEAD..HEAD", "--probe"))
+        reply = json.loads(done.stdout)
+        self.assertEqual((reply["state"], reply["evidence"]), ("unavailable", "project_invalid"))
 
     def test_project_accepts_a_path_under_home(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n')", options=("--project", "~/repo"))

@@ -131,7 +131,7 @@ test('the page stays while another period loads',async({page,native})=>{
 test('one look tells how long a change takes and what of it takes longest',async({page,native})=>{
   await job(native)
   const says='A change takes 4 min from the idea to main. The longest part is waiting for an agent with room, 2 min.'
-  const places='The places of the agents were at work for 37% of the last day. Most of the rest, 31%: no job was waiting.'
+  const places='The places of the agents were at work for 37% of the 9h 12m that the queue ran in the last day. Most of the rest, 31%: no job was waiting.'
   await native.load(page,async(request,said)=>{
     if(request.op!=='analytics')return said
     return {...said as AnalyticsReport,way:{says,from:'The average of 12 changes in the last day',longest:'place',parts:[

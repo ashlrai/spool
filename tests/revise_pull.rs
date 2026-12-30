@@ -1,7 +1,7 @@
 //! A pull request says what its agent has to do differently, with `gh` as a stand-in.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command, process::Stdio};
 
 const WORKER: &str = r#"
 import json, sys
@@ -68,6 +68,12 @@ impl Place {
     }
 
     fn run(&self, args: &[&str], code: i32) -> Value {
+        self.run_with(args, code, None)
+    }
+
+    /// With a file on standard input.
+    fn run_with(&self, args: &[&str], code: i32, input: Option<&str>) -> Value {
+        let input = input.map(|name| fs::File::open(self.path(name)).unwrap().into());
         let path = format!(
             "{}:{}",
             self.path("bin").display(),
@@ -78,6 +84,8 @@ impl Place {
             .env("PATH", path)
             .env("HOME", self.0.path())
             .env("TMPDIR", self.0.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .stdin(input.unwrap_or_else(Stdio::null))
             .arg("queue")
             .args(args)
             .output()
@@ -170,6 +178,49 @@ fn a_pull_request_tells_the_next_agent_what_is_still_wrong() {
     place.write("bin/gh", "#!/bin/sh\nexit 1\n");
     let error = place.run(&args, 2)["error"].to_string();
     assert!(error.contains("`gh auth status`"), "{error}");
+}
+
+/// A person dictates, so only their words are put right.
+#[test]
+fn what_a_review_and_a_changed_line_say_arrives_as_it_is_written() {
+    let place = Place::new();
+    let names = json!({"Acme.AI":["ackme a i", "fixed"]});
+    place.write(".config/spool/words.json", &names.to_string());
+    let checks = json!([{"name":"ackme a i","conclusion":"FAILURE"}]);
+    let text = "Find ackme a i as well.";
+    place.pull(checks, json!([thread("app/code", "OWNER", text)]));
+    let mut pull: Value =
+        serde_json::from_slice(&fs::read(place.path("bin/pull.json")).unwrap()).unwrap();
+    let review = json!({"databaseId":9,"state":"CHANGES_REQUESTED","bodyText":"Too slow for ackme a i.",
+        "authorAssociation":"MEMBER","author":{"login":"boss"}});
+    pull["data"]["repository"]["pullRequest"]["latestOpinionatedReviews"] =
+        json!({"nodes":[review]});
+    place.write("bin/pull.json", &pull.to_string());
+
+    let words = "Ask ackme a i.";
+    let args = ["revise", "made", "--id", "again", "--pull", "12", words];
+    assert_eq!(place.run(&args, 0)["pull"]["comments"], 2);
+    place.run(&["work", "--live", "--allow-sleep"], 0);
+    let goal = place.last_goal();
+    for text in [
+        "- Ask Acme.AI.\n",
+        "of this change: ackme a i.\n",
+        "- The whole change @boss:\n    > Too slow for ackme a i.\n",
+        "- code:1 @ann:\n    > Find ackme a i as well.",
+    ] {
+        assert!(goal.contains(text), "{text}: {goal}");
+    }
+
+    let note = json!({"file":"code","side":"new","first":1,"last":1,"text":"Tell ackme a i."});
+    let said = json!({"text":"Ask ackme a i for \"ackme a i\".","notes":[note]});
+    place.write("said.json", &said.to_string());
+    let args = ["revise", "made", "--id", "noted"];
+    place.run_with(&args, 0, Some("said.json"));
+    place.run(&["work", "--live", "--allow-sleep"], 0);
+    let goal = place.last_goal();
+    for text in ["Ask Acme.AI for \"ackme a i\".", "Tell Acme.AI.", "fixed\n"] {
+        assert!(goal.contains(text), "{text}: {goal}");
+    }
 }
 
 #[test]
