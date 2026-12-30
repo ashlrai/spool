@@ -829,6 +829,12 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+const sections = Array.from({length:20}, () => ({
+    reads:0, items:[row()],
+    get rows() { this.reads++; return this.items; }
+}));
+if (project(t => t.tBodies = sections).length !== 20 ||
+    sections.some(body => body.reads !== 1)) process.exit(12);
 const withColumns = value => t => {
     t.getAttribute = name => name === "aria-colcount" ? value : null;
 };
