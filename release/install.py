@@ -1595,7 +1595,7 @@ class Keeper:
             return {"version": 1, "status": "off" if off else "unsupported", "target": self.target, "places": []}
         self.load()
         places = []
-        working = None
+        working = functools.cache(self.works)
         for path, kind in self.places():
             found = here(kind, path, self.target)
             if found is None:
@@ -1613,11 +1613,7 @@ class Keeper:
             row = {key: old[key] for key in ("reason", "to") if old.get(key)} if old.get("version") == found else {}
             state = "own" if own else old.get("state", "current") if row else "current"
             staged = app.state["staged"]
-            busy = in_use(path)
-            if not busy:
-                if working is None:
-                    working = self.works()
-                busy = working
+            busy = in_use(path) or working()
             places.append({
                 **row, "kind": kind, "version": found, "state": state,
                 "behind": version(found) < version(current) and not own and not (
