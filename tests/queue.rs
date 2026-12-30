@@ -3376,7 +3376,8 @@ if "--probe" in sys.argv:
 req = json.load(sys.stdin)
 job = Path(".").resolve().name
 with (root / "calls").open("a") as log:
-    print(req.get("goal","")[:40], len(json.dumps(req)), file=log)
+    again = "sent back" if "Write ok, not wrong." in json.dumps(req) else ""
+    print(req.get("goal","")[:40], again, len(json.dumps(req)), file=log)
 if (root / "hold").exists():
     (root / "started").touch()
     while not (root / "release").exists():
@@ -3403,11 +3404,22 @@ fn oversized_queue(limit: usize) -> Queue {
 }
 
 fn add_split_job(q: &Queue, id: &str, left: usize, right: usize) {
-    let check = "from pathlib import Path; raise SystemExit(0 if Path('a').read_text()=='ok\\n' and Path('b').read_text()=='ok\\n' else 1)";
-    add_checked_job(q, id, [left, right], check);
+    add_checked_job(q, id, [left, right], BOTH_OK);
 }
 
-fn add_checked_job(q: &Queue, id: &str, [left, right]: [usize; 2], check: &str) {
+const BOTH_OK: &str = "from pathlib import Path; raise SystemExit(0 if Path('a').read_text()=='ok\\n' and Path('b').read_text()=='ok\\n' else 1)";
+
+fn add_checked_job(q: &Queue, id: &str, sizes: [usize; 2], check: &str) {
+    add_job_within(q, id, sizes, check, (2, 1));
+}
+
+fn add_job_within(
+    q: &Queue,
+    id: &str,
+    [left, right]: [usize; 2],
+    check: &str,
+    (budget, attempts): (u32, u32),
+) {
     let dir = q.root().join(id);
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("a"), format!("{}\n", "x".repeat(left))).unwrap();
@@ -3415,7 +3427,7 @@ fn add_checked_job(q: &Queue, id: &str, [left, right]: [usize; 2], check: &str) 
     let mission = json!({
         "version":1,"family":"repair","goal":"Make both files ok.",
         "root":".","files":["a","b"],"writable":["a","b"],
-        "budget":2,"timeout_ms":20000,"verify":["python3","-c",check]
+        "budget":budget,"attempts":attempts,"timeout_ms":20000,"verify":["python3","-c",check]
     });
     fs::write(dir.join("m.json"), mission.to_string()).unwrap();
     q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
@@ -3464,7 +3476,8 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
         .unwrap();
     let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(seen["coverage"]["unreadable"], 0, "{seen}");
-    assert_eq!(seen["coverage"]["records"], 4, "{seen}");
+    // The last job asked nobody, its checks passed.
+    assert_eq!(seen["coverage"]["records"], 3, "{seen}");
     let calls = q.calls();
     assert_eq!(calls.lines().count(), 2, "{calls}");
     let again = q.json(&["work"]);
@@ -3481,7 +3494,8 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
 #[test]
 fn an_already_blocked_oversized_job_splits_once_across_restarts() {
     let q = oversized_queue(393_216);
-    add_split_job(&q, "held", 220_000, 220_000);
+    // A call that is lost with its shift counts. There is a second one for each.
+    add_job_within(&q, "held", [220_000; 2], BOTH_OK, (4, 1));
     let receipt = q.root().join(".spool/queue/jobs/held/receipt.json");
     let mut row: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
     row["status"] = json!("blocked");
@@ -3570,7 +3584,7 @@ fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
     let q = oversized_queue(393_216);
     // Each part changes its file, as it was asked, and the whole stays wrong and too large.
     fs::write(q.root().join("text"), "z".repeat(220_000)).unwrap();
-    add_split_job(&q, "wide", 220_000, 220_000);
+    add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (3, 1));
     shift_ends(&q);
     let ids = ["wide", "wide-join", "wide-s1", "wide-s2"];
     let mut found = job_ids(&q);
@@ -3589,6 +3603,93 @@ fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
     q.edit_pool(|pool| pool["resources"]["a"]["context_bytes"] = json!(700_000));
     shift_ends(&q);
     q.status("wide", "verified", 3);
+}
+
+const NEVER: &str =
+    "from pathlib import Path; print(Path('a').read_text()[:9]); raise SystemExit(1)";
+
+#[test]
+fn a_split_job_spends_no_more_than_its_budget() {
+    // The two smaller jobs get their share, and the last one what is left of it.
+    for budget in [2, 3, 5] {
+        let q = oversized_queue(393_216);
+        add_job_within(&q, "wide", [220_000; 2], NEVER, (budget, 3));
+        shift_ends(&q);
+        let all = q.all();
+        let units = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["units"].as_u64());
+        assert_eq!(units.sum::<Option<u64>>(), Some(budget.into()), "{all}");
+        let whole = q.json(&["status", "wide"]);
+        assert_eq!(whole["status"], "failed", "{whole}");
+        assert_eq!(whole["reason"], "split_failed");
+        let asked = q.calls().matches("Make both files ok.").count();
+        assert_eq!(asked, budget as usize, "{}", q.calls());
+    }
+}
+
+#[test]
+fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
+    let q = oversized_queue(393_216);
+    add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (1, 1));
+    shift_ends(&q);
+    assert_eq!(job_ids(&q), ["wide"]);
+    let whole = q.json(&["status", "wide"]);
+    assert_eq!(whole["status"], "blocked", "{whole}");
+    let why = whole["why"].as_str().unwrap();
+    assert!(
+        why.contains("budget of 1 does not pay for 2 smaller jobs"),
+        "{why}"
+    );
+    assert_eq!(q.calls(), "");
+}
+
+#[test]
+fn a_split_job_that_is_tried_again_is_not_done_twice() {
+    for cancelled in [false, true] {
+        let q = oversized_queue(393_216);
+        let group = |limit: u64, room: u64| {
+            q.edit_pool(|pool| {
+                let group = pool["resources"]["a"]["group"].as_str().unwrap().to_owned();
+                pool["groups"][&group]["limit"] = json!(limit);
+                pool["resources"]["a"]["context_bytes"] = json!(room);
+            });
+        };
+        group(1, 393_216);
+        add_split_job(&q, "wide", 220_000, 220_000);
+        shift_ends(&q);
+        q.status("wide-s1", "verified", 1);
+        if cancelled {
+            q.json(&["cancel", "wide"]);
+        }
+        // Now there is room for all of it at once, too.
+        group(20, 900_000);
+        q.json(&["retry", "wide"]);
+        shift_ends(&q);
+        q.status("wide-s2", "verified", 1);
+        q.status("wide", "verified", 2);
+        assert_eq!(q.calls().lines().count(), 2, "{}", q.calls());
+    }
+}
+
+#[test]
+fn a_split_job_that_failed_is_split_again_for_a_second_try() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("text"), "wrong\n").unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    assert_eq!(q.json(&["status", "wide"])["status"], "failed");
+    fs::remove_file(q.root().join("text")).unwrap();
+    q.json(&["revise", "wide", "--id", "wide-r2", "Write ok, not wrong."]);
+    shift_ends(&q);
+    let again = q.json(&["status", "wide-r2"]);
+    assert_eq!(again["status"], "verified", "{again}");
+    assert_eq!(again["parts"]["wide-r2-s2"]["status"], "verified");
+    // Each smaller job hears what should be different.
+    let asked = q.calls();
+    assert_eq!(asked.matches("sent back").count(), 2, "{asked}");
 }
 
 #[test]
@@ -3703,7 +3804,7 @@ fn a_shift_ends_after_a_smaller_job_failed() {
 #[test]
 fn a_file_that_needs_no_change_does_not_fail_a_split_job() {
     let only_a = "from pathlib import Path; raise SystemExit(Path('a').read_text() != 'ok\\n')";
-    for (only, status, calls) in [("a", "verified", 2), ("b", "failed", 3)] {
+    for (only, status, calls) in [("a", "verified", 2), ("b", "failed", 2)] {
         let q = oversized_queue(393_216);
         fs::write(q.root().join("only"), only).unwrap();
         add_checked_job(&q, "wide", [220_000, 220_000], only_a);
@@ -3745,7 +3846,7 @@ fn a_file_that_needs_no_change_does_not_fail_a_split_job() {
 fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
     let q = oversized_queue(393_216);
     fs::write(q.root().join("text"), "broken on purpose\n").unwrap();
-    add_split_job(&q, "wide", 220_000, 220_000);
+    add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (3, 1));
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .current_dir(q.root().join("wide"))
