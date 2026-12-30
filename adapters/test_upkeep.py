@@ -1941,8 +1941,12 @@ class UpkeepTests(unittest.TestCase):
                 calls.append(path)
             return resolve(path, *args, **kwargs)
 
-        with patch.object(Path, "resolve", counted):
+        with (
+            patch.object(Path, "resolve", counted),
+            patch.object(Path, "__truediv__", autospec=True, side_effect=Path.__truediv__) as join,
+        ):
             u.validate_npm_plan(plan, root, old["name"], old["version"], "0.179.0")
+        self.assertEqual(sum(call.args == (root, "node_modules") for call in join.call_args_list), 1)
         self.assertEqual(len(calls), len(changes))
 
     def test_npm_json_plan_rejects_removals_of_siblings_and_missing_detail(self):
