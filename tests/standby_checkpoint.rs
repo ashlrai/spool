@@ -990,6 +990,28 @@ fn an_open_call_stays_with_whoever_has_its_job() {
 }
 
 #[test]
+fn what_is_out_of_order_there_says_nothing_about_this_computer() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    work(standby);
+    let path = state(laptop).join("capacity.json");
+    let mut capacity: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    capacity["asked"] = json!({"a tool here":[1, null]});
+    capacity["cooldowns"] = json!({"local":5});
+    fs::write(&path, capacity.to_string()).unwrap();
+    let mut back = export(standby);
+    back["capacity"]["asked"] = json!({"a tool there":[2, "it is missing"]});
+    back["capacity"]["unavailable"] = json!(["there"]);
+    // A provider that asks for a break asks the account, wherever that works.
+    back["capacity"]["cooldowns"] = json!({"local":7});
+    assert!(restore(laptop, &back).status.success());
+    let capacity = &export(laptop)["capacity"];
+    assert_eq!(capacity["asked"], json!({"a tool here":[1, null]}));
+    assert_eq!(capacity["unavailable"], Value::Null);
+    assert_eq!(capacity["cooldowns"], json!({"local":7}));
+}
+
+#[test]
 fn nothing_is_taken_back_while_a_shift_runs() {
     let (laptop, standby) = both();
     let (laptop, standby) = (laptop.path(), standby.path());
