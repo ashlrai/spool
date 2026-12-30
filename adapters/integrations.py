@@ -288,9 +288,10 @@ def python_sdks():
         site.getusersitepackages(),
         *(site.getsitepackages() or ()), 
     ):
-        if root and os.path.isabs(root):
+        root = Path(root or "")
+        if root.is_absolute():
             # Keep ".." intact in case it follows a symlink.
-            roots.add(str(Path(root)))
+            roots.add(str(root))
 
     def scan(root):
         try:
@@ -355,9 +356,9 @@ def node_sdks(path=None):
     # Never run npm, evaluate package.json or crawl a project tree.
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
-        appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata) and real_directory(Path(appdata)):
-            roots.add(Path(appdata) / "npm")
+        appdata = Path(os.environ.get("APPDATA", ""))
+        if appdata.is_absolute() and real_directory(appdata):
+            roots.add(appdata / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
     scope_directory = cache(real_directory)

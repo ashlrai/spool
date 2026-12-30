@@ -302,6 +302,29 @@ class Integrations(unittest.TestCase):
             # Windows needs the junction tag for the root and three SDK candidates.
             self.assertEqual(stat.call_count, 4 if scan.WINDOWS else 0)
 
+    def test_windows_sdk_scans_skip_paths_relative_to_the_current_drive(self):
+        from pathlib import PureWindowsPath
+
+        site_dir = r"C:\Python\Lib\site-packages"
+        binary = r"C:\nodejs\node.exe"
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.Path", PureWindowsPath),
+            patch("integrations.os.path.isabs", return_value=True),
+            patch("integrations.sysconfig.get_path", return_value=site_dir),
+            patch("integrations.site.getusersitepackages", return_value=r"\site-packages"),
+            patch("integrations.site.getsitepackages", return_value=[]),
+            patch("integrations.executable", return_value=binary),
+            patch("integrations.os.path.realpath", return_value=binary),
+            patch.dict(os.environ, APPDATA=r"\AppData"),
+            patch("integrations.real_directory", return_value=False) as check,
+        ):
+            self.assertEqual(scan.python_sdks(), scan.sdks(()))
+            check.assert_called_once_with(site_dir)
+            check.reset_mock()
+            self.assertEqual(scan.node_sdks(), scan.sdks(()))
+            check.assert_called_once_with(PureWindowsPath(binary).parent)
+
     def test_python_sdks_skip_windows_junctions_at_sites_and_markers(self):
         tag = 0xA0000003
         junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
