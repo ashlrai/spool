@@ -286,16 +286,23 @@ def inventory(included_only=False):
                         f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
                         "check the sign-in and connection and try again"
                     )
-                f.seek(0)
-                raw = f.read(LIMIT + 1)
-                if not (0 < len(raw) <= LIMIT):
+
+                def check_size(size):
+                    if 0 < size <= LIMIT:
+                        return
                     if stderr:
-                        reason = "produced no output" if not raw else "produced too much output"
+                        reason = "produced no output" if not size else "produced too much output"
                         raise FailedCommand(
                             f"`devin {' '.join(args[:2])}` {reason}; "
                             "check the Devin CLI installation and try again"
                         )
                     require(False)
+
+                # A child can append after the size check, so keep the read bounded.
+                check_size(f.seek(0, os.SEEK_END))
+                f.seek(0)
+                raw = f.read(LIMIT + 1)
+                check_size(len(raw))
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 
         modern = "--process-model" in call("--help", stderr=True)

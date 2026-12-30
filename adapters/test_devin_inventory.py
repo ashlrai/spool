@@ -1157,6 +1157,29 @@ class DevinCommandTests(unittest.TestCase):
         ):
             devin.inventory()
 
+    def test_inventory_rejects_an_oversize_catalog_without_reading_it(self):
+        read_bytes = 0
+
+        class CountingFile(BytesIO):
+            def read(self, *args):
+                nonlocal read_bytes
+                raw = super().read(*args)
+                read_bytes += len(raw)
+                return raw
+
+        self.catalog = payload(family("swe", model(HIGH))).ljust(4096)
+        with (
+            patch("devin_inventory.LIMIT", 4096),
+            patch.object(devin.tempfile, "TemporaryFile", lambda **options: CountingFile()),
+        ):
+            report, _ = devin.inventory()
+            self.assertTrue(devin.eligible(report, HIGH, None))
+            read_bytes = 0
+            self.catalog += " "
+            with self.assertRaises(devin.UnusableCatalog):
+                devin.inventory()
+        self.assertEqual(read_bytes, len(b"--process-model") + len(self.account.encode()))
+
     def test_expired_inventory_command_is_reported_as_a_deadline(self):
         with (
             patch(
