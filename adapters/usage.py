@@ -445,7 +445,8 @@ def read_muse(child):
     send, ask = rpc_client(
         child, MAX_BYTES, lambda raw: reply(raw, codex=False), require, lambda value: json.dumps({"jsonrpc": "2.0", **value}).encode()
     )
-    ask("initialize", 1, {"clientInfo": {"name": "spool", "version": "1"}, "capabilities": {"experimentalApi": True}})
+    hello = ask("initialize", 1, {"clientInfo": {"name": "spool", "version": "1"}, "capabilities": {"experimentalApi": True}})
+    require(isinstance(hello, dict) and "error" not in hello)
     send("initialized")
     return ask("usage/refresh", 2, {}), {}
 
@@ -459,7 +460,8 @@ def read_codex(child, *, want_models=True):
         child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
     )
     client = {"name": "spool", "title": "Spool", "version": "1"}
-    ask("initialize", 1, {"clientInfo": client})
+    hello = ask("initialize", 1, {"clientInfo": client})
+    require(isinstance(hello, dict) and "error" not in hello)
     send("initialized")
     limits, models = ask("account/rateLimits/read", 2, {}), {}
     if want_models and os.environ.get("SPOOL_MODELS") == "1":

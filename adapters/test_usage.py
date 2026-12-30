@@ -635,6 +635,18 @@ print(json.dumps(%r))
                     usage.fetch("codex", 1)
                 self.assertEqual(launch.called, found == installed)
 
+    def test_failed_initialization_stops_before_the_usage_request(self):
+        for read in (usage.read_codex, usage.read_muse):
+            send = Mock()
+            ask = Mock(return_value={"error": PRIVATE})
+            with self.subTest(read=read), _DIRECT, patch.object(
+                usage, "rpc_client", return_value=(send, ask)
+            ):
+                with self.assertRaises(ValueError):
+                    read(Mock())
+                ask.assert_called_once()
+                send.assert_not_called()
+
     def test_invalid_replies_fail_without_logging(self):
         for frame in (
             {"id": 1, "error": {"message": PRIVATE}},
