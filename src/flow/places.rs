@@ -11,12 +11,13 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const FILE: &str = "queue/places.json";
 const LOOK: Duration = Duration::from_secs(2);
 const SAVE: Duration = Duration::from_secs(60);
+const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
 const HOURS: u64 = 8 * 24;
 
@@ -133,20 +134,27 @@ impl Places {
 
     /// Count the time since the last look, and go on with what they do now.
     pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>) {
-        let hour = now() / 3600;
-        let ms = self.looked.elapsed().as_millis() as u64;
-        self.looked = Instant::now();
-        for (group, what, places) in std::mem::replace(&mut self.now, now_do) {
+        let now_ms = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        let looked = Instant::now();
+        let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
+        self.looked = looked;
+        self.turn_at(now_ms, elapsed_ms);
+        self.now = now_do;
+        if self.saved.elapsed() >= SAVE {
+            self.keep();
+        }
+    }
+
+    fn turn_at(&mut self, now_ms: u64, elapsed_ms: u64) {
+        let hour = now_ms / HOUR_MS;
+        for (group, what, places) in &self.now {
             let row = self
                 .hours
                 .entry(hour)
                 .or_default()
-                .entry(group)
+                .entry(group.clone())
                 .or_default();
-            *row.entry(what.into()).or_default() += ms * places;
-        }
-        if self.saved.elapsed() >= SAVE {
-            self.keep();
+            *row.entry((*what).into()).or_default() += elapsed_ms * places;
         }
     }
 
