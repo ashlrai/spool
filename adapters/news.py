@@ -1444,6 +1444,8 @@ def pnpm_command(root, *args):
     result = repair_command(root, ["pnpm", *args], capture=True, errors=True, check=False, env=pnpm_env())
     if result.returncode:
         reason = re.search(rb"ERR_PNPM_\w+", result.stdout)
+        if reason and b"MATURE" in reason[0]:
+            raise ValueError("the fixed version is too new yet for the minimumReleaseAge of pnpm")
         raise ValueError(f"pnpm {args[0]} exited {result.returncode}" + (f": {reason[0].decode('ascii')}" if reason else ""))
     return result.stdout
 

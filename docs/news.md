@@ -64,9 +64,9 @@ The report lists matching advisory IDs, the number of distinct versions checked
 and the number of lockfile entries skipped, such as local links or dependencies
 from other registries. Bundler sources that mix RubyGems.org and another registry
 are skipped because the lockfile does not say which registry supplied each gem.
-A pnpm lockfile does not say it either, so Spool reads the `registry` lines of pnpm's
-settings in the project and in your home folder: a scope with a registry of its own is
-skipped, and a project with another registry for everything is not checked.
+A pnpm lockfile does not say it either, so Spool reads where pnpm's settings for the
+project, your account and this computer name a registry. A scope with a registry of its
+own is skipped, and a project with another one for everything is not checked.
 Platform builds of the same gem version are checked once.
 Cargo entries are checked only if the lockfile records a crates.io source;
 local, Git and alternate registry entries are skipped.
