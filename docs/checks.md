@@ -14,7 +14,8 @@ spool check --write
 It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
 these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
-it adds the usual command. Then it tries each one:
+it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
+the requirements or a test ask for it. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
@@ -45,6 +46,8 @@ Read the result before you commit it. What was left out may only need your help:
 | It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores and does not track, and only the variables that `env` names |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
 | Spool cannot tell that it only checks | If you can, add it yourself |
+| Only pytest finds this test | Add a command that runs it |
+| None of the commands here finds this test | The same, or put an `__init__.py` into its folder and each one above. For `unittest` a name begins with `test`, for pytest with `test_` |
 
 Then:
 
