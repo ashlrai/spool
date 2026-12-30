@@ -1068,6 +1068,13 @@ class PublishTests(unittest.TestCase):
                 self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_a_build_without_a_listed_draft_says_to_run_again(self):
+        with patch.object(publish, "drafted", return_value=None):
+            with self.assertRaisesRegex(publish.ReleaseError,
+                                        f"no draft of v{self.now} after its build. Run this again"):
+                self.run_all()
+        self.assertEqual(self.out, [])
+
     def test_a_checksum_listed_twice_is_rejected(self):
         first, second = "a" * 64, "b" * 64
         text = f"{first}  spool\n{second}  spool\n"

@@ -655,7 +655,7 @@ def publish(given, every=0, at_once=False):
             release = drafted(tag)
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")
-    require(release, f"Expected a draft of {tag}.")
+    require(release, f"GitHub lists no draft of {tag} after its build. Run this again to carry on.")
     remote = tagged(tag)
     require(not remote or remote == head, f"{tag} does not point to {head}. Run this again.")
     require(remote or release.get("target_commitish") == head,
