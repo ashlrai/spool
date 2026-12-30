@@ -280,6 +280,46 @@ fn status_says_how_much_of_the_last_day_places_were_idle_and_why() {
 }
 
 #[test]
+fn status_counts_jobs_that_are_too_large_apart_from_other_blocked_ones() {
+    let f = Fleet::new();
+    let line = || {
+        let table = f.raw(&["status", "--table"], 0);
+        let mut lines = table.lines().filter(|line| line.starts_with("Too large"));
+        lines.next().map(str::to_owned)
+    };
+    for id in ["one", "two", "other"] {
+        f.add(id, 0);
+    }
+    assert_eq!(f.cli(&["status"])["queue"]["too_large"], 0);
+    assert_eq!(line(), None);
+    let large = "Nobody can take this job now.\nInput too large on every considered route: \
+        writer minimum request 9000 bytes, largest rejected limit 8192 bytes. \
+        Split into smaller jobs with the same checks.\n  cpu: input too large for cpu";
+    let blocked = |id: &str, why: &str| {
+        let path = format!(".spool/queue/jobs/{id}/receipt.json");
+        let mut receipt = f.read(&path);
+        receipt["status"] = json!("blocked");
+        receipt["reason"] = json!("no_eligible_route");
+        receipt["why"] = json!(why);
+        f.write(&path, &receipt.to_string());
+    };
+    blocked("one", large);
+    blocked("two", large);
+    blocked("other", "Nobody can take this job now.\n  cpu: signed out");
+    let q = &f.cli(&["status"])["queue"];
+    assert_eq!(q["too_large"], 2, "{q}");
+    assert_eq!(q["counts"], json!({"blocked":3}));
+    let says = "Too large    2 wait, since no allowed route has room";
+    assert_eq!(line().as_deref(), Some(says));
+    // It goes on as smaller jobs.
+    f.write(".spool/queue/jobs/two/split.json", "{}");
+    assert_eq!(f.cli(&["status", "--jobs"])["queue"]["too_large"], 1);
+    let says = "Too large    1 waits, since no allowed route has room";
+    assert_eq!(line().as_deref(), Some(says));
+    f.untouched();
+}
+
+#[test]
 fn live_status_counts_shared_capacity_once_and_checks_whole_teams() {
     for units in [1, 2] {
         let f = Fleet::new();
