@@ -385,6 +385,12 @@ print(json.dumps(packet))
         self.assertNotIn("PRIVATE", str(replies))
         self.native.call.assert_not_called()
 
+    def test_current_protocol_version_skips_the_format_check(self):
+        with patch.object(m, "matches", wraps=m.matches) as check:
+            replies = self.exchange(*(request(i, "ping") for i in range(12)))
+        self.assertEqual([r["result"]["resultType"] for r in replies], ["complete"] * 12)
+        self.assertEqual(check.call_count, 0)
+
     def test_protocol_version_rejects_non_ascii_digits(self):
         bad = request(1, "server/discover")
         bad["params"]["_meta"] = {**META, m.NAMESPACE + "protocolVersion": "٢٠٢٦-٠٧-٢٨"}

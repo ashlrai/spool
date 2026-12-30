@@ -508,9 +508,9 @@ class Server:
         version = meta.get(NAMESPACE + "protocolVersion")
         modern = NAMESPACE + "protocolVersion" in meta
         if modern:
-            if not matches(version, r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
-                return invalid
             if version != VERSION:
+                if not matches(version, r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
+                    return invalid
                 return error(idx, -32022, "Unsupported protocol version",
                              dict(supported=[VERSION, *LEGACY], requested=version))
             if not isinstance(meta.get(NAMESPACE + "clientCapabilities"), dict):
