@@ -105,8 +105,9 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   hopeless(native.root)
   await native.trust(true)
   const kinds=()=>native.cli('inbox').entries.map((e:Entry)=>e.kind)
-  // The app works all-in, and then nobody is asked.
-  const fail=(...ids:string[])=>{for(const id of ids)native.cli('queue','add','never.json','--id',id);native.cli('queue','work','--live')}
+  // The app works all-in, and then nobody is asked. One job after the other, because the inbox
+  // begins with the one that failed first, and of two at once that could be either.
+  const fail=(...ids:string[])=>{for(const id of ids)native.cli('queue','add','never.json','--id',id);native.cli('queue','work','--live','--jobs','1')}
   fail('first','second')
   ask(native,'Which port is free?')
   await page.clock.install()

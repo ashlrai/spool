@@ -1657,6 +1657,39 @@ fn the_inbox_says_when_main_has_been_red_for_half_an_hour() {
 }
 
 #[test]
+fn what_stops_the_factory_comes_before_what_only_informs() {
+    let f = Factory::new(&["a"]);
+    for (id, ago) in [("late", 10), ("early", 20)] {
+        f.add(id, json!({}));
+        f.became(id, "held", "execution_error");
+        let receipt = format!(".spool/queue/jobs/{id}/receipt.json");
+        f.change(&receipt, |receipt| {
+            receipt["updated_at"] = json!(now() - ago);
+        });
+    }
+    // The loop looked long before `main` got red, and what it found only informs.
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[],
+            "longest":{"nobody":["idea", "waiting for its turn", 900_000]},
+            "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,
+                "red":{"names":["lint"],"since":now() - 3600,"head":"abc","ids":["lint"]}}}),
+    );
+    assert_eq!(f.kinds(), ["red", "held", "held", "slow"]);
+    let shift = f.shift();
+    f.write(
+        ".spool/queue/storage.json",
+        &json!({"local":{"status":"full","words":"The disk of this computer has 1.1 GB left."}}),
+    );
+    assert_eq!(f.kinds(), ["red", "disk", "held", "held", "slow"]);
+    // Those of one kind keep their order.
+    let inbox = f.inbox();
+    let jobs: Vec<_> = inbox.iter().filter_map(|e| e["job"].as_str()).collect();
+    assert_eq!(jobs, ["early", "late"]);
+    drop(shift);
+}
+
+#[test]
 fn an_idea_answers_the_question_of_a_job_that_the_loop_made() {
     let f = Factory::new(&["a"]);
     let track = json!({"source":"","next":0,"tried":0,"asked_at":0});

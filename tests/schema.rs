@@ -631,3 +631,131 @@ fn rust_accepts_the_four_advertised_dashboard_sources_and_bounds_their_labels() 
         assert!(!root.join("rejected").exists());
     }
 }
+
+fn plan_text(root: &Path, code: i32) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["plan", "mission.json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(code), "{out:?}");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn request_bytes(text: &str) -> usize {
+    for marker in ["needs ", "minimum request "] {
+        if let Some(rest) = text.split(marker).nth(1)
+            && let Some(digits) = rest.split(" bytes").next()
+            && let Ok(size) = digits.parse()
+        {
+            return size;
+        }
+    }
+    panic!("no request size in {text}");
+}
+
+fn pad_writer(root: &Path, target: usize) {
+    let path = root.join("a");
+    loop {
+        let text = plan_text(root, 2);
+        let size = request_bytes(&text);
+        if size == target {
+            return;
+        }
+        let mut body = fs::read_to_string(&path).unwrap();
+        if size < target {
+            body.push_str(&"x".repeat(target - size));
+        } else {
+            let extra = size - target;
+            assert!(body.len() > extra, "cannot shrink to {target} from {size}");
+            body.truncate(body.len() - extra);
+        }
+        fs::write(&path, body).unwrap();
+    }
+}
+
+#[test]
+fn an_oversized_job_names_the_largest_allowed_route_and_its_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = pool();
+    p["resources"]["small"] = json!({
+        "group":"solo","host":null,"units":1,"context_bytes":200000,"command":["unused"]
+    });
+    p["resources"]["wide"] = json!({
+        "group":"solo","host":null,"units":1,"context_bytes":393216,"command":["unused"]
+    });
+    p["resources"]["off"] = json!({
+        "group":"solo","host":null,"units":1,"context_bytes":524288,"command":["unused"],
+        "disabled":true
+    });
+    p["actions"] = json!({
+        "small":{"writer":"small"},
+        "wide":{"writer":"wide"},
+        "off":{"writer":"off"}
+    });
+    p["default"] = json!("wide");
+    write(root, "pool.json", &p);
+    fs::write(root.join("a"), "x".repeat(220_000)).unwrap();
+    fs::write(root.join("b"), "y".repeat(220_000)).unwrap();
+    let mut m = mission();
+    m["files"] = json!(["a", "b"]);
+    m["writable"] = json!(["a", "b"]);
+    m["budget"] = json!(2);
+    write(root, "mission.json", &m);
+    pad_writer(root, 426_911);
+    let before_pool = fs::read_to_string(root.join("pool.json")).unwrap();
+    let before_a = fs::read(root.join("a")).unwrap();
+    let before_b = fs::read(root.join("b")).unwrap();
+    let text = plan_text(root, 2);
+    assert!(text.contains("426911"), "{text}");
+    assert!(text.contains("393216"), "{text}");
+    assert!(
+        text.contains("largest allowed route wide"),
+        "must name the largest allowed route: {text}"
+    );
+    assert!(
+        !text.contains("largest allowed route small")
+            && !text.contains("largest allowed route off"),
+        "{text}"
+    );
+    assert!(
+        text.contains("more than one file"),
+        "must say the job has more than one file: {text}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("pool.json")).unwrap(),
+        before_pool
+    );
+    assert_eq!(fs::read(root.join("a")).unwrap(), before_a);
+    assert_eq!(fs::read(root.join("b")).unwrap(), before_b);
+    let saved: Value = serde_json::from_str(&before_pool).unwrap();
+    assert_eq!(saved["resources"]["wide"]["context_bytes"], 393216);
+    assert_eq!(saved["resources"]["off"]["context_bytes"], 524288);
+
+    fs::write(root.join("a"), "ok").unwrap();
+    fs::write(root.join("b"), "ok").unwrap();
+    let fits = plan_text(root, 0);
+    assert!(
+        !fits.contains("largest allowed route") && !fits.contains("more than one file"),
+        "a job that fits says nothing: {fits}"
+    );
+
+    fs::remove_file(root.join("b")).unwrap();
+    m["files"] = json!(["a"]);
+    m["writable"] = json!(["a"]);
+    write(root, "mission.json", &m);
+    fs::write(root.join("a"), "x".repeat(430_000)).unwrap();
+    pad_writer(root, 426_911);
+    let one = plan_text(root, 2);
+    assert!(one.contains("426911") && one.contains("393216"), "{one}");
+    assert!(one.contains("largest allowed route wide"), "{one}");
+    assert!(
+        one.contains("one file") && !one.contains("more than one file"),
+        "must say the job has one file: {one}"
+    );
+}

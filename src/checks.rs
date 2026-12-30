@@ -73,6 +73,10 @@ pub struct Options {
     /// One share of the checks, such as `2/3`, for computers that split them.
     #[arg(long, value_name = "K/N", value_parser = share)]
     part: Option<(usize, usize)>,
+    /// The slowest checks, the longest first. `--part` deals them out in turn, so that no
+    /// computer gets most of them. The others go by their name. Give each computer the same list.
+    #[arg(long, value_name = "CHECK", requires = "part", value_delimiter = ',')]
+    long: Vec<String>,
     /// Processor cores to use, whatever else runs here. Without this, checks that nobody
     /// watches in a terminal take turns with the other Spool programs here. With it, and
     /// without `--pool`, none goes to another computer.
@@ -105,6 +109,8 @@ pub(crate) struct Choice<'a> {
     pub(crate) only: &'a [String],
     pub(crate) except: &'a [String],
     pub(crate) part: Option<(usize, usize)>,
+    /// What `part` deals out in turn, the longest first.
+    pub(crate) long: &'a [String],
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
     /// A named check may only run on another platform or on GitHub.
@@ -149,6 +155,11 @@ struct Group {
     /// One check for every file like this one, such as `tests/test_{name}.py`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     each: Option<String>,
+    /// Of the files like `each` only those that name this one, such as a helper that
+    /// starts a server. With a leading `!` only the others. It has to stand in the
+    /// file itself, so what a file leads to through others does not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    naming: Option<String>,
     /// Files the check can use. `*` matches inside a folder, `**` through
     /// folders, and a leading `!` leaves files out again.
     needs: Vec<String>,
@@ -255,6 +266,24 @@ impl Group {
         }
         all
     }
+    /// Those of its files that name the one it asks for, or those that do not.
+    fn naming<'a>(
+        &self,
+        naming: &str,
+        mut names: Vec<(&'a String, &'a str)>,
+        files: &'a Files,
+        text: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Vec<(&'a String, &'a str)>> {
+        let file = naming.strip_prefix('!').unwrap_or(naming);
+        let there = files.get_key_value(file);
+        let there = there.with_context(|| format!("no file {file}, which {} names", self.id))?;
+        let among = names.iter().map(|(p, _)| (*p, &files[*p])).chain([there]);
+        let among: Files = among.map(|(p, id)| (p.clone(), id.clone())).collect();
+        let links = links(&among, text);
+        let says = |path: &str| links.get(path).is_some_and(|near| near.contains(file));
+        names.retain(|(path, _)| says(path) == (file == naming));
+        Ok(names)
+    }
 }
 
 impl Plan {
@@ -337,6 +366,11 @@ impl Plan {
                     && g.keep.iter().all(|k| source_path(k))
                     && g.each.as_ref().is_none_or(|e| e.matches(NAME).count() == 1),
                 "group {} needs a command, the files it uses, and one {NAME} in `each`",
+                g.id
+            );
+            ensure!(
+                g.naming.is_none() || g.each.is_some(),
+                "group {} chooses files with `naming`, so it needs `each`",
                 g.id
             );
             ensure!(
@@ -1446,6 +1480,10 @@ fn plan_checks<'a>(
             .iter()
             .map(|id| ((*id).to_owned(), seen[*id].clone()))
             .collect();
+        let names = match &group.naming {
+            Some(naming) => group.naming(naming, names, files, &text)?,
+            None => names,
+        };
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
@@ -1682,8 +1720,16 @@ fn run_on(
     // remembers it.
     if let Some((k, n)) = choice.part {
         checks.retain(|c| {
-            let name = hash(&c.id).expect("a name is text");
-            name.bytes().map(usize::from).sum::<usize>() % n == k - 1
+            let share = match choice.long.iter().position(|id| *id == c.id) {
+                // There and back again. Otherwise the first would get the longer one each time.
+                Some(at) if at / n % 2 == 1 => n - 1 - at % n,
+                Some(at) => at % n,
+                None => {
+                    let name = hash(&c.id).expect("a name is text");
+                    name.bytes().map(usize::from).sum::<usize>() % n
+                }
+            };
+            share == k - 1
         });
     }
     if let Some(end) = until {
@@ -2200,6 +2246,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         only: &opts.only,
         except: &opts.except,
         part: opts.part,
+        long: &opts.long,
         ..Choice::default()
     };
     if opts.fix {

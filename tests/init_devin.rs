@@ -776,6 +776,39 @@ fn a_first_job_without_an_answer_waits_and_frees_the_account() {
 
 #[cfg(unix)]
 #[test]
+fn a_limit_of_your_own_holds_for_the_included_models_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let empty = home.join("trusted empty");
+    fs::create_dir(&empty).unwrap();
+    let words = "init kit --all-in --limit devin=1/1d --connect devin --devin-workspace";
+    let words: Vec<_> = words.split(' ').chain(empty.to_str()).collect();
+    let steps = invoke(home, &words, 0)["steps"].clone();
+    let steps: Vec<_> = steps.as_array().unwrap().iter().map(|s| &s["id"]).collect();
+    // Nothing reads this account, so there is no reading to show.
+    assert_eq!(steps, ["usage", "forecast"]);
+    install_devin_double(home);
+    let run = |id, code| {
+        let run = ["run", "mission.json", "--live", "--all-in", "--id", id];
+        invoke(&home.join("kit"), &run, code)
+    };
+    assert_eq!(run("first", 0)["status"], "verified");
+    let said = run("second", 2);
+    assert!(
+        said.as_str().unwrap().contains("window devin-your-limit"),
+        "{said}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_family_moves_to_the_newest_model_that_is_still_free() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
