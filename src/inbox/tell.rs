@@ -18,6 +18,9 @@ const GATHER: u64 = 60;
 const PAUSE: u64 = 600;
 const DAY: u64 = 24 * 60;
 pub(crate) const APP: &str = "app";
+/// What somebody settles and what can then come back under its old name. A later
+/// beginning of any other kind can also mean that Spool only looked again.
+const RETURNS: [&str; 5] = [super::HELD, "unclear", "changed", super::MATE, "signin"];
 /// The answers that only let work go on. Nobody has to read the question first.
 const QUICK: [&str; 3] = ["retry", "resume", "yourself"];
 
@@ -73,6 +76,17 @@ struct Place {
     known: Map<(u64, bool)>,
 }
 
+impl Place {
+    /// What it knows of this entry, unless that was settled and came back since.
+    fn knows(&self, entry: &Value) -> Option<(u64, bool)> {
+        let known = self.known.get(said(entry, "id")).copied();
+        known.filter(|(at, told)| {
+            let back = *told && RETURNS.contains(&said(entry, "kind"));
+            !back || entry["since"].as_u64().is_none_or(|since| since <= *at)
+        })
+    }
+}
+
 fn hours(text: &str) -> Result<Option<(u64, u64)>> {
     let minute = |time: &str| {
         let (hour, minute) = time.trim().split_once(':').unwrap_or((time.trim(), "0"));
@@ -107,8 +121,8 @@ impl Tell {
     }
 
     fn due(&self, place: &Place, wanted: &[&Value], at: u64) -> bool {
-        let since = wanted.iter().map(|e| match place.known.get(said(e, "id")) {
-            Some((since, told)) => (!told).then_some(*since),
+        let since = wanted.iter().map(|e| match place.knows(e) {
+            Some((since, told)) => (!told).then_some(since),
             None => Some(at),
         });
         let first = since.flatten().min();
@@ -122,7 +136,7 @@ impl Tell {
         let none = Place::default();
         let place = self.places.get(APP).unwrap_or(&none);
         let wanted = self.wanted(entries);
-        let new = |e: &&Value| !place.known.contains_key(said(e, "id"));
+        let new = |e: &&Value| place.knows(e).is_none();
         self.app && (wanted.iter().any(new) || self.due(place, &wanted, now()))
     }
 
@@ -250,8 +264,11 @@ pub(crate) fn next(
                 place.last = at;
             }
             for entry in wanted {
-                let known = place.known.entry(said(entry, "id").into());
-                known.or_insert((at, false)).1 |= told;
+                let known = match place.knows(entry) {
+                    Some((_, false)) | None if told => (at, true),
+                    known => known.unwrap_or((at, false)),
+                };
+                place.known.insert(said(entry, "id").into(), known);
             }
             tell.places.insert((*name).into(), place);
         }

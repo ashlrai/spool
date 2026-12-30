@@ -493,8 +493,10 @@ impl Queue<'_> {
     }
 
     fn look_at_finishing(&self) -> std::result::Result<BTreeSet<String>, Half> {
-        // What was there a moment ago and is gone was taken away by its owner.
-        let gone = |path: &Path| match is_absent(path) {
+        // What was there a moment ago and is gone was taken away by its owner. On Windows
+        // it keeps its name until that is over, and nobody can open it meanwhile.
+        let gone = |path: &Path| match is_absent(path) || cfg!(windows) && File::open(path).is_err()
+        {
             true => Half::Changing,
             false => Half::Broken,
         };
@@ -1020,6 +1022,27 @@ mod tests {
             scope.spawn(|| {
                 thread::sleep(Duration::from_millis(300));
                 fs::remove_file(&lock_path).unwrap();
+            });
+            assert_eq!(queue.finishing(), Inventory::Known(BTreeSet::new()));
+        });
+    }
+
+    /// Windows opens no file that is being taken away, although its name is still there.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_that_windows_does_not_open_just_now_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let shift = Finishing::new(&queue, &BTreeSet::from(["one"])).unwrap();
+        let lock = shift.lock_path.clone();
+        drop(shift);
+        File::create(&lock).unwrap();
+        let alone = File::options().read(true).share_mode(0).open(&lock);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                drop(alone.unwrap());
             });
             assert_eq!(queue.finishing(), Inventory::Known(BTreeSet::new()));
         });

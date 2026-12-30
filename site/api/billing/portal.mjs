@@ -3,6 +3,7 @@ import { currentSession, pricingOf, readEntitlement, requireCsrf, subscribed } f
 import { planByPrice } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import { stripeForm } from '../../lib/stripe.mjs'
+import bundled from '../../pricing.json' with { type: 'json' }
 
 const mostSeats = 1000
 
@@ -51,6 +52,13 @@ export function handler(options = {}) {
       if (plan?.checkout !== true || !['month', 'year'].includes(interval)) return fail('Invalid request', 400)
       if (!Number.isInteger(seats) || seats < plan.minSeats || seats > (plan.perSeat ? mostSeats : 1)) {
         return fail(plan.perSeat ? `${plan.name} has at least ${plan.minSeats} seats.` : `${plan.name} is for one person.`, 400)
+      }
+      // The billing view of a plan may drop included: normalized plans keep it as quotas.factories.
+      const limit = plan.included?.linked_repos ?? plan.quotas?.factories
+        ?? bundled.plans.find(item => item.id === plan.id)?.included?.linked_repos
+      if (Number.isInteger(limit)) {
+        const linked = (await ctx.store.factories(current.user.user_id)).length
+        if (linked > limit) return json({ error: 'plan_factory_limit', limit, linked }, 409)
       }
       const price = plan.prices[interval]
       if (!price) return fail('Billing is unavailable', 503)

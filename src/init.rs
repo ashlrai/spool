@@ -1,10 +1,10 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
 use crate::kit;
 use crate::quota::Window;
-use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
+use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash, identifier};
 use crate::store::save;
 use crate::transport::{self, PYTHON};
-use crate::{agents, factories, map, meter};
+use crate::{agents, factories, map, meter, show};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -87,7 +87,7 @@ pub struct Options {
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
-    /// Show a pack of mission templates. Nothing in the pack runs.
+    /// Show what a pack of mission templates would run and write. Makes nothing.
     #[arg(long, value_name = "PACK")]
     pack: Option<PathBuf>,
     /// The sha256 that showing the pack printed. Copies that pack into the new kit.
@@ -831,11 +831,12 @@ pub fn init(options: Options) -> Result<Value> {
         pack,
         expect,
     } = options;
-    let shown = pack
-        .as_ref()
-        .map(|pack| pack_report(pack, None))
-        .transpose()?;
-    if let (Some(shown), Some(expect)) = (&shown, &expect) {
+    if let Some(pack) = &pack {
+        let shown = pack_report(pack, None)?;
+        let Some(expect) = &expect else {
+            let summary = pack_words(&shown);
+            return Ok(json!({"version":1, "pack":shown, "summary":summary}));
+        };
         ensure!(
             shown["sha256"].as_str() == Some(expect.as_str()),
             "the pack changed since it was shown"
@@ -1241,7 +1242,7 @@ pub fn init(options: Options) -> Result<Value> {
     save(&root.join("pool.json"), &pool.file()?)?;
     let installed = match (&pack, &expect) {
         (Some(pack), Some(expect)) => Some(pack_report(pack, Some((&root.join("pack"), expect)))?),
-        _ => shown,
+        _ => None,
     };
     cleanup.armed = false;
     factories::remember(&root.join("pool.json"), &pool);
@@ -1283,6 +1284,19 @@ pub fn init(options: Options) -> Result<Value> {
     for step in &steps {
         write!(summary, "\n{}:\n  {}\n", step.why, step.argv.join(" "))?;
     }
+    if let Some(pack) = &installed {
+        summary += "\nThe pack is in the folder pack. These add its jobs:\n";
+        for mission in pack["missions"].as_array().into_iter().flatten() {
+            let file = format!("pack/{}", mission["file"].as_str().unwrap_or_default());
+            let id = mission["id"].as_str().filter(|id| identifier(id).is_ok());
+            writeln!(
+                summary,
+                "  spool queue add {} --id {}",
+                pasted(&file),
+                id.unwrap_or("NAME")
+            )?;
+        }
+    }
     let mut result = json!({
         "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
@@ -1295,6 +1309,45 @@ pub fn init(options: Options) -> Result<Value> {
         result["pack"] = pack;
     }
     Ok(result)
+}
+
+/// A word for a shell. Somebody else can have named the file.
+fn pasted(word: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+    if word.chars().all(bare) {
+        word.to_owned()
+    } else {
+        quoted(Path::new(&show::plain(word)))
+    }
+}
+
+/// What a pack would run and write, for a person who has to say whether it may.
+fn pack_words(shown: &Value) -> String {
+    let words = |value: &Value| show::line(value.as_str().unwrap_or_default());
+    let about = &shown["pack"];
+    let mut text = format!(
+        "{} {} by {}, license {}, {} files\nNothing was made, and nothing in it ran.\n",
+        words(&about["name"]),
+        words(&about["version"]),
+        words(&about["author"]),
+        words(&about["license"]),
+        shown["file_count"]
+    );
+    for mission in shown["missions"].as_array().into_iter().flatten() {
+        text += &format!("\n{}\n", words(&mission["file"]));
+        for command in mission["commands"].as_array().into_iter().flatten() {
+            let argv = command.as_array().into_iter().flatten();
+            let argv = show::command(argv.filter_map(Value::as_str));
+            text += &format!("  runs    {argv}\n");
+        }
+        for path in mission["writable"].as_array().into_iter().flatten() {
+            text += &format!("  writes  {}\n", words(path));
+        }
+    }
+    let hash = words(&shown["sha256"]);
+    text + &format!(
+        "\nTo make a factory with it, give the same command again with\n  --expect {hash}\n"
+    )
 }
 
 fn pack_report(pack: &Path, install: Option<(&Path, &str)>) -> Result<Value> {
