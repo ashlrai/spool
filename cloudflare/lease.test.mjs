@@ -187,6 +187,20 @@ test('a checkpoint from before the names were in pieces is still read, and the n
   assert.deepEqual((await ask({op: 'get_parts', hashes: Object.values(checkpoint.records)})).parts, parts(second))
 })
 
+test('what a factory kept is all gone once that is asked for, and it begins anew', async () => {
+  const {ask, kept} = factory()
+  const mine = {host: 'laptop', epoch: 1}, all = finished(2, 'now')
+  await ask({op: 'beat', host: 'laptop'})
+  await ask({op: 'put_parts', ...mine, parts: parts(all)})
+  await ask({op: 'save_checkpoint', ...mine, records: records(all)})
+  assert.deepEqual(await ask({op: 'forget'}, 'wrong'), {error: 'signed_out'})
+  assert.ok(kept().size > 0)
+  assert.deepEqual(await ask({op: 'forget'}), {forgotten: true})
+  assert.equal(kept().size, 0)
+  assert.deepEqual(await ask({op: 'load_checkpoint'}), {checkpoint: null})
+  assert.equal((await ask({op: 'beat', host: 'standby'})).holder, 'standby')
+})
+
 test('a checkpoint takes no vault, and only from the computer that has the lease', async () => {
   const {ask} = factory()
   await ask({op: 'beat', host: 'laptop'})

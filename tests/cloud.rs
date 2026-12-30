@@ -683,6 +683,18 @@ fn a_factory_is_unlinked_and_the_next_link_begins_anew() {
 }
 
 #[test]
+fn a_factory_that_the_cloud_cannot_delete_now_stays_linked() {
+    let factory = signed_in();
+    let no = Some((503, json!({"error":"still_kept"})));
+    let (url, _) = answers(vec![holds("laptop", 99), no]);
+    let out = factory.spool(&url, &["unlink"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("nothing changed. Try again"), "{error}");
+    assert_eq!(kept(&factory)["factory_id"], "mine");
+}
+
+#[test]
 fn nobody_leaves_the_cloud_while_the_other_computer_works_on_the_queue() {
     for command in ["unlink", "logout"] {
         let factory = signed_in();

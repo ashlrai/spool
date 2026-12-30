@@ -296,6 +296,10 @@ fn granted(answer: Value) -> Result<Value> {
         Some("signed_out") => bail!(
             "Spool Cloud does not know this computer any more. Sign in again with spool cloud login"
         ),
+        Some("still_kept") => bail!(
+            "Spool Cloud cannot delete what it keeps of this factory just now, so nothing changed. \
+             Try again in a minute"
+        ),
         Some(error) => bail!("Spool Cloud refused that: {error}"),
     }
 }
