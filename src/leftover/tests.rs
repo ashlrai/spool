@@ -1141,6 +1141,10 @@ fn a_credit_gives_each_day_its_share() {
     assert!(!given(&pool, busy(24)));
     // On its last day it may give all.
     assert!(!given(&pool, steady(24, 200, 5000, NOW + 20 * HOUR)));
+    // It gave its share, and then it ended. Tomorrow it gives nothing either.
+    let last_day = |end| until(NOW - 2 * HOUR, 20, 100, 100, end);
+    assert!(given(&pool, last_day(NOW + HOUR)));
+    assert!(!given(&pool, last_day(NOW)));
     // A key without a credit costs what it is used for, and a plan has its own pace.
     pool.groups.get_mut("key").unwrap().billing = "subscription".into();
     assert!(!given(&pool, busy(20)));
