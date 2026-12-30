@@ -956,6 +956,7 @@ struct Keeper<'a> {
     /// The program that new runs start with.
     program: Stamp,
     handing: bool,
+    cloud_beat: Option<Instant>,
 }
 
 impl<'a> Keeper<'a> {
@@ -972,7 +973,19 @@ impl<'a> Keeper<'a> {
             own: None,
             program: None,
             handing: false,
+            cloud_beat: None,
         }
+    }
+    /// While the Mac is up, tell the cloud lease. A failed beat does not stop the factory.
+    fn beat_cloud(&mut self) {
+        let due = self
+            .cloud_beat
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(5));
+        if !due {
+            return;
+        }
+        self.cloud_beat = Some(Instant::now());
+        let _ = crate::cloud::post_lease(json!({"op": "beat", "host": "laptop"}));
     }
     fn log(&self, row: Value) {
         log(self.state, row);
@@ -1281,6 +1294,7 @@ impl<'a> Keeper<'a> {
                 handover::clear(self.state);
                 return Ok(true);
             }
+            self.beat_cloud();
             thread::sleep(Duration::from_millis(500));
         }
     }
