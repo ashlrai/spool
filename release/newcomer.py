@@ -143,10 +143,21 @@ class Person:
             # Nothing stops it. GitHub throws the whole computer away.
             self.container = need("docker", "run", "--detach", "--workdir", "/root", image, "sleep", "2147483647")
             self.inside, self.python = ["docker", "exec", self.container], "python3"
-            need(*self.inside, *self.shell, PREPARE)
+            try:
+                need(*self.inside, *self.shell, PREPARE)
+            except RuntimeError as error:
+                raise RuntimeError(self.clean(str(error))) from error
         elif app == DEBIAN:
             # Every desktop does this by itself once a day.
             need("sudo", "apt-get", "update")
+
+    def clean(self, text):
+        if self.container:
+            text = text.replace(self.container, "spool-newcomer")
+        cwd = self.at["cwd"]
+        if cwd:
+            text = text.replace(cwd, os.path.join(os.path.dirname(cwd), "spool-newcomer"))
+        return text
 
     def install(self, line, program):
         code, _, log = start(*self.inside, *self.shell, line, **self.at)
@@ -399,12 +410,16 @@ def main(argv):
     options = parser.parse_args(argv)
     if options.command == "report":
         return report(options.folder)
+    person = None
     try:
         newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
-        failed = attempt(Person(*SYSTEMS[options.system]), newest)
+        person = Person(*SYSTEMS[options.system])
+        failed = attempt(person, newest)
     except (OSError, RuntimeError) as error:
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
+    if person:
+        failed = {step: person.clean(log) for step, log in failed.items()}
     Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
     return "It fails: " + ", ".join(failed) if failed else None
 

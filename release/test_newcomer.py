@@ -907,6 +907,37 @@ class PersonTests(unittest.TestCase):
             self.assertNotIn("After:  None", failed[step])
         self.assertEqual(reads, {newcomer.UNIX[2]: 2, newcomer.MAC: 2})
 
+    def test_only_generated_names_are_normalized_in_result(self):
+        words = "spool-newcomer-0123456789abcdef\n/tmp/spool-newcomer-evidence/spool"
+        created = []
+
+        def fake_need(*argv, **options):
+            if argv[:2] == ("docker", "run"):
+                container = f"container-{len(created):016x}"
+                created.append(container)
+                return container
+            if argv[:2] == ("gh", "api"):
+                return "v9.8.7"
+            return ""
+
+        def fake_attempt(person, newest):
+            return {"demo": f"$ docker exec {person.container} sh\n{person.at['cwd']}\n{words}"}
+
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.root)
+        logs = set()
+        for _ in range(2):
+            with patch.object(newcomer, "need", fake_need), \
+                    patch.object(newcomer, "attempt", fake_attempt), \
+                    patch.object(tempfile, "tempdir", str(self.root)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(newcomer.main(["try", FEDORA]), "It fails: demo")
+            kept = json.loads((self.root / "result.json").read_bytes())["failed"]["demo"]
+            logs.add(kept)
+            self.assertEqual(kept, f"$ docker exec spool-newcomer sh\n{self.root / 'spool-newcomer'}\n{words}")
+        self.assertEqual(len(logs), 1)
+
 
 class LookTests(unittest.TestCase):
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
