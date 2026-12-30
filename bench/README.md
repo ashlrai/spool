@@ -53,7 +53,17 @@ python3 -B bench/reply_clock.py --until "$cutoff" --review weekly.json --format 
 python3 -B -m unittest discover -s bench -p test_reply_clock.py
 ```
 
+The unanswered report has its own: `python3 -B -m unittest discover -s bench -p test_unanswered.py`.
+
 Fixtures are synthetic, use no account and make no network requests. Weekly collection, human review and posting are not automated by this command.
+
+## Who still waits
+
+```sh
+python3 -B bench/unanswered.py --older-than 60 --review weekly.json --format markdown
+```
+
+It lists newcomer issues, PRs and questions of the last thirty days that have waited so long, in minutes, without a useful reply. It reads GitHub with the same collector and review file as the reply clock, and posts nothing. `--review` is optional. Without it, every arrival with a reply is listed under replies to read, because only a review says whether a reply is useful. Short bot acknowledgments are counted apart and are no reply. A closed or merged thread without a reply is listed too. `--since`, `--until` and JSON output work as above.
 
 ## Examine a leader
 
