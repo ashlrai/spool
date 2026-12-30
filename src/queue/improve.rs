@@ -199,6 +199,10 @@ pub struct Program {
     aim: String,
     #[schemars(length(min = 1, max = 256))]
     areas: Vec<Area>,
+    /// Branch on origin to open a pull request against for each tested repair of a vulnerable
+    /// package, in every project of the repository. The keys below do that for a single area.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repair_prs: Option<String>,
     /// Area allowed to propose tested repairs to the root npm pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     npm_repairs: Option<String>,
@@ -3342,7 +3346,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             && next_repair.is_some_and(|due| start >= due)
             && (repair_report.is_none() || start < end)
         {
-            next_repair = Some(start + interval);
             let report = repairs::pass(
                 &p.program,
                 &repo,
@@ -3354,10 +3357,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             if report["status"] == "error" {
                 eprintln!("dependency repair pass: {report}");
             }
-            let bound = interval + start.elapsed();
-            if bound >= Duration::from_secs(3600) {
+            let took = start.elapsed();
+            let rest = repairs::rest(interval, took);
+            next_repair = Some(Instant::now() + rest);
+            let bound = rest + took * 2;
+            if bound > Duration::from_secs(3600) {
                 eprintln!(
-                    "dependency repair interval plus this pass took {:.1} s; the one-hour target is not guaranteed",
+                    "a new advisory can wait {:.0} s for its dependency repair; the one-hour target is not guaranteed",
                     bound.as_secs_f64()
                 );
             }
