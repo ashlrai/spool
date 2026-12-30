@@ -9,7 +9,8 @@ use std::{
     fs::{self, File},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -173,6 +174,10 @@ esac
 exec "$here/real" "$@"
 "#;
 
+/// Whoever waits for longer than this waits for nothing. It has to be over before the
+/// check itself is, because that one cannot say what it was.
+const LONG: Duration = Duration::from_secs(120);
+
 struct Place(tempfile::TempDir);
 
 impl Place {
@@ -240,8 +245,37 @@ impl Place {
             .args(args);
         command
     }
-    fn run(&self, args: &[&str]) -> std::process::Output {
-        self.command(&self.program(), args).output().unwrap()
+    /// What it said, or all that is known about this place if it does not end.
+    fn output(&self, mut command: Command) -> Output {
+        command.stdin(Stdio::null()).stdout(Stdio::piped());
+        let child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let (pid, (done, ended)) = (child.id().try_into().unwrap(), mpsc::channel());
+        let late = thread::spawn(move || ended.recv_timeout(LONG).is_err() && kill(pid, 9));
+        let out = child.wait_with_output().unwrap();
+        let _ = done.send(());
+        let late = late.join().unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(!late, "{args:?} did not end\n{}", self.known());
+        out
+    }
+    /// One line for each file that says how things stand.
+    fn known(&self) -> String {
+        let (root, own) = (self.0.path(), self.at(".spool"));
+        let jobs = fs::read_dir(root.join("jobs")).into_iter().flatten();
+        let files = jobs.map(|job| job.unwrap().path()).chain([
+            root.join("said"),
+            root.join("ended"),
+            own.join("service.json"),
+            own.join("service.log"),
+        ]);
+        let line = |file: PathBuf| {
+            let name = file.file_name().unwrap().display();
+            format!("{name}: {:?}", fs::read_to_string(&file))
+        };
+        files.map(line).collect::<Vec<_>>().join("\n")
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        self.output(self.command(&self.program(), args))
     }
     fn json(&self, args: &[&str]) -> Value {
         let out = self.run(args);
@@ -274,7 +308,7 @@ impl Place {
     /// What the system does when nobody asks it.
     fn system(&self, what: &str) {
         let tool = self.0.path().join("bin/launchctl");
-        let out = self.command(&tool, &[what]).output().unwrap();
+        let out = self.output(self.command(&tool, &[what]));
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{what}: {err}");
     }
@@ -318,10 +352,9 @@ impl Place {
         fs::read_to_string(self.0.path().join("ended")).unwrap_or_default()
     }
     fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(300);
+        let end = Instant::now() + LONG;
         while !done() {
-            let log = || fs::read_to_string(self.at(".spool/service.log"));
-            assert!(Instant::now() < end, "no {what}: {:?}", log());
+            assert!(Instant::now() < end, "no {what}\n{}", self.known());
             thread::sleep(Duration::from_millis(50));
         }
     }
