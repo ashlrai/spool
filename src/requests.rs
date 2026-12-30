@@ -279,7 +279,16 @@ impl Ask {
             .as_str()
             .filter(|state| *state != "recorded")
         {
-            bail!("{} ({why})", slack_next(why));
+            let next = match why {
+                "invalid_template" | "invalid_templates" => {
+                    "The folder has to hold missions and no other JSON, each with a name such as fix.json."
+                }
+                "invalid_workspace" | "invalid_channel" | "invalid_person" => {
+                    "IDs in Slack look like T0123456789, C0123456789 and U0123456789."
+                }
+                _ => slack_next(why),
+            };
+            bail!("{next} ({why})");
         }
         let new = report["written"].as_u64();
         let new = new.or_else(|| Some(report["drafts"].as_array()?.len() as u64));

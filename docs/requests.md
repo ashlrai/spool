@@ -62,7 +62,8 @@ spool vault set LINEAR_API_KEY --for api.linear.app
 ## Slack
 
 Whoever you name can write `@Spool fix the export forgets the last row` in one channel. The first
-word after the mention is the name of a mission in your folder, here `fix.json`.
+word after the mention is the name of a mission in your folder, here `fix.json`. That folder holds
+nothing but such missions.
 
 ```sh
 spool requests slack --workspace T0123456789 --channel C0123456789 --person U0123456789 --missions missions

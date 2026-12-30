@@ -223,4 +223,6 @@ fn each_other_place_gets_its_arguments_and_its_key() {
         "project",
     ];
     assert!(f.why(&slack).contains("missing_oauth"), "{}", f.why(&slack));
+    f.write("project/package.json", &json!({"name":"x"}));
+    assert!(f.why(&slack).contains("no other JSON"), "{}", f.why(&slack));
 }

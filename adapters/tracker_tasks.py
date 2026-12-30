@@ -27,6 +27,11 @@ import urllib.parse
 import urllib.request
 
 
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 INPUT_LIMIT = 32 * 1024 * 1024
 TASK_LIMIT = 8192
 TITLE_LIMIT = 256
@@ -72,7 +77,7 @@ def request_json(url, headers, payload):
     req = urllib.request.Request(url, data=body, headers=headers,
                                  method="POST" if body is not None else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as reply:
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=trust()) as reply:
             raw = reply.read(INPUT_LIMIT + 1)
     except urllib.error.HTTPError as exc:  # The response can echo secrets; its number cannot.
         raise Refused(f"fetch failed with HTTP {exc.code}") from exc
