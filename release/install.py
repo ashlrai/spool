@@ -60,6 +60,8 @@ DEVELOPER_ID = ("=anchor apple generic and certificate 1[field.1.2.840.113635.10
 MIB = 1024 * 1024
 SLOTS = ("installed", "previous", "staged")
 APPLICATIONS = Path("/Applications")
+# Why nobody could be asked who built a file. None of these says that the proof is wrong.
+UNASKED = ("gh_required", "gh_upgrade_required", "proof_unreachable")
 # Files that another computer has checked and sent, in place of GitHub.
 PARCEL = None
 
@@ -351,7 +353,7 @@ def sync_dir(path):
             os.close(descriptor)
 
 
-def execute(argv, reason, timeout=20, extra=None, codes=(0,)):
+def execute(argv, reason, timeout=20, extra=None, codes=(0,), late=None, stderr=subprocess.DEVNULL):
     # No profile, provider variables or local GitHub credentials. The signed
     # bundle lets gh verify without a GitHub login or repository checkout.
     with tempfile.TemporaryDirectory(prefix="spool-verify-") as temp:
@@ -363,11 +365,13 @@ def execute(argv, reason, timeout=20, extra=None, codes=(0,)):
         try:
             with tempfile.TemporaryFile() as output:
                 proc = subprocess.run(argv, env=env, cwd=temp, timeout=timeout, stdin=subprocess.DEVNULL,
-                                      stdout=output, stderr=subprocess.DEVNULL)
+                                      stdout=output, stderr=stderr)
                 require(proc.returncode in codes and output.tell() <= 4 * MIB, reason)
                 output.seek(0)
                 return proc.returncode, output.read()
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired as error:
+            raise Stop(late or reason) from error
+        except OSError as error:
             raise Stop(reason) from error
 
 
@@ -384,6 +388,18 @@ def github():
     return program
 
 
+def roots(program):
+    """Stop with a word of its own if gh cannot get what it checks every proof against.
+
+    It has an empty home here, so it fetches that each time. Without it, it ends with 1, as it
+    does for a proof that is wrong."""
+    code, said = execute([program, "attestation", "trusted-root"], "attestation_failed", timeout=60, codes=(0, 1),
+                         late="proof_unreachable", stderr=subprocess.STDOUT)
+    # It prints one after the other, first the one for public repositories, so a part is enough. And
+    # one that says nothing or does not know this command is no excuse for a proof that it refused.
+    require(code == 0 or not said or said.startswith((b"{", b"unknown ")), "proof_unreachable")
+
+
 def verify(path, bundle, row):
     require(regular(path).st_size == row["asset_size"]
             and regular(bundle).st_size == row["bundle_size"]
@@ -391,12 +407,17 @@ def verify(path, bundle, row):
     if PARCEL:
         return  # The computer that sent it has asked who built it.
     program = github()
-    _, result = execute([
-        program, "attestation", "verify", path, "--bundle", bundle, "--repo", REPO,
-        "--signer-workflow", WORKFLOW, "--source-ref", "refs/heads/main",
-        "--source-digest", row["sha"], "--deny-self-hosted-runners",
-        "--predicate-type", PREDICATE, "--format", "json",
-    ], "attestation_failed", timeout=60)
+    try:
+        _, result = execute([
+            program, "attestation", "verify", path, "--bundle", bundle, "--repo", REPO,
+            "--signer-workflow", WORKFLOW, "--source-ref", "refs/heads/main",
+            "--source-digest", row["sha"], "--deny-self-hosted-runners",
+            "--predicate-type", PREDICATE, "--format", "json",
+        ], "attestation_failed", timeout=60, late="proof_unreachable")
+    except Stop as error:
+        if str(error) == "attestation_failed":
+            roots(program)
+        raise
     valid = False
     try:
         attestations = parse(result)
@@ -1139,7 +1160,13 @@ class Installer:
             require(regular(asset).st_size == row["asset_size"] and digest(asset) == row["asset"],
                     "digest_mismatch")
         else:
-            verify(asset, bundle, row)
+            try:
+                verify(asset, bundle, row)
+            except Stop as error:
+                # What is not adopted was proven before it came into the record, and has the size and the
+                # checksum from there. A way back has to be open without a network, so that is enough
+                # where nobody can be asked again. What is new always needs its proof.
+                require(rollback and str(error) in UNASKED, str(error))
         if row.get("source"):
             asset = self.package(row)
             require(digest(asset) == row["local"], "digest_mismatch")
@@ -1655,7 +1682,8 @@ class Keeper:
                 reason, self.seen = str(error), places
             told = {reason} | {row.get("reason") for row in self.seen.values()}
             wait = (300 if told & {"in_use", "at_work", "with_app", "factory_registry_unreadable"}
-                    else 900 if told & {"network_error", "rate_limited", "update_busy"} else self.EVERY)
+                    else 900 if told & {"network_error", "proof_unreachable", "rate_limited", "update_busy"}
+                    else self.EVERY)
             self.save(places=self.seen, reason=reason, next_at=now + wait)
             self.tidy()
             return self.report("complete")
@@ -1744,6 +1772,9 @@ class Keeper:
         payload = digest(path) if path.is_file() else fingerprint(path)
         own = old.get("own") == payload and kind not in self.registered
         require(own or not self.missing, self.missing)
+        if not own and not PARCEL and old.get("reason") == "proof_unreachable" and old.get("state") != "failed":
+            # What nobody could check the last time is not fetched again for nothing.
+            roots(github())
         # A build of one's own stays, and is not compared again until it changes.
         if own or not self.exact(app, path, row["version"]):
             return {**row, "state": "own", "own": payload}

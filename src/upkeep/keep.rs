@@ -567,6 +567,9 @@ pub(super) fn why(reason: &str) -> String {
         "attestation_failed" | "subject_mismatch" | "digest_mismatch" => {
             "The download does not carry the proof of Spool's own release"
         }
+        "proof_unreachable" => {
+            "Its proof cannot be checked, because tuf-repo-cdn.sigstore.dev or tuf-repo.github.com cannot be reached"
+        }
         "unreachable" => "It does not answer",
         "agent_works" => "An agent works there",
         "local_first" => "This computer comes first",
