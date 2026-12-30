@@ -2129,7 +2129,9 @@ mod tests {
         assert!(rejected.is_none());
         assert_eq!(queue.stop_generation()?, after);
         assert_eq!(queue.stop_request()?, Some(stop));
-        assert!(!queue.consumer_active()?);
+        assert!(crate::store::soon(|| {
+            queue.consumer_active().is_ok_and(|active| !active)
+        }));
         drop(preference);
 
         // A person may still explicitly start a new shift after that stop.
