@@ -157,6 +157,7 @@ function memory() {
     },
     async saveInstallation(row) { installations.set(row.token_hash, row) },
     async installationByToken(hash) { return installations.get(hash) ?? null },
+    async dropInstallation(hash) { installations.delete(hash) },
     async lease(userId, factoryId) { return leases.get(userId + ':' + factoryId) ?? null },
     async takeLease(row) {
       const key = row.user_id + ':' + row.factory_id
@@ -416,6 +417,7 @@ function tables(query) {
       [row.user_id, row.installation_id, row.token_hash],
     ),
     installationByToken: hash => one('SELECT * FROM devices WHERE token_hash = $1', [hash]),
+    dropInstallation: hash => query('DELETE FROM devices WHERE token_hash = $1', [hash]),
     lease: (userId, factoryId) => one('SELECT * FROM leases WHERE user_id = $1 AND factory_id = $2', [userId, factoryId]),
     /** Whether this epoch is new. One statement, so of two that ask at once only one gets it. */
     async takeLease(row) {
