@@ -54,7 +54,8 @@ A change lands only if all of this is true, in this order:
 2. **A program finds nothing in it that reaches further:** no new address, no new command on a
    page, no HTML, no style that loads or hides something, no code that names a program, a file
    or the network, no character that looks like another one, no sentence to the agents that
-   read it. No test is changed or taken away, and new code brings a test.
+   read it. No test is changed or taken away, and new code brings a test, below those that are
+   there.
 3. **The checks of your project passed** for exactly this commit. GitHub holds back the first
    ones of a new contributor. Spool lets them run once the two points above are clear.
 4. **Agents of two makers say that it belongs there.** Neither has a tool or hears of the other,
@@ -70,8 +71,9 @@ pull request, where you can merge or close it. **Leave it** takes it off the lis
 is added to it. No button there merges. Its author hears that somebody of the project looks at
 it, and why.
 
-A request also waits for you if no two makers could read it for a day, or if no check of your
-project ran with it. What only fails a check or conflicts waits for its author, who is told once.
+A request also waits for you if no two makers could read it for a day, if no check of your
+project ran with it, or if GitHub does not let Spool merge it for ten minutes, because a rule of
+your main branch asks for a person. What only fails a check or conflicts waits for its author, who is told once.
 
 In a day, agents read up to four changes of one person and up to 40 of all. A stranger pays
 nothing for sending one, and you do for reading it.

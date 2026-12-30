@@ -378,13 +378,8 @@ pub(super) const REACHES: [&str; 48] = [
 /// In Rust, nothing outside can be reached without naming it. So a line that names only what
 /// its file named before reaches nothing new.
 fn rust(part: &Part) -> Option<String> {
-    let test = part
-        .was
-        .lines()
-        .position(|line| line.trim() == "#[cfg(test)]");
-    let of_a_test = |at: &usize| is_test(&part.path) || test.is_some_and(|from| *at >= from);
-    if part.removed.iter().any(|(at, _)| of_a_test(at)) {
-        return Some("it changes or removes a test that was there.".into());
+    if let Some(why) = tests(part) {
+        return Some(why);
     }
     let old = names(&part.was);
     for (_, line) in &part.added {
@@ -421,6 +416,75 @@ fn rust(part: &Part) -> Option<String> {
     }
     None
 }
+
+/// Where the tests of a file begin, by its lines.
+fn tests_from(path: &str, text: &str) -> Option<usize> {
+    let test = |line: &str| {
+        let line = line.trim();
+        line.starts_with("#[cfg(")
+            && line
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == "test")
+    };
+    match is_test(path) {
+        true => (!text.trim().is_empty()).then_some(0),
+        false => text.lines().position(test),
+    }
+}
+
+/// What the tests that were there say stays as it was. One line inside of one can end it
+/// before it looks at anything, so a new test has to stand below all of them.
+fn tests(part: &Part) -> Option<String> {
+    let from = tests_from(&part.path, &part.was)?;
+    if part.removed.iter().any(|(at, _)| *at >= from) {
+        return Some("it changes or removes a test that was there.".into());
+    }
+    let rest = |text: &str, from: usize| text.lines().skip(from).collect::<Vec<_>>().join("\n");
+    let old = rest(&part.was, from);
+    let mut old = old.trim_end();
+    if !is_test(&part.path) {
+        // The end of their module.
+        old = old.strip_suffix('}').unwrap_or(old).trim_end();
+    }
+    let new = tests_from(&part.path, &part.is).unwrap_or(0);
+    if !rest(&part.is, new).starts_with(old) {
+        return Some(
+            "it adds something between the tests that were there. A new one belongs below them."
+                .into(),
+        );
+    }
+    // A function of the same name there would be tested in place of the real one.
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let known: BTreeSet<_> = old.split(|c| !word(c)).collect();
+    let below = new + old.lines().count();
+    for (_, line) in part.added.iter().filter(|(at, _)| *at >= below) {
+        let mut rest = line.trim();
+        if rest.starts_with("//") {
+            continue;
+        }
+        while let Some(at) = rest.find(word) {
+            let end = rest[at..].find(|c| !word(c)).map_or(rest.len(), |n| at + n);
+            let (this, after) = (&rest[at..end], &rest[end..]);
+            rest = after;
+            if !ITEMS.contains(&this) {
+                continue;
+            }
+            // Only a plain name can stand there, and no comment that hides another one.
+            let name = after.split(['(', '<', '{', '=', ':', ';']).next();
+            let name = name.unwrap_or("").trim();
+            let name = name.strip_prefix("r#").unwrap_or(name);
+            if name.is_empty() || !name.chars().all(word) || known.contains(name) {
+                return Some("it gives something a name that the tests there use.".into());
+            }
+        }
+    }
+    None
+}
+
+/// What gives something a name in Rust.
+const ITEMS: [&str; 8] = [
+    "fn", "const", "struct", "enum", "union", "type", "trait", "use",
+];
 
 /// Every path with `::` and every macro, as it is written.
 fn names(text: &str) -> BTreeSet<String> {

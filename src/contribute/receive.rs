@@ -38,6 +38,8 @@ const DIFF: &str = "change.diff";
 const EARLIER: &str = "earlier.diff";
 const PAUSE: Duration = Duration::from_secs(60);
 const HOUR: u64 = 3600;
+/// GitHub can need a moment to see that a request may be merged. After that it is a rule.
+const REFUSED: u64 = 600;
 /// Of a change that waits for a person, up to so many bytes stay here.
 const KEPT: usize = 256 * 1024;
 /// What one person landed in so many days counts as one change, for its size and for
@@ -89,6 +91,10 @@ struct Sent {
     diff: String,
     /// What was last said to its author.
     said: String,
+    /// What could not be said to them yet.
+    owed: String,
+    /// Since when GitHub does not merge it.
+    refused: u64,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +261,16 @@ impl<'a> Desk<'a> {
                 save(&self.state.join(BOOK), &book)?;
             }
         }
+        // What a person decides and what landed is looked at no more, but its author waits.
+        for sent in book
+            .values_mut()
+            .filter(|sent| matches!(&*sent.stage, "asks" | "landed") && !sent.owed.is_empty())
+        {
+            if sent.repo == self.gh.repo && now() < sent.at + DAY {
+                let text = sent.owed.clone();
+                self.say(sent, &text);
+            }
+        }
         let theirs = all
             .iter()
             .filter(|pull| pull.is_cross_repository && !pull.is_draft);
@@ -317,6 +333,7 @@ impl<'a> Desk<'a> {
     /// The same is said only once.
     fn say(&self, sent: &mut Sent, text: &str) {
         if sent.said == text {
+            sent.owed.clear();
             return;
         }
         let body = format!("{text}\n\nThis is an automatic answer from Spool.");
@@ -329,8 +346,10 @@ impl<'a> Desk<'a> {
             "--body",
             &body,
         ];
-        if self.gh.gh(&args, "could not answer").is_ok() {
-            sent.said = text.into();
+        sent.owed.clear();
+        match self.gh.gh(&args, "could not answer") {
+            Ok(_) => sent.said = text.into(),
+            Err(_) => sent.owed = text.into(),
         }
     }
 
@@ -430,6 +449,8 @@ impl<'a> Desk<'a> {
         let read = spec::digest(format!("{}\0{earlier}", sent.diff).as_bytes());
         if sent.read != read {
             sent.readers.clear();
+            // They are asked anew, as often as a day allows.
+            sent.tries = 0;
             sent.read = read;
         }
         if !self.agreed(pull, sent, &earlier, book)? {
@@ -446,7 +467,17 @@ impl<'a> Desk<'a> {
             "--match-head-commit",
             &sent.head,
         ];
-        self.gh.gh(&args, "GitHub does not let Spool merge it")?;
+        if let Err(error) = self.gh.gh(&args, "GitHub does not let Spool merge it") {
+            if sent.refused == 0 {
+                sent.refused = now();
+            }
+            if now() < sent.refused + REFUSED {
+                return Err(error);
+            }
+            let why = "Agents of two makers would let it land, but GitHub does not let Spool merge it. A rule of the project can ask for a person.";
+            self.person(sent, vec![why.into()]);
+            return Ok(());
+        }
         sent.stage = "lands".into();
         sent.at = now();
         sent.why = vec![
@@ -774,7 +805,7 @@ impl<'a> Desk<'a> {
         sent.why.clear();
         if landed
             && first
-            && let Some(place) = place(self.gh.repo)
+            && let Some(place) = place(self.gh.repo, &sent.url)
         {
             let mut text = format!(
                 "It landed: {}. You are the {} person whose change is in this project. Thank you!",

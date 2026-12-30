@@ -77,8 +77,14 @@ fn code(line: &str) -> Part {
         "\n#[cfg(test)]",
         &format!("\nfn longer(text: &str) -> usize {{\n{line}\n    text.len()\n}}\n\n#[cfg(test)]"),
     );
-    let is = is.replace("    #[test]\n", "    #[test]\n    fn it_is_long() {\n        assert_eq!(longer(\"ab\"), 2);\n    }\n\n    #[test]\n");
-    part("src/map/short.rs", CODE, &is)
+    let test =
+        "\n    #[test]\n    fn it_is_long() {\n        assert_eq!(longer(\"ab\"), 2);\n    }\n";
+    part("src/map/short.rs", CODE, &below(&is, test))
+}
+
+/// With this at the end of the tests in the file.
+fn below(text: &str, more: &str) -> String {
+    text.strip_suffix("}\n").unwrap().to_owned() + more + "}\n"
 }
 
 #[test]
@@ -246,6 +252,48 @@ fn a_test_that_was_there_stays_and_new_code_brings_one() {
         &CODE.replace("take(9)", "take(8)"),
     );
     assert!(said(&[bare]).contains("brings no test"));
+}
+
+#[test]
+fn a_new_test_stands_below_and_changes_nothing_that_was_there() {
+    let new = "\n    #[test]\n    fn nine_stay() {\n        assert_eq!(shorter(\"123456789\").len(), 9);\n    }\n";
+    let there = |path: &str, was: &str, is: &str| said(&[part(path, was, is)]);
+    let short = |was: &str, is: &str| there("src/map/short.rs", was, is);
+    assert_eq!(short(CODE, &below(CODE, new)), "");
+    let all = "#[test]\nfn a() {\n    assert_eq!(1, 1);\n}\n";
+    let more = "\n#[test]\nfn b() {\n    assert_eq!(2, 2);\n}\n";
+    assert_eq!(there("tests/map.rs", all, &(all.to_owned() + more)), "");
+    // It ends before it looks at anything.
+    let early = |text: &str, head: &str| text.replace(head, &format!("{head}        return;\n"));
+    let weak = early(&below(CODE, new), "it_is_short() {\n");
+    assert!(short(CODE, &weak).contains("between the tests"), "{weak}");
+    let weak = early(all, "fn a() {\n") + more;
+    assert!(there("tests/map.rs", all, &weak).contains("between the tests"));
+    // So does a module of tests for one system only.
+    let unix = |text: &str| text.replace("cfg(test)", "cfg(all(test, unix))");
+    let gone = below(
+        &CODE.replace(
+            "        assert_eq!(shorter(\"0123456789\"), \"012345678\");\n",
+            "",
+        ),
+        new,
+    );
+    assert!(short(&unix(CODE), &unix(&gone)).contains("changes or removes a test"));
+    // This one would be tested in place of the real one.
+    for other in [
+        "fn shorter(text: &str) -> String {",
+        "fn r#shorter(text: &str) -> String {",
+        "fn /* a( */ shorter(text: &str) -> String {",
+        "fn // a(\n    shorter(text: &str) -> String {",
+        "fn\n    shorter(text: &str) -> String {",
+    ] {
+        let fake = format!("{new}\n    {other}\n        text[..9].into()\n    }}\n");
+        let why = short(CODE, &below(CODE, &fake));
+        assert!(
+            why.contains("a name that the tests there use"),
+            "{other}: {why}"
+        );
+    }
 }
 
 #[test]
