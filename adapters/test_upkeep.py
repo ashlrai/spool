@@ -1289,7 +1289,11 @@ class UpkeepTests(unittest.TestCase):
             return stat(path, *args, **kwargs)
 
         with patch.object(Path, "glob", return_value=apps), patch.object(Path, "stat", counted):
-            self.assertEqual(u.downloaded(install), ("1.261221", 1040))
+            with patch.object(u, "number", wraps=u.number) as convert:
+                self.assertEqual(u.downloaded(install), ("1.261221", 1040))
+            self.assertCountEqual(
+                [call.args[0] for call in convert.call_args_list], [f"1.{261200 + i}" for i in range(22)]
+            )
             self.assertEqual(calls, [marks[-1]])
             calls.clear()
             missing = marks[-1]

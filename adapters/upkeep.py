@@ -384,16 +384,19 @@ def downloaded(install):
             and app.resolve(strict=True).is_relative_to(order.parent)
         ):
             apps.append((app, order, order.parent))
+    if not apps:
+        return None
     ready = {}
+    convert = cache(number)
     installed = None
     with suppress(Exception):
-        installed = number(install.current)
+        installed = convert(install.current)
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
             require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(root))
             _, new = bundle_info(app, install.tool)
-            newer = number(new)
+            newer = convert(new)
             if installed is not None and newer > installed:
                 ready.setdefault((newer, new), []).append(mark)
     # An update can disappear. Among copies of the same version, keep the latest.
