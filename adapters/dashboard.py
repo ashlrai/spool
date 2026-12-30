@@ -153,12 +153,12 @@ def next_reset(line, zone, now, *, today=None):
                     raise ResetDue()
             else:
                 lo, hi = min(bounds), max(bounds)
-                base = datetime.fromtimestamp(lo, zone).utcoffset()
-                while hi - lo > 1:
-                    mid = (lo + hi) // 2
-                    same = datetime.fromtimestamp(mid, zone).utcoffset() == base
-                    lo, hi = (mid, hi) if same else (lo, mid)
-                if hi // 60 <= now // 60:
+                end_of_minute = (now // 60) * 60 + 59
+                if end_of_minute >= hi or (
+                    end_of_minute > lo
+                    and datetime.fromtimestamp(end_of_minute, zone).utcoffset()
+                    != datetime.fromtimestamp(lo, zone).utcoffset()
+                ):
                     continue
         reset = timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.

@@ -1602,3 +1602,32 @@ class Dashboard(unittest.TestCase):
         row = ["This week", "0% used", "Resets Thursday 6:00 PM"]
         with self.assertRaises(D["DuplicateMeter"]):
             D["normalize"]("claude", [row, row, None], ZONE, NOW, ["This week=main"])
+
+    def test_spring_forward_check_does_not_binary_search_offsets(self):
+        class CountedZone(datetime.tzinfo):
+            def __init__(self, inner):
+                self.inner = inner
+                self.offsets = 0
+
+            def utcoffset(self, dt):
+                self.offsets += 1
+                return self.inner.utcoffset(dt)
+
+            def dst(self, dt):
+                return self.inner.dst(dt)
+
+            def tzname(self, dt):
+                return self.inner.tzname(dt)
+
+            def fromutc(self, dt):
+                return self.inner.fromutc(dt.replace(tzinfo=self.inner)).replace(
+                    tzinfo=self
+                )
+
+        expected = int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp())
+        for hour, minute, limit in ((3, 0, 10), (3, 15, 10), (12, 0, 8)):
+            zone = CountedZone(ZONE)
+            now = int(datetime.datetime(2030, 3, 10, hour, minute, tzinfo=ZONE).timestamp())
+            with self.subTest(hour=hour, minute=minute):
+                self.assertEqual(D["next_reset"]("Resets at 2:30 AM", zone, now), expected)
+                self.assertLessEqual(zone.offsets, limit)
