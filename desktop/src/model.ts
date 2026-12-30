@@ -129,7 +129,6 @@ export function lastUsed(r:Reading,now:number):number|null{
   if(r.observed_remaining_bps!=null)return (10000-r.observed_remaining_bps)/100
   return r.kind!=='observed'&&r.used!=null&&r.limit>0?Math.min(100,r.used*100/r.limit):null
 }
-export const usedPercent=(r:Reading,now:number)=>readingValid(r,now)?lastUsed(r,now):null
 export function percent(value:number|null){
   if(value===null)return '—'
   if(value>0 && value<0.01)return '<0.01%'
@@ -138,10 +137,6 @@ export function percent(value:number|null){
 }
 /** What is left, for a glance. The exact number stands in the details. */
 export function about(left:number){return left>0&&left<.1?'<0.1%':Number(left.toFixed(left<10?1:0))+'%'}
-export function sortedWindows(s:Snapshot,now:number){
-  return Object.entries(s.windows).sort(([a,x],[b,y])=>Number(usedPercent(x,now)===null)-Number(usedPercent(y,now)===null)||
-    (x.reset_at??x.expires_at??Infinity)-(y.reset_at??y.expires_at??Infinity)||a.localeCompare(b))
-}
 /** A step of a plan, a find and a message of a team are approved for one version of the pool.
  * Any other job that is not over goes on after an edit. */
 export const ofPool=(s:Snapshot,j:Job)=>j.pool_sha256===s.pool_sha256||

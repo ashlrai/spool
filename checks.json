@@ -55,6 +55,11 @@
       "needs": ["tests/words.py", "**/*.md", "site/*", "src/**", "tests/*.rs", "adapters/**", "desktop/src/**", "desktop/tests/*.ts", "desktop/src-tauri/src/**"]
     },
     {
+      "id": "unused",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "unused.py"],
+      "needs": ["tests/unused.py", "**/*.py", "*.json", "action.yml", ".github/workflows/*", "desktop/*.html", "desktop/*.ts", "desktop/scripts/**", "desktop/src/**", "site/*", "brand/**", "src/**", "adapters/*.json", "examples/**"]
+    },
+    {
       "id": "smoke",
       "run": ["python3", "-I", "-S", "-O", "tests/platform_smoke.py", "target/debug/spool"],
       "needs": ["tests/platform_smoke.py"],
