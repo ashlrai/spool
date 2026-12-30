@@ -452,6 +452,24 @@ print(json.dumps(packet))
                          "Local team queue is full. No call started. Try again when a pending call finishes.")
         self.native.call.assert_not_called()
 
+    def test_tool_text_skips_the_utf8_round_trip(self):
+        view = {"messages": [{"text": "é" * 2048} for _ in range(16)]}
+        self.native.call.return_value = view
+        encode = m.encode
+        copied = []
+
+        def counted(value):
+            raw = encode(value)
+            if value is view:
+                copied.append(len(raw))
+            return raw
+
+        with patch.object(m, "encode", counted):
+            [reply] = self.exchange(call(1, "inbox"), structured=True)
+        self.assertEqual(reply["result"]["content"][0]["text"], encode(view).decode("utf8"))
+        self.assertEqual(reply["result"]["structuredContent"], view)
+        self.assertEqual(sum(copied), 0)
+
     def test_short_writes_preserve_the_whole_reply(self):
         class Short(io.BytesIO):
             def write(self, data):
