@@ -205,8 +205,9 @@ def main(argv=None):
             "invalid_packet": ("The engine returned a malformed or disallowed message packet, so this "
                                "run wrote no claim and sent nothing. Confirm that --spool is a "
                                "compatible spool binary and that the queued message text is neither empty "
-                               "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible "
-                               "characters or control characters other than tab, line feed, or carriage "
+                               "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible or "
+                               "private-use characters, characters unknown to this Python's Unicode data, "
+                               "or control characters other than tab, line feed, or carriage "
                                "return, then retry.")
         }
         result["next"] = guidance[str(reason)]

@@ -275,8 +275,9 @@ class PacketTests(unittest.TestCase):
                     "next": ("The engine returned a malformed or disallowed message packet, so this "
                              "run wrote no claim and sent nothing. Confirm that --spool is a "
                              "compatible spool binary and that the queued message text is neither empty "
-                             "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible "
-                             "characters or control characters other than tab, line feed, or carriage "
+                             "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible or "
+                             "private-use characters, characters unknown to this Python's Unicode data, "
+                             "or control characters other than tab, line feed, or carriage "
                              "return, then retry.")})
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
@@ -317,6 +318,22 @@ class PacketTests(unittest.TestCase):
             result = json.loads(stdout.getvalue())
             self.assertEqual(result["reason"], "invalid_packet")
             self.assertIn("neither empty nor whitespace-only", result["next"])
+
+    def test_guidance_says_why_a_private_use_character_is_held(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "preview"]
+            data = json.dumps(dict(self.row, text="sent from \uf8ff")).encode()
+            output = SimpleNamespace(returncode=0, stdout=data)
+            stdout = io.StringIO()
+            with patch.object(bus.subprocess, "run", return_value=output), redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "invalid_packet")
+            self.assertIn("private-use characters", result["next"])
+            self.assertIn("unknown to this Python's Unicode data", result["next"])
 
     def test_engine_refusal_says_nothing_was_sent_and_how_to_see_why(self):
         with tempfile.TemporaryDirectory() as root:
