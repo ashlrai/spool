@@ -2239,6 +2239,17 @@ time.sleep(60)"""
             live.clear()
             u.ensure_stopped(gemini, self.root)
 
+    def test_process_scan_checks_each_executable_for_node_once(self):
+        rows = "".join(f"{pid} /usr/bin/python3\n" for pid in range(100, 130)).encode()
+        rows += b"200 /usr/bin/node\n201 /usr/bin/node\n"
+        with (
+            patch.object(u, "command", side_effect=[rows, b"node -e 1\nnode -e 2\n"]) as ps,
+            patch.object(os.path, "basename", wraps=os.path.basename) as basename,
+        ):
+            u.process_images(self.root)
+        self.assertEqual(basename.call_count, 2)
+        self.assertEqual(ps.call_args.args[0][-2:], ["-p", "200,201"])
+
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {
             "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n 444 /Applications/A B.app/A B\n",

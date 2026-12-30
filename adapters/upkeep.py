@@ -1024,6 +1024,11 @@ def process_images(cwd):
     # the same image. Both can contain private input.
     if PLATFORM == "windows":
         return list(windows_images())
+
+    @cache
+    def is_node(image):
+        return os.path.basename(image) == "node"
+
     # A launcher may point elsewhere on the next scan.
     resolve = cache(os.path.realpath)
     if PLATFORM == "linux" and (PROC / "self/exe").exists():
@@ -1033,7 +1038,7 @@ def process_images(cwd):
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
-            if os.path.basename(images[-1]) == "node":
+            if is_node(images[-1]):
                 try:
                     with path.with_name("cmdline").open("rb", buffering=0) as file:
                         words = proc_words(file)
@@ -1048,7 +1053,7 @@ def process_images(cwd):
     rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]
     require(all(len(row) == 2 for row in rows), "process_state_unavailable")
     images = [image for _, image in rows]
-    nodes = [pid for pid, image in rows if os.path.basename(image.strip()) == "node"]
+    nodes = [pid for pid, image in rows if is_node(image.strip())]
     if nodes:
         try:
             raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
