@@ -553,6 +553,11 @@ class InventoryTests(unittest.TestCase):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_missing_stdout_reports_the_interrupted_write(self):
+        with patch.object(sys, "stdout", None):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+
     def test_closed_stdout_pipe_reports_the_interrupted_write(self):
         read_end, write_end = os.pipe()
         os.close(read_end)
