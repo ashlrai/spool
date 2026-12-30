@@ -567,6 +567,13 @@ def scan(cli, binary, keys, deadline, path=None):
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
     path = search_path()
+
+    def probe(cli, keys):
+        binary = executable(cli, path)
+        if refresh and binary:
+            return scan(cli, binary, keys, deadline, path)
+        return {key: source("offline" if binary else "missing") for key in keys}
+
     sources = {}
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
@@ -576,16 +583,7 @@ def inventory(refresh):
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        try:
-            binary = executable(cli, path)
-        except OSError:
-            sources.update({key: source("failed") for key in keys})
-            continue
-        if refresh and binary:
-            jobs[keys] = background(scan, cli, binary, keys, deadline, path)
-        else:
-            for key in keys:
-                sources[key] = source("offline" if binary else "missing")
+        jobs[keys] = background(probe, cli, keys)
 
     wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
     for keys, job in jobs.items():

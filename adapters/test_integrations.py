@@ -121,6 +121,19 @@ class Integrations(unittest.TestCase):
             self.assertEqual(result["sources"][name], scan.source("missing"))
         self.assertTrue(result["refresh"])
 
+    def test_inventory_timeout_covers_cli_lookups(self):
+        from concurrent.futures import Future
+
+        # Let the wait expire with every job still pending.
+        with (
+            patch("integrations.background", side_effect=lambda *args: Future()),
+            patch("integrations.wait"),
+            patch("integrations.executable", return_value=None) as lookup,
+        ):
+            sources = scan.inventory(False)["sources"]
+        lookup.assert_not_called()
+        self.assertEqual(sources, {key: scan.source("failed") for key in SOURCES})
+
     def test_failed_cli_lookup_preserves_other_inventory_sources(self):
         def lookup(name, path):
             if name == "codex":
