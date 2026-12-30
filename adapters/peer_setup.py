@@ -350,8 +350,14 @@ def setup(worker_sha256, expected, payload_hex):
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
         if stale:
+            def guard_fence():
+                guard()
+                # A fence-only upgrade has no worker swap to catch a later edit.
+                if old == worker_sha256:
+                    unchanged(read(folder, WORKER) == previous)
+
             # First, so that a new worker never meets an old one.
-            publish(folder, BESIDE, fence_data, fence, guard)
+            publish(folder, BESIDE, fence_data, fence, guard_fence)
         if old == worker_sha256:
             prune()
             return "upgraded", old, old

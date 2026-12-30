@@ -172,6 +172,23 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual((fence.read_bytes(), self.worker.read_bytes()), (b"new fence", NEW))
         self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
 
+    def test_fence_only_upgrade_keeps_the_backup_if_the_worker_disappears(self):
+        self.prior()
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        fence = self.fence(b"old fence", b"old fence")
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "fence.py":
+                self.worker.unlink()
+
+        with patch.object(peer, "move", race):
+            self.call("changed", AFTER)
+        self.assertEqual(fence.read_bytes(), b"old fence")
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.backup, fence})
+
     def test_a_fence_only_upgrade_can_leave_the_worker_payload_out(self):
         self.prior()
         large = b"raise RuntimeError('never execute the larger worker')\n" + b"#" * 512
