@@ -342,6 +342,26 @@ pub fn restart(state: &Path, pool: &Pool, allowed: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What each computer of the pool had when somebody last looked.
+pub type Seen = Vec<(String, Report)>;
+
+/// The hash of a pool takes a while with many agents, so all of them share one.
+pub fn seen(state: &Path, pool: &Pool) -> Seen {
+    let Ok(pool_sha256) = hash(pool) else {
+        return vec![];
+    };
+    let read = |host: String| {
+        let report = Report::open(&Report::place(state, &pool_sha256, &host));
+        Some((host, report.ok()??))
+    };
+    fleet::machines(pool).into_iter().filter_map(read).collect()
+}
+
+fn here(seen: &Seen) -> impl Iterator<Item = (&String, &Tool)> {
+    let local = seen.iter().filter(|(host, _)| host == "local");
+    local.flat_map(|(_, report)| &report.tools)
+}
+
 /// An app that a person has to restart: its update waits for a day, or Spool tried it
 /// without success.
 pub struct Stuck {
@@ -351,12 +371,11 @@ pub struct Stuck {
     pub tried: bool,
 }
 
-pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
-    let report = Report::cached(state, pool, "local").ok().flatten();
-    let rows = report.into_iter().flat_map(|report| report.tools);
-    rows.filter(|(_, row)| row.restarts())
+pub fn stuck(state: &Path, seen: &Seen) -> Vec<Stuck> {
+    here(seen)
+        .filter(|(_, row)| row.restarts())
         .filter_map(|(tool, row)| {
-            let last: Option<Receipt> = receipt(state, "local", &tool)
+            let last: Option<Receipt> = receipt(state, "local", tool)
                 .ok()
                 .and_then(|p| read(&p).ok());
             let tried =
@@ -365,13 +384,42 @@ pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
                 .since
                 .is_some_and(|since| now().saturating_sub(since) >= 86400);
             (tried || old).then_some(Stuck {
-                from: row.current?,
-                to: row.available?,
-                tool,
+                from: row.current.clone()?,
+                to: row.available.clone()?,
+                tool: tool.clone(),
                 tried,
             })
         })
         .collect()
+}
+
+/// A tool whose update by Spool broke off. That version is not tried a second time.
+pub struct Broken {
+    pub host: String,
+    pub tool: String,
+    pub from: String,
+    pub to: String,
+}
+
+pub fn broken(state: &Path, seen: &Seen) -> Vec<Broken> {
+    let rows = seen.iter().flat_map(|(host, report)| {
+        report
+            .tools
+            .iter()
+            .map(move |(tool, row)| (host, tool, row))
+    });
+    // An app asks for its restart in its own words.
+    let rows = rows.filter(|(_, _, row)| row.state == "available" && !row.restarts());
+    let held = |(host, tool, row): (&String, &String, &Tool)| {
+        let last: Receipt = read(&receipt(state, host, tool).ok()?).ok()?;
+        (last.held() && Some(&last.to) == row.available.as_ref()).then_some(Broken {
+            host: host.clone(),
+            tool: tool.clone(),
+            from: row.current.clone()?,
+            to: last.to,
+        })
+    };
+    rows.filter_map(held).collect()
 }
 
 /// An app that has been behind for a day, and whose own updater fetched nothing.
@@ -381,22 +429,17 @@ pub struct Stalled {
     pub to: String,
 }
 
-pub fn stalled(state: &Path, pool: &Pool) -> Vec<Stalled> {
-    stalled_at(state, pool, now())
-}
-
-fn stalled_at(state: &Path, pool: &Pool, at: u64) -> Vec<Stalled> {
-    let report = Report::cached(state, pool, "local").ok().flatten();
-    let rows = report.into_iter().flat_map(|report| report.tools);
-    rows.filter(|(_, row)| row.stalled())
+pub fn stalled(seen: &Seen) -> Vec<Stalled> {
+    here(seen)
+        .filter(|(_, row)| row.stalled())
         .filter_map(|(tool, row)| {
             let old = row
                 .since
-                .is_some_and(|since| at.saturating_sub(since) >= 86400);
+                .is_some_and(|since| now().saturating_sub(since) >= 86400);
             old.then_some(Stalled {
-                from: row.current?,
-                to: row.available?,
-                tool,
+                from: row.current.clone()?,
+                to: row.available.clone()?,
+                tool: tool.clone(),
             })
         })
         .collect()
@@ -484,7 +527,13 @@ pub fn apply(
                 .current
                 .as_deref()
                 .is_some_and(|v| v == last.to || newer(v, &last.to));
-            if !installed || !matches!(row.state.as_str(), "current" | "available") {
+            // A newer version repeats nothing. The one from before still answers, so nothing
+            // is half in place either.
+            let next = row.state == "available"
+                && row.current.as_deref() == Some(current)
+                && newer(target, &last.to);
+            let read = matches!(row.state.as_str(), "current" | "available");
+            if !(installed && read || next) {
                 let next = format!(
                     "The update of {tool} to {} was not confirmed. Install that version or a \
                      newer one on {host} by hand, and Spool can update it again.",
@@ -494,12 +543,14 @@ pub fn apply(
                     json!({"status":"held","host":host,"tool":tool,"attempt":last,"result":row,"next":next}),
                 );
             }
-            let confirmed = Receipt {
-                status: "observed".into(),
-                ..last
-            };
-            save(&path, &confirmed)?;
-            return Ok(json!({"status":"observed","host":host,"tool":tool,"result":row}));
+            if installed {
+                let confirmed = Receipt {
+                    status: "observed".into(),
+                    ..last
+                };
+                save(&path, &confirmed)?;
+                return Ok(json!({"status":"observed","host":host,"tool":tool,"result":row}));
+            }
         }
         if matches!(last.status.as_str(), "updated" | "observed")
             && last.from == current

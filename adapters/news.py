@@ -1314,10 +1314,49 @@ def npm_repair_cause(project, finding):
     return repair_cause(project, finding, "npm", test)
 
 
+PYPI_ORDER = re.compile(
+    r"v?(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+)*)"
+    r"(?:[-_.]?(alpha|a|beta|b|preview|pre|rc|c)[-_.]?([0-9]*))?"
+    r"(?:-([0-9]+)|[-_.]?(?:post|rev|r)([-_.]?[0-9]*))?"
+    r"(?:[-_.]?dev([-_.]?[0-9]*))?(?:\+.*)?", re.IGNORECASE | re.ASCII)
+
+
+def version_order(version, ecosystem):
+    """Which of two versions of a package is the newer one, by the rules of its registry."""
+    number = lambda part: int(re.sub(r"\D", "", part) or 0)
+    if ecosystem == "PyPI":
+        epoch, release, stage, early, dash, post, dev = PYPI_ORDER.fullmatch(version).groups()
+        release = [int(part) for part in release.split(".")]
+        while release and not release[-1]:
+            release.pop()
+        post = dash if post is None else post
+        # A dev version of a release comes before its first alpha.
+        early = (({"a": "a", "b": "b"}.get(stage[0].lower(), "c"), number(early)) if stage
+                 else ("", 0) if post is None and dev is not None else ("z", 0))
+        return (int(epoch or 0), release, early, -1 if post is None else number(post),
+                float("inf") if dev is None else number(dev))
+    if ecosystem == "RubyGems":
+        # Words come before numbers, and what is missing counts as 0.
+        parts = re.findall(r"[0-9]+|[a-zA-Z]+", version.replace("-", ".pre."))
+        parts = [(1, int(part), "") if part.isdigit() else (0, 0, part) for part in parts]
+        first = next((n for n, part in enumerate(parts) if not part[0]), len(parts))
+        release, early = parts[:first], parts[first:]
+        for part in release, early:
+            while part and part[-1] == (1, 0, ""):
+                part.pop()
+        return [*release, *early, (1, 0, "")]
+    version, _, early = version.partition("+")[0].removeprefix("v").partition("-")
+    return ([int(part) for part in version.split(".")], not early,
+            [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in early.split(".")])
+
+
 def repair_cause(project, finding, ecosystem, test):
     versions = {version for fix in finding["fixes"] for version in fix.get("versions", [])}
     if ecosystem == "Go":
         versions = {version.removeprefix("v") for version in versions}
+    # An advisory also names the repairs of older lines. Those would take the project back.
+    order = lambda version: version_order(version, ecosystem)
+    versions = {version for version in versions if order(version) >= order(finding["version"])}
     if not versions:
         status = ("fix_evidence_unavailable" if any(fix["status"] == "unavailable" for fix in finding["fixes"])
                   else "no_fixed_version_listed")
@@ -1325,7 +1364,7 @@ def repair_cause(project, finding, ecosystem, test):
 
     attempts = []
     name = finding["package"]
-    for fixed in sorted(versions):
+    for fixed in sorted(versions, key=lambda version: (order(version), version)):
         try:
             if osv_matches([(name, fixed)], ecosystem)[0]:
                 attempts.append({"fixed": fixed, "status": "affected"})
@@ -2197,6 +2236,8 @@ def releases(url, text):
         # Its site shows a pull request as #123. A reader's answer may not hold a link.
         body = re.sub(r"https://github\.com/\S+/", "#", row["body"]) if isinstance(row.get("body"), str) else ""
         published, link = row.get("published_at"), row.get("html_url")
+        # A preview may not say so in its name. It proves that the page has not moved.
+        title = "" if row.get("prerelease") is True else title
         yield title, when(published) if isinstance(published, str) else None, body, link if isinstance(link, str) else None
 
 
@@ -2240,15 +2281,17 @@ def shown_at(url):
     return page
 
 
-def read(source):
+def read(source, since=None):
     url = SOURCES[source]
     parser = sections if ".md" in url else releases if "/repos/" in url else feed
     page = shown_at(url)
     rows, found = {}, False
+    # Two weeks, or since the last look if that is longer ago.
+    start = min(since or float("inf"), time.time() - 14 * 86400)
     for title, at, body, link in parser(url, fetch(url)):
         found = True
-        # Eight is enough of what is older than two weeks. Never keep more than 64.
-        enough = len(rows) >= 64 or len(rows) >= ENTRIES and at is not None and time.time() - at > 14 * 86400
+        # Eight is enough of what is older. Never keep more than 64.
+        enough = len(rows) >= 64 or len(rows) >= ENTRIES and at is not None and at < start
         if enough or EARLY.search(title + " " + (link or "").partition("/releases/tag/")[2]):
             continue
         if row := entry(source, page, title, at, body, link):
@@ -2266,6 +2309,25 @@ def shown(url):
     return " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
 
 
+def excerpt(text):
+    """The start of a long page, and what stands around the amounts further down."""
+    # A cut inside a word could make another amount of it.
+    cut = lambda start, end: text[start:end] if end >= len(text) else text[start:end].rpartition(" ")[0]
+    amounts = [(text.rfind(" ", 0, max(amount.start() - 300, 0) + 1), amount.end() + 300)
+               for amount in re.finditer(r"[$€£] ?\d|\d ?[%€£]", text)]
+    for share in 1, 3 / 4, 1 / 2, 1 / 4:
+        parts = [[0, int(PAGE * share)]]
+        for start, end in amounts:
+            if start <= parts[-1][1]:
+                parts[-1][1] = max(parts[-1][1], end)
+            else:
+                parts.append([start, end])
+        shown = " … ".join(cut(*part).strip() for part in parts)
+        if len(shown) <= PAGE:
+            return shown
+    return shown[:PAGE].rpartition(" ")[0]
+
+
 def gone(url, words):
     """What the page of an offer no longer shows."""
     text = shown(url).lower()
@@ -2280,9 +2342,9 @@ def offers(pages):
     return {url: job.result() for url, job in jobs.items() if job in done and not job.exception()}
 
 
-def start(source):
+def start(source, since=None):
     # A daemon thread bounds DNS and a slow response alike.
-    return background(read, source)
+    return background(read, source, since)
 
 
 def main(names):
@@ -2315,7 +2377,7 @@ def main(names):
         return 0
     if len(names) == 2 and names[0] == "--offer-page":
         try:
-            page = {"text": shown(names[1])[:PAGE], "day": time.strftime("%Y-%m-%d", time.gmtime())}
+            page = {"text": excerpt(shown(names[1])), "day": time.strftime("%Y-%m-%d", time.gmtime())}
         except (ValueError, OSError, http.client.HTTPException):
             page = {}
         print(json.dumps(page))
@@ -2336,13 +2398,16 @@ def main(names):
     if names == ["--offers"]:
         print(json.dumps(offers(json.load(sys.stdin))))
         return 0
+    # `ollama@1767052800` was last read at that time.
+    since = {name: int(at) for name, _, at in (n.partition("@") for n in names) if at.isdecimal()}
+    names = [name if (name := n.partition("@")[0]) in since else n for n in names]
     unknown = [repr(n) for n in names if n not in SOURCES]
     if not names or unknown or len(set(names)) != len(names):
         problem = ("Unknown source: " + ", ".join(unknown) if unknown
                    else "A source is named twice. Name each one once" if names else "No source is named")
         print(problem + ". Choose from: " + ", ".join(SOURCES), file=sys.stderr)
         return 2
-    jobs = {name: start(name) for name in names}
+    jobs = {name: start(name, since.get(name)) for name in names}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)
     failed = {}
     for name, job in jobs.items():

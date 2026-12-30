@@ -1588,6 +1588,63 @@ fn a_tool_that_is_held_back_keeps_no_other_from_its_update() {
 
 #[cfg(unix)]
 #[test]
+fn an_update_that_broke_off_holds_back_only_its_own_version() {
+    let p = Pool::new();
+    let says = |state: &str, current: &str, available: &str| {
+        let mut said = software(p.now);
+        let row = &mut said["tools"]["codex"];
+        (row["state"], row["current"], row["available"]) =
+            (json!(state), json!(current), json!(available));
+        said
+    };
+    p.ok(&["upkeep", "configure", "--host", PEER, "--tool", "codex"]);
+    // It looks first, and only then updates.
+    let pass = |look: Value, apply: Value| {
+        let ssh = p.root().join("bin/ssh");
+        let text = format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\nprintf '%s\\n' \"$*\" >> \"$HOME/calls\"\n\
+             case \"$*\" in\n*--apply*) echo '{apply}';;\n*) echo '{look}';;\nesac\n"
+        );
+        write(&ssh, text);
+        private(&ssh, 0o700);
+        let last = p.ok(&["upkeep", "maintain"])["last"].clone();
+        let status = last["updates"][PEER]["actions"][0]["status"].as_str();
+        let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+        let applied = calls.lines().rfind(|line| line.contains("--apply"));
+        let to = applied
+            .unwrap()
+            .split("--expect-available ")
+            .nth(1)
+            .unwrap();
+        let to = to.split(' ').next().unwrap().to_owned();
+        (status.unwrap().to_owned(), to)
+    };
+    let asks = || {
+        let entries = p.ok(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "updater");
+        entries
+    };
+    let ready = |to: &str| says("available", "1.0.0", to);
+    let done = pass(ready("1.1.0"), says("failed", "1.0.0", "1.1.0"));
+    assert_eq!(done, ("failed".into(), "1.1.0".into()));
+    let done = pass(ready("1.1.0"), says("updated", "1.1.0", "1.1.0"));
+    assert_eq!(done, ("held".into(), "1.1.0".into()), "not a second time");
+    let [entry] = &asks()[..] else {
+        panic!("nobody says so")
+    };
+    assert_eq!(
+        entry["ask"],
+        format!("Update Codex on {PEER} by hand, because an update by Spool broke off.")
+    );
+
+    let done = pass(ready("1.2.0"), says("updated", "1.2.0", "1.2.0"));
+    assert_eq!(done, ("updated".into(), "1.2.0".into()));
+    assert_eq!(asks(), [Value::Null; 0]);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_update_waits_since_it_was_first_seen() {
     let p = Pool::new();
     let row = |current: &str, available: &str, more: Value| {

@@ -109,8 +109,9 @@ def safe_text(text):
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
         seen = set()
-        for c in text:
-            if c not in "\t\n\r" and not " " <= c <= "~":
+        # Skip printable ASCII and allowed whitespace in mixed notes.
+        for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
+            for c in run[0]:
                 if c not in seen:
                     require(unicodedata.category(c) not in ("Cc", "Cf", "Cs"), "control_characters")
                     seen.add(c)
@@ -217,6 +218,7 @@ def archive_member(stream, name, limit):
         require(expected is None or len(members) == expected, "unsupported_format")
         matches = [entry for entry in members if entry.filename == name]
         item = only(matches, "member_not_found_check_full_path_in_zip", "select_one_member")
+        require(item.volume == 0)
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)
@@ -279,9 +281,12 @@ def chatgpt(raw, args):
     seen, selected = set(), None
     current = row["current_node"]
     while current is not None:
-        require(isinstance(current, str) and current in nodes and current not in seen, "invalid_branch")
+        require(isinstance(current, str) and current not in seen, "invalid_branch")
+        try:
+            node = nodes[current]
+        except KeyError:
+            raise Refused("invalid_branch") from None
         seen.add(current)
-        node = nodes[current]
         require(isinstance(node, dict) and node.get("id") == current and "parent" in node)
         if current == args.message:
             selected = node.get("message")
@@ -346,7 +351,7 @@ def section(lines, title):
         elif depth and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
-            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3,}[^`]*$|~{3})[^ \t]"
+            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|>|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3,}[^`]*$|~{3})[^ \t]"
             if underline and (depth >= 2 or underline[1][0] == "=") and re.match(text, lines[i - 1]):
                 first = i - 1
                 while first and re.match(text, lines[first - 1]):

@@ -127,6 +127,28 @@ class Import(unittest.TestCase):
             with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
                 converter.chatgpt(b"", args)
 
+    def test_chatgpt_active_branch_looks_up_each_node_once(self):
+        class Nodes(dict):
+            lookups = 0
+
+            def __contains__(self, key):
+                self.lookups += 1
+                return super().__contains__(key)
+
+            def __getitem__(self, key):
+                self.lookups += 1
+                return super().__getitem__(key)
+
+        row = conversation()
+        row["mapping"] = Nodes(row["mapping"])
+        args = converter.parse(self.args("chatgpt", self.chat, *SCOPE))
+        with mock.patch.object(converter, "decode", return_value=[row]):
+            self.assertEqual(converter.chatgpt(b"", args), ("chatgpt-assistant", ANS))
+            self.assertEqual(row["mapping"].lookups, 3)
+            del row["mapping"]["start"]
+            with self.assertRaisesRegex(converter.Refused, "invalid_branch"):
+                converter.chatgpt(b"", args)
+
     def test_missing_conversation_says_to_check_id_and_file(self):
         other = self.root / "conversations-002.json"
         row = conversation()
@@ -282,7 +304,8 @@ class Import(unittest.TestCase):
         raw = archive([("summary.md", ANS)])
         end = raw.rfind(b"PK\x05\x06")
         args = self.args("claude-memory", bundle, "--member", "summary.md")
-        for offset in (end + 4, end + 6):
+        entry = raw.rfind(b"PK\x01\x02")
+        for offset in (end + 4, end + 6, entry + 34):
             bundle.write_bytes(raw[:offset] + b"\x01" + raw[offset + 1:])
             with self.subTest(offset=offset):
                 with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
@@ -376,6 +399,20 @@ class Import(unittest.TestCase):
         self.note.write_text(chosen + "\n\nNext section\ncontinues here\n---\nPRIVATE_BODY\n", encoding="utf-8")
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
+
+    def test_horizontal_rule_after_a_blockquote_keeps_the_selected_section(self):
+        for quote in (">Quoted text", ">>Nested quote", ">"):
+            chosen = ["## Summary", ANS, quote, "---", "More"]
+            lines = chosen + ["## Other", "PRIVATE_BODY"]
+            with self.subTest(quote=quote):
+                self.assertEqual(converter.section(lines, "Summary"), chosen)
+
+    def test_horizontal_rule_after_an_empty_list_item_keeps_the_selected_section(self):
+        for marker in ("-", "+", "*", "1.", "1)"):
+            chosen = ["## Summary", "", marker + " " + ANS, marker, "---", "More"]
+            lines = chosen + ["## Other", "PRIVATE_BODY"]
+            with self.subTest(marker=marker):
+                self.assertEqual(converter.section(lines, "Summary"), chosen)
 
     def test_underlined_heading_does_not_cross_a_horizontal_rule(self):
         for rule in ("***", "___", "** *", "_ _ _", "-- -"):
@@ -546,6 +583,31 @@ class Import(unittest.TestCase):
         with mock.patch.object(converter.unicodedata, "normalize", wraps=normalize) as scan:
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
+
+    def test_mixed_note_skips_printable_ascii_in_character_loop(self):
+        # Count characters passed to the loop directly or in matched runs.
+        class Text(str):
+            steps = 0
+
+            def __iter__(self):
+                for c in str.__iter__(self):
+                    Text.steps += 1
+                    yield c
+
+        finditer = converter.re.finditer
+
+        def counted(pattern, text):
+            for match in finditer(pattern, text):
+                Text.steps += len(match[0])
+                yield match
+
+        note = Text("Ship now.\n" * 200 + "Café 東京")
+        with mock.patch.object(converter.re, "finditer", side_effect=counted):
+            converter.safe_text(note)
+        self.assertEqual(Text.steps, 3)
+        for c in ("\x00", "\x7f", "\u202e"):
+            with self.subTest(c=c), self.assertRaisesRegex(converter.Refused, "control_characters"):
+                converter.safe_text(note + c)
 
     def test_repeated_characters_lookup_their_category_once(self):
         category = converter.unicodedata.category
