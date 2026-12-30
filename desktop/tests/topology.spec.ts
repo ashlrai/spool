@@ -578,3 +578,42 @@ test('fleet map keeps distinct declared accelerator routes apart without claimin
   await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"Devin VM · G4"')
   await expect(page.locator('.rsRow')).toHaveCount(1)
 })
+
+test('fleet threads and their nodes fit the smallest text-size viewport without sideways scrolling',async({page})=>{
+  await page.setViewportSize({width:585,height:877})
+  const {map,spot,errors}=await boot(page,s=>{
+    fleet(s)
+    s.workers.devin.model='swe-2.1'
+  })
+  const scroller=page.locator('.tpScroll').first()
+  await expect(map).toBeVisible()
+  const picture=process.env.SPOOL_PICTURES
+  if(picture)for(const theme of ['light','dark']){
+    await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
+    await page.locator('.tpMap').first().screenshot({path:`${picture}/fleet-fit-585-${theme}.png`})
+  }
+  await expect.poll(()=>scroller.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  const boxes=()=>map.locator('[data-spot]').evaluateAll(list=>list.map(e=>{
+    const r=e.getBoundingClientRect(),parent=e.closest('.tpScroll')!.getBoundingClientRect()
+    return {left:r.left-parent.left,right:r.right-parent.right,top:r.top,bottom:r.bottom}
+  }))
+  const cards=await boxes()
+  for(const [i,b] of cards.entries()){
+    expect(b.left).toBeGreaterThanOrEqual(0)
+    expect(b.right).toBeLessThanOrEqual(0)
+    if(i)expect(b.top).toBeGreaterThan(cards[i-1].bottom)
+  }
+  const host=spot(/^This computer, 1 agent/),tool=spot(/^cli, on This computer,/)
+  await host.focus()
+  await host.press('ArrowRight')
+  await expect(tool).toBeFocused()
+  const model=map.getByRole('button',{name:/^swe-2.1,/i})
+  await expect(model).toBeVisible()
+  await page.setViewportSize({width:1440,height:930})
+  await expect.poll(async()=>new Set((await boxes()).map(b=>b.left)).size).toBe(3)
+  await expect(tool).toBeFocused()
+  await page.setViewportSize({width:585,height:877})
+  await expect.poll(async()=>new Set((await boxes()).map(b=>b.left)).size).toBe(1)
+  await expect(tool).toBeFocused()
+  expect(errors).toEqual([])
+})
