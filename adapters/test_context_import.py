@@ -547,6 +547,31 @@ class Import(unittest.TestCase):
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
 
+    def test_mixed_note_skips_printable_ascii_in_character_loop(self):
+        # Count characters passed to the loop directly or in matched runs.
+        class Text(str):
+            steps = 0
+
+            def __iter__(self):
+                for c in str.__iter__(self):
+                    Text.steps += 1
+                    yield c
+
+        finditer = converter.re.finditer
+
+        def counted(pattern, text):
+            for match in finditer(pattern, text):
+                Text.steps += len(match[0])
+                yield match
+
+        note = Text("Ship now.\n" * 200 + "Café 東京")
+        with mock.patch.object(converter.re, "finditer", side_effect=counted):
+            converter.safe_text(note)
+        self.assertEqual(Text.steps, 3)
+        for c in ("\x00", "\x7f", "\u202e"):
+            with self.subTest(c=c), self.assertRaisesRegex(converter.Refused, "control_characters"):
+                converter.safe_text(note + c)
+
     def test_repeated_characters_lookup_their_category_once(self):
         category = converter.unicodedata.category
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:

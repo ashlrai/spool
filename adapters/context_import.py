@@ -109,8 +109,9 @@ def safe_text(text):
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
         seen = set()
-        for c in text:
-            if c not in "\t\n\r" and not " " <= c <= "~":
+        # Skip printable ASCII and allowed whitespace in mixed notes.
+        for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
+            for c in run[0]:
                 if c not in seen:
                     require(unicodedata.category(c) not in ("Cc", "Cf", "Cs"), "control_characters")
                     seen.add(c)
