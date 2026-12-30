@@ -140,12 +140,11 @@ fn valid_stem(stem: &str) -> bool {
     }
 }
 
-/// Legacy v0.1.x `store::save` staged `.tmpXXXXXX` files directly in `finishing/`.
-fn is_legacy_temp_name(name: &OsStr) -> bool {
-    let Some(rest) = name.to_str().and_then(|s| s.strip_prefix(".tmp")) else {
-        return false;
-    };
-    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+/// Neither a list nor a lock, such as what the Finder of a Mac leaves in a folder, or the
+/// half of a save by an older version. It says nothing about a shift.
+fn is_stray(name: &OsStr) -> bool {
+    let end = Path::new(name).extension().and_then(OsStr::to_str);
+    !matches!(end, Some("json" | "lock"))
 }
 
 fn parse_entry_name(name: &OsStr) -> Option<(&str, EntryKind)> {
@@ -463,7 +462,7 @@ impl Queue<'_> {
             let entry = item?;
             ensure!(entry.file_type()?.is_file(), "unsafe finishing entry");
             let file_name = entry.file_name();
-            if is_legacy_temp_name(&file_name) {
+            if is_stray(&file_name) {
                 continue;
             }
             let Some((stem, kind)) = parse_entry_name(&file_name) else {
@@ -551,9 +550,6 @@ impl Queue<'_> {
                 continue;
             }
             let file_name = item.file_name();
-            if is_legacy_temp_name(&file_name) {
-                continue;
-            }
             let Some((stem, kind)) = parse_entry_name(&file_name) else {
                 continue;
             };
@@ -780,17 +776,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_temp_files_ignored_without_deletion_while_unsafe_names_fail_closed() {
+    fn stray_files_are_ignored_without_deletion_while_unsafe_names_fail_closed() {
         let dir = tempdir().unwrap();
         let queue = Queue::new(dir.path());
         let folder = queue.dir.join("finishing");
         fs::create_dir_all(&folder).unwrap();
 
-        let legacy_tmp = folder.join(".tmpAb12Cd");
-        fs::write(&legacy_tmp, "partial legacy save").unwrap();
-        assert_eq!(queue.finishing(), Inventory::Known(BTreeSet::new()));
-        queue.forget_dead_shifts();
-        assert!(legacy_tmp.exists());
+        for name in [".tmpAb12Cd", ".DS_Store"] {
+            let stray = folder.join(name);
+            fs::write(&stray, "partial legacy save").unwrap();
+            assert_eq!(queue.finishing(), Inventory::Known(BTreeSet::new()));
+            queue.forget_dead_shifts();
+            assert!(stray.exists());
+        }
 
         // Malformed .tmp.json / unsafe names still fail closed.
         let bad_tmp = folder.join(".tmp.json");

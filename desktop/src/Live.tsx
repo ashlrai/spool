@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, blockedBy, count, duration, failing, jobName, jobsOf, runJob, runName, running, time, usd, waits, workerName } from './model'
+import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, runJob, runName, running, time, usd, waits, workerName } from './model'
 import { useLasting } from './lasting'
 import { Slide } from './motion'
 import type { AtWork } from './inventory'
@@ -287,6 +287,7 @@ const idleSays={
   other:'For no reason that Spool knows',
   // A shift writes the phrases above. These are true while there is none, or it ends.
   nobody:'Nobody runs the queue',
+  elsewhere:'Another computer works on the queue',
   no_more:'The queue starts no more jobs for now',
 } as const
 type IdleWhy=keyof typeof idleSays
@@ -315,6 +316,7 @@ function idleWhy(s:Snapshot,id:string,w:Worker):string|null{
   if(!waiting)return idleSays.no_job
   const held=heldWhy(s,w)
   if(held)return idleSays[held]
+  if(elsewhere(s))return idleSays.elsewhere
   if(!running(s)||failing(s))return idleSays.nobody
   if(s.queue.stopping||s.queue.hold&&s.queue.hold.until>s.as_of)return idleSays.no_more
   return canTake(s,id)?idleSays.other:idleSays.no_fitting_job

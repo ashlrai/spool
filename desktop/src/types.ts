@@ -127,8 +127,9 @@ export type Snapshot = {
     hold?:{reason:'update'; until:number}
     /** Jobs that ended longer ago than the ten thousand that are listed. */
     older?:number
-    // Starts again after each shift, until somebody stops it. The last one can have failed.
-    kept?:{error:string|null}|null}
+    // Starts again after each shift, until somebody stops it. The last one can have failed, or
+    // another computer that shares the queue works on it now.
+    kept?:{error:string|null;waits?:string}|null}
   inbox?:Inbox
   /** What stands still, the most expensive first. Nothing while all goes on. */
   still?:Still[]

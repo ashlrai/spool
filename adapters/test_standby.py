@@ -159,6 +159,11 @@ class StandbyTests(unittest.TestCase):
         self.until("both to be there", lambda: "goes on once it is quiet" in standby.says())
         time.sleep(2)
         self.assertEqual(standby.calls(), [], "the laptop is there")
+        # What the app and the leader say about it.
+        seen = standby.spool("status")
+        self.assertIn("goes on once it is quiet", seen["queue"]["kept"]["waits"])
+        self.assertEqual(seen["next"], "other_computer")
+        self.assertNotIn("waits", laptop.spool("status")["queue"]["kept"])
 
         laptop.tell(signal.SIGSTOP)
         # The laptop has the only place with its open call. That is over a minute after it left.
