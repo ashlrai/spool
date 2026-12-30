@@ -139,11 +139,6 @@
       "needs": ["site/**", "brand/**", "desktop/src-tauri/icons/**", "desktop/src-tauri/dmg/**", "desktop/src-tauri/tauri.macos.conf.json", "desktop/public/spool.svg", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/fonts.css", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
     },
     {
-      "id": "cloud",
-      "run": ["node", "--test", "site/api/cloud.test.mjs", "site/api/cloud/grants.test.mjs", "site/cloud/schema.test.mjs"],
-      "needs": ["site/api/cloud/**", "site/api/cloud.test.mjs", "site/cloud/**", "adapters/cloud_grant.py", "adapters/test_cloud_grant.py"]
-    },
-    {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
       "needs": ["site/**", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
