@@ -371,13 +371,12 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
                 // What a person chose on this computer stays.
                 spent.off = choice.off.clone();
                 spent.uses.append(&mut here.uses.clone());
-                ensure!(
-                    here.spent.is_empty() && here.pending.is_empty()
-                        || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?,
-                    "this factory has already counted calls of its own"
-                );
-                *here = spent;
-                return Ok(());
+                let unused = here.spent.is_empty() && here.pending.is_empty();
+                if unused || json!(&*here) == json!(spent) {
+                    *here = spent;
+                    return Ok(());
+                }
+                here.uses = spent.uses.clone();
             }
             // Who is signed in here and what is out of order here says nothing about the
             // other computer. What an account used does, wherever that was.

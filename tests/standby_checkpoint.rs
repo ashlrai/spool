@@ -713,15 +713,6 @@ fn a_checkpoint_never_covers_what_a_factory_has() {
     assert!(!state(own_job).join("runs").exists());
 
     let other = working();
-    let own_calls = other.path();
-    write(
-        &state(own_calls).join("capacity.json"),
-        r#"{"spent":{"local":3},"pending":{}}"#,
-    );
-    refused(&restore(own_calls, &checkpoint), "already counted calls");
-    assert!(!state(own_calls).join("queue/jobs").exists());
-
-    let other = working();
     let own_run = other.path();
     let record = state(own_run).join("runs/q-theirs/record.json");
     write(&record, "{}");
@@ -1312,6 +1303,52 @@ fn what_both_used_of_a_limit_counts_together() {
     // The way there adds up as well.
     hand_over(laptop, standby);
     assert_eq!(work(standby)["counts"], json!({"verified":4,"blocked":1}));
+}
+
+/// As somebody does who wants to see first whether its agents work.
+#[test]
+fn a_standby_that_was_tried_by_hand_takes_over_and_all_calls_add_up() {
+    let (laptop, standby) = limited(20);
+    let (laptop, standby) = (laptop.path(), standby.path());
+    add(standby, "try", 10);
+    fs::remove_dir_all(state(standby)).unwrap();
+    let args = [
+        "--pool",
+        "pool.json",
+        "run",
+        "try/mission.json",
+        "--id",
+        "by-hand",
+    ];
+    assert!(invoke(standby, &args).status.success());
+    let ledger = state(standby).join("capacity.json");
+    let mut capacity: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    let call = json!({"groups":["local"],"role":"writer","step":1,"total_units":1,
+        "until":4_102_444_800_u64});
+    capacity["pending"]["open-here"] = call;
+    capacity["uses"] = json!({"local":{"how":"leftover"}});
+    fs::write(&ledger, capacity.to_string()).unwrap();
+
+    for id in ["one", "two"] {
+        add(laptop, id, 10);
+    }
+    work(laptop);
+    add(laptop, "three", 10);
+    let checkpoint = export(laptop);
+    // The first try ends after the calls were counted.
+    let plans = state(standby).join("queue/plans");
+    write(&plans, "in the way");
+    assert!(!restore(standby, &checkpoint).status.success());
+    fs::remove_file(plans).unwrap();
+    for _ in 0..2 {
+        let out = restore(standby, &checkpoint);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        assert_eq!((spent(standby), used(standby)), (json!(3), json!(3)));
+    }
+    let capacity = &export(standby)["capacity"];
+    assert!(capacity["pending"]["open-here"].is_object());
+    assert_eq!(capacity["uses"]["local"]["how"], "leftover");
 }
 
 #[test]
