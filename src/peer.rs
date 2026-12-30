@@ -1,6 +1,6 @@
 //! Provision one fixed, public adapter over an existing trusted SSH route.
 //! The peer never receives pool data, provider settings or sign-in material.
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod common;
 
 use crate::{
@@ -427,11 +427,6 @@ fn process(
         }
     }
     Ok(json!(report))
-}
-
-/// The allowlisted queue checkpoint a standby can resume. No vault.
-pub fn checkpoint_export(state: &Path) -> Result<Value> {
-    checkpoint::export(state)
 }
 
 pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Value> {
