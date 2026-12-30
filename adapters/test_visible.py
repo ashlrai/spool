@@ -835,7 +835,12 @@ for (const bad of [
   (_,r,c)=>{ c.value="Next page"; c.closest=s=>s.includes("form"); },
   (_,r,c)=>{ c.value=""; c.getAttribute=()=>" Next\n  page "; },
 ]) if (project(bad)!=="") process.exit(2);
-const more = count => t => t.tBodies.push({rows:Array.from({length:count}, row)});
+const more = (count, total = null) => t => {
+    t.tBodies.push({rows:Array.from({length:count}, row)});
+    t.getAttribute = name => name === "aria-rowcount" ? total : null;
+};
+if (project(more(18, "21")).length !== 20) process.exit(7);
+if (project(more(18, "22")) !== "" || checks !== 5) process.exit(8);
 if (project(more(30)).length !== 32) process.exit(3);
 // Only the four headers and the table itself need visibility checks.
 if (project(more(31)) !== "" || checks !== 5) process.exit(4);

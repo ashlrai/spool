@@ -169,7 +169,10 @@ _TABLE = r"""
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies);
-    if (bodies.reduce((n, body) => n + body.rows.length, 0) > 32) return '';
+    const count = bodies.reduce((n, body) => n + body.rows.length, 0);
+    if (count > 32) return '';
+    const total = table.getAttribute('aria-rowcount');
+    if (total !== null && total !== String(count + 1)) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
@@ -184,8 +187,6 @@ _TABLE = r"""
             rows.push(cells.map(text));
         }
     }
-    const total = table.getAttribute('aria-rowcount');
-    if (total !== null && total !== String(rows.length + 1)) return '';
 """
 
 _BUTTONS = r"""
