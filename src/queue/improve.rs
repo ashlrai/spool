@@ -2094,11 +2094,46 @@ impl Round<'_> {
         Ok(woke)
     }
 
+    /// It is on the branch now.
+    fn landed(&mut self, index: usize) {
+        let change = &mut self.progress.log[index];
+        change.turn(State::Landed);
+        if self.program.ship.is_none() {
+            // Nothing here waits for a number.
+            _ = change.arrived(self.q.state, &self.tree.branch, None);
+        }
+    }
+
+    /// What was to land when something cut it off is on the branch, or it is not. Without
+    /// a look it would land a second time, as an empty commit.
+    fn recall(&mut self) -> Result<()> {
+        for index in 0..self.progress.log.len() {
+            let change = &mut self.progress.log[index];
+            let Some(commit) = change
+                .commit
+                .clone()
+                .filter(|_| change.state == State::Landing)
+            else {
+                continue;
+            };
+            let since = format!("{commit}..HEAD");
+            if self.tree.within(&commit, "HEAD")? && !self.tree.left_out(&since)?.contains(&commit)
+            {
+                eprintln!("{} is on the branch already", change.job);
+                self.landed(index);
+            } else {
+                (change.commit, change.lines) = (None, None);
+            }
+        }
+        Ok(())
+    }
+
     /// Everything accepted so far takes off together, for one run of the checks.
     fn depart(&mut self) -> Result<()> {
         if self.grounded.is_some_and(|until| Instant::now() < until) {
             return Ok(());
         }
+        self.recall()?;
         let (mut changes, mut patches, mut spoiled) = (vec![], vec![], vec![]);
         let waiting = self.progress.log.iter();
         let mut landing: Vec<_> = waiting.filter(|c| c.state == State::Landing).collect();
@@ -2193,14 +2228,23 @@ impl Round<'_> {
             last = self.tree.meet(&mut made)?;
         }
         if let (Trial::Passed, Some(last)) = (&trial, last) {
+            // Whoever goes on after a kill has to know which commits these are.
+            for ((job, lines), commit) in flight.changes.iter().zip(&made) {
+                let change = self.progress.log.iter_mut().find(|c| c.job == *job);
+                let change = change.context("missing change")?;
+                change.commit.clone_from(commit);
+                change.lines = commit.as_ref().map(|_| *lines);
+            }
+            self.save()?;
             self.tree.advance(&head, &last)?;
             self.progress.sound = last;
         }
         self.progress.trouble = None;
         let rows = flight.changes.into_iter().zip(made).enumerate();
-        for (index, ((job, lines), commit)) in rows {
-            let change = self.progress.log.iter_mut().find(|c| c.job == job);
-            let change = change.context("missing change")?;
+        for (index, ((job, _), commit)) in rows {
+            let at = self.progress.log.iter().position(|c| c.job == job);
+            let at = at.context("missing change")?;
+            let change = &mut self.progress.log[at];
             let taken = named.remove(&index);
             match &trial {
                 // It can be another one's fault. So it gets a second try.
@@ -2209,15 +2253,7 @@ impl Round<'_> {
                     change.turn(State::Broke);
                     change.why = taken;
                 }
-                Trial::Passed if commit.is_some() => {
-                    change.turn(State::Landed);
-                    change.commit = commit;
-                    change.lines = Some(lines);
-                    if self.program.ship.is_none() {
-                        // Nothing here waits for a number.
-                        _ = change.arrived(self.q.state, &self.tree.branch, None);
-                    }
-                }
+                Trial::Passed if commit.is_some() => self.landed(at),
                 Trial::Passed => change.turn(State::Overtaken),
                 Trial::Broke(first, failing) if *first == index => {
                     change.turn(State::Broke);
@@ -3080,6 +3116,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         others: Default::default(),
     };
     p.fit()?;
+    p.recall()?;
     p.save()?;
     p.progress.trials.follow(p.program.trial);
     if opts.plan {

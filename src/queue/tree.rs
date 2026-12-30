@@ -226,7 +226,7 @@ impl Tree {
     }
 
     /// Whether one commit is part of the history of another one.
-    fn within(&self, a: &str, b: &str) -> Result<bool> {
+    pub(super) fn within(&self, a: &str, b: &str) -> Result<bool> {
         let args = ["merge-base", "--is-ancestor", a, b];
         Ok(self.git(&args, &[])?.success)
     }

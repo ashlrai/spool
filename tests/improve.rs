@@ -1113,6 +1113,97 @@ fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
     assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
 }
 
+#[cfg(unix)]
+impl Factory {
+    /// One pass whose `git` kills the loop right `before` or `after` it moves the branch.
+    fn killed(&self, when: &str) {
+        use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
+        let find = Command::new("sh").args(["-c", "command -v git"]).output();
+        let git = String::from_utf8(find.unwrap().stdout).unwrap();
+        let git = git.trim();
+        let moves = match when {
+            "before" => "",
+            _ => &format!("{git} \"$@\"; "),
+        };
+        let bin = self.root().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let text = format!(
+            "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*) {moves}kill -9 $PPID; exit 1;; esac\nexec {git} \"$@\"\n"
+        );
+        fs::write(bin.join("git"), text).unwrap();
+        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let out = self.run(&["improve", "run", "improve.json"]);
+        assert_eq!(out.status.signal(), Some(9), "{out:?}");
+        fs::remove_file(bin.join("git")).unwrap();
+    }
+
+    /// How many changes are on this branch of the project. None is empty.
+    fn on(&self, branch: &str) -> usize {
+        let log = ["log", "--no-merges", "--name-only", "-z", "--format=%x01%b"];
+        let log = self.git(&[&log[..], &[branch, "--"]].concat());
+        let own = log.split('\x01').filter(|one| one.contains("Spool-Job: "));
+        own.inspect(|one| assert!(one.contains(".py"), "a commit without a change: {one}"))
+            .count()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_loop_that_is_killed_while_it_moves_its_branch_lands_each_change_once() {
+    let f = four_wait("import a, b, c, d");
+    f.killed("before");
+    assert_eq!(f.on("spool/improve"), 0);
+    f.killed("after");
+    assert_eq!(f.on("spool/improve"), 4);
+    // With `at_once` each lands by itself, so only some can be there.
+    f.git(&["update-ref", "refs/heads/spool/improve", "spool/improve~2"]);
+    let done = f.pass();
+    assert_eq!((&done["landed"], f.on("spool/improve")), (&json!(4), 4));
+    assert_eq!((&done["lines"], &done["broke"]), (&json!(4), &json!(0)));
+    for landed in done["landings"].as_array().unwrap() {
+        let commit = landed["commit"].as_str().unwrap();
+        let said = f.git(&["log", "-1", "--format=%B", commit]);
+        let job = landed["job"].as_str().unwrap();
+        assert!(said.contains(&format!("Spool-Job: {job}\n")), "{landed}");
+    }
+    assert_eq!(f.json(&["analytics"])["way"]["week"]["landed"], 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_is_taken_back_once_although_the_loop_is_killed_there() {
+    let f = not_repaired();
+    f.killed("after");
+    let done = f.pass();
+    assert_eq!(done["faults"]["open"], 0);
+    assert_eq!(
+        (&done["taken_back"], &done["overtaken"]),
+        (&json!(1), &json!(0))
+    );
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    assert_eq!(f.on("spool/improve"), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_landed_right_before_a_kill_is_sent_merged_and_released_once() {
+    let f = Factory::new();
+    f.turns(2);
+    f.ships();
+    let count = format!("echo one >> {:?}", f.root().join("released"));
+    let ship = json!({"every_minutes":0,"then":["sh","-c",count]});
+    edit(&f.root().join("improve.json"), |plan| {
+        plan["ship"] = ship.clone()
+    });
+    f.killed("after");
+    f.until("merged", json!(1));
+    f.turns(3);
+    assert_eq!((f.called("\"create\""), f.called("\"merge\"")), (1, 1));
+    let released = fs::read_to_string(f.root().join("released")).unwrap();
+    assert_eq!(released, "one\n");
+    assert_eq!(f.on("origin/main"), 1);
+}
+
 #[test]
 fn new_files_that_an_interrupted_round_left_behind_are_removed() {
     let f = Factory::new();
