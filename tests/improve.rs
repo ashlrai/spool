@@ -2017,9 +2017,9 @@ fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
     for (whole, lost, runs, tidied) in [
         // Only what clashes is made again, so all of it is put in order once.
         ("import a, b, c, d", "a", 1, 1),
-        // Together they fail. Then each is made again. One is found, and the others pass
-        // without it. Only the change after it is put in order again, not the one before.
-        ("import a, b, c, d\nassert c.value() == 0", "ac", 2, 5),
+        // Together they fail. A few states of the branch tell with which one, and the others
+        // pass without it.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 3, 2),
     ] {
         let f = four_meet(theirs, whole);
         assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
