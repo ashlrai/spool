@@ -209,6 +209,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
     elif MAC:
         require(profile is None)
+    if until <= time.monotonic():
+        raise TimeoutError()
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              start_new_session=not WINDOWS,

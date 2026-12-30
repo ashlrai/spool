@@ -548,6 +548,21 @@ class InventoryTests(unittest.TestCase):
             row = cloud.report()["providers"]["codex"]
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_slow_sandbox_check_does_not_launch_an_expired_probe(self):
+        clock = Mock()
+
+        def sandbox_exec(is_file):
+            clock.monotonic.return_value = 1
+            return True
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "time", clock), patch.object(cloud, "sandbox_exec", sandbox_exec), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            for deadline, wait in ((1, 4), (4, 1)):
+                clock.monotonic.return_value = 0
+                with self.assertRaises(TimeoutError):
+                    cloud.run("never", ["--help"], self.root, deadline, wait=wait)
+
     def test_slow_first_start_does_not_fail_the_cli(self):
         needs = iter(((9, b"codex-cli 0.179.0"), (1, b"Usage: codex [OPTIONS]")))
         child = Mock(returncode=0)
