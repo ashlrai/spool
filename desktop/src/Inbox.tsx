@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
-import { helpFor } from './accounts'
+import { creditOf, helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
@@ -57,7 +57,7 @@ function go(app:App,{job,account,key,provider,host}:Entry,to:string){
     }
     case 'credit':{
       const of=snapshot!.accounts?.find(a=>a.id===account)
-      return of?open({type:'credit',account:of}):navigate('usage')
+      return of&&creditOf(of)?open({type:'credit',account:of}):navigate('usage')
     }
     case 'key':{
       const of=snapshot!.accounts?.find(a=>a.id===account)
@@ -178,12 +178,11 @@ export function Tell({app}:{app:App}){
 }
 /** What an answer brought about some minutes ago. */
 function News({app}:{app:App}){
-  const undo=(id:string)=>{
-    if(!app.requireTrust())return
-    void app.call({op:'answer',ids:id,answer:'undo'}).then(()=>app.pull())
-  }
+  const undo=(id:string)=>void app.perform(async()=>{
+    if(app.requireTrust()){await app.call({op:'answer',ids:id,answer:'undo'});await app.pull()}
+  })
   return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}
-    {n.undo&&<button className="link" onClick={()=>undo(n.id)}>Undo</button>}</p>)}</>
+    {n.undo&&<button className="link" disabled={app.pendingOp} onClick={()=>undo(n.id)}>Undo</button>}</p>)}</>
 }
 /** What the leader decided, from the list Home reads alone. Undo asks the question again. */
 function Decided({app}:{app:App}){

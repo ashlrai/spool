@@ -638,3 +638,20 @@ test('a page with a fault leaves the rest of the window as it is',async({page})=
   await expect(main(page).getByRole('heading',{level:1})).toBeVisible()
   await expect(main(page).getByRole('alert')).toHaveCount(0)
 })
+
+test('an Undo beside an answer says when it fails, and goes out once',async({page,native})=>{
+  await show(page,native,[],{done:[{id:'held-parser-errors',says:'You canceled “Parser errors”.',at:now,undo:true}]})
+  await answer(page,'answer','Another Spool answers right now. Try again in a moment.',true)
+  await button(page,'Undo').click()
+  await expect(page.getByRole('alert')).toContainText('Another Spool answers right now.')
+  await page.evaluate(()=>{
+    const w=window as unknown as {undone:number;answered:()=>void;__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string}})=>unknown}},real=w.__TAURI_INTERNALS__.invoke
+    w.undone=0
+    w.__TAURI_INTERNALS__.invoke=(command,frame)=>frame.request.op==='answer'?(w.undone++,new Promise<void>(done=>{w.answered=done})):real(command,frame)
+  })
+  await button(page,'Undo').click()
+  await expect(button(page,'Undo')).toBeDisabled()
+  await page.evaluate(()=>(window as unknown as {answered:()=>void}).answered())
+  await expect(button(page,'Undo')).toBeEnabled()
+  expect(await page.evaluate(()=>(window as unknown as {undone:number}).undone)).toBe(1)
+})
