@@ -616,6 +616,41 @@ fn groups_can_be_picked_and_kept_to_one_system() {
 }
 
 #[test]
+fn shares_deal_out_the_long_checks_and_move_no_other() {
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let groups = ids.map(|id| json!({"id":id,"run":["true"],"needs":["file"]}));
+    let repo = Repo::new(json!(groups), &[("file", "")]);
+    let share = |part: &str, more: &[&str]| {
+        let (ok, out) = repo.check(&[&["--part", part, "--list"], more].concat());
+        assert!(ok, "{out}");
+        let rows = out["run"].as_array().unwrap();
+        let ids = rows.iter().map(|r| r["id"].as_str().unwrap().to_owned());
+        ids.collect::<std::collections::BTreeSet<_>>()
+    };
+    // The last name is no check. A list may be older than the project.
+    let long = ["--long", "f,a,c,e", "--long", "h,gone"];
+    for parts in [&["1/2", "2/2"][..], &["1/3", "2/3", "3/3"]] {
+        let usual: Vec<_> = parts.iter().map(|part| share(part, &[])).collect();
+        let dealt: Vec<_> = parts.iter().map(|part| share(part, &long)).collect();
+        let mut all: Vec<_> = dealt.iter().flatten().map(String::as_str).collect();
+        all.sort_unstable();
+        assert_eq!(all, ids);
+        let place = |shares: &[std::collections::BTreeSet<String>], id| {
+            shares.iter().position(|share| share.contains(id)).unwrap()
+        };
+        let turns = ["f", "a", "c", "e", "h"].map(|id| place(&dealt, id));
+        let there_and_back = match parts.len() {
+            2 => [0, 1, 1, 0, 0],
+            _ => [0, 1, 2, 2, 1],
+        };
+        assert_eq!(turns, there_and_back);
+        for id in ["b", "d", "g"] {
+            assert_eq!(place(&dealt, id), place(&usual, id), "{id}");
+        }
+    }
+}
+
+#[test]
 fn a_second_try_uses_the_build_that_is_there() {
     let build = json!(["sh", "-c", "mkdir out && echo yes > out/built"]);
     let repo = Repo::new(
