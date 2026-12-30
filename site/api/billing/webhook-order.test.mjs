@@ -33,7 +33,7 @@ async function fixture() {
     const row = await store.entitlement(user)
     return [row?.plan, row?.status, row?.stripe_subscription_id]
   }
-  return { send }
+  return { send, store }
 }
 
 const updated = 'customer.subscription.updated', deleted = 'customer.subscription.deleted', completed = 'checkout.session.completed'
@@ -68,4 +68,20 @@ test('two events of one second both count, and so does one without a time', asyn
   await send(100, updated, plan('sub_1', 'incomplete'))
   assert.deepEqual(await send(100, completed, bought), ['pro', 'active', 'sub_1'])
   assert.deepEqual(await send(undefined, updated, plan('sub_1', 'past_due')), ['pro', 'past_due', 'sub_1'])
+})
+
+test('the price says for how long a plan is paid, also after a change that the purchase did not know', async () => {
+  const { send, store } = await fixture()
+  const interval = async () => (await store.entitlement(user)).interval
+  await send(100, completed, { ...bought, metadata: { plan_id: 'pro', interval: 'month' } })
+  assert.equal(await interval(), 'month')
+  // Stripe keeps the words of the purchase with the subscription for good.
+  const yearly = plan('sub_1', 'active')
+  yearly.metadata.interval = 'month'
+  yearly.items.data[0].price.recurring.interval = 'year'
+  await send(200, updated, yearly)
+  assert.equal(await interval(), 'year')
+  delete yearly.items.data[0].price.recurring
+  await send(300, updated, yearly)
+  assert.equal(await interval(), 'month')
 })
