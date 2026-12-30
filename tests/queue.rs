@@ -1170,6 +1170,30 @@ fn who_waited_for_a_worker_gets_it_in_the_round_that_sees_it_ready_again() {
 }
 
 #[test]
+fn a_job_begun_with_a_worker_goes_on_before_a_new_one_once_it_is_ready_again() {
+    let q = Queue::new();
+    let away = q.root().join("a.offline");
+    q.add_retry();
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    q.shift(&["--live"], || {
+        q.wait("checkpoint-retry.started");
+        // Its first answer fails the check, and nobody is there for the second.
+        fs::write(&away, "").unwrap();
+        fs::write(q.root().join("release"), "").unwrap();
+        q.until("pause", || {
+            q.json(&["status", "checkpoint-retry"])["status"] == "paused"
+        });
+        fs::remove_file(&away).unwrap();
+        q.add("last", &["a"], 0);
+        q.until("three calls", || q.calls().lines().count() == 3);
+    });
+    assert_eq!(
+        q.calls(),
+        "checkpoint-retry a\ncheckpoint-retry a\nlast a\n"
+    );
+}
+
+#[test]
 fn unrelated_completions_do_not_repeat_offline_probes() {
     let q = Queue::new();
     fs::write(q.root().join("b.offline"), "").unwrap();
