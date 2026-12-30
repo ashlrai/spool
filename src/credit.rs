@@ -269,16 +269,18 @@ pub struct Options {
     ended: bool,
 }
 
-/// What `--ended` says.
-fn told(pool: &Pool, id: &str, past: &[Ended], at: u64) -> Value {
+/// What `--ended` says. Without a credit, nobody ever said what is left.
+fn told(pool: &Pool, id: &str, credit: Option<&Credit>, at: u64) -> Value {
     let name = holdings::called(pool, id);
-    let text = match past.first() {
-        None => format!("{name}: what was left of a credit that ended is unknown."),
-        Some(last) => format!(
+    let past = credit.map(|credit| credit.past(at));
+    let text = match past.as_deref() {
+        None => format!("{name}: nobody entered a credit, so what was left of one is unknown."),
+        Some([]) => format!("{name}: no credit that was entered has ended yet."),
+        Some([last, ..]) => format!(
             "{name}: {} of {} was left when it ended {} ago. What Spool's own calls used of it is {}.",
             usd(last.left),
             usd(last.of),
-            countdown(at - last.at),
+            countdown(at.saturating_sub(last.at)),
             last.used.map_or("unknown".into(), usd),
         ),
     };
@@ -286,7 +288,7 @@ fn told(pool: &Pool, id: &str, past: &[Ended], at: u64) -> Value {
         json!({"ended_at":one.at,"of_micro_usd":one.of,"left_micro_usd":one.left,
             "used_micro_usd":one.used})
     };
-    let rows: Vec<_> = past.iter().map(row).collect();
+    let rows: Vec<_> = past.iter().flatten().map(row).collect();
     json!({"version":1,"window":id,"ended":rows,"summary":text})
 }
 
@@ -322,8 +324,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
     let at = now();
     if ended {
         let ledger = Ledger::load(state)?;
-        let past = ledger.usage.credit(id).map(|credit| credit.past(at));
-        return Ok(told(pool, id, &past.unwrap_or_default(), at));
+        return Ok(told(pool, id, ledger.usage.credit(id), at));
     }
     let (left, of, ends, monthly) = if came {
         let ledger = Ledger::load(state)?;

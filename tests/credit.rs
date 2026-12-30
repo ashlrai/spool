@@ -439,7 +439,9 @@ fn a_credit_that_ended_keeps_what_was_left_and_what_calls_used() {
     assert!(text.ends_with("is unknown."), "{text}");
 
     f.enter("200", later, &[]);
-    assert_eq!(f.ended().0, json!([]), "it has not ended");
+    let (rows, text) = f.ended();
+    assert_eq!(rows, json!([]));
+    assert!(text.ends_with("has ended yet."), "{text}");
     f.end();
     let unused = json!([200_000_000, 0]);
     let (rows, text) = f.ended();
