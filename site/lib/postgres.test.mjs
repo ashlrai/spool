@@ -226,6 +226,13 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
       await store.saveEntitlement(event(at, 'active'))
       assert.equal((await other.entitlement('u1')).status, 'canceled')
     }
+    // The customer of an account is kept before it buys, and the first one stays.
+    await store.upsertUser({ user_id: 'u3', github_id: '44', login: 'three', name: null })
+    const [customer, same] = await Promise.all([store.keepCustomer('u3', 'cus_a'), other.keepCustomer('u3', 'cus_b')])
+    assert.equal(customer, same)
+    const { plan, stripe_customer_id } = await store.entitlementByCustomer(customer)
+    assert.deepEqual([plan, stripe_customer_id], ['', customer])
+    assert.equal(await store.keepCustomer('u1', 'cus_a'), 'cus')
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)

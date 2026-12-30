@@ -162,6 +162,7 @@ test('checkout reads the paid plan from pricing config and refuses a missing CSR
   }
   const app = world(stripe)
   const jar = await signIn(app)
+  await app.store.keepCustomer((await app.store.userByGithub('42')).user_id, 'cus_1')
   app.options.fetcher = stripe
   const me = await (await app.account(req('/api/account', { headers: { cookie: cookieHeader(jar) } }))).json()
   const noCsrf = await app.checkout(req('/api/billing/checkout', {
@@ -184,6 +185,7 @@ async function member(settings = {}) {
   const calls = []
   const app = world()
   const jar = await signIn(app)
+  await app.store.keepCustomer((await app.store.userByGithub('42')).user_id, 'cus_1')
   app.store.hitLimit = async () => 1 // That limit has a test of its own.
   Object.assign(app.options, settings, { fetcher: async (url, { body }) => {
     calls.push(Object.fromEntries(new URLSearchParams(String(body))))

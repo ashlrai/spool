@@ -79,10 +79,12 @@ async function member({ respond } = {}) {
     calls.push([init?.headers ?? {}, Object.fromEntries(new URLSearchParams(String(init?.body)))])
     return respond(url, init)
   }
+  const user = await app.store.userByGithub('42')
+  await app.store.keepCustomer(user.user_id, 'cus_1')
   const headers = { cookie: cookieHeader(jar), 'content-type': 'application/json' }
   const { csrf } = await (await app.account(req('/api/account', { headers }))).json()
   return {
-    app, calls, user: await app.store.userByGithub('42'),
+    app, calls, user,
     buy: body => app.checkout(req('/api/billing/checkout', { method: 'POST', headers: { ...headers, 'x-csrf-token': csrf }, body })),
   }
 }

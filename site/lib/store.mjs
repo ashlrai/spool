@@ -102,7 +102,7 @@ function memory() {
     async entitlement(userId) {
       const row = entitlements.get(userId)
       const pay = billing.get(userId) ?? {}
-      return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'inactive', ...pay } : null)
+      return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'none', ...pay } : null)
     },
     async saveEntitlement(row) {
       const last = turns.get(row.stripe_subscription_id) ?? { at: 0, ended: false }
@@ -110,6 +110,11 @@ function memory() {
       turns.set(row.stripe_subscription_id, { at: Math.max(row.at ?? 0, last.at), ended: Boolean(row.ended) })
       entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '', seats: row.seats ?? 0 })
       billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
+    },
+    async keepCustomer(userId, customerId) {
+      const row = billing.get(userId) ?? {}
+      billing.set(userId, { ...row, stripe_customer_id: row.stripe_customer_id ?? customerId })
+      return billing.get(userId).stripe_customer_id
     },
     async entitlementByCustomer(customerId) {
       const userId = [...billing.entries()].find(([, row]) => row.stripe_customer_id === customerId)?.[0]
@@ -304,7 +309,7 @@ function tables(query) {
     async entitlement(userId) {
       const row = await one('SELECT * FROM entitlements WHERE user_id = $1', [userId])
       const pay = await one('SELECT * FROM billing_customers WHERE user_id = $1', [userId])
-      return row || pay ? { user_id: userId, plan: '', status: 'inactive', ...row, ...pay } : null
+      return row || pay ? { user_id: userId, plan: '', status: 'none', ...row, ...pay } : null
     },
     /** Nothing changes if something later about the same subscription is saved already, or its end. `at` says
      * when it happened, `ended` that this is the end. One statement, so of two that come at once the later one counts. */
@@ -330,6 +335,16 @@ function tables(query) {
         row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null, row.seats ?? 0, row.ended ?? false,
       ],
     ),
+    /** The customer of an account from now on. If it has one already, that one stays. */
+    async keepCustomer(userId, customerId) {
+      const row = await one(
+        `INSERT INTO billing_customers (user_id, stripe_customer_id) VALUES ($1, $2)
+         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = COALESCE(billing_customers.stripe_customer_id, EXCLUDED.stripe_customer_id)
+         RETURNING stripe_customer_id`,
+        [userId, customerId],
+      )
+      return row.stripe_customer_id
+    },
     async entitlementByCustomer(customerId) {
       const pay = await one('SELECT * FROM billing_customers WHERE stripe_customer_id = $1', [customerId])
       return pay ? this.entitlement(pay.user_id) : null

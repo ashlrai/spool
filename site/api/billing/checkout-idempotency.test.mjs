@@ -68,17 +68,19 @@ async function signIn(app, githubUser, jar = {}) {
 }
 
 /** Somebody who is signed in. Stripe calls land in calls as [headers, form fields]. */
-async function member({ app = world(), calls = [], githubUser = { id: 42, login: 'octocat', name: 'Octocat' }, respond } = {}) {
+async function member({ app = world(), calls = [], customer = 'cus_1', githubUser = { id: 42, login: 'octocat', name: 'Octocat' }, respond } = {}) {
   const jar = await signIn(app, githubUser)
   app.store.hitLimit = async () => 1 // That limit has a test of its own.
   app.options.fetcher = async (url, init) => {
     calls.push([init?.headers ?? {}, Object.fromEntries(new URLSearchParams(String(init?.body)))])
     return respond ? respond(url, init) : Response.json({ url: 'https://checkout.stripe.com/c/pay/cs_test' })
   }
+  const user = await app.store.userByGithub(String(githubUser.id))
+  if (customer) await app.store.keepCustomer(user.user_id, customer)
   const headers = { cookie: cookieHeader(jar), 'content-type': 'application/json' }
   const { csrf } = await (await app.account(req('/api/account', { headers }))).json()
   return {
-    app, calls, user: await app.store.userByGithub(String(githubUser.id)),
+    app, calls, user, me: async () => (await app.account(req('/api/account', { headers }))).json(),
     buy: body => app.checkout(req('/api/billing/checkout', { method: 'POST', headers: { ...headers, 'x-csrf-token': csrf }, body })),
   }
 }
@@ -138,4 +140,40 @@ test('a client_request_id outside the allowed shape is refused before Stripe', a
     assert.equal(refused.status, 400, JSON.stringify(bad))
   }
   assert.equal(calls.length, 0)
+})
+
+test('an account gets one customer at Stripe before its first checkout, and buys everything with it', async () => {
+  const made = new Map(), kept = []
+  const { app, buy, calls, user, me } = await member({ customer: null, respond: async (url, init) => {
+    if (!url.endsWith('/v1/customers')) {
+      kept.push((await app.store.entitlement(user.user_id)).stripe_customer_id)
+      return Response.json({ url: 'https://checkout.stripe.com/c/pay/cs_test' })
+    }
+    // Stripe answers the same key with the same customer.
+    const key = init.headers['Idempotency-Key']
+    if (!made.has(key)) made.set(key, 'cus_' + (made.size + 1))
+    return Response.json({ id: made.get(key) })
+  } })
+  const before = await me()
+  // Two presses at once, and one more later.
+  const both = await Promise.all([buy({ plan: 'pro' }), buy({ plan: 'pro', interval: 'year' })])
+  assert.deepEqual(both.map(({ status }) => status), [200, 200])
+  assert.equal((await buy({ plan: 'pro' })).status, 200)
+  assert.deepEqual([...made.values()], ['cus_1'])
+  assert.deepEqual(kept, ['cus_1', 'cus_1', 'cus_1'])
+  const sessions = calls.filter(([, form]) => form.mode)
+  assert.deepEqual(sessions.map(([, form]) => form.customer), ['cus_1', 'cus_1', 'cus_1'])
+  // The name and the address that somebody types there are for the invoices.
+  assert.deepEqual([sessions[0][1]['customer_update[name]'], sessions[0][1]['customer_update[address]']], ['auto', 'auto'])
+  assert.deepEqual(calls.filter(([, form]) => !form.mode).map(([, form]) => form), Array(2).fill({ 'metadata[user_id]': user.user_id }))
+  // Who has bought nothing yet has the same plan as before.
+  assert.deepEqual((await me()).plan, before.plan)
+  assert.deepEqual((await me()).quotas, before.quotas)
+})
+
+test('without a customer at Stripe nothing is sold', async () => {
+  const { app, buy, calls, user } = await member({ customer: null, respond: url => Response.json(url.endsWith('/v1/customers') ? {} : { url: 'https://checkout.stripe.com/c/pay/cs_test' }) })
+  assert.equal((await buy({ plan: 'pro' })).status, 503)
+  assert.equal(calls.length, 1)
+  assert.equal(await app.store.entitlement(user.user_id), null)
 })

@@ -11,6 +11,15 @@ function acceptsSeats(plan, seats) {
     : seats === 1
 }
 
+/** The customer at Stripe that an account buys everything with. It is there before the first purchase,
+ * because Stripe makes a new one for each checkout that names none. Two presses at once make one. */
+async function customerOf(ctx, userId) {
+  const { id } = await stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/customers', { metadata: { user_id: userId } },
+    { 'Idempotency-Key': 'customer-' + sha256(JSON.stringify([userId])) })
+  if (typeof id !== 'string') throw new Error('stripe')
+  return ctx.store.keepCustomer(userId, id)
+}
+
 export function handler(options = {}) {
   return async function POST(request) {
     const ctx = runtime(options)
@@ -60,7 +69,9 @@ export function handler(options = {}) {
         success_url: origin + '/account?checkout=success',
         cancel_url: origin + '/account?checkout=cancel',
         client_reference_id: current.user.user_id,
-        customer: entitlement.stripeCustomerId || undefined,
+        customer: entitlement.stripeCustomerId || await customerOf(ctx, current.user.user_id),
+        // Or the name and the address that somebody types there are missing on their invoices.
+        customer_update: { name: 'auto', address: 'auto' },
         line_items: [{
           price, quantity: seats,
           adjustable_quantity: plan.perSeat ? { enabled: true, minimum: plan.minSeats, maximum: mostSeats } : undefined,
