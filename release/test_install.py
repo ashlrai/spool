@@ -1575,6 +1575,14 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(report["places"][0]["kind"], "desktop")
         self.assertTrue(report["places"][0]["staged"])
 
+    def test_changes_formats_only_the_first_40_bullets(self):
+        body = "".join(f"Heading\n- **Change {i}** details\n  * [Fix {i}](url)\n" for i in range(400))
+        with patch.object(updater, "api", return_value={"body": body}), \
+             patch.object(updater.re, "sub", wraps=updater.re.sub) as sub:
+            notes = updater.changes("latest")
+        self.assertEqual(notes, [line for i in range(20) for line in (f"Change {i}", f"Fix {i}")])
+        self.assertLessEqual(sub.call_count, 80)
+
     def test_parcel_notes_keep_the_same_plain_text_limits_as_release_notes(self):
         keeper = updater.Keeper(self.home, self.target)
         updater.tree(self.home, keeper.base, create=True)

@@ -1848,11 +1848,15 @@ class Keeper:
 def changes(tag):
     """What is new, one line each. The list of changes comes first in the notes."""
     body = (api("/releases/" + tag) or {}).get("body") or ""
-    lines = [line.strip()[2:] for line in body.split("\n---")[0].splitlines()
-             if line.lstrip().startswith(("- ", "* "))]
+    lines = []
+    for line in body.split("\n---")[0].splitlines():
+        if line.lstrip().startswith(("- ", "* ")):
+            lines.append(line.strip()[2:])
+            if len(lines) == 40:
+                break
     # The app and a terminal show plain text. A bold beginning says it all, and a link keeps its words.
     lines = [re.sub(r"\[([^]]*)\]\([^)]*\)|[*`]+", r"\1", re.sub(r"^\*\*(.+?)\*\*.*", r"\1", line)) for line in lines]
-    return ["".join(c for c in line if c.isprintable())[:200] for line in lines[:40]]
+    return ["".join(c for c in line if c.isprintable())[:200] for line in lines]
 
 
 def worker_active():
