@@ -2323,6 +2323,9 @@ def main(names):
     if names == ["--wiki"]:
         try:
             asked = json.load(sys.stdin)
+            if not isinstance(asked, dict):
+                raise ValueError('--wiki expected a JSON object. Send '
+                                 '{"repository": "OWNER/REPO", "question": "..."} on stdin.')
             report = {"version": 1, "answer": wiki(asked.get("repository"), asked.get("question"))}
         except ValueError as error:
             report = {"error": str(error)}

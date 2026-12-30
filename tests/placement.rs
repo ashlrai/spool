@@ -1175,12 +1175,21 @@ fn a_damaged_job_does_not_hide_the_peer_behind_it() {
 
 #[test]
 fn jobs_for_a_used_up_plan_do_not_hide_the_peer_behind_them() {
+    check_peer_after_used_up_plan(8);
+}
+
+#[test]
+fn many_jobs_for_a_used_up_plan_do_not_hide_a_later_peer() {
+    check_peer_after_used_up_plan(70);
+}
+
+fn check_peer_after_used_up_plan(spent_jobs: usize) {
     let f = wave();
     let args = ["--jobs", "2", "--all-in", "--live"];
     f.add("use", &["c"]);
     assert_eq!(f.work(&args)["counts"], json!({"verified":1}));
     f.add("flex", &["a", "b"]);
-    for i in 0..8 {
+    for i in 0..spent_jobs {
         f.add(&format!("spent{i}"), &["c"]);
     }
     f.add("narrow", &["a"]);
