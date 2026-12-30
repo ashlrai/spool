@@ -271,6 +271,22 @@ test('an incomplete maintenance reading gives no reason to approve or run',async
   onlyStatus(fixture.calls,2)
 })
 
+test('a check that takes a minute is no lost reading',async({page,fixture})=>{
+  await page.clock.install()
+  await page.goto('/')
+  await visit(page,'Updates')
+  let done=()=>{}
+  await expect(button(page,'Check for updates')).toBeEnabled()
+  fixture.upkeepReply=new Promise<void>(resolve=>{done=resolve})
+  await button(page,'Check for updates').click()
+  await page.clock.fastForward(45_000)
+  await expect(button(page,'Checking…')).toBeDisabled()
+  // The page has looked at the clock by then.
+  await page.waitForTimeout(500)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  done()
+})
+
 test('a note starts under the name it belongs to',async({page,fixture:_})=>{
   // Where the letters start, not the boxes around them.
   const left=(at:Locator)=>at.evaluate(e=>{
@@ -995,7 +1011,8 @@ test('each state of a job says what it means and what to do',async({page,fixture
   queue.jobs=[job('next','queued',{pool_sha256:'9'.repeat(64)}),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
     job('no-sign-in','blocked',{reason:'signed_out'}),job('used-up','blocked',{reason:'waiting_for_capacity',why:'Nobody can take this job now.\n  local: quota exhausted in window week'}),
-    job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
+    job('other-ways','paused',{reason:'requires_original_mode'}),
+    job('odd-check','held',{reason:'execution_error',why:'could not start command ./gradlew'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
     job('left','queued',{pool_sha256:'9'.repeat(64),plan:'steps'}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
   queue.counts={queued:2,paused:1,blocked:4,held:1,interrupted:1,failed:1,verified:1}
   queue.other_pool_pending=1
@@ -1008,6 +1025,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],['used-up','for room on an account','No account has room for it now.'],
     ['nobody','because no route qualified','No route qualified for this job.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
     ['no-sign-in','for you to sign in','An agent that could take it is signed out.'],
+    ['other-ways','for the permissions they began with','It began with other permissions'],
     ['cut-off','since the queue stopped in the middle','The queue stopped in the middle.']]){
     await expect(page.getByRole('table',{name:'Waiting '+on,exact:true}).getByRole('row').filter({hasText:id})).toHaveAttribute('title',new RegExp('^'+why))
   }
@@ -1031,6 +1049,9 @@ test('each state of a job says what it means and what to do',async({page,fixture
     await expect(sheet.locator('.modalActions .btn')).toHaveText([...offers.filter(o=>o!=='Run queue'),'Close',...offers.filter(o=>o==='Run queue')])
     await page.keyboard.press('Escape')
   }
+  await row('odd-check').getByRole('button').click()
+  await expect(sheet).toContainText('What brokecould not start command ./gradlew')
+  await page.keyboard.press('Escape')
   // Between two shifts of a queue that goes on, nobody has to run it.
   queue.kept={error:null}
   await button(page,'Refresh usage and probes').click()
