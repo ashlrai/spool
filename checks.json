@@ -100,7 +100,7 @@
       "id": "bundle",
       "each": "tests/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "checks.json", ".github/workflows/*", "tests/*.py", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src/**", "desktop/src-tauri/**"]
+      "needs": ["LICENSE", "checks.json", "**/*.test.*", ".github/workflows/*", "tests/*.py", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src/**", "desktop/src-tauri/**"]
     },
     {
       "id": "browser",
@@ -148,8 +148,18 @@
     },
     {
       "id": "cloud",
-      "run": ["sh", "-c", "node --test site/auth.test.mjs site/contact.test.mjs site/api/*.test.mjs site/api/*/*.test.mjs site/lib/*.test.mjs site/cloud/*.test.mjs cloudflare/*.test.mjs"],
+      "run": ["sh", "-c", "node --test site/auth.test.mjs site/connect.test.mjs site/contact.test.mjs site/api/*.test.mjs site/api/*/*.test.mjs site/lib/*.test.mjs site/cloud/*.test.mjs cloudflare/*.test.mjs"],
       "needs": ["site/**", "cloudflare/**"]
+    },
+    {
+      "id": "numbers",
+      "run": ["node", "--test", "site/pace.test.mjs", "site/pricing.test.mjs", "site/stars.test.mjs"],
+      "needs": ["site/**", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"]
+    },
+    {
+      "id": "evidence",
+      "run": ["node", "--experimental-strip-types", "--test", "desktop/tests/check-evidence.test.mjs"],
+      "needs": ["desktop/tests/check-evidence.*"]
     },
     {
       "id": "markdown",
