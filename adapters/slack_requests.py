@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import ssl
 import sys
 from urllib.parse import urlencode
 
@@ -42,6 +43,21 @@ SEEN_LIMIT = 8192
 THREAD_LIMIT = 64
 # Read-only. No method that writes to Slack exists in this adapter.
 METHODS = ("auth.test", "conversations.info", "conversations.history", "conversations.replies")
+
+
+def trust():
+    """Verify every certificate, without SSLKEYLOGFILE."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    # Python from python.org comes to a Mac with no root certificates. Use the
+    # set that macOS itself maintains, so a fresh computer can connect.
+    if (
+        sys.platform == "darwin"
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
 
 
 class Hold(Exception):
