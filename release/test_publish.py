@@ -560,6 +560,22 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertFalse([d for d in self.did if "workflow" in d or "git tag" in d])
 
+    def test_a_tagged_draft_is_not_published_if_its_build_fails(self):
+        tag = f"v{self.now}"
+        self.head, self.tags = OLD, {tag: OLD}
+        self.rows = [self.draft(tag)]
+        self.building = dict(status="in_progress", conclusion=None)
+
+        def finish(_):
+            self.building.update(status="completed", conclusion="failure")
+
+        with patch.object(publish.time, "sleep", side_effect=finish):
+            with self.assertRaisesRegex(publish.ReleaseError, "ended with failure"):
+                self.run_all()
+        self.assertEqual(self.out, [])
+        self.run_all(every=24)
+        self.assertEqual(self.out, [f"v{publish.successor(self.now)}"])
+
     def test_a_tagged_draft_on_an_older_commit_is_published_without_a_build_record(self):
         tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
         self.rows, self.tags = [self.draft(tag)], {tag: OLD}

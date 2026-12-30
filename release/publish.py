@@ -577,7 +577,7 @@ def publish(given, every=0, at_once=False):
         target = at or (release or {}).get("target_commitish")
         if not release or target and re.fullmatch("[a-f0-9]{40}", target):
             begun = newest_build(tag, target, legacy=bool(at))
-    ready = release and release["draft"] and (at or begun and begun["conclusion"] == "success")
+    ready = release and release["draft"] and (begun["conclusion"] == "success" if begun else at)
     active = begun and begun["status"] != "completed"
     pinned = (begun and begun["head_sha"]) or at
     older = (ready or active) and pinned and pinned != head
