@@ -42,6 +42,8 @@ const RUN_FILES: &[&str] = &["record.json"];
 const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
 /// Lists of the plans that are still open. Each computer makes its own from the plans.
 const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
+/// Where `spool queue discover` keeps what each of its campaigns may do.
+const CAMPAIGNS: &str = "discovery";
 /// How the names of files begin that are not finished yet. A crash can leave one behind.
 const UNFINISHED: &str = ".tmp";
 
@@ -56,6 +58,9 @@ pub struct Checkpoint {
     pub active: Vec<String>,
     pub plans: Vec<Named>,
     pub registered: Vec<Named>,
+    /// What the jobs of each `spool queue discover` were approved for, as a fingerprint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub campaigns: Vec<Named>,
     pub runs: Vec<Run>,
 }
 
@@ -160,6 +165,7 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     for (folder, plans) in [
         ("plans", &checkpoint.plans),
         ("registered", &checkpoint.registered),
+        (CAMPAIGNS, &checkpoint.campaigns),
     ] {
         for plan in plans {
             let path = dir.join(folder).join(format!("{}.json", plan.id));
@@ -172,8 +178,10 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
         match inspect(&root, path)? {
             None => missing.push((path, text)),
             Some(_) if read_text(&root, path)? == *text => {}
-            // Its job is the same one and has come further.
-            Some(_) if !own.is_empty() => missing.push((path, text)),
+            // Its job is the same one and has come further. A campaign never changes.
+            Some(_) if !own.is_empty() && !path.starts_with(dir.join(CAMPAIGNS)) => {
+                missing.push((path, text))
+            }
             Some(_) => bail!(
                 "this factory has another {}",
                 path.strip_prefix(&root).unwrap_or(path).display()
@@ -329,6 +337,7 @@ fn collect(state: &Path) -> Result<Checkpoint> {
         active,
         plans: named_json(&root, &root.join("queue").join("plans"))?,
         registered: named_json(&root, &root.join("queue").join("registered"))?,
+        campaigns: named_json(&root, &root.join("queue").join(CAMPAIGNS))?,
         runs,
     })
 }
@@ -351,6 +360,12 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
     }
     for plan in checkpoint.plans.iter().chain(&checkpoint.registered) {
         job_id(&plan.id)?;
+    }
+    for campaign in &checkpoint.campaigns {
+        job_id(&campaign.id)?;
+        let print = campaign.body.as_str().unwrap_or_default();
+        let hex = print.bytes().all(|b| b.is_ascii_hexdigit());
+        ensure!(print.len() == 64 && hex, "invalid campaign");
     }
     for run in &checkpoint.runs {
         run_id(&run.id)?;
