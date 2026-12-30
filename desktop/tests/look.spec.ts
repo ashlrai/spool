@@ -958,7 +958,7 @@ test('only jobs that changed come again, and all of them when some are missing',
   Object.assign(s.queue.jobs[1],{status:'failed',updated_at:now})
   s.queue.all_counts={running:2,failed:1,verified:1}
   await next()
-  expect(since()).toBe(now-60)
+  expect(since()).toBe(s.as_of-60)
   await expect(work).toContainText('Failed')
   // At once, as the next reading would bring back what this one had lost.
   expect(await work.innerText()).toContain('old')
@@ -977,7 +977,7 @@ test('only jobs that changed come again, and all of them when some are missing',
   await next()
   await expect(page.getByText('4,000 older jobs are not in this list.')).toBeVisible()
   await next()
-  expect(since()).toBe(now-60)
+  expect(since()).toBe(s.as_of-60)
 })
 
 test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{
