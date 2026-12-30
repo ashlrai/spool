@@ -536,12 +536,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             issue.taken = taking.map(|t| (now(), t.by.clone()));
         }
         if let Some(change) = log.iter().find(|c| Some(&c.job) == issue.change.as_ref()) {
-            let back = |c: &super::Change| {
-                c.angle == super::look::UNDO
-                    && c.state == State::Landed
-                    && c.repairs.as_ref() == Some(&change.job)
-            };
-            issue.state = Some(match log.iter().any(back) {
+            issue.state = Some(match log.iter().any(|c| c.takes_back(&change.job)) {
                 true => State::Nothing,
                 false => change.state,
             });

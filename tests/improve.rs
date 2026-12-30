@@ -3947,23 +3947,55 @@ fn an_issue_edited_while_its_change_is_out_is_not_closed_by_it() {
 
 #[cfg(unix)]
 #[test]
-fn an_issue_edited_after_its_request_went_out_is_not_closed_by_it() {
+fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
     let mut asked = issue(12, "An empty list fails", &["mean"]);
     let f = with_issues(&[asked.clone()]);
-    f.ci("");
     f.round();
     assert!(f.request()["body"].to_string().contains("Closes #12"));
 
+    // The request already says it closes the issue. A later edit and a new
+    // label mean that merge must not close the new text.
     asked["bodyText"] = json!("It should give one.");
     asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
     asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
     f.issues(&[asked]);
-    f.ci("SUCCESS");
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
+    assert!(!f.request()["body"].to_string().contains("Closes"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_stays_open_when_its_change_is_taken_back_before_the_merge() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.lands_first();
+    f.ci("");
+    f.turns(1);
+    f.reads(
+        "",
+        json!([[
+            "if rows else 0",
+            "A generator.",
+            "It has no length, so this fails."
+        ]]),
+    );
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.json(&["queue", "work", "--live"]);
+    f.reads("", json!([]));
+
+    // Two workers try to repair it, and neither passes its own test.
+    f.changes(FIXED, "assert mean(iter([1, 3])) == 2\n", "Count the rows.");
+    f.turns(2);
     f.pass();
-    assert_eq!(f.pass()["delivery"]["merged"], 1);
-    let body = f.request()["body"].to_string();
-    assert!(!body.contains("Closes"), "{body}");
-    assert!(body.contains("### Return zero for an empty list"), "{body}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let left = "No change for it landed. Edit it, then set the label again.";
+    assert_eq!(f.waits(12), left);
+
+    // GitHub closes what the text names, and the change is on its way there still.
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.ci("SUCCESS");
+    f.until("merged", json!(1));
     assert_eq!(f.still_open(), [12]);
 }
 

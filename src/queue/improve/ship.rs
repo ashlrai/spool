@@ -233,9 +233,6 @@ pub struct Delivery {
     number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     url: Option<String>,
-    /// The issues that GitHub closes with it, as its text says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    closes: Option<Vec<u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
     /// What failed was started once more, because it may have been bad luck.
@@ -611,22 +608,6 @@ fn limited(out: &transport::Output, stderr: &str) -> bool {
     let text = format!("{} {stderr}", String::from_utf8_lossy(&out.stdout)).to_ascii_lowercase();
     let refused = text.contains("403") || text.contains("429") || out.code == Some(1);
     refused && (text.contains("api rate limit exceeded") || text.contains("secondary rate limit"))
-}
-
-/// The text of a request with these commits.
-fn described(made: &[(String, String)], closes: &[u64]) -> String {
-    let mut body = "Written and tested by Spool.".to_owned();
-    // Not in the commits, because one that is left out later stays in the
-    // history. And first, where a long text cannot push it out.
-    for issue in closes {
-        body.push_str(&format!("\n\nCloses #{issue}"));
-    }
-    for (_, text) in made {
-        body.push_str("\n\n### ");
-        body.push_str(text);
-    }
-    shorten(&mut body, 60_000);
-    body
 }
 
 fn header(text: &str, name: &str) -> Option<u64> {
@@ -1236,14 +1217,7 @@ impl<'a> Hub<'a> {
             return self.closed(d, "Every change in it failed a check.");
         }
         self.push(branch, head, seen, &[])?;
-        let first = made.first().and_then(|(_, text)| text.lines().next());
-        let title = match (first, made.len()) {
-            (None, _) => "Bring the branches together".into(),
-            (Some(one), 1) => one.to_owned(),
-            (Some(one), all) => format!("{one} and {} more", all - 1),
-        };
-        let closes = self.closes(&made);
-        let body = described(&made, &closes);
+        let (title, body) = self.words(&made);
         if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
@@ -1270,7 +1244,6 @@ impl<'a> Hub<'a> {
             d.number = Some(number);
             d.url = Some(url);
         }
-        d.closes = Some(closes);
         d.stage = Stage::Checking;
         d.at = store::now();
         d.commit = head.into();
@@ -1282,29 +1255,56 @@ impl<'a> Hub<'a> {
         Ok(())
     }
 
-    /// The issues that these commits fulfil. One whose change was taken back stays
-    /// open, and so does one that asks for something else now.
-    fn closes(&self, made: &[(String, String)]) -> Vec<u64> {
-        let log = |commit: &String| self.log.iter().find(|c| c.commit.as_ref() == Some(commit));
-        let changes: Vec<_> = made.iter().filter_map(|(commit, _)| log(commit)).collect();
-        let kept = |change: &&&Change| {
-            let mut undone = changes.iter().filter(|c| c.angle == super::look::UNDO);
-            !undone.any(|undo| undo.repairs.as_ref() == Some(&change.job))
+    /// Title and body of the request for these changes. `Closes` is written
+    /// here, not in the commits, because a change left out later stays in the
+    /// history, and an issue edited after the request went out must not close.
+    fn words(&self, made: &[(String, String)]) -> (String, String) {
+        let first = made.first().and_then(|(_, text)| text.lines().next());
+        let title = match (first, made.len()) {
+            (None, _) => "Bring the branches together".into(),
+            (Some(one), 1) => one.to_owned(),
+            (Some(one), all) => format!("{one} and {} more", all - 1),
         };
-        let changes = changes.iter().filter(kept);
-        changes.filter_map(|change| change.issue).collect()
+        let mut body = "Written and tested by Spool.".to_owned();
+        // First, where a long text cannot push it out.
+        for (commit, _) in made {
+            let change = self
+                .log
+                .iter()
+                .find(|c| c.commit.as_deref() == Some(commit));
+            // Taken back since then, also if that only goes out with the next request.
+            let kept = |c: &&Change| !self.log.iter().any(|other| other.takes_back(&c.job));
+            if let Some(issue) = change.filter(kept).and_then(|c| c.issue) {
+                body.push_str(&format!("\n\nCloses #{issue}"));
+            }
+        }
+        for (_, text) in made {
+            body.push_str("\n\n### ");
+            body.push_str(text);
+        }
+        shorten(&mut body, 60_000);
+        (title, body)
     }
 
-    /// GitHub goes by what the text says when it merges, and that can be hours after
-    /// the request went out.
-    fn correct(&self, d: &mut Delivery, number: &str) -> Result<()> {
-        let made = self.tree.made(&format!("{}..{}", self.there(), d.commit))?;
-        let closes = self.closes(&made);
-        if d.closes.as_ref() != Some(&closes) {
-            let edit = ["gh", "pr", "edit", number, "--body-file", "-"];
-            self.text(&edit, described(&made, &closes).as_bytes())?;
-            d.closes = Some(closes);
-        }
+    /// Rewrite the open request from the log as it is now, without sending a
+    /// new commit or starting the checks again.
+    fn refresh(&self, d: &Delivery, head: &str) -> Result<()> {
+        let made = self.tree.made(&format!("{}..{head}", self.there()))?;
+        let (title, body) = self.words(&made);
+        let number = d.number.context("missing number")?.to_string();
+        self.text(
+            &[
+                "gh",
+                "pr",
+                "edit",
+                &number,
+                "--title",
+                &title,
+                "--body-file",
+                "-",
+            ],
+            body.as_bytes(),
+        )?;
         Ok(())
     }
 
@@ -1801,9 +1801,6 @@ impl<'a> Hub<'a> {
             Some("OPEN") => {}
             _ => bail!("GitHub gave no state for the pull request"),
         }
-        if d.search.is_none() {
-            self.correct(d, &number)?;
-        }
         let head = now["headRefOid"].as_str().context("missing commit")?;
         let seen = self.seen(&now)?;
         if self.clashes(&now["mergeable"], head)? {
@@ -1952,6 +1949,8 @@ impl<'a> Hub<'a> {
         }
         if d.queued {
             if self.queued(&number)? {
+                // The queue merges later. Keep Closes in step with the issues.
+                self.refresh(d, head)?;
                 d.why = Some("In GitHub's merge queue".into());
             } else if !self.merged(d, &view()?)? {
                 // The queue gave it back, because a check failed together with what
@@ -1961,6 +1960,9 @@ impl<'a> Hub<'a> {
             }
             return Ok(None);
         }
+        // The issue may have been edited since the request went out. GitHub
+        // closes whatever the merged text still names.
+        self.refresh(d, head)?;
         // Only the exact commit whose checks were read here.
         self.text(
             &[
@@ -2383,38 +2385,6 @@ mod tests {
             elsewhere: false,
             hosts: vec![],
         }
-    }
-
-    #[test]
-    fn a_change_that_is_taken_back_in_the_same_request_closes_nothing() {
-        let change = |job: &str, issue: Option<u64>| Change {
-            job: job.into(),
-            commit: Some(format!("of {job}")),
-            issue,
-            ..Change::default()
-        };
-        let undo = Change {
-            angle: crate::queue::improve::look::UNDO.into(),
-            repairs: Some("two".into()),
-            ..change("undo", None)
-        };
-        let log = [change("one", Some(11)), change("two", Some(12)), undo];
-        let room = tempfile::tempdir().unwrap();
-        let ship: Ship = serde_json::from_value(json!({})).unwrap();
-        let tree = idle_tree(room.path());
-        let hub = Hub {
-            ship: &ship,
-            tree: &tree,
-            log: &log,
-            dir: room.path(),
-        };
-        let made = |jobs: &[&str]| {
-            let made = jobs.iter().map(|job| (format!("of {job}"), "Text".into()));
-            hub.closes(&made.collect::<Vec<_>>())
-        };
-        assert_eq!(made(&["one", "two"]), [11, 12]);
-        assert_eq!(made(&["one", "two", "undo"]), [11]);
-        assert_eq!(made(&["undo"]), [0; 0]);
     }
 
     #[test]
