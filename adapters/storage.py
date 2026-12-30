@@ -225,6 +225,9 @@ def hold(path, base=None):
             if folder == base:
                 break
             folder = os.path.dirname(folder)
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or not ours(info):
+        raise OSError(path)
     handle = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
     try:
         if WINDOWS:

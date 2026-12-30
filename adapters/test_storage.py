@@ -860,6 +860,19 @@ class StorageTests(unittest.TestCase):
         handle = storage.hold(str(link / "debug/.cargo-lock"))
         os.close(handle)
 
+    def test_hold_refuses_a_lock_that_is_not_our_regular_file(self):
+        lock = self.file(self.work / "app/lock", b"")
+        with patch.object(storage, "USER", storage.USER + 1), \
+                patch.object(storage.os, "open", wraps=os.open) as opened, self.assertRaises(OSError):
+            storage.hold(str(lock))
+        self.assertEqual(opened.call_count, 0)
+        if POSIX:
+            link = self.work / "app/linked.lock"
+            link.symlink_to(self.precious)
+            with patch.object(storage.os, "open", wraps=os.open) as opened, self.assertRaises(OSError):
+                storage.hold(str(link))
+            self.assertEqual(opened.call_count, 0)
+
     def test_look_stops_checking_locks_once_one_is_held(self):
         folder = self.target()
         locks = [folder / "debug/.cargo-lock", *(self.file(folder / f"debug/{n}/.cargo-lock", b"") for n in range(4))]
