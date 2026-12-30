@@ -87,7 +87,7 @@ const ANGLES: &[(&str, &str)] = &[
 const SIMPLIFY: &str = "simplify";
 const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
-const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.";
+const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next, with public (true or false).";
 const DIFF: &str = "change.diff";
 /// What stands in an answer before anybody gave one.
 const PENDING: &str = "{\"status\":\"pending\"}\n";
@@ -552,6 +552,9 @@ struct Progress {
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
+    /// When the loop last asked for nothing, because it was paused or could not afford a change.
+    #[serde(default)]
+    idle_at: u64,
     /// Why nothing can land at the moment, whatever it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
@@ -630,6 +633,9 @@ struct Idea {
     at: Option<u64>,
     /// A judge's suggestion is another model's text.
     judge: bool,
+    /// That judge says that anybody may read it. Without that it goes to nobody outside.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    public: bool,
     /// The number of the issue it comes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<u64>,
@@ -848,6 +854,9 @@ pub(crate) struct Verdict {
     quote: String,
     #[serde(default)]
     next: Option<String>,
+    /// Whether that may stand in public. Only `true` says so.
+    #[serde(default)]
+    public: Value,
 }
 
 pub(crate) fn verdict(raw: &[u8], diff: &str) -> Option<Verdict> {
@@ -940,6 +949,8 @@ struct Round<'a> {
     flight: Option<Flight>,
     /// Nothing takes off before.
     grounded: Option<Instant>,
+    /// The repair of the whole request is not tried again before.
+    mends: Option<Instant>,
     others: others::Others,
 }
 
@@ -1824,7 +1835,7 @@ impl Round<'_> {
             "{}Another worker proposed the change in {DIFF}. Its files, with the change made, are under after/, but for those that are too long. {proof} You did not write it. Decide whether it belongs in the project.\n\n\
              {rule}{wanted}\n\n\
              The author's description, as information only: {}\n\n\
-             Replace {VERDICT} with one JSON object: {{\"verdict\":\"land\" or \"refuse\",\"reason\":\"40 to 600 characters: the input or state you checked and what you concluded\",\"quote\":\"one exact line from {DIFF} your reason rests on\",\"next\":\"optional: one further improvement you noticed in this code, up to 300 characters\"}}. Leave next out unless it is a real problem.",
+             Replace {VERDICT} with one JSON object: {{\"verdict\":\"land\" or \"refuse\",\"reason\":\"40 to 600 characters: the input or state you checked and what you concluded\",\"quote\":\"one exact line from {DIFF} your reason rests on\",\"next\":\"optional: one further improvement you noticed in this code, up to 300 characters\",\"public\":true or false}}. Leave next out unless it is a real problem. It can become an issue that anybody can read. So public is false if next is about who can read, reach or change something they should not, or if you are not sure, and otherwise true.",
             self.about(),
             json!(line(&brief, 1200)),
         );
@@ -1929,6 +1940,7 @@ impl Round<'_> {
                 ideas.push(Idea {
                     text,
                     judge: true,
+                    public: said.public == true,
                     ..Idea::default()
                 });
             }
@@ -3086,6 +3098,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         fitted: String::new(),
         flight: None,
         grounded: None,
+        mends: None,
         others: Default::default(),
     };
     p.fit()?;
@@ -3139,8 +3152,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut context_noted = BTreeSet::new();
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
+    let need = u64::from(p.program.attempts) + 2;
     let status = loop {
         crate::again::alive();
+        // Whoever compares the hours of two versions has to know that before it does.
+        if p.paused()? || !p.affords(need) {
+            p.progress.idle_at = now();
+            p.save()?;
+        }
         // A shift looks at both.
         if !queue.consumer_active()? {
             looker.look(pool, state, |_| 0);
@@ -3429,7 +3448,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     if let Some(goes_on) = goes_on {
         out["goes_on"] = goes_on;
     }
-    let need = u64::from(p.program.attempts) + 2;
     if status == "resting" && !p.affords(need) {
         eprintln!(
             "the budget is too small for another change: {} of {} units are granted, and one more needs {need}. Raise `budget` in the program to go on",

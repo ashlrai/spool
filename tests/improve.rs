@@ -1184,6 +1184,38 @@ fn the_queue_hears_once_that_a_good_answer_broke_the_project() {
 }
 
 #[test]
+fn a_judge_says_whether_its_remark_may_stand_in_public() {
+    for (public, kept) in [
+        (json!(true), json!(true)),
+        (json!(false), Value::Null),
+        (json!("perhaps"), Value::Null),
+        (Value::Null, Value::Null),
+    ] {
+        let f = Factory::new();
+        let mut answer: Value =
+            serde_json::from_slice(&fs::read(f.root().join("verdict")).unwrap()).unwrap();
+        let said = answer["edits"]["verdict.json"].as_str().unwrap();
+        let mut said: Value = serde_json::from_str(said).unwrap();
+        said["public"] = public;
+        answer["edits"]["verdict.json"] = json!(said.to_string());
+        fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+        f.turns(2);
+        f.json(&["improve", "pause"]);
+        f.pass();
+        let asked = f.asked(true)[0]["goal"].to_string();
+        assert!(asked.contains("read, reach or change something they should not"));
+        f.remember(|old| {
+            let idea = &old["areas"]["mean"]["ideas"][0];
+            assert_eq!(
+                idea["text"],
+                "Reject rows that are not numbers with a clear message."
+            );
+            assert_eq!(idea["public"], kept, "{said}");
+        });
+    }
+}
+
+#[test]
 fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     let f = Factory::new();
     f.verdict("land", "Fine.");
@@ -5366,6 +5398,27 @@ fn a_worker_calls_nobody_on_github_with_its_words() {
 
 #[cfg(unix)]
 #[test]
+fn what_a_worker_says_on_github_names_no_place_on_this_computer() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.change(
+        FIXED,
+        "Return zero in tests/app/code_.py. The one in /home/ann/app/code_.py divided by zero.",
+    );
+    assert_eq!(f.round()["landed"], 1);
+    let request = f.request()["body"].as_str().unwrap().to_owned();
+    for text in [
+        request,
+        f.git(&["log", "-1", "--format=%B", "spool/improve"]),
+    ] {
+        assert!(
+            text.contains("tests/app/code_.py. The one in … divided"),
+            "{text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_text_that_is_too_long_waits_and_the_longest_fits_in_a_request() {
     let f = with_issues(&[]);
     let ends_at = |longest: usize| {
@@ -5461,6 +5514,55 @@ fn a_check_that_fails_on_github_goes_to_the_area_its_log_names() {
             assert_eq!(urgent, id == asked, "{said}: {id}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn github_is_asked_with_the_account_of_the_owner_or_not_at_all() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = with_issues(&[]);
+    let (root, there) = (f.root(), "https://github.com/acme/app.git");
+    f.git(&["remote", "set-url", "origin", there]);
+    fs::create_dir_all(root.join("config/git")).unwrap();
+    let hub = root.join("hub.git");
+    let instead = format!("[url {hub:?}]\n\tinsteadOf = {there}\n");
+    fs::write(root.join("config/git/config"), instead).unwrap();
+    fs::rename(root.join("bin/gh"), root.join("bin/gh-real")).unwrap();
+    let who = format!(
+        "#!/bin/sh\necho \"${{GH_CONFIG_DIR:-anybody}}\" >> {:?}\nexec \"$0-real\" \"$@\"\n",
+        root.join("who")
+    );
+    fs::write(root.join("bin/gh"), who).unwrap();
+    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let asked = || {
+        let why = f.pass()["issues"]["why"].to_string();
+        let who = fs::read_to_string(root.join("who")).unwrap_or_default();
+        _ = fs::remove_file(root.join("who"));
+        let who: std::collections::BTreeSet<_> = who.lines().map(str::to_owned).collect();
+        (who.into_iter().collect::<Vec<_>>(), why)
+    };
+    let add = |name: &str, owner: &str| {
+        f.json(&["account", "add", name, "--owner", owner]);
+        asked()
+    };
+    assert_eq!(add("other", "else").0, ["anybody"]);
+    let (who, why) = add("work", "acme");
+    assert!(
+        who.len() == 1 && who[0].ends_with("/accounts/work/gh"),
+        "{who:?} {why}"
+    );
+    // Two could be meant, or nobody knows how many are.
+    let (who, why) = add("more", "acme");
+    assert!(
+        who.is_empty() && why.contains("2 accounts are for acme: more, work"),
+        "{who:?} {why}"
+    );
+    fs::write(root.join("config/spool/accounts.json"), "{\"version\":1").unwrap();
+    let (who, why) = asked();
+    assert!(
+        who.is_empty() && why.contains("accounts.json"),
+        "{who:?} {why}"
+    );
 }
 
 #[cfg(unix)]

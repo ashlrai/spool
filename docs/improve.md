@@ -168,10 +168,11 @@ This does not skip or replace the landing checks.
 
 ## Propose tested npm repairs
 
-For a standalone npm project, name the area allowed to change both its
+For an npm project, name the area allowed to change both its
 `package.json` and its `package-lock.json`. The project may be in a folder, such as
 `desktop/package.json` and `desktop/package-lock.json`. With more than one in the
-area, each gets its own repairs:
+area, each gets its own repairs. If the project has workspaces, add the
+`package.json` of each one that a repair may change:
 
 ```json
 "npm_repairs": "dependencies"
@@ -224,8 +225,9 @@ For a standalone Go module, use `"go_repairs":
 command and delivery rules apply; Go PRs record the project's passing
 `go test` result and its static import evidence.
 
-For a standalone Cargo package, use `"cargo_repairs":
-"dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`.
+For a Cargo package or workspace, use `"cargo_repairs":
+"dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`, and
+the `Cargo.toml` of each member that a repair may change.
 Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
@@ -313,8 +315,9 @@ that each pass this check alone and fail it together contradict each other, and 
 stay out. Other failures and timeouts are left to GitHub.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
-   what each says about itself. More can land meanwhile. The next request begins
-   after the merge, and at the earliest `every_minutes` after this one.
+   what each says about itself. Paths of this computer are taken out of all that goes
+   there. More can land meanwhile. The next request begins after the merge, and at the
+   earliest `every_minutes` after this one.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. The branch has
@@ -353,7 +356,11 @@ stay out. Other failures and timeouts are left to GitHub.
    left out for good, the next request for its area says why, and the rest ships.
 7. If no change is to blame, because the check fails without them too or the branch
    may not be overwritten, what the log says goes into the next request. The fix
-   goes on top of the same pull request.
+   goes on top of the same pull request. If the same checks still fail after an hour, one
+   worker gets the whole request and may change any file in it. A repair that changes
+   `checks.json` or `.github`, or takes a line out of a test, is refused. One that passes
+   what failed lands like any other change, and a judge reads it before `then` runs. While
+   GitHub does not answer, the repair waits, for a day at most.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
 9. A request that has failed for more than an hour gets a job of its own, which may
@@ -370,8 +377,9 @@ the loop.
 
 It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 [account](vault.md#the-right-account-for-each-organization) you added for that
-owner. Spool gives the workers no sign-in for GitHub, but one that uses its own
-tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
+owner. If it is not clear which one that is, it does nothing on GitHub and
+`spool improve status` says why. Spool gives the workers no sign-in for GitHub, but one
+that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
 
 ## Run the Spool that this loop improves
 
@@ -391,6 +399,8 @@ The loop builds a commit from the branch named in `ship` after its checks pass,
 when the program's source has changed. The build runs in a clean copy beside the
 loop's other work. `program` is the path to what the build makes, inside that
 copy. If the file is the same as the one running, nothing restarts.
+If GitHub does not answer or a build fails, Spool looks again after ten minutes, and a
+commit that fails twice is left out.
 
 First the new program reads a copy of the factory's state and runs a job with a
 made-up agent in its own folder. The former program must still be able to read
@@ -401,12 +411,15 @@ Both of them compare the hours, so a new version is never the only one that judg
 itself. The first half hour after each change does not count, so calls can begin again.
 
 Spool goes back if the new program ends unexpectedly during the trial in the
-factory, or if far fewer changes land or far more calls fail. An hour with fewer
-than half as many landings counts against the version only if at least four
-landed before. Half or more calls failing counts only if there were at least eight,
-and fewer than a quarter failed before. If something else could account for a bad hour, such as a
-paused queue, plans that are used up or a GitHub standstill, the next hour counts
-instead. A commit that Spool went back from is not tried again.
+factory, or if far fewer changes land or far more calls fail. What ends because the
+computer starts again does not count. An hour with fewer than half as many landings
+counts against the version only if at least four landed before. Half or more calls
+failing counts only if there were at least eight, and fewer than a quarter failed
+before. If something else could account for a bad hour,
+the next hour counts instead: the queue or the loop was paused, the budget allowed no
+change, plans are used up, the computer started again or GitHub stands still. If a newer
+commit has passed its checks by then, that one takes its place at once, because it can be
+the repair. A commit that Spool went back from is not tried again.
 
 `spool improve status` shows which commit runs, when the shift and loop changed,
 and the landed changes, calls and failed calls in the hours before and after. It
@@ -450,6 +463,8 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
 Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
+What a judge noticed beside a change becomes such an issue only if that judge says that
+anybody may read it. What is about who can read, reach or change something stays with the loop.
 When changes of one area came to nothing twice for the same reason, an issue with that reason
 comes first.
 
@@ -501,7 +516,8 @@ A day after the change landed its number stands beside the old one, and only the
 same part can get another. If several areas own a part, they take turns. Once three
 changes in a row did not make it a tenth shorter, the loop goes on with the next part
 and your [inbox](inbox.md) has an entry: it may need another computer, a bigger plan or
-a bigger goal. After a month the part gets another chance.
+a bigger goal. After a month the part gets another chance. A change that others overtook, or
+that somebody stopped, does not count.
 
 Sometimes no code can help: jobs wait for an agent because all of them are at work, the plans
 are used up, or a disk is full. Then the loop orders none for that part and takes the next one.

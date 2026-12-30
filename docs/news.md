@@ -98,8 +98,8 @@ use `--all` to find and try repairs for every package in the lockfile that comes
 from the public registry, also for those that only another package brings.
 This opt-in step needs Git and npm on Linux or macOS. It uses the project's
 committed files, without touching its checkout. The npm project may be inside
-a larger Git repository. It must be a standalone project with a version 2 or 3
-lockfile. Both versions are checked with OSV. Installation scripts are disabled;
+a larger Git repository. It needs a version 2 or 3 lockfile, and it may have
+workspaces, which share that lockfile. Both versions are checked with OSV. Installation scripts are disabled;
 run this only on a project whose own `npm test` command you trust.
 
 A repair changes as little as it can:
@@ -107,7 +107,8 @@ A repair changes as little as it can:
 - If the ranges in place allow the fixed version, only `package-lock.json`
   changes.
 - If the range in `package.json` leaves it out, that range moves and keeps its
-  form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact.
+  form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact. With
+  workspaces, only those change whose range is too narrow.
 - If only another package asks for the vulnerable version, the report names it
   in `brought_by`. If the range of that package leaves the fix out, there is no
   repair, and the reason says who asks for which version. Update that package.
@@ -185,7 +186,7 @@ spool news repair path/to/crate --ecosystem cargo example-crate RUSTSEC-2026-000
 spool news repair path/to/crate --ecosystem cargo --all
 ```
 
-Use Git and Cargo on Linux or macOS. Start with a standalone package with
+Use Git and Cargo on Linux or macOS. Start with a package or a workspace with
 committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool checks every
 crate in the lockfile that comes from crates.io, also those that only another
 crate brings. It skips crates from a path or from Git and does not repair
@@ -194,6 +195,8 @@ vendored projects or projects with Cargo source configuration.
 Where the requirements in place allow the fixed version, only `Cargo.lock`
 changes. Where your own requirement leaves it out, that one moves and keeps its
 form: `"~1.0.0"` becomes `"~2.0.0"`, and every other byte of `Cargo.toml` stays.
+In a workspace that can be a member, or `[workspace.dependencies]` at the root,
+and the tests run with `--workspace`.
 If only another crate asks for the vulnerable version, the report names it in
 `brought_by`. If the requirement of that crate leaves the fix out, there is no
 repair, and the reason says who asks for which version.
