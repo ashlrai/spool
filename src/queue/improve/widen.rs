@@ -39,9 +39,8 @@ pub fn batches<'a>(changes: &'a [Change<'a>]) -> Vec<Vec<&'a str>> {
 
 /// Verified results in one hour, from a count and the seconds it took.
 pub fn per_hour(verified: u64, seconds: u64) -> u64 {
-    if seconds == 0 {
-        0
-    } else {
-        verified.saturating_mul(3600) / seconds
-    }
+    verified
+        .saturating_mul(3600)
+        .checked_div(seconds)
+        .unwrap_or(0)
 }
