@@ -1394,9 +1394,14 @@ impl Queue<'_> {
 
     fn frozen(&self, entry: &Entry) -> Result<Snapshot> {
         let snapshot = self.stored_snapshot(entry)?;
-        let verifier = snapshot.mission.verifier(&self.path(&entry.id))?;
+        // One of its files that is gone changed too. Agents can ask about a job, and the names of
+        // these files are not for them, so this says no more.
+        let verifier = snapshot.mission.verifier(&self.path(&entry.id)).ok();
+        let known = verifier
+            .map(|verifier| hash(&(&snapshot.mission, &snapshot.files, &verifier)))
+            .transpose()?;
         ensure!(
-            hash(&(&snapshot.mission, &snapshot.files, &verifier))? == entry.identity.input_sha256,
+            known.is_some_and(|known| known == entry.identity.input_sha256),
             "frozen mission or verifier changed"
         );
         Ok(snapshot)
