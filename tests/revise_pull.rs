@@ -91,6 +91,14 @@ impl Place {
         let goals = fs::read_to_string(self.path("goals")).unwrap();
         serde_json::from_str(goals.lines().last().unwrap()).unwrap()
     }
+
+    fn queue(&self) -> std::path::PathBuf {
+        fs::read_dir(self.0.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("queue"))
+            .find(|dir| dir.join("jobs/made/mission.json").is_file())
+            .expect("queue with the original job")
+    }
 }
 
 fn thread(path: &str, who: &str, text: &str) -> Value {
@@ -162,4 +170,37 @@ fn a_pull_request_tells_the_next_agent_what_is_still_wrong() {
     place.write("bin/gh", "#!/bin/sh\nexit 1\n");
     let error = place.run(&args, 2)["error"].to_string();
     assert!(error.contains("`gh auth status`"), "{error}");
+}
+
+#[test]
+fn a_pull_request_repair_gets_the_owners_check_hint() {
+    let place = Place::new();
+    place.pull(json!([{"name":"build","conclusion":"FAILURE"}]), json!([]));
+    let queue = place.queue();
+    let hints = queue.join("check-hints.json");
+    let revise = |id: &str, code| place.run(&["revise", "made", "--id", id, "--pull", "12"], code);
+
+    fs::write(&hints, "{").unwrap();
+    let error = revise("bad", 2);
+    assert!(
+        error["error"].as_str().unwrap().contains("check hints"),
+        "{error}"
+    );
+    assert!(!queue.join("jobs/bad").exists());
+
+    let hint = "Rebuild the wheel for Linux.";
+    let contents = json!({"version":1,"checks":{"build":hint}}).to_string();
+    fs::write(&hints, &contents).unwrap();
+    revise("hinted", 0);
+    place.run(&["work", "--live", "--allow-sleep"], 0);
+    let goal = place.last_goal();
+    assert!(goal.contains(hint), "{goal}");
+
+    fs::remove_file(hints).unwrap();
+    place.write("project/app/check-hints.json", &contents);
+    revise("plain", 0);
+    place.run(&["work", "--live", "--allow-sleep"], 0);
+    let goal = place.last_goal();
+    assert!(goal.contains("this change: build."), "{goal}");
+    assert!(!goal.contains(hint), "{goal}");
 }
