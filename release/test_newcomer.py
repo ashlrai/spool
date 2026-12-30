@@ -650,7 +650,8 @@ class PersonTests(unittest.TestCase):
         for name, says in (("curl", f"cat <<'END'\n{script}\nEND"),
                            ("gh", f"[ $1 = api ] && echo v9.8.7 && exit\n[ -f $3 ] && exit {self.verifies}"),
                            # A container that is this very computer.
-                           ("docker", "case $1 in exec) shift 2; exec env -u GH_TOKEN \"$@\" ;; cp) cp ${2#*:} $3 ;; esac"),
+                           ("docker", "case $1 in exec) shift 2; exec env -u GH_TOKEN \"$@\" ;; "
+                                      "cp) if [ $2 = --follow-link ]; then cp ${3#*:} $4; else cp -RP ${2#*:} $3; fi ;; esac"),
                            ("dnf", 'echo "$@" >> ~/packages'), ("sudo", 'echo "$@" >> ~/packages')):
             (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
             (self.tools / name).chmod(0o755)
@@ -816,6 +817,11 @@ class PersonTests(unittest.TestCase):
     def test_a_file_that_github_did_not_build_is_named(self):
         self.verifies = 1
         self.assertEqual(list(self.tried()), ["origin"])
+
+    def test_a_link_in_a_container_is_followed_there_not_on_this_computer(self):
+        self.installer = ('mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || '
+                          '{ cp "$PROGRAM" ~/.local/bin/real; ln -s real ~/.local/bin/spool; }')
+        self.assertEqual(self.tried(FEDORA), {})
 
     def test_the_same_bytes_put_there_again_are_a_change(self):
         self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/new; mv ~/new ~/.local/bin/spool'

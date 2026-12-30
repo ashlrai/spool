@@ -183,7 +183,8 @@ class Person:
     def verify(self, path):
         if self.inside:
             copy = os.path.join(self.at["cwd"], "spool")
-            need("docker", "cp", f"{self.container}:{path}", copy)
+            # A link would arrive as a link and could lead to a file of this computer.
+            need("docker", "cp", "--follow-link", f"{self.container}:{path}", copy)
             path = copy
         return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",
                      "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
