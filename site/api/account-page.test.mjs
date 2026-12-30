@@ -18,7 +18,7 @@ import { POST as unlink } from './cloud/unlink.mjs'
 const origin = 'https://spoolsf.com', secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
 const env = { SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory' }
 const pricing = { defaultPlan: 'free', plans: [{ id: 'free', name: 'Free', quotas: { factories: 1 } }] }
-const script = new (Object.getPrototypeOf(async function () {}).constructor)('document', 'location', 'fetch', readFileSync(new URL('../account.js', import.meta.url), 'utf8'))
+const script = new (Object.getPrototypeOf(async function () {}).constructor)('document', 'location', 'fetch', 'history', 'setTimeout', readFileSync(new URL('../account.js', import.meta.url), 'utf8'))
 
 /** A site with one person. */
 async function world({ signedIn = true, broken = false, plans = pricing } = {}) {
@@ -42,7 +42,7 @@ async function world({ signedIn = true, broken = false, plans = pricing } = {}) 
 }
 
 /** The page as its script sees it. It has the elements of its file, and no others. */
-async function open(path, call, search = '') {
+async function open(path, call, search = '', wait = setTimeout) {
   const html = readFileSync(new URL(`..${path.replace(/\/(?=[^/]+$)/, (slash, at) => at ? '-' : slash)}.html`, import.meta.url), 'utf8')
   const element = (tag = '') => ({
     hidden: / hidden\b/.test(tag), textContent: '', value: '', href: '', kids: [], on: {},
@@ -51,13 +51,13 @@ async function open(path, call, search = '') {
   })
   const nodes = new Map([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(([tag, id]) => [id, element(tag)]))
   const document = { getElementById: id => nodes.get(id) ?? null, createElement: () => element() }
-  let went = null
-  await script(document, { origin, pathname: path, search, assign: to => { went = to } }, call)
+  let went = null, address = path + search
+  await script(document, { origin, pathname: path, search, assign: to => { went = to } }, call, { replaceState: (state, title, to) => { address = to } }, wait)
   // The script starts its first question and does not wait for it.
   await new Promise(done => setTimeout(done, 20))
   return {
     $: id => nodes.get(id),
-    at: () => went,
+    at: () => went, address: () => address,
     async press(code) {
       nodes.get('device-code').value = code
       nodes.get('device-form').onsubmit({ preventDefault() {} })
@@ -169,6 +169,43 @@ test('the account page still shows the rest when the connections and the month d
   const page = await open('/account', (path, options) => path === '/api/account' ? call(path, options) : Promise.reject(new TypeError('no network')))
   assert.equal(page.$('account-plan').textContent, 'Pro (active)')
   assert.deepEqual([page.$('account-connected').hidden, page.$('account-month').hidden], [true, true])
+})
+
+test('whoever has just paid is asked to buy nothing until the plan is there, and hears if it does not come', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const paid = { user_id: 'u1', plan: 'pro', status: 'active', interval: 'month', stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1' }
+  // Somebody whose earlier plan has ended, and what the page showed each time that it waited.
+  const back = async after => {
+    const { store, call } = await world({ plans: { ...pricing, plans: [...pricing.plans, { id: 'pro', name: 'Pro', stripePriceId: 'price_pro', quotas: {} }] } })
+    await store.saveEntitlement({ ...paid, plan: 'free', status: 'canceled', stripe_subscription_id: 'sub_0' })
+    const seen = [], started = Date.now()
+    let page
+    const show = () => ({ said: page.$('account-status').textContent, buttons: page.$('account-upgrade').kids.map(kid => kid.textContent), notices: page.$('account-notices').hidden })
+    const wait = (go, ms) => setImmediate(async () => {
+      t.mock.timers.tick(ms)
+      seen.push(page && show())
+      if (seen.length === after) await store.saveEntitlement(paid)
+      go()
+    })
+    page = await open('/account', call, '?checkout=success', wait)
+    for (let turn = 0; turn < 5000 && Date.now() - started < 120_000 && page.address() !== '/account'; turn++) await new Promise(done => setImmediate(done))
+    await new Promise(done => setTimeout(done, 20))
+    return { page, seen: seen.filter(Boolean), took: Date.now() - started, now: show() }
+  }
+  const { page, seen, now } = await back(3)
+  for (const { said, buttons, notices } of seen) {
+    assert.match(said, /^Your payment is being confirmed\./)
+    assert.deepEqual([buttons, notices], [[], true])
+  }
+  assert.deepEqual(now, { said: 'Your plan is Pro now.', buttons: ['Manage billing'], notices: false })
+  assert.equal(page.$('account-plan').textContent, 'Pro (active)')
+
+  const lost = await back(Infinity)
+  assert.ok(lost.took >= 120_000 && lost.took < 130_000, String(lost.took))
+  assert.match(lost.now.said, /^Your payment is not confirmed yet\. You need not pay again\./)
+  assert.deepEqual(lost.now.buttons, [])
+  // The next look at this page asks again.
+  assert.equal(lost.page.address(), '/account?checkout=success')
 })
 
 test('a page that could not sign out a lost computer says so', async () => {

@@ -1,6 +1,8 @@
 const $ = id => document.getElementById(id)
 const status = text => { const node = $('account-status'); if (node) node.textContent = text }
 const params = new URLSearchParams(location.search)
+/** Somebody comes back from paying, often a moment before Stripe has told the site. Until then nobody is asked to buy. */
+let confirming = params.get('checkout') === 'success'
 
 async function api(path, options = {}) {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options })
@@ -77,6 +79,7 @@ const NOTICES = {
 
 /** What about paying cannot wait, or else the next step of somebody who is new. */
 function notices(body) {
+  if (confirming) return show('account-notices', false)
   const all = (body.billing_notices ?? []).flatMap(({ kind, at }) => NOTICES[kind]?.(at) ?? [])
   if (!all.length && body.onboarding && body.onboarding.next !== 'complete') all.push(body.onboarding.explanation)
   $('account-notices').replaceChildren(...all.map(text => node('li', text)))
@@ -144,7 +147,7 @@ function fill(body) {
   // Whoever has a plan changes it where they pay for it. A second one would bill for both.
   if (body.plan.subscribed) {
     addButton('Manage billing', () => portal(body.csrf))
-  } else {
+  } else if (!confirming) {
     for (const plan of body.plans) {
       if (!plan.paid) continue
       const label = 'Upgrade to ' + plan.name
@@ -157,6 +160,23 @@ function fill(body) {
   $('account-signout').onclick = () => signOut(body.csrf)
   $('account-leave').replaceChildren($('account-signout'), ending('Sign out everywhere',
     'This signs out every browser and every computer of this account.', () => signOut(body.csrf, true)))
+}
+
+/** Ask until the plan is there, for two minutes at most. */
+async function confirmPayment() {
+  status('Your payment is being confirmed. That usually takes less than a minute, and you need not pay again.')
+  for (const end = Date.now() + 120_000; Date.now() < end;) {
+    const { response, body } = await ask('/api/account')
+    if (response.ok && body.plan.subscribed) {
+      confirming = false
+      // Whoever loads this address later has not just paid.
+      history.replaceState(null, '', location.pathname)
+      await loadAccount()
+      return status(`Your plan is ${body.plan.name} now.`)
+    }
+    await new Promise(done => setTimeout(done, 3000))
+  }
+  status('Your payment is not confirmed yet. You need not pay again. Some ways to pay take a few days. Load this page again later, and if your plan is still not here then, write to us at spoolsf.com/contact.')
 }
 
 async function checkout(csrf, plan, interval) {
@@ -203,7 +223,7 @@ async function approve(csrf) {
 }
 
 if (location.origin === 'https://spoolsf.com') {
-  if ($('account-page')) loadAccount()
+  if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment())
   if ($('device-page')) {
     // The command line shows the code, and a person types it from there.
     loadAccount().then(({ account, signedOut }) => {

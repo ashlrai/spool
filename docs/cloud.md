@@ -327,8 +327,9 @@ hold several changes, and it is reverted once each of them was taken back.
 Checkout is Stripe Checkout for a plan, an interval, a seat count, or a
 credit pack. An account has one customer at Stripe, made before its first
 checkout, and buys everything with it. Managing a plan is the Stripe Customer Portal. Stripe webhooks
-write the entitlement row and credit balance. The success page does not. A
-replayed webhook with the same event id changes nothing.
+write the entitlement row and credit balance. The success page does not. It
+asks for up to two minutes whether the row is there, and offers no plan
+meanwhile. A replayed webhook with the same event id changes nothing.
 
 A factory starts only when `entitlement.status` is `active` and the plan's
 `hosted_factory` is true, or when Pay as you go has credit or an unpaid
