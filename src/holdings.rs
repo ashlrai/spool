@@ -341,7 +341,11 @@ pub(crate) fn list(
             )
         })
         .collect();
-    found.sort_by_key(|account| account.order);
+    // Soonest reset first. A holding without a reset keeps its place at the end.
+    found.sort_by_key(|account| {
+        let next = next_reset(&account.row);
+        (next.is_none(), next.unwrap_or(0), account.order)
+    });
     let names: Vec<_> = found.iter().map(|account| account.name.clone()).collect();
     let mut rows = Value::Array(vec![]);
     for Account {
@@ -387,13 +391,23 @@ pub(crate) fn list(
     rows
 }
 
+/// When the next limit of this holding starts over, if any does.
+fn next_reset(row: &Value) -> Option<u64> {
+    row["limits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|limit| limit["resets_at"].as_u64())
+        .min()
+}
+
 struct Account<'a> {
     id: &'a str,
     name: String,
     /// Whether the pool says what it is, and not only what draws from it.
     named: bool,
     /// By what it is, then as in the table, and this computer before others. What
-    /// nobody read keeps its place.
+    /// nobody read keeps its place. Holdings that start over together keep this order.
     order: (usize, usize, bool),
     row: Value,
 }

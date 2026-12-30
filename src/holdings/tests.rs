@@ -849,3 +849,51 @@ fn an_organization_that_signs_in_needs_no_key() {
     assert_eq!(row("none"), ["ready", "-", "-"]);
     assert_eq!(row("signed_out"), ["signed_out", "sign_in", "-"]);
 }
+
+#[test]
+fn holdings_are_read_in_the_order_their_limit_starts_over() {
+    let p = pool(json!({
+        "windows":observed(&["claude-week","codex-primary","grok-week"]),
+        "groups":{
+            "claude":{"billing":"subscription","windows":["claude-week"]},
+            "codex":{"billing":"subscription","windows":["codex-primary"]},
+            "grok":{"billing":"subscription","windows":["grok-week"]},
+            "here":{"billing":"local"},"shed":{"billing":"local"}
+        },
+        "resources":{
+            "claude":worker("claude","claude"),"codex":worker("codex","codex"),
+            "grok":worker("grok","grok"),"local":worker("here","local"),
+            "shed":{"group":"shed","command":["work"],"host":"shed","units":1,"context_bytes":4096}
+        }
+    }));
+    let mut l = Ledger::default();
+    // Codex starts over first, then Claude. Grok was never read.
+    read(&mut l, &p, "codex-primary", 40, NOW + DAY, NOW);
+    read(&mut l, &p, "claude-week", 70, NOW + 3 * DAY, NOW);
+    let list = accounts(&p, &l, NOW);
+    let names: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Codex subscription",
+            "Claude subscription",
+            "Grok subscription",
+            "This computer",
+            "shed",
+        ]
+    );
+    // Each holding that was read says how much is left.
+    assert_eq!(
+        limit(one(&list, "Codex subscription"), "Weekly")["percent_left"],
+        40.0
+    );
+    assert_eq!(
+        limit(one(&list, "Claude subscription"), "Weekly")["percent_left"],
+        70.0
+    );
+}

@@ -195,14 +195,24 @@ fn people_and_agents_hear_what_a_job_takes() {
     let share = "A job takes at most about 0.30% of Claude's week, from 40 jobs.";
     let time = "A job keeps the computer busy for about 29 min, from 1 job.";
     for command in ["usage", "status"] {
-        let accounts = &plan.cli(&[command])["accounts"];
-        assert_eq!(accounts[0]["cost"]["says"], share, "{accounts:#}");
-        assert_eq!(accounts[0]["cost"]["percent_per_job"], 0.3);
-        assert_eq!(accounts[1]["cost"]["says"], time);
+        let accounts = plan.cli(&[command])["accounts"].clone();
+        let named = |name: &str| {
+            accounts
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["name"] == name)
+                .unwrap_or_else(|| panic!("no {name} in {accounts:#}"))
+        };
+        let claude = named("Claude subscription");
+        assert_eq!(claude["cost"]["says"], share, "{accounts:#}");
+        assert_eq!(claude["cost"]["percent_per_job"], 0.3);
+        assert_eq!(named("This computer")["cost"]["says"], time);
     }
     let table = plan.text(&["usage", "--table"], "UTC0", true);
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let told = format!("Claude subscription {share} This computer {time}");
+    // The computer's own limit starts over first, so it is listed first.
+    let told = format!("This computer {time} Claude subscription {share}");
     assert!(words(&table).ends_with(&told), "{table}");
 }
 
@@ -223,7 +233,13 @@ fn people_and_agents_hear_what_would_expire() {
     // The app reads the same in the overview, and both name it in the list of accounts.
     let status = plan.cli(&["status"]);
     for report in [&usage, &status] {
-        let limit = &report["accounts"][0]["limits"][0];
+        let account = report["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "Claude subscription")
+            .unwrap();
+        let limit = &account["limits"][0];
         assert_eq!(limit["id"], "claude-week");
         assert_eq!(limit["lasts_until_reset"], true, "{limit}");
     }
