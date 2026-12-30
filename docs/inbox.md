@@ -74,7 +74,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | Work that somebody [asked for](requests.md) on GitHub, or in Linear, Jira or Slack | Give it to an agent, no, or read it there |
 | Such work that no agent did, because its [check passed already](requests.md#the-check-has-to-be-able-to-fail) | Try it again with a changed check, or leave it |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
-| A job whose check broke | Try it again, or cancel it |
+| A job whose check broke or cannot start | Try it again, or cancel it. The question says what broke |
 | A job that needs a file as it was | Try it again, cancel it, or see which file it is |
 | A job whose [sandbox](sandbox.md#what-spool-tries-first) does not start | Repair it, then try the job again, or cancel it |
 | A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |
@@ -99,6 +99,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
 | The [improvement loop](improve.md) | Leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | A [change from a stranger](strangers.md) that cannot land by itself | Open it on GitHub, or leave it |
+| What somebody says to [your request in another project](contribute.md#when-they-answer) and only you can answer | Open it on GitHub, or leave it |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
 | An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |
@@ -140,9 +141,11 @@ in front or closed.
 The [improvement loop](improve.md) takes care of its own jobs, so they are never in the
 list. With all-in, a call that broke off is not there either: its job goes on by itself.
 
-This happens while the queue runs. The second try comes after ten minutes, the third
-after an hour. What still does not work comes to you. Nothing else has such a switch:
-sign-ins, keys, spending, messages to others and what may run are always yours.
+This happens while the queue runs. Once it has stopped, the list asks you to start the
+agents, also when nothing waits but a job that broke off or a question. The second try comes
+after ten minutes, the third after an hour. What still does not work comes to you. Nothing
+else has such a switch: sign-ins, keys, spending, messages to others and what may run are
+always yours.
 
 ## When the leader answers
 

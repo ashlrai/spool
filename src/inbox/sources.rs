@@ -2,9 +2,19 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, contribute::receive, engine, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
-    rehearsal, report::countdown, requests, service, show::usd, sign_ins, store::Ledger, team,
-    teammates, topology, trace::long, upkeep,
+    access,
+    contribute::{receive, waiting},
+    engine,
+    fleet::LOCAL,
+    hands, holdings, kit, lead, offers, queue, rehearsal,
+    report::countdown,
+    requests, service,
+    show::usd,
+    sign_ins,
+    store::Ledger,
+    team, teammates, topology,
+    trace::long,
+    upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -57,6 +67,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::mates,
         See::deliveries,
         See::strangers,
+        See::maintainers,
         See::software,
     ]
     .iter()
@@ -134,6 +145,15 @@ impl<'a> See<'a> {
         receipt.is_some_and(|receipt| said(&receipt, "why").starts_with(crate::sandbox::BROKEN))
     }
 
+    /// Whether the first check of a job ran. A split job does without one, and others work on it.
+    fn checked(&self, job: &str) -> bool {
+        let split = self.state.join("queue/jobs").join(job).join("split.json");
+        let record = run_dir(self.state, &format!("q-{job}")).ok();
+        let record: Option<Record> = record.and_then(|dir| read(&dir.join("record.json")).ok());
+        split.is_file()
+            || record.is_some_and(|record| record.events.iter().any(|e| e["event"] == "baseline"))
+    }
+
     fn mission(&self, job: &str) -> Option<Mission> {
         let path = self.state.join("queue/jobs").join(job);
         read(&path.join("mission.json")).ok()
@@ -194,7 +214,16 @@ impl<'a> See<'a> {
                     case: "held.sandbox",
                     ..entry(HELD, vec![retry, cancel, Answer::open("", SANDBOX, &[])])
                 },
-                ("held", _) => entry(HELD, vec![retry, cancel]),
+                ("held", _) => {
+                    let broke = reason == "execution_error";
+                    let begun = row["units"].as_u64() != Some(0) || broke && self.checked(id);
+                    let why = row["why"].as_str().filter(|_| broke);
+                    Entry {
+                        case: if broke && !begun { "held.start" } else { HELD },
+                        cause: why.map(Into::into),
+                        ..entry(HELD, vec![retry, cancel])
+                    }
+                }
                 ("paused", "requires_original_mode") => {
                     let first = queue::first_options(self.state, id);
                     let first = first.unwrap_or_else(|| words(&["--help"]));
@@ -545,6 +574,17 @@ impl<'a> See<'a> {
         out
     }
 
+    /// What Spool takes care of without a person, but only while a shift runs. Nobody
+    /// sees these in the list, so they count as work that waits for the agents.
+    fn left(&self) -> Vec<Entry> {
+        let all = self.ended().into_iter().chain(self.questions());
+        all.filter(|entry| {
+            let own = entry.own().is_some_and(|answer| !answer.goes());
+            own && self.book.covers(entry)
+        })
+        .collect()
+    }
+
     fn queue(&self) -> Vec<Entry> {
         let q = &self.data["queue"];
         let mut out = vec![];
@@ -556,6 +596,9 @@ impl<'a> See<'a> {
                     "queued" | "interrupted" => true,
                     "blocked" => reason != "no_agent_allowed",
                     "paused" => reason != "requires_original_mode",
+                    // These go on by themselves, but only while a shift runs.
+                    "held" => reason == "lost_calls",
+                    "uncertain" => row["until"].as_u64().is_none_or(|end| end <= self.at),
                     _ => false,
                 }
         };
@@ -568,14 +611,27 @@ impl<'a> See<'a> {
         };
         let added: Vec<_> = added.chain(barred.into_iter().flatten()).collect();
         let plans = q["ready_plans"].as_u64().unwrap_or(0) as usize;
-        let waiting = added.len() + plans;
-        let blocked_only = plans == 0 && added.iter().all(|row| row["status"] == "blocked");
+        let left = if working { vec![] } else { self.left() };
+        let left_only = plans == 0 && added.is_empty();
+        let some = !left_only || !left.is_empty();
+        // A question that no job asked keeps none waiting, and one job can have several.
+        let of_left = left.iter().filter(|entry| entry.waiting > 0);
+        let jobs: BTreeSet<_> = added
+            .iter()
+            .map(|row| said(row, "id"))
+            .chain(of_left.filter_map(|entry| entry.job.as_deref()))
+            .collect();
+        let waiting = jobs.len() + plans;
+        let blocked_only =
+            plans == 0 && left.is_empty() && added.iter().all(|row| row["status"] == "blocked");
+        // "Not now" to what is left says nothing of jobs that somebody adds later.
         let first = added
-            .into_iter()
+            .iter()
             .map(|row| row["submitted_ns"].as_u64().unwrap_or(0) / 1_000_000_000)
-            .min();
+            .min()
+            .or_else(|| left.iter().filter_map(|entry| entry.since).min());
         let run = ["queue", "work", "--all-in", "--live"];
-        if waiting > 0 && q["paused"] == true {
+        if some && q["paused"] == true {
             let flag = fs::metadata(self.state.join("queue/paused"));
             let since = flag.and_then(|flag| flag.modified()).ok();
             let since = since.and_then(|at| Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs()));
@@ -593,15 +649,26 @@ impl<'a> See<'a> {
                     "You paused the queue, so nobody begins what waits.",
                 )
             });
-        } else if waiting > 0 && !working {
+        } else if some && !working {
             let (ask, why) = if blocked_only {
                 (
-                    "Start the queue to recheck blocked jobs?",
-                    "The queue is stopped and these jobs are recorded as blocked. Starting it may \
-                     recheck them; it does not establish an eligible route. See Queue for their reasons.",
+                    "Start the agents to look at blocked jobs again?",
+                    "When they stopped, nobody could take these jobs. They look again whether \
+                     somebody can. The queue says what each one waits for.",
+                )
+            } else if left_only {
+                (
+                    "Start the agents?",
+                    "Spool tries again what broke off and has the questions of agents answered, \
+                     but only while they work.",
                 )
             } else {
                 ("Start the agents?", "Jobs wait, and nobody works on them.")
+            };
+            let about = first.unwrap_or(0).to_string();
+            let about = match left_only {
+                true => format!("left-{about}"),
+                false => about,
             };
             out.push(Entry {
                 waiting,
@@ -610,7 +677,7 @@ impl<'a> See<'a> {
                     Answer::open("Start them", "work", &run),
                     Answer::go("Not now"),
                 ],
-                ..Entry::new("start", &first.unwrap_or(0).to_string(), ask, why)
+                ..Entry::new("start", &about, ask, why)
             });
         }
         for (name, why, queue) in service::failing(self.state) {
@@ -1531,6 +1598,32 @@ impl<'a> See<'a> {
             })
         };
         asks.iter().filter_map(entry).collect()
+    }
+
+    /// What people say to a request that Spool opened in their project.
+    fn maintainers(&self) -> Vec<Entry> {
+        let entry = |row: &Value| {
+            let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"))?;
+            let key = digest(format!("{url} {}", said(row, "key")).as_bytes());
+            Some(Entry {
+                since: row["at"].as_u64(),
+                answers: vec![
+                    Answer::open("Open it", url, &["contribute", "--results"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "maintainer",
+                    &key[..12],
+                    format!(
+                        "Go on with “{}”, your request to {}.",
+                        said(row, "title"),
+                        said(row, "repo")
+                    ),
+                    said(row, "why"),
+                )
+            })
+        };
+        waiting(self.state).iter().filter_map(entry).collect()
     }
 
     fn software(&self) -> Vec<Entry> {

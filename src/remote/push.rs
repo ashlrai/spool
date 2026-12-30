@@ -68,9 +68,12 @@ pub(super) fn watch(server: &Arc<Server>) {
 }
 
 impl Server {
+    /// What waits, without all else that a page shows. It is asked for day and night.
     pub(super) fn inbox(&self) -> Result<Value> {
-        let state: Value = serde_json::from_slice(&self.snapshot()?)?;
-        Ok(state["inbox"].clone())
+        let pool: Pool = spec::read(&self.pool)?;
+        pool.validate()?;
+        let report = overview::run(&pool, &self.state, overview::Options::waiting())?;
+        Ok(self.away(&report))
     }
 
     /// All of them in one look, because each place that it does not name is forgotten.

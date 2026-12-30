@@ -576,13 +576,14 @@ pub(crate) fn compact_input_size(why: &str) -> Option<String> {
 
 fn nobody(
     pool: &Pool,
+    ledger: &Ledger,
     m: &Mission,
     files: &Map<String>,
     excluded: Map<String>,
     sizes: &Map<InputTooLarge>,
 ) -> String {
-    let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
-                  \"disabled\" from it in pool.json.";
+    let switch = "To switch one on, name it with spool pool --connect, or take \"disabled\" from \
+                  it in pool.json.";
     if pool.resources.values().all(|r| r.disabled) {
         return format!("Every worker in the pool is switched off. {switch}");
     }
@@ -601,19 +602,18 @@ fn nobody(
     }
     for (id, why) in &on {
         // The app knows them by these names.
-        let why = if let Some(window) = why.strip_prefix("collector unavailable for ") {
-            format!("how much is left of {window} could not be read")
-        } else if let Some(window) = why.strip_prefix("missing observation for ") {
-            format!("nobody has read yet how much is left of {window}")
-        } else {
-            why.clone()
-        };
+        let why = crate::meter::plain(pool, ledger, why);
         text += &format!("\n  {id}: {why}");
     }
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
-    if text.contains("observation for") || text.contains("how much is left of") {
+    // A reason that is known follows right behind.
+    if text.contains("observation for")
+        || text
+            .lines()
+            .any(|why| why.contains("nobody has read yet") || why.ends_with("could not be read"))
+    {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
     text
@@ -1326,7 +1326,15 @@ impl Engine<'_> {
                 if let Some(size) = err.downcast_ref::<InputTooLarge>() {
                     input_rejections.insert(name.clone(), size.clone());
                 }
-                excluded.insert(name.clone(), err.to_string());
+                let mut why = err.to_string();
+                // Where nobody is signed in, nobody reads the limits either. Only a sign-in helps.
+                if why.contains("observation for ") {
+                    let out = crate::sign_ins::needed(pool, ledger);
+                    if let Some(id) = workers(&pool.actions[name]).find(|id| out.contains(*id)) {
+                        why = format!("nobody is signed in for {id}");
+                    }
+                }
+                excluded.insert(name.clone(), why);
             } else if !recover
                 && let Some(key) = workers(&pool.actions[name])
                     .find(|id| rests::needs_probe(self.pool, ledger, id))
@@ -1431,6 +1439,7 @@ impl Engine<'_> {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
             bail!(NoEligibleAction(nobody(
                 pool,
+                ledger,
                 self.mission,
                 &self.files,
                 excluded,

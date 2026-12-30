@@ -210,7 +210,8 @@ separate pull request, add:
 Name the target branch on `origin` and run from a commit that is on it. Others may
 merge while the repairs are tested, as long as they leave the same files alone. Sign in
 to GitHub with `gh` before running the command. Each pull request lists the
-advisories, the fixed version, the test result, and the static import evidence.
+advisories, the fixed version, the other packages that change with it, the test
+result, and the static import evidence.
 Package import evidence does not prove that the vulnerable code runs.
 Each affected pin has a stable branch on GitHub, so testing against a
 newer commit does not reopen or replace its pull request. If a merge leaves an open
@@ -232,9 +233,10 @@ Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
-For a Pipenv project, use `"pypi_repairs": "dependencies"` with an
-area that allows both `Pipfile` and `Pipfile.lock`. Add
-`"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
+For a Python project, use `"pypi_repairs": "dependencies"` with an
+area that allows both `pyproject.toml` and `uv.lock`, both `Pipfile` and
+`Pipfile.lock`, or `requirements.txt`. Add
+`"pypi_repair_prs": "main"` to open PRs. They record the passing test run
 and the static import evidence, including whether the module name is a guess.
 
 For a Bundler project, use `"rubygems_repairs": "dependencies"`
@@ -313,6 +315,14 @@ passes again does the failure count against the change. In either case the chang
 gets a second try. If a failure points to it again, Spool leaves it out. Two changes
 that each pass this check alone and fail it together contradict each other, and both
 stay out. Other failures and timeouts are left to GitHub.
+
+Where several parts list the same file, the tests of all of them run before a change of
+that file lands, also those that the look leaves out because they need a build or take
+long. So no part undoes what the test of another one wants. A change that breaks one of
+these tests gets a second try as well, and then stays out. Such a landing takes one build
+and those tests longer, while the next changes are written. What passed before on the same
+files does not run again. A file that only one part lists costs nothing, and what cannot run
+on this computer is left to GitHub.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. Paths of this computer are taken out of all that goes

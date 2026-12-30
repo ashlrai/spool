@@ -11,7 +11,7 @@ use crate::{
     models,
     prices::Used,
     spec::{Map, Pool, hash, identifier, read, unique_map},
-    store::{now, record_head, save, spread},
+    store::{now, record_head, replace, spread},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader, Write},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -29,6 +30,9 @@ const DIRECTORY_LIMIT: usize = 131_072;
 const RECORD_LIMIT: usize = 10_000;
 const HEADS: &str = "analytics-heads.json";
 const HEADS_VERSION: u8 = 2;
+/// Fewer new runs than these are read again at each look. With so many, all that is kept is
+/// written once more.
+const UNSAVED: usize = 256;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 // Smallest valid JSON receipt has id, pool_sha256, status, units, and a plan event.
 const MIN_BODY: u64 = 262;
@@ -50,7 +54,7 @@ pub struct Options {
 
 // Projection of record.json. Unknown fields, including replies, are skipped by
 // serde. No part of the projection is serialized directly into the report.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Receipt {
     id: String,
     pool_sha256: String,
@@ -132,6 +136,15 @@ struct Detail {
     worker_units: Map<u32>,
 }
 
+impl Detail {
+    /// What the call took, also one whose answer was no use. The parts say it best.
+    fn all_tokens(&self) -> Option<u64> {
+        let parts = self.used.iter().filter_map(|used| used.clone().clean());
+        let told = parts.map(|used| used.tokens()).reduce(u64::saturating_add);
+        told.or(self.tokens.map(u64::from))
+    }
+}
+
 fn digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -158,7 +171,7 @@ struct Call {
     handoff: bool,
     source: Option<Route>,
     outcome: Option<Outcome>,
-    tokens: Option<u32>,
+    tokens: Option<u64>,
     elapsed: Option<u32>,
     previous: bool,
     verified: bool,
@@ -356,10 +369,10 @@ impl Receipt {
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
                     call.route.model = d.model.as_deref().and_then(models::name::id);
+                    call.tokens = d.all_tokens();
                     call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
-                            call.tokens = d.tokens;
                             call.elapsed = d.elapsed_ms;
                             Outcome::Reply
                         }
@@ -482,7 +495,7 @@ impl Stats {
         self.previous_calls += u64::from(c.previous);
         if let Some(tokens) = c.tokens {
             self.token_samples += 1;
-            self.tokens += u64::from(tokens);
+            self.tokens += tokens;
         }
         if let Some(ms) = c.elapsed {
             self.samples.push(ms);
@@ -629,7 +642,7 @@ impl Report {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Head {
     saved: u64,
     nanos: u32,
@@ -637,10 +650,13 @@ struct Head {
     receipt: Receipt,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize)]
 struct Heads {
     version: u8,
     runs: Map<Head>,
+    /// Whether it has a line for each run. An older Spool wrote it in one piece.
+    #[serde(skip)]
+    lines: bool,
 }
 
 fn stamp(saved: SystemTime) -> (u64, u32) {
@@ -648,8 +664,23 @@ fn stamp(saved: SystemTime) -> (u64, u32) {
     (part.as_secs(), part.subsec_nanos())
 }
 
-fn load_heads(state: &Path) -> Heads {
-    let heads: Heads = read(&state.join(HEADS)).unwrap_or_default();
+/// The first line of that file. Then comes one for each run, the last saved first, so that a
+/// look reads no more of it than its days take. An older Spool reads it as one JSON object.
+fn heads_begin() -> String {
+    format!("{{\"version\":{HEADS_VERSION},\"runs\":{{")
+}
+
+/// What is kept of the runs that were saved from then on.
+fn load_heads(state: &Path, from: u64) -> Heads {
+    let path = state.join(HEADS);
+    if let Some(runs) = head_lines(&path, from) {
+        return Heads {
+            version: HEADS_VERSION,
+            runs,
+            lines: true,
+        };
+    }
+    let heads: Heads = read(&path).unwrap_or_default();
     if heads.version == HEADS_VERSION {
         heads
     } else {
@@ -657,23 +688,58 @@ fn load_heads(state: &Path) -> Heads {
     }
 }
 
-fn same_heads(before: &Heads, after: &Heads) -> bool {
-    before.version == after.version
-        && before.runs.len() == after.runs.len()
-        && before.runs.iter().all(|(id, head)| {
-            after.runs.get(id).is_some_and(|now| {
-                now.saved == head.saved && now.nanos == head.nanos && now.len == head.len
-            })
-        })
+fn head_lines(path: &Path, from: u64) -> Option<Map<Head>> {
+    let file = BufReader::with_capacity(1 << 16, fs::File::open(path).ok()?);
+    let mut lines = file.lines().map_while(std::result::Result::ok);
+    let mut size = lines.next().filter(|line| *line == heads_begin())?.len();
+    let mut runs = Map::new();
+    for line in lines {
+        size += line.len();
+        let row = line.strip_suffix(',').unwrap_or(&line);
+        // The last line only closes the object. After a damaged one the records are read.
+        let row = serde_json::from_str::<Map<Head>>(&format!("{{{row}}}"));
+        let Some((id, head)) = row.ok().and_then(|mut row| row.pop_first()) else {
+            break;
+        };
+        if head.saved < from {
+            break;
+        }
+        runs.insert(id, head);
+    }
+    crate::io_counts::read(size);
+    Some(runs)
 }
 
-fn keep_heads(state: &Path, before: &Heads, heads: &Heads) {
-    if same_heads(before, heads) {
-        return;
+/// The file is as large as all runs of the longest look together, and a factory at work has
+/// a new one at each look. So it is written once many are new. The others only cost time,
+/// because a record that is not in here is read again.
+fn keep_heads(state: &Path, heads: Heads, new: Map<Head>) -> Result<()> {
+    if heads.lines && new.len() < UNSAVED {
+        return Ok(());
     }
+    // A short look leaves what a longer one found, as far as any look can ask for it.
+    let mut runs = match heads.lines {
+        true => load_heads(state, 0).runs,
+        false => heads.runs,
+    };
+    runs.extend(new);
+    let (dir, oldest) = (state.join("runs"), now().saturating_sub(366 * DAY));
+    runs.retain(|id, head| head.saved >= oldest && dir.join(id).is_dir());
+    let mut runs: Vec<_> = runs.into_iter().collect();
+    runs.sort_by_key(|(_, head)| std::cmp::Reverse((head.saved, head.nanos)));
+    runs.truncate(RECORD_LIMIT);
+    let row = |(id, head): &(String, Head)| -> Result<String> {
+        let id = serde_json::to_string(id)?;
+        Ok(format!("{id}:{}", serde_json::to_string(head)?))
+    };
+    let rows: Vec<_> = runs.iter().map(row).collect::<Result<_>>()?;
+    let text = format!("{}\n{}\n}}}}\n", heads_begin(), rows.join(",\n"));
     // A stopped write leaves the previous file, or none. Totals never come
     // from a half-written summary: a bad file is ignored and the records read.
-    let _ = save(&state.join(HEADS), heads);
+    let mut file = tempfile::NamedTempFile::new_in(state)?;
+    file.write_all(text.as_bytes())?;
+    crate::io_counts::written(text.len());
+    replace(file, &state.join(HEADS))
 }
 
 // Prioritize the most recently updated records only when scan limits matter.
@@ -707,7 +773,8 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     }
     // A run is saved after each of its calls, so one last saved before the window
     // has no call in it. The extra day is for a clock that was set back.
-    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(report.since.saturating_sub(DAY));
+    let from = report.since.saturating_sub(DAY);
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(from);
     let entries = fs::read_dir(&runs).with_context(|| {
         format!(
             "could not read {}. Check its permissions, then retry",
@@ -753,8 +820,8 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     records.truncate(RECORD_LIMIT);
     let (since, as_of) = (report.since, report.as_of);
     let revision = report.pool_sha256.clone();
-    let heads = load_heads(state);
-    let mut kept = Map::new();
+    let heads = load_heads(state, from);
+    let mut new = Map::new();
     // Don't leak parse diagnostics, raw identifiers or filesystem paths.
     // Open in priority order. The receipt that crosses the call cap is opened,
     // and every later receipt stays closed.
@@ -774,11 +841,12 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                 head.len == *len && (head.saved, head.nanos) == *saved && head.receipt.id == *id
             });
             report.coverage.reads += 1;
-            let receipt = if let Some(head) = cached {
-                head.receipt.clone()
-            } else {
-                record_head(&dir.join("record.json"), MAX_BODY)?
+            let unsaved: Option<Receipt> = match cached {
+                Some(_) => None,
+                None => Some(record_head(&dir.join("record.json"), MAX_BODY)?),
             };
+            let receipt = unsaved.as_ref().or(cached.map(|head| &head.receipt));
+            let receipt = receipt.context("receipt")?;
             let calls = receipt.calls(id, pool, &revision)?.into_iter();
             let (calls, earlier): (Vec<_>, Vec<_>) =
                 calls.partition(|c| (since..=as_of).contains(&c.at));
@@ -790,19 +858,17 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                 None => false,
                 Some(call) => leads(&dir, id, call.family.as_deref())?,
             };
-            Ok(Some((calls, earlier, lead, receipt)))
+            Ok(Some((calls, earlier, lead, unsaved)))
         })();
         match row {
-            Ok(Some((calls, earlier, lead, receipt))) => {
-                kept.insert(
-                    id.clone(),
-                    Head {
-                        saved: saved.0,
-                        nanos: saved.1,
-                        len: *len,
-                        receipt,
-                    },
-                );
+            Ok(Some((calls, earlier, lead, unsaved))) => {
+                let head = |receipt| Head {
+                    saved: saved.0,
+                    nanos: saved.1,
+                    len: *len,
+                    receipt,
+                };
+                new.extend(unsaved.map(|receipt| (id.clone(), head(receipt))));
                 report.include(calls, &earlier, lead);
             }
             Ok(None) => {
@@ -812,11 +878,8 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             Err(_) => report.coverage.unreadable += 1,
         }
     }
-    let next = Heads {
-        version: HEADS_VERSION,
-        runs: kept,
-    };
-    keep_heads(state, &heads, &next);
+    // Without it the next look only takes longer.
+    let _ = keep_heads(state, heads, new);
     Ok(())
 }
 

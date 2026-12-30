@@ -3,12 +3,13 @@
 //! way to remove it. The adapter only moves text. Everything a message can do
 //! is decided here.
 use super::{
-    Device, Pairing, Server, digest, edit, invite, load, now, picture, secret, short, spaced, tidy,
+    Device, Pairing, Server, digest, edit, invite, load, now, picture, secret, short, spaced,
+    stills, tidy,
 };
 use crate::{
     inbox::{Said, tell},
-    spec,
-    store::save,
+    queue, spec,
+    store::{Ledger, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -1194,6 +1195,33 @@ impl Server {
     }
 }
 
+/// How the queue stood at the last look that read it, and what the files said of it then.
+type Stood = (Option<queue::Marks>, Value);
+
+impl Server {
+    /// How the queue stands. In a shift that goes on nobody asks for its numbers, and
+    /// without one it is read again only once a file of it changed.
+    fn queue_now<'a>(&self, read: &'a mut Option<Stood>) -> Option<&'a Value> {
+        let working = self.working().ok()?;
+        let marks = (!working).then(|| queue::marks(&self.state)).flatten();
+        let same = read.as_ref().is_some_and(|(old, state)| {
+            let same = working || marks.is_some() && *old == marks;
+            same && state["queue"]["consumer_active"] == working
+        });
+        if !same {
+            let state = || -> Result<Value> {
+                let pool: spec::Pool = spec::read(&self.pool)?;
+                let ledger = Ledger::load(&self.state)?;
+                let pool = spec::hash(&pool)?;
+                let (queue, _) = queue::activity(&self.state, &ledger, &pool, None, false)?;
+                Ok(json!({"queue":queue}))
+            };
+            *read = Some((marks, state().ok()?));
+        }
+        read.as_ref().map(|(_, state)| state)
+    }
+}
+
 /// Tell linked chats when a shift ends or everything stands still. Nothing is sent
 /// about work that was already over when the server started. What waits for the
 /// person is told with the phones.
@@ -1204,6 +1232,7 @@ fn herald(server: &Weak<Server>) {
     let mut idle = (0, 0);
     let mut still: BTreeSet<String> = BTreeSet::new();
     let mut looked = Instant::now();
+    let mut read = None;
     while let Some(server) = server.upgrade() {
         // Look at once when a shift has started or ended, and until there is
         // a first reading to compare with.
@@ -1220,11 +1249,11 @@ fn herald(server: &Weak<Server>) {
             continue;
         }
         if server.lines.lock().expect("chat lines").is_empty() {
-            last = None;
-        } else if let Ok(state) = server.state_now() {
+            (last, read) = (None, None);
+        } else if let Some(state) = server.queue_now(&mut read) {
             let working = state["queue"]["consumer_active"] == true;
-            let failed = count_ever(&state, "held") + count_ever(&state, "failed");
-            let verified = count_ever(&state, "verified");
+            let failed = count_ever(state, "held") + count_ever(state, "failed");
+            let verified = count_ever(state, "verified");
             // A long standstill is told once. An agent that rests and a crash hold up nobody.
             let long = |row: &&Value| {
                 let since = row["since"].as_u64().unwrap_or(u64::MAX);
@@ -1236,7 +1265,8 @@ fn herald(server: &Weak<Server>) {
                 };
                 since.saturating_add(long) <= now()
             };
-            let rows: Vec<_> = stands(&state).filter(long).collect();
+            let stills = stills(&crate::still::told(&server.state).unwrap_or_default());
+            let rows: Vec<_> = stills.iter().filter(long).collect();
             let new = rows.iter().filter(|row| !still.contains(said(row, "id")));
             let mut news: Vec<_> = new.map(|row| said(row, "says").to_owned()).collect();
             still = rows.iter().map(|row| said(row, "id").to_owned()).collect();
@@ -1247,7 +1277,7 @@ fn herald(server: &Weak<Server>) {
                 let done = totals(
                     verified.saturating_sub(idle.0),
                     failed.saturating_sub(idle.1),
-                    waiting(&state),
+                    waiting(state),
                 );
                 news.push(format!("Work has stopped. {done}"));
             }

@@ -6,7 +6,8 @@
 //! doing nothing at all. It says only what the code does.
 
 /// `{work}` is the work by its name, or how many of it for a question about several.
-/// `{it}` and `{is}` go with that. `{cost}` is what the last tries took, where that is known.
+/// `{it}` and `{is}` go with that. `{cost}` is what the last tries took and `{cause}` what
+/// broke, where that is known.
 pub(super) struct Words {
     /// The kind, and behind a dot which case of it.
     pub of: &'static str,
@@ -94,7 +95,7 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, this question goes away after a week. The change stays." },
     Words { of: "held", several: "jobs",
         ask: "The check of {work} broke. Try again?",
-        why: "The check itself did not run through, so nobody knows whether the change is good.",
+        why: "The check itself did not run through, so nobody knows whether the change is good.{cause}",
         answers: &[
             way("retry", "Try again", "The next agent with room goes on with {it}.", "{work} {is} in line again."),
             CANCEL,
@@ -110,6 +111,15 @@ pub(super) const WORDS: &[Words] = &[
             way("open", "See what Spool tries", "The small program that has to run in it.", ""),
         ],
         best: "It comes first because no job can pass before that.",
+        nothing: "If you do nothing, the work waits." },
+    Words { of: "held.start", several: "jobs",
+        ask: "The check of {work} cannot run. Try again?",
+        why: "It has to run before an agent begins, so nobody has begun.{cause}",
+        answers: &[
+            way("retry", "Try again", "An agent begins once the check runs.", "{work} {is} in line again."),
+            CANCEL,
+        ],
+        best: "It comes first because nothing else keeps the work waiting.",
         nothing: "If you do nothing, the work waits." },
     Words { of: "request", several: "",
         ask: "", why: "",
@@ -336,7 +346,7 @@ pub(super) const WORDS: &[Words] = &[
             way("off", "", "Its agents get no work until you turn them on again.", "Its agents are off."),
         ],
         best: "",
-        nothing: "If you do nothing, its agents rest and others do the work." },
+        nothing: "If you do nothing, its agents rest, and others do what they can." },
     Words { of: "signin.key", several: "",
         ask: "", why: "",
         answers: &[
@@ -345,7 +355,7 @@ pub(super) const WORDS: &[Words] = &[
             way("off", "", "Its agents get no work until you turn them on again.", "Its agents are off."),
         ],
         best: "",
-        nothing: "If you do nothing, its agents rest and others do the work." },
+        nothing: "If you do nothing, its agents rest, and others do what they can." },
     Words { of: "signin.soon", several: "",
         ask: "", why: "",
         answers: &[
@@ -517,6 +527,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, it stays open and does not land." },
+    Words { of: "maintainer", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "The request on GitHub, where you can answer. What you write there counts.", ""),
+            way("go", "", "It stays as it is, and you hear of it again once something is added to it.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, they wait for you." },
 
     // Programs on this computer.
     Words { of: "outgrown", several: "",
