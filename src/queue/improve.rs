@@ -1024,6 +1024,8 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
+        let names: Vec<String> = area.files.iter().chain(&area.tests).cloned().collect();
+        goal.push_str(&look::recent(&self.tree, &names));
         let required = goal.len();
         let mut lot = None;
         // A part with nothing to say is on no trial.
@@ -1279,9 +1281,15 @@ impl Round<'_> {
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
         let (before, after, brief) = self.q.verified(entry)?;
         let writer = entry.writer.clone().context("missing writer")?;
+        let held = look::held(&self.tree, &before, &after, &brief);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
         change.by = Some(writer);
+        if let Some(why) = held {
+            change.why = Some(why);
+            change.turn(State::Refused);
+            return self.save();
+        }
         if !self.program.before(&change.area) {
             change.turn(State::Landing);
             return self.save();

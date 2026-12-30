@@ -27,7 +27,9 @@ input that would now end differently. `lines` in `spool improve status` is what
 landed changes added or removed.
 
 What failed, was refused or taken back goes into the next request with the reason, so that
-the same idea does not come back. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
+the same idea does not come back. A job that touches lines another landed job wrote in
+the last three days sees that job's title and reason. If it decides otherwise, it says
+why. Without that reason the change is not written. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file.
 
