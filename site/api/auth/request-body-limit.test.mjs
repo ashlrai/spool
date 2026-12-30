@@ -72,13 +72,14 @@ test('the declared length is checked before reading and cannot override the byte
   }
 })
 
-test('both readers decode UTF-8 split across chunks at the exact limit', async () => {
-  const bytes = Buffer.from('{"x":"é"}')
+test('at the byte limit both readers decode split UTF-8 and only raw keeps the byte order mark', async () => {
+  const bytes = Buffer.from('\uFEFF{"x":"é"}')
+  const cut = bytes.indexOf('é') + 1
   function split() {
     return request(new ReadableStream({
       start(controller) {
-        controller.enqueue(bytes.subarray(0, 7))
-        controller.enqueue(bytes.subarray(7))
+        controller.enqueue(bytes.subarray(0, cut))
+        controller.enqueue(bytes.subarray(cut))
         controller.close()
       },
     }))
