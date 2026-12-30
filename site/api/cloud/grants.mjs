@@ -99,3 +99,15 @@ export function store({query,env=process.env,ids=randomBytes}={}){
   }
   return {put,list,revoke,unwrap}
 }
+
+// Vercel publishes this file. Until a request can name a signed-in user and a
+// database, the route answers and stores nothing.
+export async function handler() {
+  return new Response(JSON.stringify({error: 'unavailable'}), {
+    status: 503,
+    headers: {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'},
+  })
+}
+
+export const GET = handler
+export const POST = handler
