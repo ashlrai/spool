@@ -1014,7 +1014,7 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|j| j["pool_sha256"] == report["pool_sha256"])
+            .filter(|j| queue::of_pool(j, &report["pool_sha256"]))
             .map(|j| {
                 pick(
                     j,
@@ -1114,9 +1114,27 @@ impl Server {
             });
         let still: Vec<_> = still.collect();
         let (name, elsewhere) = factories::beside(&self.pool);
+        let mut totals = pick(
+            queue,
+            &[
+                "counts",
+                "all_counts",
+                "units",
+                "paused",
+                "stopping",
+                "consumer_active",
+                "awake",
+                "storage",
+                "hold",
+            ],
+        );
+        // An edit of the pool undoes no change.
+        if let Some(verified) = queue["all_counts"].get("verified") {
+            totals["counts"]["verified"] = verified.clone();
+        }
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
+            "queue":totals,
             "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),

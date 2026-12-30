@@ -1690,14 +1690,24 @@ impl Queue<'_> {
     }
 }
 
+/// The same for a job in a report, where its state can say more than its receipt.
+pub(crate) fn finished(job: &Value) -> bool {
+    serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished)
+}
+
+/// Whether a job in a report belongs to this version of the pool. The next shift takes
+/// every open one along, but for those that were approved for the pool as it was.
+pub(crate) fn of_pool(job: &Value, pool: &Value) -> bool {
+    let pins = ["plan", "grant_sha256", "team_sha256"];
+    job["pool_sha256"] == *pool || !finished(job) && pins.iter().all(|pin| job[*pin].is_null())
+}
+
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
 fn brief(report: &mut Value, omitted: usize) {
     let Value::Array(mut jobs) = report["jobs"].take() else {
         return;
     };
-    let finished =
-        |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
     let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
     let older = omitted + show::latest(&mut jobs, ended);
     if older > 0 {
