@@ -84,6 +84,13 @@ def keep(name, argv, again):
             signal.pause()
         time.sleep(0.5)
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
 def unload(name, how=signal.SIGTERM):
     here = jobs / name
     if not here.exists():
@@ -98,6 +105,11 @@ def unload(name, how=signal.SIGTERM):
             os.kill(child, how)
         except ProcessLookupError:
             pass
+        # A process that is killed still ends the write it is in. So nothing
+        # may change its files before it is gone.
+        for pid in (keeper, child):
+            while alive(pid):
+                time.sleep(0.01)
 
 if args[0] == "keep":
     keep(args[1], *json.loads(args[2]))
@@ -1592,11 +1604,10 @@ exec "$here/real" "$@"
     executable(&new, noisy);
     fs::rename(new, place.program()).unwrap();
 
-    assert!(kill(place.pid("usage"), libc::SIGKILL));
-    place.until_status("usage", "failed");
-    place.hurry();
-    place.until_status("usage", "running");
-    place.until("json output", || place.tools().join("printed").exists());
+    // The supervisor sees the new program and starts it by itself.
+    place.until("json output", || {
+        place.tools().join("printed").exists() && place.events("started").len() == 2
+    });
 
     assert!(kill(place.pid("usage"), libc::SIGKILL));
     let row = place.until_status("usage", "failed");

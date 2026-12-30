@@ -1,0 +1,153 @@
+//! `spool queue add --workspace` shows a project's working copy and makes it
+//! only with the hash of that preview.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+fn git(cwd: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn invoke(dir: &Path, args: &[&str], code: i32) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("TMPDIR", dir)
+        .args(["--pool", "pool.json", "queue"])
+        .args(args)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(code), "{args:?}: {err}");
+    serde_json::from_slice(if code == 0 { &out.stdout } else { &out.stderr }).unwrap_or_else(|_| {
+        Value::String(
+            String::from_utf8_lossy(if code == 0 { &out.stdout } else { &out.stderr }).into(),
+        )
+    })
+}
+
+#[test]
+fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
+    let room = tempfile::tempdir().unwrap();
+    let root = room.path();
+    let repo = root.join("project");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(
+        repo.join(".spool-workspace.json"),
+        json!({"setup":["python3","-c","from pathlib import Path; Path('setup.done').write_text('ok')"],"copy":["fixtures"]})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(repo.join(".gitignore"), "fixtures/\n").unwrap();
+    fs::write(repo.join("mean.py"), "def mean(rows):\n    return 0\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "First"]);
+    fs::create_dir(repo.join("fixtures")).unwrap();
+    fs::write(repo.join("fixtures/seed.json"), "{\"made\": true}\n").unwrap();
+    fs::write(
+        repo.join("mission.json"),
+        json!({
+            "version":1,"family":"math","root":".","goal":"Keep the mean.",
+            "files":["mean.py"],"writable":["mean.py"],
+            "verify":["python3","-c","from mean import mean; assert mean([]) == 0"],
+            "budget":1
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("pool.json"),
+        json!({"version":1,"default":"solo",
+            "resources":{"solo":{"group":"here","units":1,"context_bytes":8192,
+                "command":["python3","-c","raise SystemExit(0)"]}},
+            "groups":{"here":{"billing":"local","slots":1,"limit":30}},
+            "actions":{"solo":{"writer":"solo"}}})
+        .to_string(),
+    )
+    .unwrap();
+
+    let preview_dir = root.join("preview");
+    let shown = invoke(
+        root,
+        &[
+            "add",
+            "project/mission.json",
+            "--id",
+            "try",
+            "--workspace",
+            preview_dir.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(shown["workspace"]["status"], "preview");
+    assert_eq!(shown["workspace"]["setup"][0], "python3");
+    assert_eq!(shown["workspace"]["copies"][0]["path"], "fixtures");
+    let hash = shown["workspace"]["preview_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!preview_dir.exists());
+    assert_eq!(shown["id"], "try");
+
+    let work = root.join("work");
+    let refused = invoke(
+        root,
+        &[
+            "add",
+            "project/mission.json",
+            "--id",
+            "copy",
+            "--workspace",
+            work.to_str().unwrap(),
+            "--expect-workspace",
+            &"0".repeat(64),
+        ],
+        2,
+    );
+    let text = refused["error"].as_str().unwrap_or("");
+    assert!(
+        text.contains("changed_since_preview") || text.contains("workspace was refused"),
+        "{refused}"
+    );
+    assert!(!work.exists());
+    assert!(!root.join(".spool/jobs/copy").exists());
+
+    let made = invoke(
+        root,
+        &[
+            "add",
+            "project/mission.json",
+            "--id",
+            "copy",
+            "--workspace",
+            work.to_str().unwrap(),
+            "--expect-workspace",
+            &hash,
+        ],
+        0,
+    );
+    assert_eq!(made["workspace"]["status"], "ready");
+    assert_eq!(made["id"], "copy");
+    assert_eq!(fs::read_to_string(work.join("setup.done")).unwrap(), "ok");
+    assert_eq!(
+        fs::read_to_string(work.join("fixtures/seed.json")).unwrap(),
+        "{\"made\": true}\n"
+    );
+}

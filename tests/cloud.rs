@@ -458,7 +458,9 @@ fn a_running_service_beats_the_cloud_lease_while_the_mac_is_up() {
             .iter()
             .any(|body| body["op"] == "beat" && body["host"] == "laptop")
             && seen.lock().unwrap().iter().any(|body| {
-                body["op"] == "save_checkpoint" && body["checkpoint"].get("vault").is_none()
+                body["op"] == "save_checkpoint"
+                    && body["checkpoint"].get("vault").is_none()
+                    && body["checkpoint"].get("made_at").is_some()
             })
         {
             beat = true;
