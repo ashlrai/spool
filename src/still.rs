@@ -20,7 +20,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const FILE: &str = "still.json";
@@ -753,15 +753,25 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
     if !shift && (late || !improve::still::any(state)) {
         return all;
     }
+    // A shift writes this file when it begins. It can check a lot before its first look, and
+    // until then the last look is that of an earlier one.
+    let file = fs::metadata(state.join("queue/worker.json"));
+    let began = file.and_then(|file| file.modified()).ok();
+    let began = began.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let began = began.map_or(0, |at| at.as_secs());
+    if late && last.as_of < began {
+        last.events.clear();
+    }
+    let since = last.as_of.max(began);
     let mut hangs = Event {
         kind: QUEUE.into(),
-        since: last.as_of,
+        since,
         ..Event::new(
             "it is busy with one thing for that long",
             "It goes on once that ends.",
         )
     };
-    if hangs.counts(last.as_of, now()) {
+    if hangs.counts(since, now()) {
         all.push(hangs);
     }
     all.extend(last.events);
