@@ -309,13 +309,17 @@ def python_sdks():
                 if sdk is None:
                     continue
                 with suppress(FileNotFoundError, NotADirectoryError):
-                    if entry.is_dir(follow_symlinks=False):
+                    if (
+                        real_directory(entry.path)
+                        if WINDOWS
+                        else entry.is_dir(follow_symlinks=False)
+                    ):
                         yield sdk
 
     return sdks(
         label
         for root in roots
-        if not os.path.islink(root)
+        if (real_directory(root) if WINDOWS else not os.path.islink(root))
         for label in scan(root)
     )
 

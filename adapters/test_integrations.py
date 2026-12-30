@@ -279,7 +279,31 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
             self.assertEqual(scandir.call_count, 1)
-            self.assertEqual(stat.call_count, 0)
+            # Windows needs the junction tag for the root and three SDK candidates.
+            self.assertEqual(stat.call_count, 4 if scan.WINDOWS else 0)
+
+    def test_python_sdks_skip_windows_junctions_at_sites_and_markers(self):
+        tag = 0xA0000003
+        junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "openai-1.dist-info").mkdir()
+            directory = os.stat(temp)
+            with (
+                patch("integrations.WINDOWS", True),
+                patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", tag, create=True),
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.os.stat", return_value=junction) as check,
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(()))
+                scandir.assert_not_called()
+                check.side_effect = [directory, junction]
+                self.assertEqual(scan.python_sdks(), scan.sdks(()))
+                scandir.assert_called_once_with(str(Path(temp)))
+                check.side_effect = [directory, directory]
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
 
     def test_python_sdks_scan_paths_with_internal_dots_and_repeated_separators_once(self):
         with tempfile.TemporaryDirectory() as temp:
