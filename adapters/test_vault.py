@@ -83,6 +83,19 @@ class Service(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             return
+        if self.path == "/hints":
+            self.send_response(103)
+            self.send_header("Link", "</a.css>; rel=preload")
+            self.end_headers()
+            self.wfile.flush()
+            self.server.heard.wait(5)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            except OSError:
+                pass
+            return
         if self.path == "/hop":
             self.send_response(200)
             self.send_header("Connection", "X-Hop")
@@ -696,6 +709,12 @@ class VaultTests(unittest.TestCase):
     def test_an_answer_that_switches_protocols_is_refused(self):
         reply = self.ask(f"/{self.host}/upgrade", Authorization=TICKET)
         self.assertEqual((reply.status, b"protocol" in reply.read()), (502, True))
+
+    def test_an_interim_answer_is_refused_and_not_pooled(self):
+        self.addCleanup(self.service.heard.set)
+        reply = self.ask(f"/{self.host}/hints", Authorization=TICKET)
+        self.assertEqual((reply.status, b"interim" in reply.read()), (502, True))
+        self.assertEqual(self.door.pool.get(self.host, []), [])
 
     def test_a_websocket_upgrade_in_a_second_header_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
