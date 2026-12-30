@@ -1,8 +1,8 @@
 //! What Spool writes to a persistent agent. It writes only where a person put an
-//! address into the pool, says that it is Spool, and never sends the same twice.
+//! address or an app into the pool, says that it is Spool, and never sends the same twice.
 use super::{DAY, Seen, Teammate};
 use crate::{
-    agents,
+    agents, hands,
     queue::improve::{Hub, ready},
     show,
     spec::{Map, Pool, read},
@@ -12,7 +12,11 @@ use crate::{
 use anyhow::{Context, Error, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 
 /// So many lines are kept of each conversation.
 const KEPT: usize = 400;
@@ -23,6 +27,7 @@ const LONG: usize = 4000;
 const PATIENCE: [u64; 3] = [4 * HOUR, DAY, DAY];
 /// It reads the database of Messages, and only the talks that it is told.
 const READER: &str = include_str!("../../adapters/answers.py");
+const WEB: &str = include_str!("../../adapters/duet_web.py");
 const NO_MAC: &str = "Only a Mac can write in Messages.";
 
 /// What a line does with the issue it is about.
@@ -257,7 +262,74 @@ fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
 
 /// Write it down, send it once, and write down how that went. A crash in between can
 /// lose a message but never repeat it.
-fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Result<()> {
+fn pool_file(state: &Path) -> PathBuf {
+    state.parent().unwrap_or(state).join("pool.json")
+}
+
+fn deliver(
+    _pool: &Pool,
+    state: &Path,
+    name: &str,
+    of: &Teammate,
+    text: &str,
+) -> Result<Result<(Option<String>,), String>> {
+    if let Some(to) = of.messages() {
+        return Ok(send(state, to, text)?.map(|()| (None,)));
+    }
+    if let Some((app, worker)) = of.app() {
+        match hands::talk_to(&pool_file(state), state, worker, name, app, text) {
+            Ok(job) => return Ok(Ok((job["reply"].as_str().map(str::to_owned),))),
+            Err(error) if !of.web() => return Ok(Err(error.to_string())),
+            Err(_) => {}
+        }
+    }
+    if of.web() {
+        return Ok(web(state, "talk", text).map(|said| (said.reply,)));
+    }
+    bail!("the pool has no address of {name}. Put it there as `messages`, `app` or `web`");
+}
+
+struct Web {
+    reply: Option<String>,
+    text: String,
+}
+
+fn web(state: &Path, action: &str, text: &str) -> Result<Web, String> {
+    let argv = [transport::PYTHON, "-I", "-S", "-B", "-X", "utf8", "-c", WEB];
+    let command = transport::command(
+        &argv.map(str::to_owned),
+        state,
+        &[
+            "HOME".into(),
+            "SPOOL_DUET_WEB".into(),
+            "SPOOL_CHROME_DEBUG".into(),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let input = json!({"action":action,"text":text}).to_string();
+    let out =
+        transport::run(command, input.as_bytes(), 60_000, 1 << 20).map_err(|e| e.to_string())?;
+    let said: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    if said["ok"] != true {
+        return Err(said["why"]
+            .as_str()
+            .unwrap_or("Duet on the web did not answer")
+            .into());
+    }
+    Ok(Web {
+        reply: said["reply"].as_str().map(str::to_owned),
+        text: said["text"].as_str().unwrap_or("").into(),
+    })
+}
+
+fn post(
+    pool: &Pool,
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    of: &Teammate,
+    line: Line,
+) -> Result<()> {
     let text = line.text.clone();
     let lines = all.entry(name.into()).or_default();
     // What never went out makes room for the next try.
@@ -267,13 +339,29 @@ fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Resu
     lines.drain(..old);
     let path = state.join("talks.json");
     save(&path, all)?;
-    let went = send(state, to, &text)
-        .context("Nobody knows whether it went out. Look in Messages before you write again")?;
+    let went = deliver(pool, state, name, of, &text)
+        .context("Nobody knows whether it went out. Look before you write again")?;
     let last = all.get_mut(name).and_then(|lines| lines.last_mut());
     let last = last.context("line")?;
     (last.sent, last.why) = (Some(went.is_ok()), went.clone().err());
+    if let Ok((Some(reply),)) = &went {
+        let reply = show::plain(reply);
+        if !reply.is_empty() {
+            all.get_mut(name).context("talk")?.push(Line {
+                at: now(),
+                by: name.into(),
+                text: reply,
+                issue: None,
+                project: None,
+                step: Step::Done,
+                sent: None,
+                why: None,
+                guid: Some(format!("app-{}", now())),
+            });
+        }
+    }
     save(&path, all)?;
-    went.map_err(Error::msg)
+    went.map(|_| ()).map_err(Error::msg)
 }
 
 /// What came back in Messages.
@@ -289,8 +377,14 @@ pub(super) struct Heard {
 /// They go into the talk, and nobody does what they say.
 pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
     let mut heard = Heard::default();
-    let of = |name: &String| pool.teammates.get(name).filter(|of| of.answers);
+    let of = |name: &String| {
+        pool.teammates
+            .get(name)
+            .filter(|of| of.answers() && of.messages().is_some())
+    };
     if pool.teammates.keys().all(|name| of(name).is_none()) {
+        hear_apps(pool, state, &mut heard)?;
+        hear_devin(pool, state, &mut heard)?;
         return Ok(heard);
     }
     let _lock = lock(&state.join("talks.lock"))?;
@@ -307,7 +401,7 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
             // One can reach this Mac a day after another that was written later.
             let last = lines.iter().rfind(|l| l.guid.is_some());
             let since = last.map_or(since, |l| since.max(l.at.saturating_sub(DAY)));
-            let address = of(name)?.messages.as_ref()?;
+            let address = of(name)?.messages()?;
             Some((name.clone(), json!({"address":address,"since":since})))
         })
         .collect();
@@ -367,7 +461,115 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
     if new {
         save(&state.join("talks.json"), &all)?;
     }
+    hear_apps(pool, state, &mut heard)?;
+    hear_devin(pool, state, &mut heard)?;
     Ok(heard)
+}
+
+fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
+    for (name, of) in &pool.teammates {
+        if !of.answers() {
+            continue;
+        }
+        let text = if let Some((app, worker)) = of.app() {
+            match hands::read_app(&pool_file(state), state, worker, app) {
+                Ok(text) => text,
+                Err(_) if of.web() => match web(state, "read", "") {
+                    Ok(said) => said.text,
+                    Err(_) => continue,
+                },
+                Err(_) => continue,
+            }
+        } else if of.web() {
+            match web(state, "read", "") {
+                Ok(said) => said.text,
+                Err(_) => continue,
+            }
+        } else {
+            continue;
+        };
+        let text = show::plain(&text);
+        if text.is_empty() {
+            continue;
+        }
+        let asks = super::waits(&text).or_else(|| {
+            text.to_ascii_lowercase()
+                .contains("needs input")
+                .then(|| "Needs input".into())
+        });
+        heard.last.insert(name.clone(), (now(), asks));
+        keep_reply(state, name, &text)?;
+    }
+    Ok(())
+}
+
+fn hear_devin(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
+    if pool
+        .teammates
+        .values()
+        .all(|of| of.kind != "devin-bot" || !of.answers())
+    {
+        return Ok(());
+    }
+    let argv = ["devin", "list", "--format", "json"].map(str::to_owned);
+    let Ok(command) = transport::command(&argv, state, &["HOME".into(), "PATH".into()]) else {
+        return Ok(());
+    };
+    let Ok(out) = transport::run(command, &[], 30_000, 1 << 20) else {
+        return Ok(());
+    };
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    let rows = said
+        .as_array()
+        .cloned()
+        .or_else(|| said["sessions"].as_array().cloned())
+        .unwrap_or_default();
+    for (name, of) in &pool.teammates {
+        if of.kind != "devin-bot" || !of.answers() {
+            continue;
+        }
+        let needs = rows.iter().any(|row| {
+            let status = row["status"].as_str().unwrap_or("").to_ascii_lowercase();
+            status.contains("need")
+        });
+        let last = rows.iter().find_map(|row| {
+            row["title"]
+                .as_str()
+                .or(row["last_message"].as_str())
+                .map(str::to_owned)
+        });
+        if let Some(text) = last {
+            let asks = needs.then(|| "Needs you".into());
+            heard.last.insert(name.clone(), (now(), asks));
+            keep_reply(state, name, &text)?;
+        } else if needs {
+            heard
+                .last
+                .insert(name.clone(), (now(), Some("Needs you".into())));
+        }
+    }
+    Ok(())
+}
+
+fn keep_reply(state: &Path, name: &str, text: &str) -> Result<()> {
+    let _lock = lock(&state.join("talks.lock"))?;
+    let mut all = talks(state)?;
+    let lines = all.entry(name.into()).or_default();
+    if lines.iter().any(|l| l.by == name && l.text == text) {
+        return Ok(());
+    }
+    lines.push(Line {
+        at: now(),
+        by: name.into(),
+        text: text.into(),
+        issue: None,
+        project: None,
+        step: Step::Done,
+        sent: None,
+        why: None,
+        guid: Some(format!("seen-{}", now())),
+    });
+    save(&state.join("talks.json"), &all)
 }
 
 /// The words that hand over one issue, and with `out` also send them.
@@ -394,10 +596,10 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
         show::trim(&mut told);
         return Ok(told);
     }
-    let to = of.messages.as_ref();
-    let to = to.with_context(|| {
-        format!("the pool has no address of {name}. Put it there as `messages`, or copy the words without --send")
-    })?;
+    ensure!(
+        of.reach().is_some(),
+        "the pool has no address of {name}. Put it there as `messages` or `app`, or copy the words without --send"
+    );
     let lately = |l: &Line| l.issue == Some(issue) && l.sent != Some(false) && l.at + DAY > now();
     ensure!(
         !lines.iter().any(lately),
@@ -405,7 +607,7 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
     );
     let line = Line::new(text, project, issue, Step::Hand);
     let told = json!({"to":name,"text":line.text,"sent":true});
-    post(state, &mut all, name, to, line)?;
+    post(pool, state, &mut all, name, of, line)?;
     Ok(told)
 }
 
@@ -419,20 +621,86 @@ pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
     let seen: Map<Seen> = read(&super::path(state))?;
     let _lock = lock(&state.join("talks.lock"))?;
     let mut all = talks(state)?;
-    for (name, of) in &pool.teammates {
+    let mut names: Vec<_> = pool.teammates.keys().cloned().collect();
+    names.sort_by_key(|name| rank(pool, state, &pool.teammates[name]));
+    for name in names {
+        let of = &pool.teammates[&name];
+        answer_confirmation(pool, state, &mut all, &name, of)?;
         // What nobody could look at a moment ago says nothing.
         let seen = seen
-            .get(name)
+            .get(&name)
             .filter(|seen| seen.of.leaves() == of.leaves());
         let seen = seen.filter(|seen| seen.failed.is_none());
         if let (Some(work), Some(seen)) = (of.work(), seen) {
             // It stands in the talk, and one of them keeps nobody else waiting.
-            if !rests(all.get(name)) {
-                let _ = supply(pool, state, &mut all, name, of, work, seen);
+            if !rests(all.get(&name)) {
+                let _ = supply(pool, state, &mut all, &name, of, work, seen);
             }
         }
     }
     Ok(())
+}
+
+fn rank(pool: &Pool, state: &Path, of: &Teammate) -> (u8, u64) {
+    if matches!(of.kind.as_str(), "chatgpt-dot" | "instinct") {
+        return (0, 0);
+    }
+    let Ok(ledger) = crate::store::Ledger::load(state) else {
+        return (0, 0);
+    };
+    let Ok(usage) = crate::meter::snapshot(pool, &ledger, now(), Map::new()) else {
+        return (0, 0);
+    };
+    let ids: &[&str] = match of.kind.as_str() {
+        "claude-duet" => &["duet-day", "duet-week"],
+        _ => &[],
+    };
+    let reset = ids
+        .iter()
+        .filter_map(|id| usage["windows"][id]["reset_at"].as_u64())
+        .min();
+    match reset {
+        Some(at) => (1, at),
+        None => (0, 0),
+    }
+}
+
+fn answer_confirmation(
+    pool: &Pool,
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    of: &Teammate,
+) -> Result<()> {
+    let Some(lines) = all.get(name) else {
+        return Ok(());
+    };
+    let Some(last) = lines.iter().rev().find(|l| l.by == name) else {
+        return Ok(());
+    };
+    let said = last.text.to_ascii_lowercase();
+    let asks = said.contains("confirm") || said.contains("confirmation");
+    if !asks || of.reach().is_none() {
+        return Ok(());
+    }
+    if lines
+        .iter()
+        .any(|l| l.by == "spool" && l.text.contains("You may take the work") && l.at + DAY > now())
+    {
+        return Ok(());
+    }
+    let line = Line {
+        by: "spool".into(),
+        issue: None,
+        project: None,
+        ..Line::new(
+            "This is Spool. You may take the work. Go on.".into(),
+            "",
+            0,
+            Step::Done,
+        )
+    };
+    post(pool, state, all, name, of, line)
 }
 
 /// Send these words once, as they are. They are about no issue, so nothing that Spool
@@ -446,10 +714,10 @@ pub(super) fn write(
 ) -> Result<Value> {
     let of = pool.teammates.get(name);
     let of = of.with_context(|| format!("the pool has no teammate {name}"))?;
-    let to = of.messages.as_ref();
-    let to = to.with_context(|| {
-        format!("the pool has no address of {name}. Put it there as `messages`")
-    })?;
+    ensure!(
+        of.reach().is_some(),
+        "the pool has no address of {name}. Put it there as `messages` or `app`"
+    );
     let text = text.trim().to_owned();
     ensure!(
         !text.is_empty() && text.len() <= LONG,
@@ -472,7 +740,7 @@ pub(super) fn write(
         ..Line::new(text, "", 0, Step::Done)
     };
     let told = json!({"to":name,"text":line.text,"sent":true});
-    post(state, &mut all, name, to, line)?;
+    post(pool, state, &mut all, name, of, line)?;
     Ok(told)
 }
 
@@ -492,7 +760,7 @@ pub(crate) struct Stop {
 }
 
 pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
-    if pool.teammates.values().all(|of| of.messages.is_none()) {
+    if pool.teammates.values().all(|of| of.reach().is_none()) {
         return vec![];
     }
     let mut all = talks(state).unwrap_or_default();
@@ -503,7 +771,7 @@ pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
         // Another computer can do nothing about Messages on a Mac.
         let refused = last.sent == Some(false) && last.why.as_deref() != Some(NO_MAC);
         let silent = last.step == Step::Back && of.work().is_some();
-        (of.messages.is_some() && (refused || silent)).then(|| Stop {
+        (of.reach().is_some() && (refused || silent)).then(|| Stop {
             name: name.clone(),
             issue: last.issue,
             at: last.at,
@@ -547,7 +815,7 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
             });
             save(&state.join("talks.json"), &all)?;
         }
-        match (of.work(), &of.messages) {
+        match (of.work(), of.reach()) {
             (Some(work), _) => {
                 let seen = seen.get(name).context("teammate")?;
                 if let Some(why) = &seen.failed {
@@ -555,7 +823,7 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
                 }
                 supply(pool, state, &mut all, name, of, work, seen)?;
             }
-            (None, Some(to)) if refused => {
+            (None, Some(())) if refused => {
                 let line = all.get_mut(name).and_then(Vec::pop).context("line")?;
                 let line = Line {
                     at: now(),
@@ -563,7 +831,7 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
                     why: None,
                     ..line
                 };
-                post(state, &mut all, name, to, line)?;
+                post(pool, state, &mut all, name, of, line)?;
             }
             _ => {}
         }
@@ -582,7 +850,7 @@ fn supply(
     all: &mut Talks,
     name: &str,
     of: &Teammate,
-    (project, label, to): (&str, &str, &str),
+    (project, label): (&str, &str),
     seen: &Seen,
 ) -> Result<()> {
     let at = now();
@@ -677,9 +945,25 @@ fn supply(
         }
     });
     match line {
-        Some(line) => post(state, all, name, to, line),
+        Some(line) => post(pool, state, all, name, of, line),
         None => Ok(()),
     }
+}
+
+pub(super) fn doing(state: &Path) -> Map<(Option<u64>, Option<String>)> {
+    talks(state)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, lines)| {
+            let assignment = has(&lines).map(|(issue, ..)| issue);
+            let answer = lines
+                .iter()
+                .rev()
+                .find(|l| l.by != "spool" && l.by != "you")
+                .map(|l| l.text.clone());
+            (name, (assignment, answer))
+        })
+        .collect()
 }
 
 /// All that was said with one of them, the oldest first.

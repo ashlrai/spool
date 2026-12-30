@@ -599,6 +599,22 @@ impl Pool {
         }
         for (name, teammate) in &self.teammates {
             teammate.validate(name)?;
+            if let Some((app, worker)) = teammate.app() {
+                let resource = self.resources.get(worker);
+                ensure!(
+                    resource.is_some(),
+                    "teammate {name} names worker {worker}, which is not in the pool"
+                );
+                let listed = resource.is_some_and(|r| {
+                    r.apps
+                        .iter()
+                        .any(|listed| crate::hands::app_name(listed).eq_ignore_ascii_case(app))
+                });
+                ensure!(
+                    listed,
+                    "teammate {name} names app {app}, which worker {worker} may not use"
+                );
+            }
         }
         for (name, g) in &self.groups {
             identifier(name)?;

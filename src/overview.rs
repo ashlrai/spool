@@ -465,6 +465,16 @@ pub fn table(data: &Value) -> String {
     if !data["windows"].as_object().unwrap().is_empty() {
         out += &format!("\n\n{}", report::table(data));
     }
+    if let Some(mates) = data["teammates"].as_object() {
+        for (name, row) in mates {
+            let issue = row["assignment"]
+                .as_u64()
+                .map(|n| format!("#{n}"))
+                .unwrap_or_else(|| "-".into());
+            let answer = row["answer"].as_str().unwrap_or("-");
+            out += &format!("\nTeammate {name}  {issue}  {answer}");
+        }
+    }
     let width = workers.keys().map(String::len).fold(12, usize::max);
     let mut rows: Vec<_> = workers.iter().collect();
     rows.sort_by_key(|(key, row)| {

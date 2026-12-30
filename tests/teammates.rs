@@ -78,6 +78,14 @@ impl Place {
             .current_dir(root)
             .env("HOME", root)
             .env("PATH", path)
+            .env(
+                "SPOOL_HANDS_DESK",
+                root.join("desk.json").display().to_string(),
+            )
+            .env(
+                "SPOOL_DUET_WEB",
+                root.join("web.json").display().to_string(),
+            )
             .output()
             .unwrap();
         match out.status.success() {
@@ -531,7 +539,7 @@ fn one_that_never_answers_loses_the_issue_and_gets_no_other() {
         place
             .run(&["teammates"])
             .unwrap_err()
-            .contains("needs `project` and `messages`")
+            .contains("needs `project` and `messages`, `app` or `web`")
     );
 }
 
@@ -1364,4 +1372,161 @@ fn one_that_has_its_answer_is_asked_again_when_it_does_not_go_on() {
         asks.0.run(&["teammates", "--go-on"]).unwrap();
         assert_eq!(asks.sent() - before, more, "{lines}");
     }
+}
+
+#[test]
+fn go_on_hands_an_issue_through_an_app_and_status_shows_the_assignment() {
+    let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "app":"Chat","worker":"one","work":"agent ready","answers":true}}));
+    let app = place.root().join("Chat.app");
+    fs::create_dir(&app).unwrap();
+    place.pool["resources"]["one"]["apps"] = json!([app]);
+    fs::write(
+        place.root().join("desk.json"),
+        json!({"running":false,"reply":"On it.","texts":["Ready."]}).to_string(),
+    )
+    .unwrap();
+    let none = json!({"nodes":[]});
+    fs::write(
+        place.root().join("answer"),
+        json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        place.root().join("ready"),
+        json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let talk = place.run(&["teammates", "--talk", "duet"]).unwrap();
+    let lines = talk["lines"].as_array().unwrap();
+    let hand = lines
+        .iter()
+        .find(|l| l["step"] == "hand")
+        .unwrap_or_else(|| panic!("{talk}"));
+    assert_eq!(hand["issue"], 12);
+    assert_eq!(hand["sent"], true);
+    assert!(lines.iter().any(|l| l["by"] == "duet"), "{talk}");
+    let status = place.run(&["status"]).unwrap();
+    assert_eq!(status["teammates"]["duet"]["assignment"], 12);
+    assert_eq!(status["teammates"]["duet"]["answer"], "On it.");
+    let desk: Value =
+        serde_json::from_slice(&fs::read(place.root().join("desk.json")).unwrap()).unwrap();
+    assert_eq!(desk["running"], true);
+    assert!(
+        desk["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l == "Start hidden"),
+        "{desk}"
+    );
+}
+
+#[test]
+fn a_write_from_a_pipe_does_not_wait_for_a_terminal() {
+    let place = Place::new(
+        json!({"dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"}}),
+    );
+    fs::write(place.root().join("pool.json"), place.pool.to_string()).unwrap();
+    let path = format!(
+        "{}:{}",
+        place.root().join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let input = place.root().join("input");
+    fs::write(&input, json!({"text":"Go on."}).to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["teammates", "--write", "dot"])
+        .current_dir(place.root())
+        .env("HOME", place.root())
+        .env("PATH", path)
+        .stdin(fs::File::open(&input).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_confirmation_request_is_answered_without_waiting_for_a_person() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","work":"agent ready","answers":true}}));
+    let none = json!({"nodes":[]});
+    fs::write(
+        place.root().join("answer"),
+        json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        place.root().join("ready"),
+        json!({"issues":{"nodes":[]},"refs":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    fs::create_dir_all(place.root().join(".spool")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::write(
+        place.root().join(".spool/talks.json"),
+        json!({"dot":[
+            {"at":now-30,"by":"spool","text":"Take it","issue":12,"project":"acme/app","step":"hand","sent":true},
+            {"at":now-10,"by":"dot","text":"Waiting for your confirmation.","step":"done"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let scripts = fs::read_to_string(place.root().join("scripts")).unwrap_or_default();
+    assert!(scripts.contains("You may take the work"), "{scripts}");
+}
+
+#[test]
+fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
+    let place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "web":true,"work":"agent ready","answers":true}}));
+    fs::write(
+        place.root().join("web.json"),
+        json!({"reply":"On it.","texts":["Ready."]}).to_string(),
+    )
+    .unwrap();
+    let none = json!({"nodes":[]});
+    fs::write(
+        place.root().join("answer"),
+        json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        place.root().join("ready"),
+        json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let talk = place.run(&["teammates", "--talk", "duet"]).unwrap();
+    let lines = talk["lines"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["step"] == "hand" && l["issue"] == 12 && l["sent"] == true),
+        "{talk}"
+    );
+    let web: Value =
+        serde_json::from_slice(&fs::read(place.root().join("web.json")).unwrap()).unwrap();
+    assert!(
+        web["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l.as_str().unwrap_or("").contains("#12")),
+        "{web}"
+    );
+    let status = place.run(&["status"]).unwrap();
+    assert_eq!(status["teammates"]["duet"]["assignment"], 12);
 }
