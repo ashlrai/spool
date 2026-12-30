@@ -70,6 +70,9 @@ pub enum Action {
     },
 }
 
+/// What adds missions at set times: `spool queue schedule`.
+const SCHEDULE: &str = "schedule";
+
 /// A command as somebody wants it. What is missing in this record, or new in
 /// it, comes from another version of Spool.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -174,7 +177,12 @@ impl Order {
             stops: stops.transpose()?,
             turn: 0,
         };
-        Ok((words[0].to_owned(), order))
+        // This is no shift, and most of those who want it also want one.
+        let name = match words[..] {
+            ["queue", SCHEDULE] => SCHEDULE,
+            _ => words[0],
+        };
+        Ok((name.to_owned(), order))
     }
 }
 
@@ -226,8 +234,9 @@ impl Kept {
     }
 
     fn is_queue(&self) -> bool {
-        let first = self.order.args.iter().find(|arg| !arg.starts_with('-'));
-        first.is_some_and(|word| word == "queue")
+        let args = self.order.args.iter().map(String::as_str);
+        let mut words = args.filter(|arg| !arg.starts_with('-'));
+        words.next() == Some("queue") && words.next() != Some(SCHEDULE)
     }
 
     fn status(&self, alive: bool) -> &'static str {
@@ -536,7 +545,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let alive = held(&life);
     // One that cannot be understood has nothing left to keep.
     let (mut book, _) = load_or_empty(state)?;
-    let program = absolute(env::current_exe()?)?;
+    let program = crate::upkeep::lasting(absolute(env::current_exe()?)?);
     let moved = book.program != program;
     book.program = program;
     let old = book.commands.remove(name);

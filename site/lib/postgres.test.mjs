@@ -230,6 +230,10 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     await store.beat('u1', 'h')
     await store.addFactory({ user_id: 'u1', factory_id: 'f', pool_sha256: 'other' })
     assert.deepEqual((await store.factories('u1')).map(row => row.factory_id), ['h', 'f', 'g', 'i'])
+    // Whoever linked a factory first keeps it.
+    await store.upsertUser({ user_id: 'u2', github_id: '43', login: 'other', name: null })
+    assert.deepEqual([await other.addFactory({ user_id: 'u2', factory_id: 'f' }), await other.addFactory({ user_id: 'u1', factory_id: 'f' })], [false, true])
+    assert.deepEqual(await store.factories('u2'), [])
     assert.deepEqual((await Promise.all([store.takeLease(lease), other.takeLease(lease)])).sort(), [false, true])
   } finally {
     if (server) { const gone = new Promise(done => server.once('exit', done)); server.kill('SIGINT'); await gone }
