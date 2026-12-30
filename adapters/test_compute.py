@@ -275,6 +275,15 @@ class ComputeTests(unittest.TestCase):
         server = dict(name="Ollama", memory_bytes=20 * (m.GIB // 10), cpu_ms=8)
         self.assertEqual(m.model_servers(rows), [server])
 
+    def test_model_servers_match_consecutive_copies_of_a_command_once(self):
+        rows = [(m.GIB // 2, 0.5, "ollama.exe")] * 20
+        rows += [(m.GIB, 2, "vllm.exe"), (m.GIB, 3, "worker.exe")]
+        with patch.object(m, "SERVER", wraps=m.SERVER) as server:
+            result = m.model_servers(rows)
+        self.assertEqual(server.match.call_count, 3)
+        self.assertEqual(result, [dict(name="Ollama", memory_bytes=10 * m.GIB, cpu_ms=10000),
+                                  dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=2000)])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"

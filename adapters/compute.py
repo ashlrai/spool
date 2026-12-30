@@ -292,12 +292,15 @@ def model_servers(programs):
     # Only names from the list above leave this computer, never a command. One
     # that holds little is not worth a word.
     found = {}
+    match = None
     for memory, seconds, command in programs:
-        match = SERVER.match(command)
-        if match:
+        if match is None or command != match.string:
+            match = SERVER.match(command)
+            if not match:
+                continue
             row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
-            row[0] += memory
-            row[1] += seconds * 1000
+        row[0] += memory
+        row[1] += seconds * 1000
     return [dict(name=name, memory_bytes=memory, cpu_ms=round(ms))
             for name, (memory, ms) in sorted(found.items()) if memory >= GIB]
 
