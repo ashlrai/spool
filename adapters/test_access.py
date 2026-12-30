@@ -1070,11 +1070,14 @@ class Readiness(unittest.TestCase):
         self.assertEqual(ended.exception.code, 2)
 
     def test_extra_arguments_explain_how_to_get_the_report(self):
-        proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
+        proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", "PRIVATE", "claude"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
         self.assertIn(b"No programs were checked", proc.stderr)
+        self.assertIn(b"argument 2", proc.stderr)
+        self.assertIn(b"1 to 32 characters (a-z, 0-9 or hyphens)", proc.stderr)
+        self.assertIn(b"starting with a letter", proc.stderr)
         self.assertIn(b"takes names of programs", proc.stderr)
         for name in access.COMMANDS:
             self.assertIn(name.encode("ascii"), proc.stderr)

@@ -399,7 +399,8 @@ if __name__ == "__main__":
         raise SystemExit(1)
 
     helping = sys.argv[1:] in (["-h"], ["--help"])
-    if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
+    invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    if helping or invalid is not None:
         names = ", ".join(COMMANDS)
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
                  "It prints the sign-in status of each as JSON.")
@@ -410,7 +411,8 @@ if __name__ == "__main__":
                 closed_pipe("usage")
             raise SystemExit(0)
         with suppress(BrokenPipeError):
-            print("No programs were checked: at least one name is not a valid program name.",
+            print(f"No programs were checked because argument {invalid} is not a valid program name. "
+                  "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",
                   file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
