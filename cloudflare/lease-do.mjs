@@ -1,22 +1,37 @@
 /** One writer lease per factory. A second holder is refused. */
-export class Lease {
-  constructor() {
-    this.holder = null;
-    this.epoch = 0;
-  }
+import {DurableObject} from 'cloudflare:workers'
+import {apply, empty} from './lease.mjs'
 
-  claim(host) {
-    if (this.holder && this.holder !== host) {
-      return {ok: false, holder: this.holder, epoch: this.epoch};
+export class Lease extends DurableObject {
+  async fetch(request) {
+    let body
+    try {
+      body = await request.json()
+    } catch {
+      return Response.json({error: 'body'}, {status: 400})
     }
-    if (this.holder !== host) this.epoch += 1;
-    this.holder = host;
-    return {ok: true, holder: this.holder, epoch: this.epoch};
+    const book = (await this.ctx.storage.get('book')) ?? empty()
+    const at = Number.isInteger(body.at) ? body.at : Math.floor(Date.now() / 1000)
+    const result = apply(book, body, at)
+    if (result.ok) await this.ctx.storage.put('book', result.book)
+    const alarm = await this.ctx.storage.getAlarm()
+    if (alarm == null) await this.ctx.storage.setAlarm(Date.now() + 5000)
+    return Response.json(result.ok ? result.book : {error: result.error}, {status: result.status})
   }
 
-  release(host) {
-    if (this.holder !== host) return {ok: false, holder: this.holder, epoch: this.epoch};
-    this.holder = null;
-    return {ok: true, holder: null, epoch: this.epoch};
+  async alarm() {
+    const book = (await this.ctx.storage.get('book')) ?? empty()
+    const at = Math.floor(Date.now() / 1000)
+    const quiet = at - book.last_beat
+    let next = book
+    if (book.holder === 'laptop' && book.last_beat > 0 && quiet >= 25) {
+      const claimed = apply(book, {op: 'claim', host: 'standby'}, at)
+      if (claimed.ok) next = claimed.book
+    } else if (book.holder === 'standby') {
+      const beat = apply(book, {op: 'beat', host: 'standby'}, at)
+      if (beat.ok) next = beat.book
+    }
+    await this.ctx.storage.put('book', next)
+    await this.ctx.storage.setAlarm(Date.now() + 5000)
   }
 }

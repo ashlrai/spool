@@ -6,8 +6,19 @@ can stand in for Containers and the Durable Object. A claim starts the
 container first, then asks for the epoch. A second writer is refused.
 """
 
+import os
+
 START_BUDGET = 30
 IDLE_STOP = 30
+NEEDED = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "SPOOL_LEASE_TOKEN")
+
+
+def required(env=None):
+    """Name every missing deploy secret. The values themselves are not returned."""
+    env = os.environ if env is None else env
+    missing = [name for name in NEEDED if not env.get(name)]
+    if missing:
+        raise RuntimeError("missing " + ", ".join(missing))
 
 
 class Refused(Exception):
