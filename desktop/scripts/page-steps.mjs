@@ -48,8 +48,11 @@ async function room(browser){
 /** Opens it, or says why not. */
 async function open(context,url){
   const page=await context.newPage()
+  // An error without a text does not load in Chromium, but it did answer.
+  let status
+  page.on('response',answer=>{if(answer.request().isNavigationRequest())status=answer.status()})
   const answer=await page.goto(url).catch(()=>null)
-  if(!answer?.ok()||!local(page.url()))throw new Error(answer?`the page answered ${answer.status()}`:'the page did not load')
+  if(!answer?.ok()||!local(page.url()))throw new Error(status?`the page answered ${status}`:'the page did not load')
   return page
 }
 
