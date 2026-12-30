@@ -22,6 +22,79 @@ use std::{
     process::{Command, Stdio},
 };
 
+/// How often the queue looks. Unlimited teammates are asked more often.
+pub(super) fn every(pool: &Pool) -> std::time::Duration {
+    match pool.teammates.values().any(Teammate::unlimited) {
+        true => std::time::Duration::from_secs(60),
+        false => super::EVERY,
+    }
+}
+
+/// What an unlimited teammate needs, beyond the rest of its entry.
+pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
+    let line = crate::queue::improve::line;
+    ensure!(
+        of.work
+            .as_deref()
+            .is_none_or(|l| line(l, 50) == l && !l.is_empty()),
+        "`work` of teammate {name} is a label of at most 50 letters"
+    );
+    if of.unlimited {
+        let channel = of.channel.as_deref().unwrap_or("");
+        ensure!(
+            matches!(channel, "messages" | "app"),
+            "unlimited teammate {name} needs `channel` as `messages` or `app`"
+        );
+        ensure!(
+            of.project.is_some(),
+            "unlimited teammate {name} needs a project"
+        );
+        ensure!(
+            channel != "messages" || of.messages.is_some(),
+            "unlimited teammate {name} needs its address in `messages`"
+        );
+        ensure!(
+            channel != "app"
+                || of
+                    .app
+                    .as_deref()
+                    .is_some_and(|app| line(app, 60) == app && !app.is_empty()),
+            "unlimited teammate {name} needs the name of its `app`"
+        );
+        ensure!(
+            of.idle.is_none_or(|idle| (60..=DAY).contains(&idle)),
+            "`idle` of teammate {name} is a number of seconds from 60 to a day"
+        );
+    } else {
+        ensure!(
+            of.channel.is_none() && of.app.is_none() && of.idle.is_none(),
+            "`channel`, `app` and `idle` of teammate {name} need `unlimited`"
+        );
+    }
+    Ok(())
+}
+
+impl Teammate {
+    pub(crate) fn unlimited(&self) -> bool {
+        self.unlimited
+    }
+
+    pub(crate) fn idle_for(&self) -> u64 {
+        self.idle.unwrap_or(45 * 60)
+    }
+
+    pub(crate) fn feed(&self) -> Option<(&str, &str, &str)> {
+        if !self.unlimited {
+            return None;
+        }
+        Some((
+            self.project.as_deref()?,
+            self.work.as_deref().unwrap_or("agent ready"),
+            self.channel.as_deref()?,
+        ))
+    }
+}
+
 /// So many lines are kept of each conversation.
 const KEPT: usize = 400;
 const HOUR: u64 = 3600;

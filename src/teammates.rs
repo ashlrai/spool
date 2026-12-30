@@ -86,20 +86,17 @@ pub struct Teammate {
     /// Whether it may merge its own pull requests once every check has passed.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     merges: bool,
-    /// Whether it is always there, so Spool keeps it supplied before a metered worker.
+    /// Always there: Spool keeps it supplied. `persistent` is the same.
     #[serde(
         default,
         alias = "persistent",
         skip_serializing_if = "crate::spec::is_false"
     )]
     unlimited: bool,
-    /// How Spool writes to it: `messages` or `app`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     channel: Option<String>,
-    /// The desktop app, when the channel is `app`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     app: Option<String>,
-    /// Seconds without a reply or a pull request before it is idle. Default 45 minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     idle: Option<u64>,
 }
@@ -150,71 +147,10 @@ impl Teammate {
             "`work` of teammate {name} is a label of at most 50 letters, and needs `project` and `messages` too"
         );
         ensure!(
-            self.work
-                .as_deref()
-                .is_none_or(|l| line(l, 50) == l && !l.is_empty()),
-            "`work` of teammate {name} is a label of at most 50 letters"
-        );
-        ensure!(
             self.project.is_some() || self.file.is_some(),
             "teammate {name} needs a project or a file, where its work can be seen"
         );
-        if self.unlimited {
-            let channel = self.channel.as_deref().unwrap_or("");
-            ensure!(
-                matches!(channel, "messages" | "app"),
-                "unlimited teammate {name} needs `channel` as `messages` or `app`"
-            );
-            ensure!(
-                self.project.is_some(),
-                "unlimited teammate {name} needs a project"
-            );
-            ensure!(
-                channel != "messages" || self.messages.is_some(),
-                "unlimited teammate {name} needs its address in `messages`"
-            );
-            ensure!(
-                channel != "app"
-                    || self
-                        .app
-                        .as_deref()
-                        .is_some_and(|app| line(app, 60) == app && !app.is_empty()),
-                "unlimited teammate {name} needs the name of its `app`"
-            );
-            ensure!(
-                self.idle.is_none_or(|idle| (60..=DAY).contains(&idle)),
-                "`idle` of teammate {name} is a number of seconds from 60 to a day"
-            );
-        } else {
-            ensure!(
-                self.channel.is_none() && self.app.is_none() && self.idle.is_none(),
-                "`channel`, `app` and `idle` of teammate {name} need `unlimited`"
-            );
-        }
-        Ok(())
-    }
-
-    /// Whether Spool keeps this one supplied before a metered worker.
-    pub(crate) fn unlimited(&self) -> bool {
-        self.unlimited
-    }
-
-    /// Seconds without a sign before it is idle.
-    pub(crate) fn idle_for(&self) -> u64 {
-        self.idle.unwrap_or(45 * 60)
-    }
-
-    /// The project, the label and how to reach it, for one that Spool keeps supplied
-    /// because it is unlimited.
-    pub(crate) fn feed(&self) -> Option<(&str, &str, &str)> {
-        if !self.unlimited {
-            return None;
-        }
-        Some((
-            self.project.as_deref()?,
-            self.work.as_deref().unwrap_or("agent ready"),
-            self.channel.as_deref()?,
-        ))
+        talk::check_feed(self, name)
     }
 
     /// Where it leaves its signs. The rest of the entry says nothing about them.
@@ -815,12 +751,7 @@ pub fn follow(pool: &Pool, state: &Path) -> Sender<()> {
     if pool.teammates.is_empty() || crate::storage::trial(state) {
         return stop;
     }
-    let often = pool.teammates.values().any(Teammate::unlimited);
-    let wait = if often {
-        Duration::from_secs(60)
-    } else {
-        EVERY
-    };
+    let wait = talk::every(pool);
     let (pool, state) = (pool.clone(), state.to_owned());
     thread::spawn(move || {
         loop {
