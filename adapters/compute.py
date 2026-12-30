@@ -908,7 +908,8 @@ def main(argv=()):
             reason = ("the output device is full. "
                       "Redirect stdout to a volume with free space and try again")
         else:
-            reason = "the output is not writable"
+            reason = ("the output is not writable. "
+                      "Redirect stdout to a writable file or pipe and try again")
         explain(f"Compute sampling could not write its report because {reason}.")
         optional(lambda: sys.stdout.close())
         return 1
