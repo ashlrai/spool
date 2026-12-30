@@ -279,6 +279,10 @@ dialog::backdrop{background:#0b0f1c80}
 .reply+.mine{margin-top:14px}
 .reply{gap:10px}
 .owner{gap:0 8px}
+.steps{display:grid;gap:8px;padding:0;list-style:none}
+.steps li{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--edge);border-radius:14px;background:var(--paper)}
+.steps .flow{display:grid;gap:3px}
+.steps button{flex:none;min-height:44px}
 /* What the leader wrote. The measures follow the app's markdown.css. */
 .prose{line-height:1.58}
 .prose>*+*,.prose li>*+*,.prose blockquote>*+*{margin-top:.75em}

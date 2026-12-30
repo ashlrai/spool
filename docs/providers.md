@@ -49,6 +49,13 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
+A factory can get one more of `claude`, `opus`, `fable`, `codex`, `grok` or `agy` later, as if
+you had made it with it. What you changed in its pool stays:
+
+```sh
+spool pool --connect codex --track codex
+```
+
 To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
@@ -615,6 +622,10 @@ of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where
 `{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
 lines as its answer.
+
+If the trace of its first job says that it stopped before it was done, start what follows `--`
+yourself in the project. Spool does not keep what the agent wrote about its error, because
+that can hold keys.
 
 Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS and Linux.
 Spool puts [a fence](../adapters/fence.py) of its own around them:

@@ -430,15 +430,22 @@ fn only_ended(group: i32) -> io::Result<bool> {
     Ok(seen)
 }
 
-/// End the group that was noted there, if it still runs and is certainly that one.
-pub(crate) fn end(note: &Path) {
+/// End the group that was noted there, if it still runs and is certainly that one. Says
+/// whether it has ended.
+pub(crate) fn end(note: &Path) -> bool {
     if ended(note) {
-        return;
+        return true;
     }
-    if let Some((id, Some(true))) = noted(note) {
-        // SAFETY: the note is the group this Spool started for that call.
-        unsafe { libc::killpg(id, libc::SIGKILL) };
-    }
+    let Some((id, Some(true))) = noted(note) else {
+        return false;
+    };
+    // SAFETY: the note is the group this Spool started for that call.
+    unsafe { libc::killpg(id, libc::SIGKILL) };
+    // That takes a moment. On a full computer the next look finds it.
+    (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        ended(note)
+    })
 }
 
 fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {

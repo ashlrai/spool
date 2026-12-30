@@ -30,6 +30,9 @@ pub struct Options {
     /// Also those that are over and that somebody may have to look at.
     #[arg(skip)]
     asking: bool,
+    /// Also those of this pool that ended last, as many as a phone lists.
+    #[arg(skip)]
+    last: bool,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -206,6 +209,7 @@ impl Options {
             jobs: true,
             since: 0,
             asking: false,
+            last: false,
             table: false,
             refresh: false,
             permissions: Permissions::default(),
@@ -218,6 +222,15 @@ impl Options {
         Self {
             since: u64::MAX,
             asking: true,
+            ..Self::offline()
+        }
+    }
+
+    /// The same with only the jobs that a phone lists.
+    pub(crate) fn phone() -> Self {
+        Self {
+            since: u64::MAX,
+            last: true,
             ..Self::offline()
         }
     }
@@ -273,6 +286,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &ledger,
         usage["pool_sha256"].as_str().unwrap(),
         opts.jobs.then_some(opts.since),
+        opts.last,
     )?;
     let mut workers = Map::new();
     let mut available = Map::new();
@@ -421,7 +435,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         p.all_in && opts.refresh,
     );
     snapshot["next"] = json!(next);
-    snapshot["message"] = json!(message);
+    let passed = queue::passed(&snapshot["queue"]["jobs"], &snapshot["queue"]["counts"]);
+    let passed = passed.filter(|_| matches!(next, "idle" | "listening" | "check_capacity"));
+    snapshot["message"] = json!(match passed {
+        Some(patch) => format!("{message} See the change that passed last with {patch}."),
+        None => message.to_owned(),
+    });
     let jobs = &mut snapshot["queue"]["jobs"];
     if opts.jobs {
         if !opts.asking {

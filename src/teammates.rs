@@ -592,6 +592,8 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
             "closed":(of.answers && seen.closed).then_some(true),
             "unlimited":of.unlimited.then_some(true),
             "channel":of.channel.as_ref(),
+            // Its name for --talk and --write, where the pool has an address of it. The address stays here.
+            "talk":of.reach().map(|()| name),
             "assignment":talk::assignment(state, name),
             "reply":talk::reply(state, name),
         });

@@ -45,6 +45,12 @@ pub(crate) struct Revision {
 }
 
 impl Revision {
+    /// Whether it is an answer to what an agent asked beside its change. That change can be
+    /// what the answer wants, so the same one again is no mistake.
+    pub(crate) fn answers(&self) -> bool {
+        self.text.starts_with(crate::inbox::ASKED)
+    }
+
     /// The earlier change with each control character or break inside a line
     /// written out. Otherwise the text after it has no mark of a diff and can
     /// pass for the operator's words, or carry raw escape codes into the next job.
@@ -80,11 +86,18 @@ impl Revision {
         } else {
             "It is too long to show here.".into()
         };
+        let wish = if self.answers() {
+            "Its agent asked something, and the operator has answered. \
+             Make the whole change again on the files you were given, the way the answer says. \
+             If it was that way already, make the same change."
+        } else {
+            "The operator sent it back. Make the whole change again on the files you were given. \
+             Do what this comment asks and keep the rest. \
+             The same change again is not accepted."
+        };
         format!(
             "\n\nAn earlier job reached this goal and its change passed the checks. {shown}\n\
-             The operator sent it back. Make the whole change again on the files you were given. \
-             Do what this comment asks and keep the rest. \
-             The same change again is not accepted.\n- {text}"
+             {wish}\n- {text}"
         )
     }
 }
