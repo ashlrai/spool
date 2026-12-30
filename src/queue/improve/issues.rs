@@ -108,6 +108,12 @@ impl Tracker {
         }
     }
 
+    /// Whether a worker of the loop has one of them now.
+    pub fn begun(&self) -> bool {
+        let works = |i: &Issue| i.state.is_some_and(|state| state.open());
+        self.sorting() || self.issues.values().any(works)
+    }
+
     /// How many open issues have the label and wait for a worker.
     pub fn waiting(&self) -> usize {
         let waits = |s: &&String| *s == SORTS || s.starts_with(LINES_UP);

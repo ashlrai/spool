@@ -463,7 +463,7 @@ impl Looker {
         found.extend(crashes::guard());
         found.extend(improve::newest::event(state));
         let free = idle(&ledger);
-        found.extend(waiting(state, free));
+        found.extend(waiting(state, self.loops.untouched(), free)?);
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
             true => last.began,
@@ -640,47 +640,18 @@ pub(crate) fn plain(text: &str) -> String {
     text.split(' ').map(word).collect::<Vec<_>>().join(" ")
 }
 
-/// Places stayed free while labeled issues waited and none of them was begun.
-fn waiting(state: &Path, places: u32) -> Vec<Event> {
-    if places == 0 {
-        return vec![];
-    }
-    let mut issues = 0u32;
-    let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
-    for dir in folders.flatten().map(|folder| folder.path()) {
-        let Ok(progress) = read::<Value>(&dir.join("progress.json")) else {
-            continue;
-        };
-        let Some(all) = progress["tracker"]["issues"].as_object() else {
-            continue;
-        };
-        for issue in all.values() {
-            let Some(status) = issue["status"].as_str().filter(|status| !status.is_empty()) else {
-                continue;
-            };
-            let open = matches!(
-                issue["state"].as_str(),
-                Some("writing" | "judging" | "landing")
-            );
-            let begun = open
-                || issue["sorting"].as_str().is_some()
-                || status == "It is being worked on."
-                || status == "It is taken.";
-            if begun {
-                return vec![];
-            }
-            issues += 1;
-        }
-    }
-    if issues == 0 {
-        return vec![];
+/// Places stayed free while labeled issues waited and none of them was begun. A person who
+/// paused the queue wants it so.
+fn waiting(state: &Path, issues: usize, places: u32) -> Result<Vec<Event>> {
+    if places == 0 || issues == 0 || Queue::new(state).paused()? {
+        return Ok(vec![]);
     }
     let why = format!(
         "{} and {} waited, and nothing was begun",
         crate::trace::many(places.into(), "place"),
-        crate::trace::many(issues.into(), "labeled issue"),
+        crate::trace::many(issues as u64, "labeled issue"),
     );
-    vec![Event {
+    Ok(vec![Event {
         kind: ISSUES.into(),
         key: "loop".into(),
         places,
@@ -689,7 +660,7 @@ fn waiting(state: &Path, places: u32) -> Vec<Event> {
             &why,
             "The loop takes an issue when it runs and a place is free.",
         )
-    }]
+    }])
 }
 
 /// Workers that rest because their calls broke off. Those with one reason are one event.
