@@ -429,6 +429,10 @@ def npm_versions(raw):
     packages = lock.get("packages")
     if not isinstance(packages, dict):
         raise ValueError("expected packages in the npm lockfile")
+    return npm_package_versions(packages)
+
+
+def npm_package_versions(packages):
     versions = set()
     skipped = 0
     for location, entry in packages.items():
@@ -1126,8 +1130,8 @@ def npm_repair_all(project):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
         before = npm_repair_files(root)
-        npm_project(before)
-        versions, skipped = npm_versions(json.dumps(before[1]))
+        _, packages = npm_project(before)
+        versions, skipped = npm_package_versions(packages)
         versions = sorted(versions)
         findings = advisory_findings(versions, "npm")
         evidence = npm_import_evidence(root, (finding["package"] for finding in findings))

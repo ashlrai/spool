@@ -1631,6 +1631,13 @@ class NpmRangeRepairTests(unittest.TestCase):
                 patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}):
             return news.npm_repair_all(self.root)
 
+    def test_npm_batch_parses_the_manifest_and_lockfile_once_each(self):
+        self.project({"middle": "^1.0.0"}, middle="1.0.0", deep="1.0.1")
+        with patch.object(news.json, "loads", wraps=json.loads) as loads:
+            result = self.repairs()
+        self.assertEqual((result["checked"], result["skipped"], result["repairs"]), (2, 0, []))
+        self.assertEqual(loads.call_count, 2)
+
     def test_only_the_lock_changes_where_the_range_allows_the_fix(self):
         self.project({"direct": "^1.0.0"}, direct="1.0.0")
         result = self.repairs()
