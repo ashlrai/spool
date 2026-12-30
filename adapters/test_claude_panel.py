@@ -907,6 +907,18 @@ invalid(button,"AXTitle",[nil,"Sample","Sample Org ","SAMPLE ORG"])
 invalid(button,"AXDescription",["Other"])
 invalid(table,"AXRowCount",["2","14"])
 invalid(table,"AXARIARowCount",["-1"])
+// A contradictory row count can disappear on a second read.
+for attr in ["AXRowCount","AXARIARowCount"] {
+    var reads = 0
+    let changed = try? grantRows(area,site:site,account:label,field:{ node, key in
+        if node === table && key == attr {
+            reads += 1
+            return reads == 1 ? "2" : nil
+        }
+        return node.field(key)
+    },list:{ $0.nodes($1) }).rows
+    precondition(changed == nil && reads == 1)
+}
 invalid(table,"AXColumnCount",["15"])
 invalid(active,"AXIndex",["2"])
 invalid(active,"AXARIARowIndex",["6"])

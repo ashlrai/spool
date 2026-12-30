@@ -483,11 +483,11 @@ func grantRows<Element: Equatable>(
             ? PanelError.partialGrants : PanelError.unavailable
     }
     for attr in ["AXRowCount","AXARIARowCount"] {
-        if let value = field(table,attr), let reported = Int(value),
-           String(reported) == value, reported > rows.count {
+        guard let value = field(table,attr) else { continue }
+        if let reported = Int(value), String(reported) == value, reported > rows.count {
             throw PanelError.partialGrants
         }
-        try count(table,attr,rows.count)
+        try check(value == String(rows.count))
     }
     for attr in ["AXColumnCount","AXARIAColumnCount"] { try count(table,attr,headings.count) }
     let date = #"\A(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4}(?:, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?\z"#
