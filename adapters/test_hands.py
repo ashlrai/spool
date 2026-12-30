@@ -13,7 +13,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, Steps
+from worker import COUNTS, Steps, filled
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -737,6 +737,10 @@ pathlib.Path('new.py').write_text('x')
             done = subprocess.run([sys.executable, "-I", WORKER, agent, "--allow-remote", "--shell", *project],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, "--shell needs --project with Claude Code or Codex\n"))
+
+    def test_an_empty_argument_keeps_the_option_before_it(self):
+        program = ["agent", "--prefix", "", "--model", "{model}", "--effort", "{effort}"]
+        self.assertEqual(filled(program, model="m"), ["agent", "--prefix", "", "--model", "m"])
 
     def test_project_subagents_are_disabled_only_when_requested(self):
         flags = {

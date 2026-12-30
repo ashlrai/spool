@@ -2385,7 +2385,7 @@ def filled(program, model=None, effort=None):
     the pool leaves open goes away with the option before it."""
     places, words = {"{model}": model, "{effort}": effort}, []
     for word in program:
-        if places.get(word, word):
+        if word not in places or places[word]:
             words.append(places.get(word, word))
         else:
             words.pop()
