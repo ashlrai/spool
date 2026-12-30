@@ -2638,19 +2638,28 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
             .handle(export(pin), call, |_| Some(file.clone()))
             .is_err()
     );
-    fs::write(
-        &reply,
-        serde_json::to_vec(
-            &json!({"version":1,"request_sha256":packet["request_sha256"],
-        "edits":{"answer.txt":"expected\n"}}),
-        )?,
-    )?;
     let import = || {
         request(
             json!({"op":"importProposal","poolSha256":pool,"agent":"local",
         "id":id,"requestSha256":packet["request_sha256"]}),
         )
     };
+    let edits = |edits: Value| {
+        let answer = json!({"version":1,"request_sha256":packet["request_sha256"],"edits":edits});
+        fs::write(&reply, answer.to_string())
+    };
+    // Whoever wrote the answer hears what is wrong with it, and nobody where it is.
+    let refused = || {
+        let said = app.proposal.handle(import(), call, |_| Some(reply.clone()));
+        said.unwrap_err().to_string()
+    };
+    fs::write(&reply, "Here is my answer: {}")?;
+    assert_eq!(refused(), "expected a versioned proposal object");
+    fs::write(&reply, " ".repeat(300 * 1024))?;
+    assert!(refused().starts_with("cannot read the answer file return.json: "));
+    edits(json!({"example.txt":"x\n"}))?;
+    assert!(refused().starts_with("the answer edits a file outside writable"));
+    edits(json!({"answer.txt":"expected\n"}))?;
     assert_eq!(
         app.proposal
             .handle(import(), call, |_| Some(reply.clone()))?["status"],
@@ -2667,6 +2676,12 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     assert_eq!(review()?, check);
     app.proposal.clear();
     assert!(verify().is_err());
+    let says = "cannot read /private/some/x.py: gone";
+    let broken = |_: &[&str]| -> Result<Value> { bail!(says) };
+    let op = json!({"op":"verifyProposal","poolSha256":pool,"id":id,"reviewSha256":pin});
+    assert_eq!(review()?, check);
+    let said = app.proposal.handle(request(op), broken, |_| None);
+    assert_eq!(said.unwrap_err().to_string(), "cannot read x.py: gone");
     assert_eq!(review()?, check);
     assert_eq!(verify()?["status"], "verified");
     assert!(verify().is_err());
