@@ -593,6 +593,9 @@ fn the_factories_of_other_computers_are_in_the_list_when_somebody_asks_for_them(
         dir
     };
     let (ours, theirs) = (factory(&here, "ours"), factory(&mini, "theirs"));
+    // Without a name of its own it is called by its folder.
+    let folder = "a-client-and-its-project-".repeat(4);
+    mini.run(&mini.factory(&folder), &["factories"]);
     // There it is where the installer puts it, which `ssh` alone does not look into.
     fs::create_dir_all(mini.path(".local/bin")).unwrap();
     symlink(env!("CARGO_BIN_EXE_spool"), mini.path(".local/bin/spool")).unwrap();
@@ -636,9 +639,16 @@ fn the_factories_of_other_computers_are_in_the_list_when_somebody_asks_for_them(
         (&local["name"], &local["pool"]),
         (&json!("ours"), &json!(pool))
     );
-    let [other] = of("mini")[..] else {
+    let [other, cut] = of("mini")[..] else {
         panic!("{all}")
     };
+    assert_eq!(
+        (&cut["name"], &cut["pool"]),
+        (
+            &json!(folder[..60]),
+            &json!(mini.path(&folder).join("pool.json"))
+        )
+    );
     assert_eq!(
         *other,
         json!({"host":"mini","name":"theirs","pool":theirs.join("pool.json"),"state":"resting",
@@ -648,11 +658,21 @@ fn the_factories_of_other_computers_are_in_the_list_when_somebody_asks_for_them(
     // Nobody takes a computer without a factory for one that does not answer, and what another
     // version says in another way is not passed on.
     assert_eq!(of("new")[0]["state"], "none");
-    assert_eq!(of("odd")[0]["state"], "none");
+    let [odd] = of("odd")[..] else {
+        panic!("{all}")
+    };
+    assert_eq!(
+        (&odd["state"], &odd["name"]),
+        (&json!("unknown"), &json!(null))
+    );
+    assert!(
+        odd["why"].as_str().unwrap().contains("cannot read"),
+        "{odd}"
+    );
     let away = of("away")[0];
     assert_eq!(away["state"], "unknown");
     assert!(away["why"].as_str().unwrap().contains("no answer over SSH"));
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 6);
     // Without that word nobody else is asked, and the rows are what they were.
     fs::remove_file(bin.join("ssh")).unwrap();
     let plain = ask(&["factories"]);

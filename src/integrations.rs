@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 
 const SCRIPT: &str = include_str!("../adapters/integrations.py");
+const AHEAD: &str = "machine clock mismatch";
 const SOURCES: [&str; 6] = [
     "codex_mcp",
     "codex_apps",
@@ -117,12 +118,10 @@ impl Snapshot for Inventory {
     }
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1
-                && self.refresh
-                && self.observed_at <= now() + 300
-                && self.sources.len() == SOURCES.len(),
+            self.version == 1 && self.refresh && self.sources.len() == SOURCES.len(),
             "invalid inventory"
         );
+        ensure!(self.observed_at <= now() + 300, AHEAD);
         for (id, source) in &self.sources {
             let mut seen = BTreeSet::new();
             ensure!(
@@ -247,6 +246,7 @@ pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Re
             (software, scan.join().expect("connector inventory"))
         });
         let failed = connectors.is_err();
+        let ahead = matches!(&connectors, Err(error) if error.to_string() == AHEAD);
         let (connectors, unsaved) = connectors.unwrap_or_else(|_| {
             // Without a refresh, the saved reading is what just failed.
             let saved = refresh.then(|| Inventory::cached(state, pool, host).ok().flatten());
@@ -254,7 +254,10 @@ pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Re
         });
         let mut machine = json!({"scan_failed":failed,"connectors":connectors,"software":software});
         if failed {
-            let problem = if refresh {
+            let problem = if refresh && ahead {
+                "The connector scan failed; any connectors shown were saved earlier. \
+                 The clock of this machine is more than five minutes ahead. Set it, then"
+            } else if refresh {
                 "The connector scan failed; any connectors shown were saved earlier. \
                  Check that this machine is online and has python3, then"
             } else {
