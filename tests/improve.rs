@@ -1205,6 +1205,19 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
     f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
     let done = f.pass();
     assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":1}));
+    let open = done["open_faults"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (&open[0]["job"], &open[0]["area"]),
+        (&json!("improve-main-mean-1"), &json!("mean"))
+    );
+    assert!(open[0]["found_at"].as_u64() >= done["landings"][0]["at"].as_u64());
+    assert!(
+        open[0]["fault"]
+            .as_str()
+            .unwrap()
+            .starts_with("A generator: It has")
+    );
     assert_eq!(done["open"][0]["repairs"], "improve-main-mean-1");
     assert_eq!(
         done["landings"][0]["fault"]
@@ -1232,6 +1245,7 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
 
     let done = f.pass();
     assert_eq!(done["faults"], json!({"found":1,"repaired":1,"open":0}));
+    assert_eq!(done["open_faults"], json!([]));
     assert_eq!(done["landed"], 2);
     assert_eq!(lost(), ["improve-main-mean-1"]);
     let first = f.git(&["rev-parse", "spool/improve^"]);
@@ -2274,6 +2288,25 @@ fn a_change_that_came_to_nothing_always_keeps_a_reason() {
     let why = because[0]["why"].as_str().unwrap();
     assert!(!why.is_empty(), "{told}");
     assert_ne!(why, "No reason was kept.", "{told}");
+}
+
+#[test]
+fn a_red_base_asks_no_writer() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/check.py"), "assert False\n").unwrap();
+    f.commit("The tests fail without a change");
+    let done = f.pass();
+    assert_eq!(done["open"], json!([]), "{done}");
+    assert!(f.asked(false).is_empty(), "{:?}", f.asked(false));
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(
+        status["areas"],
+        json!([{"id":"mean","failing":"The test command fails without a change."}]),
+        "{status}"
+    );
+    fs::write(f.root().join("app/check.py"), TEST).unwrap();
+    f.commit("The tests pass again");
+    assert_eq!(f.pass()["open"][0]["area"], "mean");
 }
 
 #[test]

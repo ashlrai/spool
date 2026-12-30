@@ -140,11 +140,19 @@ root = Path(sys.argv[1])
 if "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
     sys.exit(0)
-json.load(sys.stdin)
+asked = json.load(sys.stdin)
 (root / "started").touch()
 deadline = time.monotonic() + 60
 while not (root / "release").exists() and time.monotonic() < deadline:
     time.sleep(0.02)
+if (root / "twice").exists():
+    again = "wrong" in asked["feedback"]
+    if again:
+        (root / "again").touch()
+    while again and not (root / "release-again").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    print(json.dumps(dict(brief="done", edits={"code":"fixed\n" if again else "wrong\n"})))
+    sys.exit(0)
 print(json.dumps(dict(brief="done", edits={"code":"fixed\n"})))
 "#;
 
@@ -959,6 +967,60 @@ fn a_long_shift_makes_a_pause_for_an_update_and_goes_on_with_its_time() {
     let next = "queue work --for-seconds 900 --finished-before 2 --stops-before 0";
     let report = pool(&next.split(' ').collect::<Vec<_>>());
     assert_eq!((&report["finished"], &report["status"]), stopped);
+}
+
+#[test]
+fn a_pause_for_an_update_waits_for_one_call_and_not_for_the_whole_job() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(computer.path("m.json")).unwrap()).unwrap();
+    mission["attempts"] = json!(2);
+    fs::write(computer.path("m.json"), mission.to_string()).unwrap();
+    fs::write(computer.path("twice"), "").unwrap();
+    let pool = |args: &[&str]| computer.json(&tool, &[&["--pool", "pool.json"], args].concat());
+    pool(&["queue", "add", "m.json", "--id", "long"]);
+    pool(&["queue", "add", "m.json", "--id", "next"]);
+    let work = ["--pool", "pool.json", "queue", "work", "--for-seconds=900"];
+    let mut shift = computer.command(&tool, &work);
+    let mut shift = Ended(shift.spawn().unwrap());
+    wait("an agent at work", || computer.path("started").exists());
+    computer.release();
+    computer.later();
+    let known = || fs::read_to_string(computer.record()).unwrap();
+    wait("the new version", || known().contains("at_work"));
+    // The shift reads that a moment later.
+    sleep(Duration::from_secs(2));
+    // The answer is wrong, so the job needs another call. The new version makes it.
+    fs::write(computer.path("release"), "").unwrap();
+    wait("the exchange", || version(&tool) == newer());
+    wait("the second call", || computer.path("again").exists());
+    let long = pool(&["queue", "status", "long"]);
+    assert_eq!(
+        (&long["status"], &long["units"]),
+        (&json!("running"), &json!(2))
+    );
+    assert_eq!(pool(&["queue", "status", "next"])["units"], 0);
+    fs::write(computer.path("release-again"), "").unwrap();
+    wait("both jobs", || {
+        pool(&["queue", "status"])["counts"]["verified"] == 2
+    });
+    assert!(shift.0.try_wait().unwrap().is_none());
+    pool(&["queue", "stop"]);
+    assert!(shift.0.wait().unwrap().success());
+    // The account was free while a job waited, and only the version was the reason.
+    let places = &pool(&["analytics", "--json"])["places"]["places"];
+    let does: Vec<_> = places
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["does"].as_str().unwrap())
+        .collect();
+    assert!(
+        does.contains(&"works") && !does.contains(&"other"),
+        "{places}"
+    );
 }
 
 /// A client keeps such a bridge for days.

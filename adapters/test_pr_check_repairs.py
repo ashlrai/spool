@@ -32,14 +32,17 @@ print(json.dumps({"version": 1, "id": "ok", "duplicate": False}))
 sys.exit(rc)
 """
 
-GH_SCRIPT = """import json
+# As the real one, it finds its sign-in below the owner's home and gives 30 checks unless asked for more.
+GH_SCRIPT = """import json, os
+if not os.environ.get("HOME"):
+    sys.exit("To get started with GitHub CLI, please run:  gh auth login")
 with open(LOG, "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 try:
     counts = json.loads(open(COUNTS).read())
 except OSError:
     counts = {}
-endpoint = sys.argv[-1]
+endpoint, _, query = sys.argv[-1].partition("?")
 i = counts.get(endpoint, 0)
 counts[endpoint] = i + 1
 with open(COUNTS, "w") as f:
@@ -48,6 +51,10 @@ responses = json.loads(open(RESPONSES).read())
 resp = responses[endpoint]
 if isinstance(resp, list):
     resp = resp[min(i, len(resp) - 1)]
+if "check_runs" in resp:
+    asked = dict(pair.split("=") for pair in query.split("&") if pair)
+    size, page = int(asked.get("per_page", 30)), int(asked.get("page", 1))
+    resp["check_runs"] = resp["check_runs"][size * (page - 1):size * page]
 print(json.dumps(resp))
 """
 
@@ -149,7 +156,8 @@ class RepairTests(unittest.TestCase):
     def invoke(self, *args):
         out = io.StringIO()
         try:
-            with contextlib.redirect_stdout(out):
+            # Whoever starts this has a home, and the check of Spool that runs this test takes it away.
+            with patch.dict(os.environ, HOME=str(self.dir)), contextlib.redirect_stdout(out):
                 code = p.main(list(args))
         except p.Refused as error:
             return 2, {"version": 1, "refused": error.fields}, self.calls()
@@ -361,7 +369,7 @@ class RepairTests(unittest.TestCase):
         )
         self.assertEqual((code, out["submission"]), (0, "made"))
         self.assertEqual(len(calls), 1)
-        endpoints = [c[-1] for c in self.gh_calls()]
+        endpoints = [c[-1].partition("?")[0] for c in self.gh_calls()]
         self.assertEqual(
             endpoints,
             [
@@ -370,6 +378,23 @@ class RepairTests(unittest.TestCase):
                 "repos/o/r/pulls/12",
             ],
         )
+
+    def test_fetch_finds_both_programs_like_a_terminal_and_reads_every_check(self):
+        for many, asked in ((30, 1), (130, 2), (200, 3)):
+            with self.subTest(many):
+                self.gh_log.unlink(missing_ok=True)
+                others = [check_run(f"other-{n}", "success") for n in range(many - 1)]
+                self.gh_responses.write_text(json.dumps({
+                    "repos/o/r/pulls/12": {"state": "open", "head": {"sha": HEAD}},
+                    f"repos/o/r/commits/{HEAD}/check-runs": {"check_runs": [*others, check_run("build", "failure")]},
+                }))
+                self.state.unlink(missing_ok=True)
+                with patch.dict(os.environ, HOME=str(self.dir), PATH=f"{self.dir}{os.pathsep}{os.environ['PATH']}"):
+                    code, out, _ = self.invoke(
+                        "--fetch", "--repo", "o/r", "--pr", "12", "--job", "made-pr", "--mission", str(self.mission),
+                        "--hints", str(self.hints), "--state", str(self.state), "--submit")
+                self.assertEqual((code, out["failing"], out["submission"]), (0, ["build"], "made"))
+                self.assertEqual(sum("check-runs" in call[-1] for call in self.gh_calls()), asked)
 
     def test_fetch_hands_nothing_in_when_the_commit_changed(self):
         self.gh_responses.write_text(json.dumps({

@@ -13,12 +13,12 @@ use crate::{
     store::now,
     teammates, transport,
 };
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
     path::Path,
     time::{Duration, Instant},
 };
@@ -106,6 +106,12 @@ impl Tracker {
         if let Some(issue) = issue.and_then(|n| self.issues.get_mut(&n)) {
             issue.change = Some(job.into());
         }
+    }
+
+    /// Whether a worker of the loop has one of them now.
+    pub fn begun(&self) -> bool {
+        let works = |i: &Issue| i.state.is_some_and(|state| state.open());
+        self.sorting() || self.issues.values().any(works)
     }
 
     /// How many open issues have the label and wait for a worker.
@@ -441,15 +447,7 @@ fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
         &project,
         &["-f", &with, "-f", &query],
     ];
-    let out = Hub::call(dir, &argv.concat(), &[]).map_err(|error| {
-        let cause = error.root_cause().downcast_ref::<io::Error>();
-        match cause.map(io::Error::kind) {
-            Some(io::ErrorKind::NotFound) => anyhow!(
-                "`gh` is missing, so no issue can be read. Get it from https://cli.github.com and run `gh auth login`."
-            ),
-            _ => anyhow!(FAILED),
-        }
-    })?;
+    let out = Hub::gh(dir, &argv.concat(), FAILED)?;
     ensure!(out.success, FAILED);
     Ok(out.stdout)
 }
@@ -846,7 +844,9 @@ mod tests {
         assert_eq!(watch.found.len(), 1);
 
         watch.next = None;
-        look(&mut tracker, &mut watch, || Err(anyhow!("No answer.")));
+        look(&mut tracker, &mut watch, || {
+            Err(anyhow::anyhow!("No answer."))
+        });
         assert!(watch.found.is_empty());
         let row = json!({"id":12,"status":"In line for mean.","title":"","by":null});
         assert_eq!(

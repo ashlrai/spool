@@ -11,6 +11,8 @@ mod land;
 mod receipt;
 mod split;
 mod tree;
+#[path = "queue/improve/widen.rs"]
+mod widen;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
@@ -34,7 +36,7 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -342,6 +344,10 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
+    // The shift goes on as another version once its calls have ended.
+    changing: AtomicBool,
+    // Runs whose agent works on another job just now. They get its next place.
+    waiting: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
     closed: std::sync::Mutex<BTreeSet<String>>,
     // Receipts of jobs that wait, as long as their files stay the same. A shift looks at
@@ -350,6 +356,7 @@ pub(crate) struct Queue<'a> {
     // Parents split in this process, so a drain can wait for their children
     // without opening every waiting job again.
     splits: std::sync::Mutex<BTreeSet<String>>,
+    unrouted: std::sync::Mutex<BTreeSet<String>>,
 }
 
 /// What tells a file from every one that was there before it. A save makes a new file.
@@ -387,9 +394,12 @@ impl<'a> Queue<'a> {
             dir: state.join("queue"),
             reviewing: Default::default(),
             checking: Default::default(),
+            changing: Default::default(),
+            waiting: Default::default(),
             closed: Default::default(),
             open: Default::default(),
             splits: Default::default(),
+            unrouted: Default::default(),
         }
     }
 
@@ -401,6 +411,23 @@ impl<'a> Queue<'a> {
         let done = check();
         runs().remove(run);
         done
+    }
+
+    /// Wait a moment for an agent that is busy. Nobody works on the run meanwhile, so
+    /// another job may begin with another agent.
+    pub(crate) fn wait_for_agent(&self, run: &str, moment: Duration) {
+        let runs = || self.waiting.lock().expect("runs that wait for an agent");
+        runs().insert(run.into());
+        std::thread::sleep(moment);
+        runs().remove(run);
+    }
+
+    /// Whether an agent works on this run, as far as this shift knows.
+    fn has_agent(&self, run: &str) -> bool {
+        let has = |runs: &std::sync::Mutex<BTreeSet<String>>| {
+            runs.lock().expect("runs without an agent").contains(run)
+        };
+        !has(&self.checking) && !has(&self.waiting)
     }
 
     pub(crate) fn project_writer(&self, run: &str, key: &str) {
@@ -517,7 +544,7 @@ impl Queue<'_> {
         fs::create_dir_all(&self.dir)?;
         wait(&self.dir.join("edit.lock"))
     }
-    fn paused(&self) -> Result<bool> {
+    pub(crate) fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
     /// Why new jobs wait, and until when. An end time in the past is over, even
@@ -586,7 +613,7 @@ impl Queue<'_> {
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
     pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
-        self.stop_says("checkpoint")
+        Ok(self.changing.load(Ordering::Acquire) || self.stop_says("checkpoint")?)
     }
     /// Whether the shift should let a new one start while it finishes its jobs.
     fn hand_over_requested(&self) -> Result<bool> {
@@ -596,7 +623,7 @@ impl Queue<'_> {
     pub(crate) fn drain(&self, checkpoint: bool, hand_over: bool) -> Result<(bool, bool)> {
         let active = self.consumer_active()?;
         // A second stop can upgrade a drain but cannot revoke a checkpoint.
-        let requested = active && (checkpoint || self.checkpoint_requested()?);
+        let requested = active && (checkpoint || self.stop_says("checkpoint")?);
         if active {
             let hand_over = hand_over || self.hand_over_requested()?;
             let stop = json!({"checkpoint":requested,"hand_over":hand_over});
@@ -1380,6 +1407,15 @@ impl Queue<'_> {
 
     fn control(&self, id: &str, retry: bool) -> Result<Value> {
         let _lock = self.edit()?;
+        let mut told = self.control_one(id, retry)?;
+        let parts = split::control(self, id, retry)?;
+        if !parts.is_empty() {
+            told["parts"] = json!(parts);
+        }
+        Ok(told)
+    }
+
+    fn control_one(&self, id: &str, retry: bool) -> Result<Value> {
         let mut e = self.get(id)?;
         if retry {
             let back = e.status == Status::Cancelled && can_return(self.state, id);
@@ -1792,6 +1828,9 @@ pub(crate) fn activity(
     let away = improve::away(state).into_iter();
     let away = away.filter(|a| a.status == "running" || a.at() > day);
     report["away"] = away.map(|a| a.view()).collect();
+    let running = counts.get("running").copied().unwrap_or(0);
+    report["widen"] = widen::report(running, units.max(1), running.saturating_add(1), 0, 1);
+    let _ = widen::batches(&[]);
     if since.is_some() && older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");

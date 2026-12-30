@@ -29,8 +29,10 @@ export type NativeUsage<S extends 'grok'|GrantSource> = {
 export type Maintenance = {fleet:boolean; tools:string[]; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
+/** What a plan had left at its last reset, and on average over four weeks. An unread reset is `null`, not zero. */
+export type AtResets = {last_bps:number|null; average_bps:number|null; under_goal?:boolean|null; read?:number; unread?:number; says?:string}
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
-  unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean; doubt?:boolean; forecast?:unknown}
+  unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean; doubt?:boolean; forecast?:unknown; at_resets?:AtResets|null}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]; peer?:string|null
   kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null
   uses?:Uses|null; account?:string|null}

@@ -166,6 +166,7 @@ places of an account are its `slots`. A place that stands idle has one reason:
 | `too_many_jobs` | As many jobs ran as `--jobs` allows, or so many waited for their checks that more answers would not help |
 | `limit`, `unreadable`, `off`, `unreachable`, `full_disk` | A job waited, and this account could not take it: its allowance is used up or cannot be read, it is turned off, does not answer, or its disk is full |
 | `starts`, `lost` | A job held the place without a call: before its first one, or after one that nobody heard from again |
+| `new_version`, `shift_ends` | A job waited, but the shift gave out no more and let its calls end: a new version of Spool takes over, or the shift was over |
 | `paused`, `other` | The queue was paused, or Spool knows no reason |
 
 One waiting job is missing at one place only, however many could have taken it.

@@ -2,9 +2,22 @@
 
 import json
 from pathlib import Path
+import re
 import unittest
 
-GROUPS = json.loads((Path(__file__).resolve().parent.parent / "checks.json").read_text(encoding="utf-8"))["groups"]
+ROOT = Path(__file__).resolve().parent.parent
+GROUPS = json.loads((ROOT / "checks.json").read_text(encoding="utf-8"))["groups"]
+
+
+def finds(group, path):
+    """Whether these checks find a file with this name. The last pattern that fits decides."""
+    found = False
+    for pattern in group["needs"]:
+        parts = re.split(r"(\*\*/|\*\*|\*)", pattern.lstrip("!"))
+        ways = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
+        if re.fullmatch("".join(ways.get(part) or re.escape(part) for part in parts), path):
+            found = not pattern.startswith("!")
+    return found
 
 
 class ChecksJsonTests(unittest.TestCase):
@@ -21,6 +34,43 @@ class ChecksJsonTests(unittest.TestCase):
         for groups, needs in shared.items():
             with self.subTest(groups):
                 self.assertTrue(all(one == needs[0] for one in needs))
+
+    def test_a_workflow_that_runs_the_last_release_starts_only_for_its_own_files(self):
+        # Nothing it runs is built from the change, and each one takes runners from the checks that are.
+        action = next(group["needs"] for group in GROUPS if group["id"] == "action")
+        for name, files in {"example": action, "homebrew": ["Formula/**", ".github/workflows/homebrew.yml"]}.items():
+            with self.subTest(name):
+                text = (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+                push, pull_request = text.split("\npermissions:")[0].split("  pull_request:\n")
+                self.assertIn(f"paths: &paths [{', '.join(files)}]\n", push)
+                self.assertEqual(pull_request, "    paths: *paths")
+
+    def test_a_script_of_its_own_runs_no_test_of_the_engine_or_the_app(self):
+        # Most new scripts in `adapters/` are used by nothing here. With `adapters/**`, each of them ran every
+        # test again. A script that the engine contains has to be named, or the build does not find it.
+        groups = {group["id"]: group for group in GROUPS}
+        for name in ("lint", "engine", "ui", "bridge", "app"):
+            with self.subTest(name):
+                self.assertTrue(finds(groups[name], "adapters/worker.py"))
+                self.assertTrue(finds(groups[name], "src/main.rs"))
+                self.assertFalse(finds(groups[name], "adapters/a_script_of_its_own.py"))
+                self.assertFalse(finds(groups[name], "adapters/test_a_script_of_its_own.py"))
+        # One of these looks at every script, for models without a price.
+        self.assertTrue(finds(groups["unit"], "adapters/a_script_of_its_own.py"))
+
+    def test_a_page_with_made_up_answers_does_not_wait_for_the_engine(self):
+        # `naming` finds the tests that start the engine. The others need what the page is built from and nothing
+        # of the engine, so what they read outside `desktop/` has to be named.
+        screens = next(group for group in GROUPS if group["id"] == "screens")
+        for path in ("src/main.rs", "Cargo.lock", "adapters/worker.py", "docs/checks.md", "desktop/src-tauri/src/main.rs"):
+            with self.subTest(path):
+                self.assertFalse(finds(screens, path))
+        page = [path for path in (ROOT / "desktop/src").rglob("*.ts*") if path.is_file()]
+        read = {(path.parent / name).resolve() for path in page
+                for name in re.findall(r"""from ['"](\.\./[^'"]+)""", path.read_text(encoding="utf-8"))}
+        outside = {path.relative_to(ROOT).as_posix() for path in read if not path.is_relative_to(ROOT / "desktop")}
+        self.assertIn("adapters/agents.json", outside)
+        self.assertEqual([path for path in sorted(outside) if not finds(screens, path)], [])
 
 
 if __name__ == "__main__":

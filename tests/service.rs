@@ -9,7 +9,8 @@ use std::{
     fs::{self, File},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -173,6 +174,10 @@ esac
 exec "$here/real" "$@"
 "#;
 
+/// Whoever waits for longer than this waits for nothing. It has to be over before the
+/// check itself is, because that one cannot say what it was.
+const LONG: Duration = Duration::from_secs(120);
+
 struct Place(tempfile::TempDir);
 
 impl Place {
@@ -240,8 +245,37 @@ impl Place {
             .args(args);
         command
     }
-    fn run(&self, args: &[&str]) -> std::process::Output {
-        self.command(&self.program(), args).output().unwrap()
+    /// What it said, or all that is known about this place if it does not end.
+    fn output(&self, mut command: Command) -> Output {
+        command.stdin(Stdio::null()).stdout(Stdio::piped());
+        let child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let (pid, (done, ended)) = (child.id().try_into().unwrap(), mpsc::channel());
+        let late = thread::spawn(move || ended.recv_timeout(LONG).is_err() && kill(pid, 9));
+        let out = child.wait_with_output().unwrap();
+        let _ = done.send(());
+        let late = late.join().unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(!late, "{args:?} did not end\n{}", self.known());
+        out
+    }
+    /// One line for each file that says how things stand.
+    fn known(&self) -> String {
+        let (root, own) = (self.0.path(), self.at(".spool"));
+        let jobs = fs::read_dir(root.join("jobs")).into_iter().flatten();
+        let files = jobs.map(|job| job.unwrap().path()).chain([
+            root.join("said"),
+            root.join("ended"),
+            own.join("service.json"),
+            own.join("service.log"),
+        ]);
+        let line = |file: PathBuf| {
+            let name = file.file_name().unwrap().display();
+            format!("{name}: {:?}", fs::read_to_string(&file))
+        };
+        files.map(line).collect::<Vec<_>>().join("\n")
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        self.output(self.command(&self.program(), args))
     }
     fn json(&self, args: &[&str]) -> Value {
         let out = self.run(args);
@@ -274,7 +308,7 @@ impl Place {
     /// What the system does when nobody asks it.
     fn system(&self, what: &str) {
         let tool = self.0.path().join("bin/launchctl");
-        let out = self.command(&tool, &[what]).output().unwrap();
+        let out = self.output(self.command(&tool, &[what]));
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{what}: {err}");
     }
@@ -318,10 +352,9 @@ impl Place {
         fs::read_to_string(self.0.path().join("ended")).unwrap_or_default()
     }
     fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(300);
+        let end = Instant::now() + LONG;
         while !done() {
-            let log = || fs::read_to_string(self.at(".spool/service.log"));
-            assert!(Instant::now() < end, "no {what}: {:?}", log());
+            assert!(Instant::now() < end, "no {what}\n{}", self.known());
             thread::sleep(Duration::from_millis(50));
         }
     }
@@ -881,6 +914,23 @@ fn only_what_can_run_for_long_is_kept() {
 }
 
 #[test]
+fn what_people_ask_for_elsewhere_is_looked_for_again() {
+    let place = Place::new();
+    let asked = place.0.path().join("asked");
+    let gh = "#!/bin/sh\necho \"$*\" >> \"$HOME/../asked\"\necho '[]'\n";
+    executable(&place.0.path().join("bin/gh"), gh);
+    // A path of the person begins in the folder where they typed it.
+    place.start("--name wishes requests github o/r --mention m.json");
+    place.until("a look at GitHub", || asked.exists());
+    let row = place.status()["commands"]["wishes"].take();
+    assert_eq!(
+        row["command"], "spool requests github o/r --mention m.json",
+        "{row}"
+    );
+    place.json(&["service", "stop"]);
+}
+
+#[test]
 fn a_kept_command_ends_kindly_once_nobody_holds_its_input() {
     let place = Place::new();
     for command in [
@@ -1097,6 +1147,37 @@ fn a_failed_command_says_how_to_try_again_now() {
     assert!(says(&row, "summary", hint), "{row}");
     let status = place.status();
     assert!(says(&status, "summary", hint), "{status}");
+    place.end();
+}
+
+#[test]
+fn status_says_when_a_command_last_failed_how_often_in_a_row_and_when_it_tries_again() {
+    let place = Place::new();
+    let fails = ["service", "start", "improve", "run", "missing.json"];
+    assert_eq!(place.run(&fails).status.code(), Some(1));
+    place.start("queue work --live");
+    for (times, words) in [
+        (1, "ago, starts again in"),
+        (2, "ago, 2 times in a row, starts"),
+    ] {
+        let row = place.until_status("improve", "failed");
+        assert_eq!(row["failed_in_a_row"], times, "{row}");
+        assert_eq!(row["failed_at"], row["ended_at"], "{row}");
+        assert!(row["next_at"].as_u64() > row["failed_at"].as_u64(), "{row}");
+        let status = place.status();
+        assert!(says(&status, "summary", words), "{status}");
+        // This one never failed.
+        let queue = &status["commands"]["queue"];
+        assert_eq!(queue["failed_in_a_row"], 0, "{queue}");
+        assert!(
+            queue["failed_at"].is_null() && queue["starts"] == 1,
+            "{queue}"
+        );
+        place.hurry();
+        place.until("another try", || {
+            place.status()["commands"]["improve"]["starts"] == times + 1
+        });
+    }
     place.end();
 }
 
@@ -1991,8 +2072,61 @@ fn an_update_hands_kept_commands_over_while_a_job_goes_on() {
     assert!(place.at("hold").exists());
     assert!(kill(place.pid("queue"), 0));
 
+    // The next version can come while the first shift still finishes its job.
+    let second = place.pid("queue");
+    place.update();
+    place.until("queue on the version after it", || {
+        place.pid("queue") != second && place.status()["commands"]["queue"]["status"] == "running"
+    });
+    assert_eq!(place.job(), "running");
+
     fs::remove_file(place.at("hold")).unwrap();
     place.until("end of the job", || place.job() == "verified");
+    place.end();
+}
+
+#[test]
+fn each_update_starts_a_kept_command_again_once() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    place.until_status("usage", "running");
+    for update in 1..=2 {
+        let old = place.pid("usage");
+        place.update();
+        place.until("usage on the new program", || place.pid("usage") != old);
+        // The round goes on for hours, and what runs the new program has nothing to do again.
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(place.events("started").len(), 1 + update);
+        assert!(kill(place.pid("usage"), 0));
+    }
+    place.end();
+}
+
+#[test]
+fn an_update_ends_no_shift_that_somebody_else_started() {
+    let place = Place::new();
+    place.hold();
+    let shift = ["queue", "work", "--live", "--for-seconds", "600"];
+    // From another file, so the update of the kept program does not concern it.
+    let mut shift = place.command(Path::new(env!("CARGO_BIN_EXE_spool")), &shift);
+    let mut shift = shift.stdout(Stdio::null()).spawn().unwrap();
+    place.until("worker", || place.at("started").exists());
+    place.start("usage --watch 60");
+    place.until_status("usage", "running");
+    let old = place.pid("usage");
+    place.update();
+    place.until("usage on the new program", || place.pid("usage") != old);
+
+    let queue = place.json(&["queue", "status"]);
+    assert_eq!(
+        (&queue["consumer_active"], &queue["stopping"]),
+        (&json!(true), &json!(false))
+    );
+    assert!(shift.try_wait().unwrap().is_none());
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the job", || place.job() == "verified");
+    place.json(&["queue", "stop"]);
+    shift.wait().unwrap();
     place.end();
 }
 

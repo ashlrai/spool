@@ -22,6 +22,9 @@ precheck without a shell; only exit 0 goes on to `spool queue inspect` and
 work. Prechecks run with the schedules file's folder as working directory.
 Due times and the last job live in a state file, so restarts, long sleeps and
 repeated missed times still give at most one job at a time.
+
+Events go to standard output and name no text of your files. If the queue
+refuses a mission, what it says about it goes to standard error.
 """
 
 import argparse
@@ -250,6 +253,16 @@ def mission_sha(path):
         return None
 
 
+def tell(raw):
+    """What the queue says is wrong, for whoever has to repair the mission."""
+    try:
+        why = json.loads(raw)["error"]
+        require(type(why) is str)
+    except (ValueError, KeyError, TypeError):
+        return
+    print(why, file=sys.stderr, flush=True)
+
+
 def call(app, *args):
     try:
         result = subprocess.run(
@@ -263,7 +276,7 @@ def call(app, *args):
             },
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             timeout=10,
         )
     except subprocess.TimeoutExpired:
@@ -277,6 +290,9 @@ def call(app, *args):
             raise
         return None, EX_TEMPFAIL, "resource_limit"
     if result.returncode:
+        # A job that the queue no longer has is no mistake of anybody.
+        if args[0] != "status":
+            tell(result.stderr)
         return (
             None,
             result.returncode if result.returncode > 0 else 128 - result.returncode,

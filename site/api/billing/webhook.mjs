@@ -1,0 +1,69 @@
+import { fail, hostOk, json, readRaw } from '../../lib/cloud.mjs'
+import { pricingOf, subscribed } from '../../lib/account.mjs'
+import { runtime } from '../../lib/runtime.mjs'
+import { planByPrice } from '../../lib/pricing.mjs'
+import { verifyStripe } from '../../lib/stripe.mjs'
+
+function planFrom(pricing, priceId, fallback) {
+  return planByPrice(pricing, priceId)?.id || fallback || pricing?.defaultPlan || null
+}
+
+export function handler(options = {}) {
+  return async function POST(request) {
+    const ctx = runtime(options)
+    if (request.method !== 'POST') return fail('Method not allowed', 405, { Allow: 'POST' })
+    if (!hostOk(request, '/api/billing/webhook')) return fail('Not found', 404)
+    if (!ctx.store || !ctx.env.STRIPE_WEBHOOK_SECRET) return fail('Webhook is unavailable', 503)
+    try { await ctx.store.ready() } catch { return fail('Webhook is unavailable', 503) }
+    const raw = await readRaw(request)
+    if (raw.error) return fail('Invalid request', raw.error)
+    if (!verifyStripe(raw.value, request.headers.get('stripe-signature'), ctx.env.STRIPE_WEBHOOK_SECRET, ctx.now())) {
+      return fail('Invalid signature', 400)
+    }
+    let event
+    try { event = JSON.parse(raw.value) } catch { return fail('Invalid request', 400) }
+    if (!event || typeof event.id !== 'string' || typeof event.type !== 'string') return fail('Invalid request', 400)
+    const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
+    const object = event.data?.object ?? {}
+    try {
+      if (await ctx.store.hasEvent(event.id)) return json({ received: true, duplicate: true })
+      if (event.type === 'checkout.session.completed') {
+        const userId = object.client_reference_id || object.metadata?.user_id
+        if (typeof userId === 'string' && await ctx.store.userById(userId)) {
+          const planId = object.metadata?.plan_id || pricing?.defaultPlan
+          if (planId) {
+            await ctx.store.saveEntitlement({
+              user_id: userId, plan: planId, status: 'active',
+              stripe_customer_id: typeof object.customer === 'string' ? object.customer : null,
+              stripe_subscription_id: typeof object.subscription === 'string' ? object.subscription : null,
+            })
+          }
+        }
+      }
+      if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
+        const customer = typeof object.customer === 'string' ? object.customer : null
+        const row = customer ? await ctx.store.entitlementByCustomer(customer) : null
+        const userId = row?.user_id || object.metadata?.user_id
+        // The end of an earlier subscription says nothing about the one that came after it.
+        const other = subscribed(row?.stripe_subscription_id, row?.status) && row.stripe_subscription_id !== object.id
+        if (!other && typeof userId === 'string' && await ctx.store.userById(userId)) {
+          const priceId = object.items?.data?.[0]?.price?.id
+          const planId = event.type === 'customer.subscription.deleted'
+            ? pricing?.defaultPlan
+            : planFrom(pricing, priceId, object.metadata?.plan_id || row?.plan)
+          if (planId) {
+            await ctx.store.saveEntitlement({
+              user_id: userId, plan: planId,
+              status: event.type === 'customer.subscription.deleted' ? 'canceled' : (object.status || 'active'),
+              stripe_customer_id: customer, stripe_subscription_id: typeof object.id === 'string' ? object.id : row?.stripe_subscription_id ?? null,
+            })
+          }
+        }
+      }
+      // Only now, so that Stripe sends again what could not be saved. To save it twice changes nothing.
+      await ctx.store.takeEvent(event.id)
+    } catch { return fail('Webhook is unavailable', 503) }
+    return json({ received: true })
+  }
+}
+export const POST = handler()
