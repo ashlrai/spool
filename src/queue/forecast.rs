@@ -176,7 +176,7 @@ fn plans(engine: &Engine<'_>, ledger: &Ledger, at: u64) -> Value {
     }
     let rows = workers.into_iter().map(|(window, ids)| {
         let (jobs, since) = history.of(&ids, at);
-        let times: Vec<_> = jobs.iter().map(|job| (job.at, job.ms)).collect();
+        let times: Vec<_> = jobs.iter().map(|job| job.worked()).collect();
         let size = levels.get(window).and_then(|levels| {
             let (bps, seen) = leftover::took(levels, since, &times);
             (seen >= cost::ENOUGH && bps > 0.0).then_some(bps / seen)

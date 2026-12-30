@@ -729,19 +729,52 @@ fn story(
         None => ["One quick writer", "Two readers and a writer"],
         Some(model) => ["A small script", model],
     };
-    let mut out = "Spool tried two ways to fix three small bugs.\n\n".to_owned();
-    for (name, side) in names
+    // The second way goes only to the kinds of bug where it was better for practice. The
+    // first one did the others, and what it did is no result of a model.
+    let pairs = report["pairs"].as_array().map_or(&[][..], Vec::as_slice);
+    let second = pairs
         .iter()
-        .zip([&report["control"], &report["challenger"]])
-    {
-        let (done, tasks, units) = (&side["verified"], &side["tasks"], &side["units"]);
+        .filter(|p| p["challenger"]["run"] != p["control"]["run"]);
+    let asked = second.count();
+    let practice = model.is_some() && asked == 0;
+    let mut out = "Spool tried two ways to fix three small bugs".to_owned();
+    out += if practice {
+        " for practice.\n\n"
+    } else {
+        ".\n\n"
+    };
+    let sides = if practice {
+        ["solo", "model"].map(|way| {
+            let kinds = report["training"].as_object().into_iter().flatten();
+            let sum = |what: &str| {
+                kinds
+                    .clone()
+                    .filter_map(|(_, k)| k[way][what].as_u64())
+                    .sum()
+            };
+            [sum("verified"), sum("tasks"), sum("units")]
+        })
+    } else {
+        ["control", "challenger"].map(|side| {
+            ["verified", "tasks", "units"].map(|what| report[side][what].as_u64().unwrap_or(0))
+        })
+    };
+    for (i, (name, [done, tasks, units])) in names.iter().zip(sides).enumerate() {
+        let name = match i == 1 && model.is_some() && !practice && asked < pairs.len() {
+            true => format!("{name}, for {asked} of them"),
+            false => (*name).to_owned(),
+        };
         out += &format!("  {name:<26}  fixed {done} of {tasks} for {units} units\n");
     }
-    out += match report["promoted"] == true {
-        true => "\nIt kept the second way",
-        false => "\nThe second was no better, so it kept the first",
+    out += if practice {
+        "\nThe second was no better at any of them, so Spool did not use it again. \
+         It used the first way"
+    } else if report["promoted"] == true {
+        "\nIt kept the second way and used it"
+    } else {
+        "\nThe second was no better, so it kept the first and used it"
     };
-    out += " and used it on a new bug. ";
+    out += " on a new bug. ";
     out += if fixed {
         "The test passed:\n\n"
     } else {

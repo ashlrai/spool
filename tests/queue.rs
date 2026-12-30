@@ -1114,7 +1114,18 @@ fn the_checkout_you_are_in_counts_for_a_job_from_another_worktree() {
 
 #[test]
 fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
+    // Git can name what it keeps with SHA-256 too, and finds nothing by another name.
+    for names in ["sha1", "sha256"] {
+        lands_in_its_own_function(names);
+    }
+}
+
+fn lands_in_its_own_function(names: &str) {
     let p = Project::new();
+    fs::remove_dir_all(p.0.root().join("app/.git")).unwrap();
+    let format = format!("--object-format={names}");
+    p.git(&["init", "-q", "-b", "main", &format]);
+    p.commit("Start");
     let one = |name: &str, pick: &str| {
         format!(
             "def {name}(rows):\n    if not rows:\n        raise ValueError()\n    \
@@ -1134,7 +1145,15 @@ fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
     let done = p.land(&["low"]);
     assert_eq!(done["landed"][0]["id"], "low", "{done}");
     let rows = p.git(&["show", "spool/ready:rows.py"]);
-    assert_eq!(rows, format!("{fixed}{high}").trim_end());
+    assert_eq!(rows, format!("{fixed}{high}").trim_end(), "{names}");
+    // A file that is no text for Git goes in only under such a name.
+    p.write("data.py", "NAME = 'a\0b'\n");
+    p.commit("Keep a name");
+    let claim = "assert 'c' in open('data.py').read()";
+    p.job("data", "app", &[("data.py", "b'", "c'")], claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["data"]);
+    assert_eq!(done["landed"][0]["id"], "data", "{names}: {done}");
 }
 
 #[cfg(unix)]
@@ -4039,6 +4058,78 @@ fn a_cancelled_job_takes_its_smaller_jobs_with_it_and_brings_them_back() {
     assert_eq!(told["parts"], json!({"wide-s2":"queued"}), "{told}");
     shift_ends(&q);
     q.status("wide", "verified", 2);
+}
+
+#[test]
+fn what_a_person_says_about_a_split_job_reaches_its_smaller_ones() {
+    let q = oversized_queue(393_216);
+    let heard = r#"
+goal = req["goal"]
+(root / "heard").open("a").write("".join("x" if note in goal else "-" for note in ("Keep the names.", "Use tabs.")) + "\n")
+"#;
+    let worker = SPLIT_WORKER.replace("edits = {}", &format!("{}\nedits = {{}}", heard.trim()));
+    fs::write(q.root().join("split-worker.py"), worker).unwrap();
+    q.edit_pool(|pool| {
+        let group = pool["resources"]["a"]["group"].as_str().unwrap().to_owned();
+        pool["groups"][&group]["slots"] = json!(1);
+    });
+    fs::write(q.root().join("hold"), "").unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    // Said before the job is split.
+    q.invoke(&["note", "wide", "Keep the names."], 0);
+    q.invoke(&["first", "wide"], 0);
+    let first = |id: &str| q.json(&["status", id])["first"].clone();
+    let place = first("wide");
+    assert!(place.is_u64());
+    let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("started");
+    // And while one part is at work and the other one waits.
+    let told = q.json(&["note", "wide", "Use tabs."]);
+    assert_eq!(told["notes"][0]["state"], "sent", "{told}");
+    assert_eq!(
+        told["notes"][0]["recipients"][0]["job"], "wide-s1",
+        "{told}"
+    );
+    assert_eq!(told["notes"][1]["state"], "waiting", "{told}");
+    let waits = q.json(&["notes", "wide-s2"]);
+    assert_eq!(waits["notes"][1]["text"], "Use tabs.", "{waits}");
+    assert_eq!(first("wide-s2"), place);
+    q.invoke(&["first", "wide", "--back"], 0);
+    assert_eq!(first("wide-s2"), Value::Null);
+    q.invoke(&["first", "wide"], 0);
+    assert!(first("wide-s2").is_u64());
+    // Its last job has a name already. Nobody else can take it.
+    let taken = q.command(&["add", "wide/m.json", "--id", "wide-join"]);
+    let taken = String::from_utf8({ taken }.output().unwrap().stderr).unwrap();
+    assert!(taken.contains("a part of wide has this name"), "{taken}");
+
+    fs::write(q.root().join("release"), "").unwrap();
+    assert!(shift.wait().unwrap().success());
+    q.status("wide", "verified", 2);
+    let heard = fs::read_to_string(q.root().join("heard")).unwrap();
+    assert_eq!(heard, "x-\nxx\n");
+    let told = q.json(&["notes", "wide"]);
+    let states: Vec<_> = told["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| &note["state"])
+        .collect();
+    assert_eq!(states, ["sent", "sent"], "{told}");
+    // The last job would have heard both, had it needed an agent.
+    let last = q.json(&["notes", "wide-join"]);
+    assert_eq!(last["notes"][1]["text"], "Use tabs.", "{last}");
+}
+
+#[test]
+fn a_note_that_no_smaller_job_has_room_for_says_so() {
+    let q = oversized_queue(393_216);
+    add_split_job(&q, "wide", 391_500, 391_500);
+    q.invoke(&["note", "wide", &"x".repeat(1900)], 0);
+    q.json(&["work"]);
+    q.status("wide", "verified", 2);
+    let told = q.json(&["notes", "wide"]);
+    assert_eq!(told["notes"][0]["state"], "too_large", "{told}");
 }
 
 #[test]

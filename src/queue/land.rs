@@ -70,7 +70,8 @@ impl Job {
             );
         }
         let (before, after, brief) = queue.verified(&entry)?;
-        let Snapshot { mission, root, .. } = queue.frozen(&entry)?;
+        // They have just been compared with what was checked.
+        let Snapshot { mission, root, .. } = queue.stored_snapshot(&entry)?;
         let root = find(&root)?;
         let prefix = transport::project_git(&root, &["rev-parse", "--show-prefix"], &[], None)?;
         ensure!(

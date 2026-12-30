@@ -15,7 +15,7 @@ use crate::{
     },
     overview, report, show,
     spec::{Action, InputSizes, Map, Mission, Pool, Reply, hash, identifier, left_of_limit, read},
-    store::{Ledger, Record, lock, lock_run, now, run_dir, save},
+    store::{Ledger, Record, holds, lock, lock_run, now, run_dir, save},
     team::{Focus, Focused},
     transport::object,
 };
@@ -1044,6 +1044,8 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
             record.candidate_sha256 == Some(hash(&files)?),
             "leader candidate drift"
         );
+        // What it was asked stands there too.
+        holds(&dir.join("candidate"), &files)?;
         Some(value)
     } else {
         None
