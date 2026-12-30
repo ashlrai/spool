@@ -146,14 +146,18 @@ def bridge(args):
                             "sent but the claim may have been written." + RECOVERY)}
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
+    outcome = ("the Shortcut did not confirm completion, "
+               "so the message may or may not have been sent.")
     try:
         if run([SHORTCUTS, "run", name], input=claimed["text"].encode("utf-8"),
                stdout=subprocess.DEVNULL, timeout=60).returncode == 0:
             return 0, dict(result, shortcut="completed")
+    except FileNotFoundError:
+        outcome = ("a missing file prevented the Shortcut from starting, so this run sent nothing. "
+                   "Confirm that %s list works again." % SHORTCUTS)
     except (Exception, KeyboardInterrupt):
         pass
-    result["next"] = ("The claim was written, but the Shortcut did not confirm completion, "
-                      "so the message may or may not have been sent. Do not submit again. "
+    result["next"] = ("The claim was written, but " + outcome + " Do not submit again. "
                       "Check the local receipt, then look in Messages for the reviewed text; "
                       "queue it as a new message only if it is absent.")
     return 2, dict(result, check_local_receipt=True)

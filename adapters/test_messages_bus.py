@@ -465,6 +465,25 @@ class PacketTests(unittest.TestCase):
         self.assertIn("Do not submit again", result["next"])
         self.assertIn("queue it as a new message only if it is absent", result["next"])
 
+    def test_missing_shortcut_runner_after_claim_reports_nothing_sent(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+            packet = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+            outputs = [packet, packet, FileNotFoundError("PRIVATE")]
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus.subprocess, "run", side_effect=outputs) as runner:
+                code, result = bus.bridge(self.args)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["state"], "submitted")
+        self.assertTrue(result["check_local_receipt"])
+        self.assertIn("sent nothing", result["next"])
+        self.assertIn("/usr/bin/shortcuts list", result["next"])
+        self.assertIn("Do not submit again", result["next"])
+        self.assertNotIn("PRIVATE", result["next"])
+        self.assertEqual(runner.call_count, 3)
+
     def test_unexpected_error_after_claim_reports_submitted(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
