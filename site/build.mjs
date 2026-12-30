@@ -16,6 +16,7 @@ import { starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
 import contactForm from './contact-form.mjs'
+import { html as pricingHtml, load as loadPricing } from './pricing.mjs'
 import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -106,7 +107,7 @@ const list = parse(read('docs/README.md')).find(block => block.type === 'table')
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/account.md', '/account'], ['site/account-device.md', '/account/device'], ['site/cloud-device.md', '/cloud/device'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/pricing.md', '/pricing'], ['site/account.md', '/account'], ['site/account-device.md', '/account/device'], ['site/cloud-device.md', '/cloud/device'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
@@ -378,6 +379,14 @@ ${list.map(({ subject, pages }) => `<p>${safe(subject)}</p><ul>${pages.map(item)
 const crumbs = (...steps) => [{ '@type': 'BreadcrumbList', itemListElement: steps.map(([name, address], i) => ({ '@type': 'ListItem', position: i + 1, name, item: SITE + address })) }]
 
 /* Contact, with its own small script and field styles, outside the home page's first load. */
+const pricing = loadPricing(ROOT)
+page('site/pricing.md', '/pricing', {
+  title: 'Spool Cloud pricing', words: 'Spool Cloud pricing',
+  about: 'Plans for Spool Cloud: Local, pay as you go, Pro, Team and Enterprise.',
+  nodes: crumbs(['Spool', '/'], ['Spool Cloud pricing', '/pricing']),
+  main: `<link rel="stylesheet" href="${named('pricing.css')}">\n${pricingHtml(pricing)}`,
+})
+
 const accountCss = named('account.css'), accountJs = named('account.js')
 page('site/account.md', '/account', {
   title: 'Spool Cloud account', words: 'Account', article: false,
@@ -479,7 +488,7 @@ write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
   size: `${Math.round(full.length / 1000)} KB`,
   'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status, page }) => `- ${name}: ${status ? status + '. ' : ''}${how} [Guide](${away(page, '')})`).join('\n')}`).join('\n\n'),
-  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
+  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
 const skill = read('skills/spool/SKILL.md'), skillAt = '/.well-known/agent-skills/spool/SKILL.md'

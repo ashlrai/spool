@@ -117,10 +117,11 @@ def read_counts(text):
                 and not isinstance(number, bool) and number >= 0:
             counts[state] = number
     out = {"counts": counts}
-    for key in ("units", "unreadable"):
-        number = answer.get(key)
-        out[key] = number if isinstance(number, int) \
-            and not isinstance(number, bool) and number >= 0 else None
+    units, unreadable = answer.get("units"), answer.get("unreadable")
+    out["units"] = units if isinstance(units, int) \
+        and not isinstance(units, bool) and units >= 0 else None
+    # The status command lists these jobs, and here their number is enough.
+    out["unreadable"] = len(unreadable) if isinstance(unreadable, list) else None
     for key in ("paused", "consumer_active"):
         flag = answer.get(key)
         out[key] = flag if isinstance(flag, bool) else None
