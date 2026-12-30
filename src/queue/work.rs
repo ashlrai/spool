@@ -387,8 +387,12 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         Status::Verified | Status::Failed | Status::Unanswered
     ) {
         // A result that cannot be kept neither voids a repair nor repeats it.
-        let _ = outcomes::keep(engine, &e.id, rec);
-        e.evidence_recorded = options.learn && outcomes::proof(engine.pool, engine, rec).is_some();
+        // One whose check proves nothing says nothing about its agent either.
+        if e.proves() {
+            let _ = outcomes::keep(engine, &e.id, rec);
+            let proof = || outcomes::proof(engine.pool, engine, rec);
+            e.evidence_recorded = options.learn && proof().is_some();
+        }
     }
     Ok(())
 }
@@ -844,9 +848,7 @@ impl Blocked {
             if engine.allowed(key).is_err() {
                 continue;
             }
-            if resource.probe
-                && let Some(rest) = crate::rests::until(ledger, key, at)
-            {
+            if let Some(rest) = crate::rests::until(ledger, key, at) {
                 latest = latest.min(rest.until);
             }
             let id = &resource.group;

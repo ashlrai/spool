@@ -18,7 +18,7 @@ const LONGEST_LOOK_MS: u64 = 4 * 3_600_000;
 pub struct Options {
     /// Your JSON file of schedules, each with its mission, its time and its precheck.
     file: PathBuf,
-    /// Look every minute for this long. Without it, look once.
+    /// Look every minute and after edits for this long. Without it, look once.
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
 }
@@ -92,6 +92,54 @@ fn text(path: &Path) -> Result<String> {
     Ok(text.into())
 }
 
+type FileStamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<FileStamp> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Only the adapter decides whether a schedule may run. Keep its inputs here
+/// so that waiting on an unchanged file costs only metadata reads.
+#[derive(Default)]
+struct Inputs {
+    schedules: Option<FileStamp>,
+    names: BTreeSet<String>,
+    missions: BTreeSet<PathBuf>,
+}
+
+impl Inputs {
+    fn refresh(&mut self, file: &Path) -> Option<FileStamp> {
+        let current = stamp(file)?;
+        if self.schedules != Some(current) {
+            if current.1 > spec::MAX as u64 {
+                return None;
+            }
+            let folder = file.parent()?;
+            let list: Value = read(file).ok()?;
+            let mut names = BTreeSet::new();
+            let mut missions = BTreeSet::new();
+            for item in list["schedules"].as_array()? {
+                names.insert(item["name"].as_str()?.to_owned());
+                missions.insert(folder.join(item["mission"].as_str()?));
+            }
+            self.schedules = Some(current);
+            self.names = names;
+            self.missions = missions;
+        }
+        Some(current)
+    }
+
+    fn stamps(&mut self, file: &Path) -> Option<(FileStamp, Vec<Option<FileStamp>>)> {
+        let schedules = self.refresh(file)?;
+        let missions = self.missions.iter().map(|path| stamp(path)).collect();
+        Some((schedules, missions))
+    }
+}
+
 pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value> {
     let file = options.file.canonicalize();
     let file = file.with_context(|| format!("cannot open {}", options.file.display()))?;
@@ -124,14 +172,31 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
     let end = Instant::now() + Duration::from_secs(options.for_seconds);
     let (mut added, mut all) = (vec![], Map::<Value>::new());
     loop {
+        // A precheck may take long enough for another edit.
+        let mut inputs = Inputs::default();
+        let before = inputs.stamps(&file);
         for (name, row) in look(&argv, &file)? {
             if row["state"] == "queued" {
                 added.push(row["job"].clone());
             }
             all.insert(name, row);
         }
+        // A schedule that is still listed need not have emitted another event.
+        if inputs.refresh(&file).is_some() {
+            all.retain(|name, _| inputs.names.contains(name));
+        }
         let next = (Instant::now() + PAUSE).min(end);
+        let mut checked = Instant::now();
+        let mut pending = None;
         while Instant::now() < next && queue.stop_generation()? == begun {
+            if pending.is_some() || checked.elapsed() >= Duration::from_secs(1) {
+                let current = inputs.stamps(&file);
+                if pending.is_some() && pending == current {
+                    break;
+                }
+                pending = if current == before { None } else { current };
+                checked = Instant::now();
+            }
             thread::sleep(Duration::from_millis(250));
         }
         if Instant::now() >= end || queue.stop_generation()? != begun {

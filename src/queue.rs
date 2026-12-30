@@ -230,6 +230,18 @@ pub(crate) struct Identity {
     // In a trial of a part of a request, the half that this job is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trial: Option<improve::Lot>,
+    // A smaller job says which one it is a piece of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece: Option<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Piece {
+    of: String,
+    /// Whether it has all the files and runs the checks of the whole. The others only show
+    /// that they changed something.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    last: bool,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -263,7 +275,7 @@ pub(crate) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     used: Option<name::Use>,
     pub(crate) handoffs: u64,
-    binding: Option<String>,
+    pub(crate) binding: Option<String>,
     pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
     #[serde(default)]
@@ -296,6 +308,16 @@ impl Entry {
         self.refused = rec.refused();
         // The steps beside a record say more only about a call that still runs.
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
+    }
+
+    /// The job that it is a smaller piece of. What counts is the result of that one.
+    pub(crate) fn piece_of(&self) -> Option<&str> {
+        Some(&self.identity.piece.as_ref()?.of)
+    }
+
+    /// Whether its check says something about its change.
+    fn proves(&self) -> bool {
+        self.identity.piece.as_ref().is_none_or(|piece| piece.last)
     }
 
     /// What counts on a budget.
@@ -631,7 +653,7 @@ impl Queue<'_> {
     pub(crate) fn speaks(&self) -> bool {
         self.dir.join("worker.json").exists()
     }
-    fn stopping(&self) -> Result<bool> {
+    pub(crate) fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
     /// Read one snapshot: another shift can publish or clear the flag.
@@ -918,7 +940,7 @@ impl Queue<'_> {
         Ok(ids)
     }
 
-    fn active_entries(&self) -> Result<Vec<Entry>> {
+    pub(crate) fn active_entries(&self) -> Result<Vec<Entry>> {
         let ids = self.active_ids(true)?;
         let found = spread(&ids, |id| self.get(id));
         let mut entries = Vec::new();
@@ -1556,6 +1578,7 @@ impl Queue<'_> {
         // What stopped it is repaired, as far as anybody knows.
         e.why = None;
         self.save_receipt(&old, &e)?;
+        advance::inbox::expect(self, e.plan.as_deref().into_iter())?;
         Ok(serde_json::to_value(e)?)
     }
 

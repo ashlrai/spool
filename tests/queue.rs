@@ -2366,6 +2366,47 @@ fn a_worker_whose_calls_only_break_off_rests_until_one_probe_succeeds() {
 }
 
 #[test]
+fn a_worker_without_a_probe_is_tried_by_the_next_job_after_its_rest() {
+    let q = Queue::new();
+    let fleet = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&fleet).unwrap()).unwrap();
+    pool["resources"]["b"]["probe"] = json!(false);
+    fs::write(&fleet, pool.to_string()).unwrap();
+    let path = q.root().join(".spool/capacity.json");
+    let ledger = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    fs::write(q.root().join("b.breaks"), "").unwrap();
+    for n in 1..=3 {
+        for worker in ["b", "a"] {
+            q.add(&format!("{worker}{n}"), &[worker], 0);
+            q.json(&["work"]);
+        }
+    }
+    q.add("next", &["b"], 0);
+    q.json(&["work"]);
+    q.status("next", "blocked", 0);
+    let expire = || {
+        let mut over = ledger();
+        over["rests"]["b"]["until"] = json!(1);
+        fs::write(&path, over.to_string()).unwrap();
+    };
+    // One call shows that it still breaks off, so it rests twice as long.
+    let calls = || q.calls().matches(" b\n").count();
+    expire();
+    q.json(&["work"]);
+    assert_eq!(
+        (calls(), &ledger()["rests"]["b"]["seconds"]),
+        (4, &json!(1200))
+    );
+    fs::remove_file(q.root().join("b.breaks")).unwrap();
+    q.json(&["work"]);
+    assert_eq!(calls(), 4);
+    expire();
+    q.json(&["work"]);
+    q.status("next", "verified", 1);
+    assert_eq!(ledger()["rests"], Value::Null);
+}
+
+#[test]
 fn a_crashed_agent_passes_its_job_on_in_the_same_attempt_or_holds_it() {
     for workers in [&["a", "b"][..], &["a"]] {
         let q = Queue::new();
@@ -3658,6 +3699,91 @@ fn a_shift_ends_after_a_smaller_job_failed() {
         1,
         "the others would be for nothing"
     );
+}
+
+/// Its own check only says that one of its files changed.
+#[test]
+fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("text"), "broken on purpose\n").unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(q.root().join("wide"))
+            .args(["-c", "user.name=x", "-c", "user.email=x@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "start"]);
+    shift_ends(&q);
+    q.status("wide-s1", "verified", 1);
+    q.status("wide-s2", "verified", 1);
+    let landed = q.json(&["land", "wide-s1,wide-s2"]);
+    assert_eq!(landed["landed"], json!([]), "{landed}");
+    let why = landed["left_out"][0]["reason"].as_str().unwrap();
+    assert!(why.ends_with("Land wide"), "{why}");
+    let map = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(q.root())
+            .args(["--pool", "fleet.json", "map"])
+            .output()
+            .unwrap();
+        let map: Value = serde_json::from_slice(&out.stdout).unwrap();
+        map["numbers"]["day"].clone()
+    };
+    // The last one asked again, with all files, and that did not help.
+    let day = map();
+    assert_eq!(
+        (&day["calls"], &day["failed"]),
+        (&json!(3), &json!(1)),
+        "{day}"
+    );
+    assert!(day["good"].is_null() || day["good"] == 0, "{day}");
+    // What is known of an agent comes from checks that say something.
+    let known = fs::read_to_string(q.root().join(".spool/queue/results.jsonl")).unwrap();
+    assert!(known.contains(r#""passed":false"#), "{known}");
+    assert!(!known.contains(r#""passed":true"#), "{known}");
+
+    // The same with a change that is right: it counts once, and the whole lands.
+    fs::remove_file(q.root().join("text")).unwrap();
+    q.invoke(&["add", "wide/m.json", "--id", "again"], 0);
+    shift_ends(&q);
+    q.status("again", "verified", 2);
+    let day = map();
+    assert_eq!(
+        (&day["calls"], &day["good"]),
+        (&json!(5), &json!(1)),
+        "{day}"
+    );
+    let mut land = q.command(&["land", "again"]);
+    let landed = land.env("HOME", q.root()).output().unwrap().stdout;
+    let landed: Value = serde_json::from_slice(&landed).unwrap();
+    assert_eq!(landed["landed"][0]["id"], "again", "{landed}");
+}
+
+#[test]
+fn a_job_of_yours_with_the_name_of_a_smaller_one_stays_yours() {
+    let q = oversized_queue(393_216);
+    q.json(&["pause"]);
+    add_split_job(&q, "wide-s1", 10, 10);
+    add_split_job(&q, "wide", 220_000, 220_000);
+    q.json(&["first", "wide"]);
+    fs::write(q.root().join("hold"), "").unwrap();
+    q.json(&["resume"]);
+    let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("started");
+    let told = q.json(&["cancel", "wide"]);
+    let pieces: Vec<_> = told["parts"].as_object().unwrap().keys().collect();
+    assert_eq!(pieces, ["wide-s1-2", "wide-s2"], "{told}");
+    fs::write(q.root().join("release"), "").unwrap();
+    assert!(shift.wait().unwrap().success());
+    q.status("wide-s1", "verified", 1);
+    assert_eq!(q.json(&["status", "wide"])["status"], "cancelled");
 }
 
 #[test]

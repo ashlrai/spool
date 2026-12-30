@@ -225,7 +225,8 @@ then on. The units of each call stay spent. Only a call that ended with 75 takes
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
   again or change the key, or `no_answer`, when a model ended its turn without a word.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
-  rests until that moment, and without it for five minutes.
+  rests until that moment, and without it for five minutes. With `"of":"model"` only the model
+  of this worker has reached a limit. Then only this worker rests.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot
