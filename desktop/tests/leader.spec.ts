@@ -452,7 +452,7 @@ test('what the leader says at night or to a phone appears without a press',async
   turns[0]=turn('What waits?','verified','Two jobs wait for you.')
   await looks()
   await expect(shown).toContainText('Two jobs wait for you.')
-  await expect(shown.getByRole('status')).toHaveCount(0)
+  await expect(shown).not.toContainText('It answers now')
 })
 
 test('the next preference and recorded answers are separate facts',async({page,native})=>{

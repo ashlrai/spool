@@ -255,7 +255,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     const updated=await call<History>({op:'history'})
     if(epoch.current!==generation)return
     heard.current.open=updated.turns.some(t=>t.status==='running')
-    setHistory(updated)
+    setHistory(was=>same(was,updated)?was:updated)
   },[call,session])
   // Nobody waits for a live check that the timer began. If it fails, the age of the last one says enough.
   const pull=useCallback(async(refresh=false,asked=true)=>{
