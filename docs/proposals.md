@@ -48,7 +48,15 @@ spool team proposal patch --id empty-mean --expect REVIEW_SHA256 |
 `review` prints the difference, the check and the **Review sha256**, and runs nothing.
 **`verify` runs their code with your rights.** If you do not know them, use a check
 that only reads the text, or [a sandbox](sandbox.md). It has to fail on the old files and
-pass on the new ones.
+pass on the new ones. If it says `failed`, the reason beside it tells you what to correct:
+
+| Reason | What it means |
+| --- | --- |
+| `passed_before` | Your check passes on the old files too, so it proves nothing. The change may be right. Correct the check and offer it again |
+| `check_failed` | Your check does not pass on the new files. The end of what it printed stands below |
+| `guard_failed` | Your check passes, but one of the `guards` of the [mission](protocol.md#the-mission) does not |
+
+Only the answer to `verify` has this, so read it then.
 
 The app does the same with buttons, in **Resources → Shared memory → Code proposals**.
 `python3 examples/proposals.py` in the [source](https://github.com/ashlrai/spool) plays

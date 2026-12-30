@@ -2015,6 +2015,12 @@ pub(crate) fn is_first(state: &Path, id: &str) -> bool {
     job.is_ok_and(|entry| entry.first.is_some())
 }
 
+/// Whether a job still has a place in line.
+pub(crate) fn in_line(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.waits())
+}
+
 /// A job that was queued for an answer waits for the person again.
 pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
     let queue = Queue::new(state);

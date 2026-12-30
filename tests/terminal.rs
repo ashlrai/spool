@@ -604,6 +604,26 @@ fn a_mistyped_command_cannot_steer_the_terminal() {
 }
 
 #[test]
+fn an_option_that_only_spool_itself_uses_is_never_the_closest_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let closest = |args: &[&str]| {
+        let (code, shown) = run(dir.path(), false, args);
+        assert_eq!(code, 2, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()["closest"].clone()
+    };
+    // Before, each of these was told to take --kept, and a shift with that ends at once.
+    for args in [
+        &["queue", "work", "--all-in", "--live", "--keep"][..],
+        &["team", "promote", "--id", "x", "--expect", "y"],
+        &["team", "sharing", "all", "--expect", "1"],
+    ] {
+        assert_eq!(closest(args), Value::Null, "{args:?}");
+    }
+    assert_eq!(closest(&["queue", "work", "--lern"]), "--learn");
+    assert_eq!(closest(&["queue", "work", "--all-inn"]), "--all-in");
+}
+
+#[test]
 fn two_wrong_letters_in_a_command_still_lead_to_the_closest_one() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["statid"]);

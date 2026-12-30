@@ -40,7 +40,7 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PWD)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
 HERE = Path(__file__).resolve()
 
@@ -587,8 +587,10 @@ class Steps:
                     *lines, rest = (rest + (data or b"\n")).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
-                            named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
-                            self.tell(model=named and named[1])
+                            if line.startswith(b"Model: "):  # Aider prints no events.
+                                named = re.match(r"Model: (\S+) with ", line.decode())
+                                self.tell(model=named and named[1])
+                                continue
                             for event in common(json.loads(line)):
                                 self.feed(event)
                 self.flush()
@@ -1822,6 +1824,8 @@ def messages_reply(output):
     """The last thing the agent said, from a list of all messages, which some print at
     their end in place of events. None when it is something else."""
     first = output.read(1)
+    while first.isspace():
+        first = output.read(1)
     output.seek(0)
     if first != b"[":
         return None
@@ -1868,8 +1872,9 @@ def stream_reply(provider, output, reading=None):
                 said = event["item"]["text"]
             elif kind == "result":
                 finished = event["subtype"] == "success" and event["is_error"] is False
-                # Grok repeats everything it said on the way here.
-                said = event["result"] if provider == "claude" else said or event.get("result")
+                if finished:
+                    # Grok repeats everything it said on the way here.
+                    said = event["result"] if provider == "claude" else said or event.get("result")
             elif kind in ("turn.completed", "turn.failed"):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
     if reading is not None:
@@ -2087,7 +2092,8 @@ def prepare(args, request, room, env):
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             ) as child:
                 try:
-                    require(child.wait(timeout=args.setup_timeout) == 0, "setup failed")
+                    code = child.wait(timeout=args.setup_timeout)
+                    require(code == 0, f"--setup exited with status {code}. Run the command directly in a project copy to see its output")
                 finally:
                     # Something it left running could still change the copy.
                     with suppress(OSError):
@@ -2096,8 +2102,10 @@ def prepare(args, request, room, env):
                 path = room / name
                 same = path.resolve() == places[name] and path.is_file() and path.read_bytes() == text.encode()
                 require(same, "setup changed a file of the request")
-    except (TimeoutError, subprocess.TimeoutExpired):
-        reason = "setup took too long"
+    except subprocess.TimeoutExpired:
+        reason = f"--setup timed out after {args.setup_timeout}s. Shorten the command or increase --setup-timeout"
+    except TimeoutError:
+        reason = f"the worker reached its {args.timeout}s limit during setup. Check --timeout and the job's time limit"
     except Refusal as error:
         reason = str(error)
     except Exception:
@@ -2129,6 +2137,7 @@ def project_copy(args, request, room, agent_env):
     """The project at one commit, with the request's own files on top. It reads
     the original's history but cannot change it, and has nowhere to push.
     Returns what lists the files that changed since."""
+    require(args.project.is_dir(), "--project needs an existing directory")
     env, trusted = project_git()
 
     def git(where, *words):

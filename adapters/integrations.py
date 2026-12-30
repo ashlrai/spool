@@ -98,8 +98,28 @@ PYTHON = {
     "openai_agents": "openai-agents",
     "xai_sdk": "xai",
 }
+
+
+def python_spellings(name):
+    parts = name.split("_")
+    variants = [parts[0]]
+    for part in parts[1:]:
+        variants = [
+            variant + separator + part
+            for variant in variants
+            for separator in ("-", "_")
+        ]
+    return tuple(variants)
+
+
 # SDK names may use hyphens or underscores after the first component.
-PYTHON_PREFIXES = tuple({name.partition("_")[0] for name in PYTHON})
+PYTHON_PREFIXES = tuple(
+    spelling + "-" + digit
+    for name in PYTHON
+    for spelling in python_spellings(name)
+    for digit in "0123456789"
+)
+
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
     "@anthropic-ai/claude-agent-sdk": "claude-agent",
@@ -354,15 +374,14 @@ def node_sdks(path=None):
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
-    roots = {Path(binary).parent}
-    if not WINDOWS:
-        roots.add(Path(os.path.realpath(binary)).parent)
-    else:
+    if WINDOWS:
+        roots = {Path(binary).parent}
         appdata = Path(os.environ.get("APPDATA", ""))
         if appdata.is_absolute() and real_directory(appdata):
             roots.add(appdata / "npm")
-    prefix = "node_modules" if WINDOWS else "lib/node_modules"
-    dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
+    else:
+        roots = {Path(node).parent.parent / "lib" for node in (binary, os.path.realpath(binary))}
+    dirs = (root / "node_modules" for root in roots)
     scope_directory = cache(real_directory)
 
     return sdks(

@@ -167,17 +167,69 @@ class Requests(unittest.TestCase):
     def test_mention_must_lead_and_request_must_be_short(self):
         cases = ["hi " + mention("x"), mention("x", bot=STRANGER),
                  f"<@{BOT}>", f"<@{BOT}> fix-bug", f"<@{BOT}> fix-bug ",
-                 mention("x" * (sr.REQUEST_LIMIT + 1)), mention("bad\x01bell")]
-        report = sr.process([row(text, ts=f"1700000000.{n:06d}")
-                             for n, text in enumerate(cases, 10)],
-                            self.cfg, self.state, self.drafts)
+                 mention("x" * (sr.REQUEST_LIMIT + 1))]
+        rows = [row(text, ts=f"1700000000.{n:06d}") for n, text in enumerate(cases, 10)]
+        report = sr.process(rows, self.cfg, self.state, self.drafts)
         self.assertEqual(report["drafts"], [])
-        self.assertEqual(report["ignored"], len(cases))
+        self.assertEqual(report["ignored"], 3)
+        # These meant Spool, so they are not dropped without a word, and are named once.
+        self.assertEqual([each["why"] for each in report["refused"]], ["no_request", "no_request", "too_long"])
+        self.assertEqual(sr.process(rows, self.cfg, self.state, self.drafts)["refused"], [])
         # A mention followed by a template-shaped word that is no template is named.
         report = sr.process([row(f"<@{BOT}> not-a-template x")], self.cfg,
                             self.state, self.drafts)
         self.assertEqual([u["template"] for u in report["unknown_templates"]],
                          ["not-a-template"])
+
+    def test_what_people_ordinarily_write_becomes_a_request(self):
+        file = {"id": "F1", "name": "PRIVATE.png"}
+        cases = [(mention("word " * 1000), {}, ("word " * 1000).strip()),
+                 (mention("last\u00a0row \U0001f469\u200d\U0001f4bb"), {}, "last row \U0001f469\U0001f4bb"),
+                 (mention("bad\x01bell"), {}, "badbell"),
+                 (mention("the export", template="Fix-bug"), {}, "the export"),
+                 (mention("the export", template="fix-bug:"), {}, "the export"),
+                 (mention("in a thread"), {"thread_ts": ROOT, "subtype": "thread_broadcast"}, "in a thread"),
+                 (mention("as here"), {"subtype": "file_share", "files": [file]}, "as here\n\n" + sr.FILE)]
+        for n, (text, more, request) in enumerate(cases, 10):
+            report = sr.process([row(text, ts=f"1700000000.{n:06d}", **more)],
+                                self.cfg, self.state, self.drafts)
+            self.assertEqual(len(report["drafts"]), 1, text[:40])
+            item = self.origin(report["drafts"][0])
+            self.assertEqual((item["template"], item["request"]), ("fix-bug", request))
+            self.assertNotIn("PRIVATE", (self.drafts / report["drafts"][0]).read_text())
+
+    def test_a_goal_that_gets_too_long_does_not_end_the_look(self):
+        self.cfg.templates["fix-bug"]["goal"] = "g" * 60_000
+        rows = [row(mention("x" * 10_000)), row(mention("short"), ts=TS2)]
+        report = sr.process(rows, self.cfg, self.state, self.drafts)
+        self.assertEqual((len(report["drafts"]), report["refused"][0]["why"]), (1, "too_long"))
+
+    def test_a_draft_that_a_full_disk_left_empty_is_written_again(self):
+        rows = [row(mention("the export"))]
+        full = OSError(28, "No space left on device")
+        real = sr.write_once
+
+        def write(path, raw):
+            real(path, b"")
+            raise full
+
+        with patch.object(sr, "write_once", side_effect=write), self.assertRaises(OSError):
+            sr.process(rows, self.cfg, dict(self.state, seen={}), self.drafts)
+        self.assertEqual(list((self.drafts / "from").iterdir()), [], "nothing that is half there")
+        # One of an older version is.
+        (self.drafts / "from" / sr.draft_name(CHANNEL, TS1)).touch()
+        report = sr.process(rows, self.cfg, dict(self.state, seen={}), self.drafts)
+        self.assertEqual(self.origin(report["drafts"][0])["request"], "the export")
+
+    def test_the_position_is_replaced_as_a_whole_and_an_empty_one_begins_anew(self):
+        path = self.drafts / ".slack-requests.json"
+        sr.save_state(path, dict(self.state, cursor=TS1))
+        with patch.object(sr.os, "fsync", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+            sr.save_state(path, dict(self.state, cursor=TS2))
+        self.assertEqual(sr.load_state(path)["cursor"], TS1)
+        self.assertEqual([each.name for each in self.drafts.iterdir()], [path.name])
+        path.write_bytes(b"")
+        self.assertEqual(sr.load_state(path), self.state)
 
     def test_entities_in_the_request_are_restored(self):
         report = sr.process([row(mention("a &lt;b&gt; &amp; &amp;lt;"))], self.cfg,
@@ -274,9 +326,11 @@ class Requests(unittest.TestCase):
         base = Path(self.home.name)
         self.assertEqual(sorted(p.name for p in base.iterdir()), ["drafts", "templates"])
 
-    def looks(self, history, replies=lambda params: []):
+    def looks(self, history, replies=lambda params: [], calls=None):
         """Look once at a channel that answers with pages of `history`, newest first."""
         def fake(token, method, params):
+            if calls is not None:
+                calls.append((method, params.get("ts")))
             if method == "auth.test":
                 return {"ok": True, "team_id": WORKSPACE, "user_id": BOT}
             if method == "conversations.info":
@@ -313,6 +367,66 @@ class Requests(unittest.TestCase):
         code, report = self.looks(history, replies)
         self.assertEqual((code, len(report["drafts"])), (0, 1))
         self.assertEqual(self.origin(report["drafts"][0])["ts"], between)
+
+    def test_a_request_below_a_message_that_had_no_answer_yet_is_read(self):
+        first, second = "1700000000.000000", "1700000100.000000"
+        history = [row("the export is broken", ts=first), row("and lunch", ts=second)]
+        self.assertEqual(self.looks(history)[1]["drafts"], [])
+        asked = "1700000200.000000"
+        history[0].update(thread_ts=first, reply_count=1, latest_reply=asked)
+        calls = []
+        replies = lambda params: [row(mention("this"), ts=asked, thread_ts=first)]
+        self.assertEqual(len(self.looks(history, replies, calls)[1]["drafts"]), 1)
+        self.assertEqual([ts for method, ts in calls if method == "conversations.replies"], [first])
+        # The channel goes on, and nobody asks that thread again as long as it is quiet.
+        history.append(row("more", ts="1700000300.000000"))
+        self.assertEqual(self.looks(history, replies)[1]["drafts"], [])
+        calls = []
+        self.looks(history, replies, calls)
+        self.assertNotIn("conversations.replies", [method for method, _ in calls])
+
+    def test_a_pause_that_slack_asks_for_does_not_throw_the_look_away(self):
+        history = [row("topic", ts=f"17000000{n:02d}.000000", reply_count=1) for n in range(10, 20)]
+        history.append(row(mention("top"), ts="1700000100.000000"))
+        below = "1700000200.000000"
+        answered, clock = [], [0.0]
+
+        def replies(params):
+            if len(answered) in (3, 7):
+                answered.append(None)
+                raise sr.Hold("rate_limited", retry_after_seconds=30)
+            answered.append(params["ts"])
+            return [row(mention("below"), ts=below, thread_ts=params["ts"])] if params["ts"].startswith("1700000010") else []
+
+        with patch.object(sr.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(sr.time, "sleep", side_effect=lambda s: clock.append(clock.pop() + s)):
+            code, report = self.looks(history, replies)
+            self.assertEqual((code, len(report["drafts"]), clock), (0, 2, [60.0]))
+
+            # It goes on for too long. What was read by then is kept, and the rest is read later.
+            history.append(row(mention("again"), ts="1700000300.000000"))
+            late, deaf = "1700000400.000000", [True]
+
+            def replies(params):
+                if deaf[0]:
+                    raise sr.Hold("rate_limited", retry_after_seconds=100)
+                return [row(mention("late"), ts=late, thread_ts=params["ts"])] if params["ts"].startswith("1700000010") else []
+
+            code, report = self.looks(history, replies)
+            self.assertEqual((code, report["state"]), (2, "rate_limited"))
+            self.assertEqual(len(self.files()), 3)
+            deaf[0] = False
+            code, report = self.looks(history, replies)
+            self.assertEqual((code, len(report["drafts"]), len(self.files())), (0, 1, 4))
+
+    def test_a_page_of_long_posts_is_read(self):
+        class Answer:
+            status, will_close = 200, False
+            read = staticmethod(lambda most: json.dumps({"ok": True, "text": "x" * 3_000_000}).encode()[:most])
+
+        with patch.object(sr, "_connection") as connection:
+            connection.return_value.getresponse.return_value = Answer()
+            self.assertEqual(len(sr.api(TOKEN, "auth.test", {})["text"]), 3_000_000)
 
     def test_a_channel_with_many_messages_begins_and_goes_on(self):
         def many(first, count):

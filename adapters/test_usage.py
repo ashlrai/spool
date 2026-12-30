@@ -586,6 +586,10 @@ print(json.dumps(%r))
         for raw in (b"", b" "):
             with self.subTest(raw=raw):
                 self.assertEqual(self.reject(raw, *CLAUDE, why=why), 1)
+        with _DIRECT, patch.multiple(sys, argv=[str(FILTER), *CLAUDE], stdin=None):
+            with self.assertRaises(usage.Reason) as stopped:
+                usage.main()
+        self.assertEqual(str(stopped.exception), why)
 
     def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
         why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "
@@ -1057,6 +1061,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.check(data, *CODEX, "--limit-id", "codex", "--map", "secondary=week",
                        short=8500, week=0)
 
+    def test_codex_wrapped_limits_respect_outer_access_flags(self):
+        primary = {"usedPercent": 0, "resetsAt": RESET}
+        result = {"rateLimits": {"limitId": "codex", "primary": primary}}
+        for block in ({"spendControlReached": True}, {"ordinaryUsageAllowed": False}):
+            data = {"result": result, **block}
+            self.reject(data, *CODEX)
+            self.reject(data, *CODEX_INVENTORY)
+        primary["usedPercent"] = 100
+        self.check({"result": result, "ordinaryUsageAllowed": False}, *CODEX, short=0)
+
     def test_codex_block_overrides_positive_weekly_balance(self):
         primary = {"windowDurationMins": 10080, "usedPercent": 1, "resetsAt": RESET}
         limit = {
@@ -1173,6 +1187,22 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check({"rateLimits": selected, "rateLimitsByLimitId": {"codex": healthy}},
                    *CODEX, "--limit-id", "codex", short=10000)
 
+    def test_antigravity_reads_each_mapped_fraction_once(self):
+        reads = []
+
+        class Bucket(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        mappings = {f"bucket{i}": f"w{i}" for i in range(64)}
+        quota = {name: Bucket(remaining_fraction=1, reset_time=STAMP) for name in mappings}
+        result = usage.normalize({"quota": quota}, "antigravity", mappings, None, None, RESET - 60)
+        self.assertEqual(reads.count("remaining_fraction"), len(mappings))
+        self.assertEqual(result["windows"], {
+            target: {"remaining_bps": 10000, "reset_at": RESET} for target in mappings.values()
+        })
+
     def test_google_status_line_and_utc_offsets(self):
         bucket = {"remaining_fraction": 0.023499, "reset_time": STAMP, "disabled": False}
         data = {"quota": {"bucket": bucket}, "transcript_path": PRIVATE}
@@ -1184,6 +1214,14 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check(data, *GOOGLE, short=10000)
         bucket["remaining_fraction"] = 0
         self.check(data, *GOOGLE, short=0)
+
+    def test_rfc3339_resets_accept_more_than_nine_fractional_digits(self):
+        data = agy()
+        _, short = data["command"]["data"]["groups"][-1]["buckets"]
+        short["reset_time"] = STAMP[:-1] + ".9999999999Z"
+        self.check(data, *AGY, short=9876)
+        self.check({"quota": {"bucket": short}}, *GOOGLE, short=9876)
+        self.assertEqual(self.inventory(data)[1]["5h"]["reset_at"], RESET)
 
     def test_rfc3339_lowercase_designator_keeps_the_utc_instant(self):
         bucket = {"remaining_fraction": 1, "reset_time": STAMP[:-1].lower() + "z"}
@@ -1576,6 +1614,7 @@ print(json.dumps(%r))
         self.assertIn(b"Claude Code (resets_at) and Codex (resetsAt) use Unix seconds", help_text)
         self.assertIn(b"Muse Code (resetsAtMs) uses Unix milliseconds", help_text)
         self.assertIn(b"Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset", help_text)
+        self.assertIn(b"signed-in Codex, agy or Muse Code", help_text)
 
     def test_unknown_cannot_become_available(self):
         for invalid in (True, None, "0", -0.1, 100.1, float("inf"), float("nan")):
@@ -1629,6 +1668,36 @@ print(json.dumps(%r))
             b" " * (2 * 1024 * 1024) + json.dumps(data).encode(),
         ):
             self.reject(bad, *CLAUDE)
+
+    def test_map_arguments_do_not_copy_earlier_entries(self):
+        copied = 0
+
+        class Args(usage.argparse.Namespace):
+            def __setattr__(self, name, value):
+                nonlocal copied
+                if name == "map" and getattr(self, name, None) and self.map is not value:
+                    copied += len(self.map)
+                super().__setattr__(name, value)
+
+        class Parser(usage.Parser):
+            def parse_args(self):
+                return super().parse_args(argv, namespace=Args())
+
+        argv = ["antigravity"]
+        quota = {}
+        for i in range(64):
+            argv.extend(("--map", f"b{i}=w{i}"))
+            quota[f"b{i}"] = {"remaining_fraction": i % 2, "reset_time": STAMP}
+        stdin = Mock(buffer=io.BytesIO(json.dumps({"quota": quota}).encode()))
+        emit = Mock()
+        with _DIRECT, patch.multiple(usage, Parser=Parser, emit=emit), patch.object(
+            sys, "stdin", stdin
+        ):
+            usage.main()
+        self.assertEqual(copied, 0)
+        self.assertEqual(json.loads(emit.call_args[0][0])["windows"], {
+            f"w{i}": {"remaining_bps": (i % 2) * 10000, "reset_at": RESET} for i in range(64)
+        })
 
     def test_mappings_for_checks_duplicate_targets_without_scanning(self):
         checks = 0
@@ -1930,7 +1999,17 @@ print(json.dumps(%r))
             "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
         }
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
-        for listing in ({"data": [valid], "error": PRIVATE}, {"data": [valid, failed]}):
+        bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
+        tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
+        for listing in (
+            {"data": [valid], "error": PRIVATE},
+            {"data": [valid, failed]},
+            {"data": [bad]},
+            {"data": [dict(bad, defaultReasoningEffort="ultra")]},
+            {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
+            {"data": [dict(valid, serviceTiers=tiers)]},
+            {"data": [dict(valid, serviceTiers=tiers, defaultServiceTier="priority")]}, 
+        ):
             ask = Mock(side_effect=[{}, limits, listing])
             with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
                 usage, "rpc_client", return_value=(Mock(), ask)
