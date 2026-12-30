@@ -32,6 +32,8 @@ const THERE: u64 = 15;
 const BACK: u64 = 30;
 /// About how much is sent at once. The site takes 4.5 MB, and a text can get longer on its way.
 const MUCH: usize = 2_000_000;
+/// How long the end of the work here waits until the lease has the last of it.
+const LAST: Duration = Duration::from_secs(60);
 const FILE: &str = "turns.json";
 
 /// Tests cannot wait that long. The stand-in for the lease has a clock that is as quick.
@@ -76,6 +78,8 @@ struct Shared {
     wanted: bool,
     /// Nothing works here, and nothing will start before this side says so.
     idle: bool,
+    /// Somebody ended the work here. The other computer still gets what was done.
+    leaves: bool,
     ended: bool,
 }
 
@@ -142,10 +146,15 @@ impl Turns {
         self.lock().ended = true;
     }
 
-    /// Somebody ended the work here, so nobody has to go on with it.
+    /// Somebody ended the work here, so nobody has to go on with it. What was done last is only
+    /// here until the lease has it.
     pub fn leave(&self) {
+        self.lock().leaves = true;
+        let began = Instant::now();
+        while !self.lock().ended && began.elapsed() < LAST {
+            thread::sleep(Duration::from_millis(50));
+        }
         self.end();
-        let _ = self.lease.ask(&self.beat(false));
     }
 
     fn beat(&self, works: bool) -> Value {
@@ -169,6 +178,13 @@ struct Side {
 impl Side {
     fn run(&mut self) {
         while !self.turns.lock().ended {
+            if self.turns.lock().leaves {
+                if let Err(err) = self.last() {
+                    let error = format!("{err:#}");
+                    log(&self.state, json!({"event": "turn", "error": error}));
+                }
+                return self.turns.end();
+            }
             if let Err(err) = self.step() {
                 let mut works = self.kept.works;
                 if !self.kept.shared {
@@ -178,8 +194,32 @@ impl Side {
                 }
                 self.say(works, format!("{err:#}"));
             }
-            thread::sleep(Duration::from_secs(BEAT) / pace());
+            let next = Instant::now() + Duration::from_secs(BEAT) / pace();
+            let over = || {
+                let shared = self.turns.lock();
+                shared.leaves || shared.ended
+            };
+            while Instant::now() < next && !over() {
+                thread::sleep(Duration::from_millis(50));
+            }
         }
+    }
+
+    /// Nobody goes on with the work that ends here. The lease gets what is new in it, so whoever
+    /// begins again does not pay for that a second time.
+    fn last(&mut self) -> Result<()> {
+        self.turns.lock().wanted = false;
+        let (book, _) = self.beat()?;
+        let epoch = book["epoch"].clone();
+        let mine = book["holder"] == self.turns.lease.host.as_str();
+        if mine && epoch == self.kept.epoch && self.state.join("queue").exists() {
+            self.parts.read(&self.state)?;
+            self.send(&epoch)?;
+            if !self.laptop() {
+                self.ask("checkpoint", &epoch, json!({}))?;
+            }
+        }
+        Ok(())
     }
 
     fn laptop(&self) -> bool {
@@ -265,8 +305,9 @@ impl Side {
         let there = !self.laptop() && ago(&book, "other") < THERE;
         self.back = there.then(|| self.back.unwrap_or_else(Instant::now));
         let long = Duration::from_secs(BACK) / pace();
-        if self.back.is_some_and(|since| since.elapsed() >= long) {
-            return self.give_back(&book, &epoch);
+        let stopped = !self.laptop() && book["other_works"] == false;
+        if stopped || self.back.is_some_and(|since| since.elapsed() >= long) {
+            return self.give_back(&book, &epoch, stopped);
         }
         if epoch != self.kept.epoch {
             if !self.rest() {
@@ -294,10 +335,16 @@ impl Side {
         Ok(())
     }
 
-    /// The laptop is there again, so this computer ends its work and says when that is done.
-    fn give_back(&mut self, book: &Value, epoch: &Value) -> Result<()> {
+    /// The laptop is there again, or somebody ended the work on it. So this computer ends its work
+    /// and says when that is done.
+    fn give_back(&mut self, book: &Value, epoch: &Value, stopped: bool) -> Result<()> {
         if !self.rest() {
-            let says = "The laptop is back. This computer finishes what it began.";
+            let says = match stopped {
+                true => {
+                    "Somebody ended the work on the laptop. This computer finishes what it began."
+                }
+                false => "The laptop is back. This computer finishes what it began.",
+            };
             self.say(false, says.into());
             return Ok(());
         }
@@ -317,10 +364,11 @@ impl Side {
             }
             self.ask("checkpoint", epoch, json!({}))?;
         }
-        self.say(
-            false,
-            "The laptop is back and goes on with the queue.".into(),
-        );
+        let says = match stopped {
+            true => "Somebody ended the work on the laptop, so this computer leaves it alone, too.",
+            false => "The laptop is back and goes on with the queue.",
+        };
+        self.say(false, says.into());
         Ok(())
     }
 
