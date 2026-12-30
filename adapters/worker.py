@@ -377,7 +377,7 @@ class Steps:
             rows = at_the_end(event if "type" in event else event["result"])
             if not rows:
                 return
-            fast = {row.get("model") for row in self.spent.values() if row.get("fast")}
+            fast = {row.get("model") for row in (self.sums or self.spent).values() if row.get("fast")}
             for row in rows:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
