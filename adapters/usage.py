@@ -491,7 +491,10 @@ def read_codex(child, *, want_models=True):
                 # and the others are as good as before.
                 skip = ("ultra", "persistent")
                 if effort in skip:
-                    levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
+                    levels = []
+                    for item in row.get("supportedReasoningEfforts") or ():
+                        require("error" not in item)
+                        levels.append(item["reasoningEffort"])
                     if "max" not in levels:
                         require(not default)  # Skipping it could hide a second default.
                         continue

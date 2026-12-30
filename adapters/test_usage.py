@@ -2139,12 +2139,17 @@ print(json.dumps(%r))
         }
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
         bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
+        skipped_bad = dict(
+            valid, model="gpt-6.2-sol", isDefault=False, defaultReasoningEffort="persistent",
+            supportedReasoningEfforts=[{"reasoningEffort": "persistent", "error": PRIVATE}],
+        )
         tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
         for listing in (
             {"data": [valid], "error": PRIVATE},
             {"data": [valid, failed]},
             {"data": [bad]},
             {"data": [dict(bad, defaultReasoningEffort="ultra")]},
+            {"data": [valid, skipped_bad]},
             {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
             {"data": [dict(valid, serviceTiers=tiers)]},
             {"data": [dict(valid, serviceTiers=tiers, defaultServiceTier="priority")]}, 
