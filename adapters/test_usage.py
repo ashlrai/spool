@@ -1438,6 +1438,31 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         with self.assertRaises(ValueError):
             usage.agy_limits(data, None)
 
+    def test_agy_inventory_reads_each_bucket_field_once(self):
+        reads = []
+
+        class Bucket(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        data = usage.decode(json.dumps(agy()).encode())
+        groups = data["command"]["data"]["groups"]
+        buckets = groups[-1]["buckets"]
+        groups[:] = [
+            {"name": f"Group {i}", "buckets": [Bucket(b, disabled=False) for b in buckets]}
+            for i in range(32)
+        ]
+        rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        for key in ("window", "disabled", "remaining_fraction", "reset_time"):
+            self.assertEqual(reads.count(key), 64, key)
+        self.assertEqual([row["5h"]["remaining_bps"] for row in rows], [9876] * 32)
+        self.assertEqual([row["weekly"]["remaining_bps"] for row in rows], [100] * 32)
+
     def test_agy_inventory_skips_missing_fractions(self):
         data = agy()
         week, short = data["command"]["data"]["groups"][-1]["buckets"]

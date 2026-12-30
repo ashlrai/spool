@@ -288,17 +288,19 @@ def agy_limits(data, group):
 def agy_reading(bucket, disabled, now):
     # Keep display-only partial readings separate from the collector's
     # all-or-nothing mappings. A disabled row can retain a stale fraction.
-    if disabled or bucket.get("disabled") is True:
+    disabled = disabled or bucket.get("disabled", False)
+    if disabled is True:
         return {"state": "disabled"}
     try:
-        require(bucket.get("disabled", False) is False)
+        require(disabled is False)
         fraction = bucket.get("remaining_fraction")
         if fraction is None or "error" in bucket:
             return {"state": "unknown"}
         bps = remaining_bps(fraction, fraction=True)
         result = {"remaining_bps": bps}
-        if bucket.get("reset_time") is not None:
-            reset = reset_seconds(bucket["reset_time"])
+        stamp = bucket.get("reset_time")
+        if stamp is not None:
+            reset = reset_seconds(stamp)
             require(now < reset <= 253402300799)
             result["reset_at"] = reset
     except (ValueError, TypeError, OverflowError, OSError):
@@ -326,7 +328,7 @@ def agy_inventory(data, now):
         buckets = group.get("buckets", [] if "error" in group else None)
         require(isinstance(buckets, list) and len(buckets) <= 32)
         selected = unique(
-            [(b["window"], b) for b in buckets if b.get("window") in ("5h", "weekly")]
+            [(window, b) for b in buckets if (window := b.get("window")) in ("5h", "weekly")]
         )
         if "error" in group:
             selected = {}
