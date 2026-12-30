@@ -930,7 +930,12 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             ([(when, Some(last)), ..], _) if early(last) => {
                 let when = say(*when, false);
                 let left = left(Some(last));
-                let mut told = format!("It started over early, {when}, with {left} left.");
+                // Only the next reading can tell.
+                let started = match row["doubt"] == true {
+                    true => "One reading says that it started",
+                    false => "It started",
+                };
+                let mut told = format!("{started} over early, {when}, with {left} left.");
                 // The ledger takes no other end while the one it knows is ahead.
                 if row["reset_at"] == last.ends_at && last.ends_at > at && last.ends_at != end {
                     told += &if row["doubt"] == true {

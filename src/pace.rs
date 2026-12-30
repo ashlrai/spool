@@ -148,10 +148,14 @@ impl Source<'_> {
                     Window::Rolling { seconds, .. } => {
                         row["reset_at"].as_u64().or_else(|| at.checked_add(seconds))
                     }
+                    // Nothing of it can be lost before it has begun and gone by.
+                    _ if crate::holdings::waits(id, row) => {
+                        crate::holdings::length(pool, id).and_then(|all| at.checked_add(all))
+                    }
                     _ => row["reset_at"].as_u64(),
                 };
-                let left = row["remaining"].as_u64().unwrap_or(0);
-                (left.saturating_sub(kept()), end)
+                let left = row["goes_on"].as_u64().or(row["remaining"].as_u64());
+                (left.unwrap_or(0).saturating_sub(kept()), end)
             }
             Self::Live(l, _) if !l.unavailable.contains(id) => {
                 let (left, end) = l.usage.left_and_end(pool, id, at);
