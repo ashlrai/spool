@@ -71,9 +71,8 @@ impl<'a> Source<'a> {
             });
         match new {
             Ok((pool, raw)) => {
-                let same = raw == self.raw;
                 (self.seen, self.raw, self.waits) = (seen, raw, None);
-                Ok((!same).then_some(pool))
+                Ok(pool)
             }
             Err(error) => {
                 let since = *self.waits.get_or_insert_with(Instant::now);
@@ -86,14 +85,18 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn load(&self, raw: &[u8]) -> Result<Pool> {
+    fn load(&self, raw: &[u8]) -> Result<Option<Pool>> {
         self.allowed(raw)?;
-        // Not from the file again: that may be another version by now.
+        // An empty buffer means the shift has yet to accept its first pool.
+        if !self.raw.is_empty() && raw == self.raw {
+            return Ok(None);
+        }
         #[cfg(test)]
         PARSES.set(PARSES.get() + 1);
+        // Not from the file again: that may be another version by now.
         let pool: Pool = crate::spec::parse(self.path, raw)?;
         pool.validate()?;
-        Ok(pool)
+        Ok(Some(pool))
     }
 
     /// Who began the shift in the app decides there about each new version. The app
