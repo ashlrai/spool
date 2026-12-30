@@ -953,6 +953,13 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(glm_usage.main([]), 1)
         self.assertEqual(out.getvalue(), "{")
 
+    def test_show_checks_for_missing_stdout_before_using_line(self):
+        err = io.StringIO()
+        self.assertIs(glm_usage.show(None, None, err), False)
+        self.assertEqual(
+            err.getvalue(), "Could not write the quota result to standard output.\n"
+        )
+
     def test_missing_stdout_does_not_report_success(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         err = io.StringIO()

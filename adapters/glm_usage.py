@@ -410,8 +410,9 @@ def observe(argv):
 
 def show(line, out, err):
     try:
+        require(out is not None)
         line += "\n"
-        require(out is not None and out.write(line) == len(line))
+        require(out.write(line) == len(line))
         out.flush()
     except (OSError, ValueError):
         try:
