@@ -341,7 +341,7 @@ fn a_held_proof_keeps_only_a_recognized_stage_in_the_receipt() {
         untrusted.dir.path(),
         "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"status\":\"held\",\"stage\":\"source\"}'\nexit 2\n",
     );
-    untrusted.verify(json!(["sh", "check"]));
+    untrusted.verify(json!(["sh", untrusted.dir.path().join("check")]));
     held_receipt(&untrusted.finish(), None);
 
     let malformed = Job::new(json!(["true"]), shorter);
@@ -349,7 +349,7 @@ fn a_held_proof_keeps_only_a_recognized_stage_in_the_receipt() {
         malformed.dir.path(),
         "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"status\":\"held\",\"stage\":\"source\",\"error\":\"secret-token\"}'\nexit 2\n",
     );
-    malformed.verify(json!(["sh", "check"]));
+    malformed.verify(json!(["sh", malformed.dir.path().join("check")]));
     let malformed = malformed.finish();
     held_receipt(&malformed, None);
     assert!(
@@ -371,4 +371,32 @@ fn held_receipt(job: &Value, stage: Option<&str>) {
         None => assert_eq!(why, "verifier infrastructure failure: Some(2)", "{job}"),
     }
     assert!(!why.contains('/'), "{why}");
+}
+
+#[test]
+fn a_program_in_the_files_can_run_without_the_change_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    for (folder, says) in [(&original, "old"), (&changed, "new")] {
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        let tool = folder.join("bin/tool");
+        fs::write(&tool, format!("#!/bin/sh\necho {says}\n")).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(folder.join("check"), "bin/tool > said || exit 1\n").unwrap();
+    }
+    let old = "bin/tool > said || exit 1\n";
+    for (new, result) in [
+        // It says nothing about the change, and the older part runs the program.
+        (
+            "true\n",
+            json!({"version":1,"failed":["test-proves-nothing"]}),
+        ),
+        ("grep -q new said\n", json!({"version":1,"status":"proven"})),
+    ] {
+        fs::write(changed.join("check"), format!("{old}{new}")).unwrap();
+        let args = ["--original", original.to_str().unwrap()];
+        let args = [&args[..], &["--test-file", "check", "--", "sh", "check"]].concat();
+        assert_eq!(said(&prove(&changed, &args)), result, "{new}");
+    }
 }

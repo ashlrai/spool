@@ -22,6 +22,19 @@ export async function signedIn(request) {
   return {store, user: current?.user ?? null}
 }
 
+const MOST_GRANTS = 50
+const MOST_NAME = 80
+
+/** The name to show, the provider's when none is given, or null when it cannot be shown. */
+function nameOf(body, provider) {
+  if (body.name === undefined) return provider
+  if (typeof body.name !== 'string') return null
+  const name = body.name.trim()
+  if (!name) return provider
+  if ([...name].length > MOST_NAME || /[\u0000-\u001f\u007f]/.test(body.name)) return null
+  return name
+}
+
 function hostsOf(body, provider) {
   if (Array.isArray(body.hosts) && body.hosts.length) return body.hosts
   return [provider + '.invalid']
@@ -47,6 +60,8 @@ export function handler() {
     }
     const token = typeof body?.token === 'string' ? body.token : ''
     if (!token) return json({error: 'Invalid connect'}, 400)
+    const name = nameOf(body, provider)
+    if (name === null) return json({error: 'Invalid connect'}, 400)
     const key = kmsKey()
     if (!key) return json({error: 'unavailable'}, 503)
     const kind = body.kind === 'computer' ? 'computer' : 'plan'
@@ -61,7 +76,8 @@ export function handler() {
       throw error
     }
     const wanted = sha256(grant.secret)
-    for (const row of await store.grants(user.user_id)) {
+    const stored = await store.grants(user.user_id)
+    for (const row of stored) {
       if (row.scope !== scope) continue
       let prior
       try {
@@ -72,10 +88,10 @@ export function handler() {
         return json({id: row.grant_id, provider, stored: true, duplicate: true}, 200)
       }
     }
+    if (stored.length >= MOST_GRANTS) return json({error: 'connection_limit', limit: MOST_GRANTS}, 409)
     await store.saveGrant({
       user_id: user.user_id, grant_id: grantId, ciphertext, scope,
-      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : provider,
-      kind, provider,
+      name, kind, provider,
     })
     return json({id: grantId, provider, stored: true}, 200)
   })

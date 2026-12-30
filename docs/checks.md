@@ -5,6 +5,10 @@ the same one twice. Use the same command by hand, in CI and for
 [what lands by itself](improve.md#checks). It needs Git and one file, and no
 account, agent or network of its own.
 
+Git reads a folder of another user of this computer only after you said `git config --global
+--add safe.directory` and its path. That counts for Spool too, here and in every other
+command. What the project says of itself does not.
+
 ## Get a first list
 
 ```sh
@@ -14,7 +18,8 @@ spool check --write
 It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
 these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
-it adds the usual command. Then it tries each one:
+it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
+the requirements or a test ask for it. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
@@ -42,9 +47,11 @@ Read the result before you commit it. What was left out may only need your help:
 | It needs a shell or values of the workflow | Put the command into a script and run that |
 | It runs in a folder of its own | Name the folder, as in `npm --prefix web test` |
 | It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
-| It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores, and only the variables that `env` names |
+| It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores and does not track, and only the variables that `env` names |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
 | Spool cannot tell that it only checks | If you can, add it yourself |
+| Only pytest finds this test | Add a command that runs it |
+| None of the commands here finds this test | The same, or put an `__init__.py` into its folder and each one above. For `unittest` a name begins with `test`, for pytest with `test_` |
 
 Then:
 
@@ -94,10 +101,17 @@ One check for each of four languages:
 `spool schema checks` describes every field. Before anything runs, `spool check`
 names every program that is missing and, for common ones, how to install it.
 
+**Which files there are.** Those that Git tracks, as they are in your folder now, and new
+ones that nothing ignores. A tracked file counts also where a `.gitignore` names it, and
+where a sparse checkout left it out. What you ignore in every project, as with
+`core.excludesFile`, stays out. A file that you told Git to take as unchanged counts as Git
+has it. Spool never writes to the index of your project.
+
 **`needs` decides what it is worth.** With too many files, everything runs every
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list
-starts from every file, `**`, and only takes away. What is new counts by itself.
+starts from every file, `**`, and only takes away. What is new counts by itself. Where
+`needs` fits no file at all, `spool check` stops and names the group.
 Take away more where you are sure. If a check then fails and names a file of the
 project that it does not get, the last line of what it said tells you.
 
@@ -108,11 +122,23 @@ told to with `noatime`. Then every check gets every file, and the result says so
 
 ## How a pass is remembered
 
-A pass belongs to the command, the versions in `tools` and the content of the files the
-check could use. As long as these stay the same, it counts: in every branch and
-worktree, and after you go back to an older version. It is kept for 30 days. A failure
-is never remembered. In a terminal the end of what it said comes last. A check that
-failed first and passed alone is reported as unsteady and has to pass again.
+A pass belongs to the command, the versions in `tools`, the values of the variables in
+`env` and the content of the files the check could use. As long as these stay the same,
+it counts: in every branch and worktree, and after you go back to an older version. It is
+kept for 30 days. A failure is never remembered, and takes back an earlier pass on the
+same files. In a terminal the end of what it said comes last. A check that failed first
+and passed alone is reported as unsteady and has to pass again.
+
+Nothing else counts, so tell Spool where something else decides:
+
+- **A package of Python, or a program that a test starts.** Name a command in `tools` that
+  lists it, such as `["python3", "-m", "pip", "freeze"]`.
+- **What lies behind a path in a variable**, such as `JAVA_HOME`. The path is another one on
+  each computer, so only counts that there is one. Again a command in `tools` says more.
+- **A proxy, or a key from the [vault](vault.md).** Use `spool check --all` after you
+  changed it.
+
+No value of a variable is written down, only one digest of all that a pass belongs to.
 
 ## Install packages once
 
@@ -125,11 +151,15 @@ that decide which ones these are, and Spool installs them once:
   "keep": ["node_modules"] }
 ```
 
-`first` runs again when one of these files changes, or the version of Node or of the
-command itself, if `tools` names it. It also runs again after a check failed, because
+`first` runs again when one of these files changes, the value of a variable in `env`, or
+the version of Node or of the command itself, if `tools` names it. It also runs again after a check failed, because
 the packages can be the reason. On macOS and Linux, groups that install the same way get
 a copy of the same packages, which takes about a second. On most Linux disks each copy
 takes its full room. On Windows each group installs them once for itself.
+
+In a workspace, `keep` needs the `node_modules` of each member that has one. A new member
+can bring another one. Then `spool check` names it, and `first` runs each time until you
+add it.
 
 Name every file that `first` reads, also a `package.json` in a workspace and a script
 that runs after the install. Spool does not notice one that is missing here. The list

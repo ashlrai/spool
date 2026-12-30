@@ -43,3 +43,10 @@ test('a future request timestamp never invents an observed age',async({page})=>{
   await expect(d).toContainText('Not recorded')
   await expect(d).toContainText('Current provider activity is not confirmed')
 })
+
+test('a session that was only asked to start waits for that, and no call broke off',async({page})=>{
+  await demo(page,{snapshot:snapshot({...row(issue,false),status:'uncertain',reason:'unconfirmed_dispatch'} as Job)},now)
+  await visit(page,'Queue')
+  await expect(page.getByRole('table',{name:'Waiting for a cloud session to start'})).toBeVisible()
+  await expect(page.getByRole('main')).not.toContainText('a call broke off')
+})

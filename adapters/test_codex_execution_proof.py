@@ -14,7 +14,7 @@ def actual_parser(exact_excerpt):
     # public worker.py excerpt. Not main(), no adapter/probe/workload invocation.
     names = {"Refusal", "SignedOut", "Ended", "QuotaPaused", "require", "decode",
              "grok_piece", "counts", "at_the_end", "total", "Steps", "claude_error",
-             "common", "stream_reply"}
+             "common", "looks_like_json", "speaks_in_events", "stream_reply"}
     constants = {"LIMIT", "WINDOWS", "COUNTS", "WITHIN"}
     tree = ast.parse(exact_excerpt, filename="exact-worker-excerpt.py")
     keep = []

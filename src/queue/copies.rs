@@ -7,8 +7,6 @@ use std::{collections::HashMap, io::Write, time::Duration};
 
 /// With fewer jobs it would save nothing.
 const JOBS: usize = 256;
-/// So many are read from their receipts before their copies are added.
-const NEW: usize = 32;
 
 /// How a receipt looks from outside. None right after it was saved, because the
 /// next save could look the same.
@@ -35,6 +33,20 @@ fn add(path: &Path, rows: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)?.write_all(rows.as_bytes())
+}
+
+fn compact<'a>(
+    path: &Path,
+    kept: impl Iterator<Item = (&'a str, &'a str)>,
+    new: &str,
+) -> Result<()> {
+    let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    let mut file = std::io::BufWriter::new(temp);
+    for (id, row) in kept {
+        writeln!(file, "{id} {row}")?;
+    }
+    file.write_all(new.as_bytes())?;
+    replace(file.into_inner()?, path)
 }
 
 /// Read all jobs of the pool, in the order of `ids`.
@@ -64,16 +76,21 @@ pub(super) fn read(q: &Queue, ids: &[String], snapshot: Option<&Ledger>) -> Vec<
     let new = |(e, copied): &(Result<Entry>, bool)| !copied && e.as_ref().is_ok_and(Entry::closed);
     let new = found.iter().zip(ids).filter(|(row, _)| new(row));
     let new: Vec<_> = new.map(|(_, id)| id).collect();
-    if many && new.len() >= NEW {
-        // Most of it is of no use any more, so it begins again.
-        if lines > 2 * ids.len() {
-            let _ = fs::remove_file(&path);
-        }
-        let rows = spread(&new, |id| row(id, &q.receipt(id)));
-        let rows: String = rows.into_iter().flatten().collect();
-        if !rows.is_empty() {
+    let oversized = lines > 2 * ids.len();
+    if many && (oversized || !new.is_empty()) {
+        let fresh = spread(&new, |id| row(id, &q.receipt(id)));
+        let fresh: String = fresh.into_iter().flatten().collect();
+        if oversized {
+            // Keep the rows we used without reopening those receipts.
+            let kept = found
+                .iter()
+                .zip(ids)
+                .filter(|((_, copied), _)| *copied)
+                .map(|(_, id)| (id.as_str(), rows[id.as_str()]));
+            let _ = compact(&path, kept, &fresh);
+        } else if !fresh.is_empty() {
             // The last line can be torn. The next one must not become part of it.
-            let _ = add(&path, &format!("\n{rows}"));
+            let _ = add(&path, &format!("\n{fresh}"));
         }
     }
     found.into_iter().map(|(e, _)| e).collect()

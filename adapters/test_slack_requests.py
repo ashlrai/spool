@@ -91,6 +91,15 @@ class Requests(unittest.TestCase):
                 found = sr.load_templates(self.templates, self.drafts)["fix-bug"]["root"]
                 self.assertEqual((self.drafts / found).resolve(), (self.templates / root).resolve())
 
+    @unittest.skipUnless(os.name == "posix", "links")
+    def test_a_draft_names_the_project_of_its_template_when_its_folder_is_behind_a_link(self):
+        # Every temporary folder of a Mac is.
+        link = self.drafts.parent / "far" / "link"
+        link.parent.mkdir()
+        link.symlink_to(self.drafts)
+        found = sr.load_templates(self.templates, link)["fix-bug"]["root"]
+        self.assertEqual((link / found).resolve(), self.templates.resolve())
+
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real queue")
     def test_the_queue_takes_every_draft(self):
         pool = Path(self.home.name) / "pool.json"
@@ -214,8 +223,8 @@ class Requests(unittest.TestCase):
 
         state = dict(self.state)
         with patch.object(sr, "api", side_effect=fake):
-            user, rows, threads = sr.fetch(TOKEN, WORKSPACE, CHANNEL, state)
-        self.assertEqual(user, BOT)
+            user, rows, threads, latest = sr.fetch(TOKEN, WORKSPACE, CHANNEL, state)
+        self.assertEqual((user, latest), (BOT, TS2))
         self.assertEqual({call[0] for call in calls},
                          {"auth.test", "conversations.info",
                           "conversations.history", "conversations.replies"})
@@ -264,6 +273,61 @@ class Requests(unittest.TestCase):
         # Everything the adapter wrote stayed inside the drafts folder.
         base = Path(self.home.name)
         self.assertEqual(sorted(p.name for p in base.iterdir()), ["drafts", "templates"])
+
+    def looks(self, history, replies=lambda params: []):
+        """Look once at a channel that answers with pages of `history`, newest first."""
+        def fake(token, method, params):
+            if method == "auth.test":
+                return {"ok": True, "team_id": WORKSPACE, "user_id": BOT}
+            if method == "conversations.info":
+                return {"ok": True, "channel": {"id": CHANNEL, "is_member": True,
+                                                "is_archived": False, "is_ext_shared": False}}
+            if method == "conversations.replies":
+                return {"ok": True, "messages": replies(params)}
+            after = sr.stamp(params.get("oldest", "0.0"))
+            rows = [r for r in history if sr.stamp(r["ts"]) > after]
+            rows.sort(key=lambda r: sr.stamp(r["ts"]), reverse=True)
+            at = int(params.get("cursor", 0))
+            more = at + 100 < len(rows)
+            return {"ok": True, "messages": [dict(r) for r in rows[at:at + 100]], "has_more": more,
+                    "response_metadata": {"next_cursor": str(at + 100) if more else ""}}
+
+        with patch.dict(os.environ, {"SPOOL_SLACK_TOKEN": TOKEN}), \
+                patch.object(sr, "api", side_effect=fake), \
+                patch("sys.stdout", io.StringIO()) as out:
+            code = sr.main(["--channel", CHANNEL, "--person", PERSON, "--fetch",
+                            "--templates", str(self.templates), "--drafts", str(self.drafts),
+                            "--workspace", WORKSPACE])
+        return code, json.loads(out.getvalue())
+
+    def test_a_message_that_comes_while_the_threads_are_read_is_not_lost(self):
+        history = [row("parent", ts=ROOT, thread_ts=ROOT, reply_count=1)]
+        between, later = "1700000500.000001", "1700000500.000002"
+
+        def replies(params):
+            if len(history) == 1:
+                history.append(row(mention("between"), ts=between))
+            return [row("a reply", ts=later, thread_ts=ROOT)]
+
+        self.assertEqual(self.looks(history, replies)[1]["drafts"], [])
+        code, report = self.looks(history, replies)
+        self.assertEqual((code, len(report["drafts"])), (0, 1))
+        self.assertEqual(self.origin(report["drafts"][0])["ts"], between)
+
+    def test_a_channel_with_many_messages_begins_and_goes_on(self):
+        def many(first, count):
+            return [row("words", ts=f"{first + n}.000000") for n in range(count)]
+
+        history = many(1700000000, 5000)
+        history.append(row(mention("first"), ts="1700009000.000000"))
+        code, report = self.looks(history)
+        self.assertEqual((code, len(report["drafts"])), (0, 1))
+        # The same after a long pause.
+        history += many(1700010000, 5000)
+        history.append(row(mention("second"), ts="1700019000.000000"))
+        code, report = self.looks(history)
+        self.assertEqual((code, len(report["drafts"])), (0, 1))
+        self.assertEqual(self.looks(history)[1]["drafts"], [])
 
     def test_fetch_without_a_token_and_a_wrong_workspace(self):
         argv = ["--channel", CHANNEL, "--person", PERSON,

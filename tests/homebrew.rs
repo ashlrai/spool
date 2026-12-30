@@ -65,5 +65,25 @@ fn upkeep_self_leaves_a_homebrew_spool_alone() {
         assert!(!via_link.status.success(), "{err}");
         assert!(err.contains("brew upgrade spool"), "{err}");
         assert_eq!(fs::read(&binary).unwrap(), before);
+
+        // The folder of this version goes with the next one, so no client gets its path.
+        let pool = serde_json::json!({"version":1,"default":"solo",
+            "resources":{"solo":{"group":"here","units":1,"context_bytes":8192,"command":["true"]}},
+            "groups":{"here":{"billing":"local","slots":1,"limit":30}},
+            "actions":{"solo":{"writer":"solo"}}});
+        fs::write(room.path().join("team.json"), pool.to_string()).unwrap();
+        let json = |args: &[&str]| {
+            let all = [&["--pool", "team.json"], args].concat();
+            let out = spool(&link, room.path(), &all);
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        };
+        json(&["team", "init", "--share-all"]);
+        let config = json(&["mcp", "--agent", "solo", "--config"]);
+        let stays = link_dir.canonicalize().unwrap().join("spool");
+        assert_eq!(
+            config["mcpServers"]["spool-team"]["command"],
+            stays.to_str().unwrap()
+        );
     }
 }

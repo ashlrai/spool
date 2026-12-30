@@ -87,7 +87,8 @@ that could be your own unconfirmed post stops the reading with `reconcile_requir
 Confirm that post first.
 
 What people write there is not checked by anybody. It lands in your inbox and does
-nothing by itself.
+nothing by itself. Spool takes only the words of an answer. Where a file came with it, a
+line says so, and what Slack shows of a link stays there.
 
 ### Pass one answer on, and answer it
 

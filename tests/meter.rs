@@ -473,12 +473,13 @@ fn a_slow_source_is_asked_once_in_a_while_and_work_goes_on_without_it() {
         f.pool["windows"][id]["estimate"] = json!(true);
     }
     f.mode("busy");
-    // A reading that never came. Asking again soon says the same without a new try.
-    for _ in 0..2 {
+    // A reading that never came. Asking again soon says the same without a new try, and how
+    // to have one.
+    for again in ["", " (Its last answer. --collector provider asks again.)"] {
         let failed = f.cli(&["usage", "--refresh"], "", 1);
         assert_eq!(
             failed["failed"]["provider"],
-            "Signed out. Run provider login."
+            format!("Signed out. Run provider login.{again}")
         );
         assert_eq!(
             failed["windows"]["account"]["error"],
@@ -501,6 +502,68 @@ fn a_slow_source_is_asked_once_in_a_while_and_work_goes_on_without_it() {
         assert_eq!(read["windows"]["account"]["error"], Value::Null);
     }
     assert_eq!(polls(), "busy\nok\n");
+}
+
+#[test]
+fn a_slow_source_that_failed_is_asked_again_at_once_by_its_name() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(600);
+    let named = ["usage", "--refresh", "--collector", "provider"];
+    f.mode("signed-out");
+    f.cli(&["usage", "--refresh"], "", 1);
+    let failed = f.cli(&named, "", 1);
+    assert_eq!(
+        failed["failed"]["provider"],
+        "Signed out. Run provider login."
+    );
+    // They sign in, as it says.
+    f.mode("ok");
+    for _ in 0..2 {
+        let read = f.cli(&named, "", 0);
+        assert_eq!(read["windows"]["account"]["error"], Value::Null);
+        assert_eq!(read["windows"]["account"]["remaining"], 5);
+    }
+    // A reading does for its ten minutes, also by name. It takes such a source long to give one.
+    let polls = fs::read_to_string(f.dir.path().join("polls")).unwrap();
+    assert_eq!(polls, "signed-out\nsigned-out\nok\n");
+}
+
+/// A clock can be wrong for a moment, for example until a computer that has just started
+/// hears the right time.
+#[test]
+fn a_failure_that_was_noted_for_tomorrow_closes_nothing_today() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(600);
+    let path = f.dir.path().join(".spool/capacity.json");
+    let tomorrow = || {
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for id in ["account", "day"] {
+            let at = &mut ledger["failures"][id]["at"];
+            *at = json!(at.as_u64().unwrap() + 86400);
+        }
+        let at = &mut ledger["asked"]["provider"][0];
+        *at = json!(at.as_u64().unwrap() + 86400);
+        fs::write(&path, ledger.to_string()).unwrap();
+    };
+    let open = |usage: Value| {
+        for id in ["account", "day"] {
+            assert_eq!(usage["windows"][id]["error"], Value::Null, "{usage}");
+        }
+    };
+    // The source is asked again, and its answer counts.
+    f.mode("offline");
+    f.cli(&["usage", "--refresh"], "", 1);
+    tomorrow();
+    f.mode("ok");
+    open(f.cli(&["usage", "--refresh"], "", 0));
+
+    // The same for a reading that somebody brings.
+    let failed = json!({"version":1,"observed_at":now(),"windows":["account","day"]});
+    f.cli(UNAVAILABLE, &failed.to_string(), 0);
+    tomorrow();
+    f.sample["observed_at"] = json!(now());
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    open(f.usage());
 }
 
 #[test]

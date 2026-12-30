@@ -66,8 +66,8 @@ function Composer({app,label,placeholder,action,caption,full=false,more=false,ab
   const ready=(!!text.trim()||more)&&bytes<=MAX&&!full&&!app.pendingOp
   const submit=()=>{if(ready)void app.perform(async()=>{
     const told=await send(text)
-    // Keep the draft when the engine refuses it.
-    setText('')
+    // Keep the draft when the engine refuses it, and what was typed meanwhile.
+    setText(now=>now===text?'':now)
     if(!told)return
     app.tell(told)
     await app.pull();box.current?.focus()

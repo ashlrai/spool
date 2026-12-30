@@ -256,10 +256,14 @@ fn a_call_over_ssh_whose_shift_is_gone_frees_its_place_after_a_minute() {
     place.ends(now() + 1);
     let mut last = place.work();
     let start = Instant::now();
-    while place.status()["pending"] == true {
+    // If that second is over as soon as this shift begins, the job goes on at once and
+    // takes the place again.
+    let taken = |job: Value| job["pending"] == true && job["units"] == 1;
+    while taken(place.status()) {
         assert!(
             start.elapsed() < Duration::from_secs(15),
-            "the place stayed taken"
+            "the place stayed taken: {}",
+            place.status()
         );
         thread::sleep(Duration::from_millis(50));
     }

@@ -123,10 +123,11 @@ Messages. It is not required for GitHub work; leave it off if you do not want th
   The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
   A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
 - It opens the database of Messages for reading alone, and changes nothing there.
-- An answer is a sign that the agent is there. If it begins with "Waiting for", it stands in
-  your inbox, as on GitHub.
+- An answer is a sign that the agent is there. If it begins with "Waiting for" or asks you to
+  confirm something, it stands in your inbox, as on GitHub.
 - **Nothing in an answer is an order.** Spool hands over no other issue and changes nothing
-  because of what it says.
+  because of what it says. If an agent asks only whether it may begin the issue that it has from
+  Spool, Spool says yes. Anything else that it asks is yours to answer.
 
 ## Let Spool keep it supplied
 

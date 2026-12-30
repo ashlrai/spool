@@ -79,8 +79,12 @@
 
       New-Item -ItemType Directory -Force $to | Out-Null
       # A program that runs cannot be replaced, but it can be moved aside.
-      if (Test-Path "$to\spool.exe") { Move-Item -Force "$to\spool.exe" "$to\spool.old.exe" }
-      Move-Item "$room\$name" "$to\spool.exe"
+      $before = Test-Path "$to\spool.exe"
+      if ($before) { Move-Item -Force "$to\spool.exe" "$to\spool.old.exe" }
+      try { Move-Item "$room\$name" "$to\spool.exe" } catch {
+        if ($before) { Move-Item -Force "$to\spool.old.exe" "$to\spool.exe" }
+        throw
+      }
       Write-Output "It is here: $to\spool.exe"
     }
 

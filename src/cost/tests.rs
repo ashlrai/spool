@@ -132,6 +132,30 @@ fn a_job_of_a_plan_takes_a_share_of_its_week() {
 }
 
 #[test]
+fn a_check_that_takes_longer_than_the_agent_takes_nothing_of_the_plan() {
+    let desk = Desk::new();
+    // One after the other. The agent takes a percent in ten minutes, then its check runs for
+    // twenty.
+    let levels = (0..=15).map(|n| {
+        let calls = u64::div_ceil(n, 3);
+        (150 - 10 * n, 9000 - 100 * calls)
+    });
+    desk.read(&levels.collect::<Vec<_>>());
+    let job = |n: u64, ended: Option<u64>| {
+        json!({"job":format!("job-{n}"),"family":"fix","way":"plan m high","passed":true,
+            "at":NOW - (120 - 30 * n) * MINUTE,"ms":10 * MINUTE * 1000,"ended":ended})
+    };
+    let ended = |n| Some(NOW - (140 - 30 * n) * MINUTE);
+    desk.write("queue/results.jsonl", (0..5).map(|n| job(n, ended(n))));
+    let says = "A job takes at most about 1.0% of Claude's week, from 5 jobs.";
+    assert_eq!(desk.plan()["says"], says);
+    // An older Spool did not write down when the agent was done.
+    desk.write("queue/results.jsonl", (0..5).map(|n| job(n, None)));
+    let says = "5 jobs took too little of Claude's week to see it in its readings.";
+    assert_eq!(desk.plan()["says"], says);
+}
+
+#[test]
 fn a_job_with_a_key_costs_money() {
     let desk = Desk::new();
     let row = || json!({"kind":"API key","workers":["key"],"limits":[]});

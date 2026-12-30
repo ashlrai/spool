@@ -10,6 +10,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -1581,6 +1582,153 @@ class UpkeepTests(unittest.TestCase):
                     with self.assertRaises(u.Refusal):
                         u.prepare(install, "0.179.0", self.root)
                     cli.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "POSIX npm layout")
+    @patch.object(u, "PLATFORM", "linux")
+    def test_npm_loads_a_new_version_before_it_moves_the_old_one_aside(self):
+        # npm itself, as far as an update needs it. What is loaded is kept in the folder of --cache.
+        npm = f"""#!{sys.executable}
+import json, os, pathlib, sys, time
+words = sys.argv[2:]
+after = lambda flag: pathlib.Path(words[words.index(flag) + 1])
+prefix, target = after("--prefix"), next(word for word in words if word.startswith("@openai/codex@")).split("@")[-1]
+root = prefix / "lib/node_modules/@openai/codex"
+def put(version):
+    (root / "bin").mkdir(parents=True)
+    name = root / "bin/codex.js"
+    name.write_text("#!{sys.executable}\\nprint('codex-cli " + version + "')\\n")
+    name.chmod(0o755)
+    (root / "package.json").write_text(json.dumps(
+        dict(name="@openai/codex", version=version, bin=dict(codex="bin/codex.js"))))
+if "--dry-run" in words:
+    old = dict(name="@openai/codex", path=str(root), version="0.172.0")
+    print(json.dumps(dict(change=[{{"from": old, "to": dict(old, version=target)}}], changed=1,
+                          add=[], added=0, remove=[], removed=0)))
+    sys.exit()
+if target != "0.172.0" and root.exists():
+    root.rename(root.with_name(".codex-aside"))
+kept = (after("--cache") if "--cache" in words else pathlib.Path(os.environ["HOME"])) / target
+if not kept.exists():
+    time.sleep(float((pathlib.Path(sys.argv[0]).parent / "slow").read_text()))
+    kept.parent.mkdir(exist_ok=True)
+    kept.touch()
+    with (pathlib.Path(sys.argv[0]).parent / "loaded").open("a") as file:
+        file.write(target + "\\n")
+put(target)
+"""
+        modules = self.brew / "lib/node_modules/npm"
+        (modules / "bin").mkdir(parents=True)
+        (self.brew / "bin").mkdir()
+        (modules / "bin/npm-cli.js").touch()
+        (modules / "package.json").write_text(
+            json.dumps({"name": "npm", "version": "11.19.1", "bin": {"npm": "bin/npm-cli.js"}})
+        )
+        (self.brew / "bin/npm").symlink_to(modules / "bin/npm-cli.js")
+        node = self.brew / "bin/node"
+        node.write_text(npm)
+        node.chmod(0o755)
+        slow = self.brew / "bin/slow"
+        slow.write_text("0")
+        argv = [node, "npm", "--prefix", self.brew, "@openai/codex@0.172.0"]
+        u.command(argv, self.root, mutate=True)
+        launcher = self.brew / "bin/codex"
+        launcher.symlink_to("../lib/node_modules/@openai/codex/bin/codex.js")
+        with (
+            patch("shutil.which", return_value=str(launcher)),
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            patch.object(u, "GRACE", 0.1),
+        ):
+            install = u.discover("codex", self.root)
+            self.assertEqual((install.current, install.manager), ("0.172.0", "npm"))
+            slow.write_text("30")
+            with patch.object(u, "LOADING", 0.5):
+                receipt = u.apply(install, "0.179.0")
+            self.assertEqual((receipt["state"], receipt["detail"]), ("blocked", "preflight_timeout"))
+            self.assertEqual(u.probed("codex", launcher, self.root), "0.172.0", "it still works")
+            # What the loading takes does not count for the rest.
+            slow.write_text("0")
+            gone, now, load = [], time.monotonic, u.npm_load
+            with (
+                patch.object(u, "npm_load", lambda *args: gone.append(150) or load(*args)),
+                patch.object(u.time, "monotonic", lambda: now() + sum(gone)),
+            ):
+                receipt = u.apply(install, "0.179.0")
+            self.assertEqual((receipt["state"], receipt["current"]), ("updated", "0.179.0"))
+            self.assertEqual(u.probed("codex", launcher, self.root), "0.179.0")
+            loaded = (self.brew / "bin/loaded").read_text().split()
+            self.assertEqual(loaded, ["0.172.0", "0.179.0"], "nothing is loaded twice")
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such signal")
+    def test_an_installer_that_takes_too_long_may_put_the_old_version_back(self):
+        program = """import pathlib, signal, sys, time
+def back(*_):
+    pathlib.Path("back").touch()
+    sys.exit(1)
+signal.signal(signal.SIGTERM, back)
+pathlib.Path("aside").touch()
+time.sleep(60)"""
+        argv = [sys.executable, "-I", "-S", "-c", program]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            u.command(argv, self.root, timeout=1, mutate=True)
+        self.assertTrue((self.root / "aside").exists() and (self.root / "back").exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "a real process, as Linux tells of it")
+    @patch.object(u, "PLATFORM", "linux")
+    def test_a_program_of_node_that_is_open_waits_for_its_update(self):
+        root = self.brew / "lib/node_modules/@google/gemini-cli/bundle"
+        root.mkdir(parents=True)
+        (self.brew / "bin").mkdir()
+        (root / "gemini.js").write_text("read line")
+        launcher, node = self.brew / "bin/gemini", self.brew / "bin/node"
+        launcher.symlink_to(root / "gemini.js")
+        node.write_bytes(Path("/bin/sh").read_bytes())
+        node.chmod(0o755)
+        gemini = u.Install("gemini", "0.74.0", "npm", launcher, self.brew)
+        link = self.bin / "gemini"
+        link.symlink_to(launcher)
+        other = self.root / "server.js"
+        other.write_text("read line")
+        for script, words, waits in (
+            (launcher, [], True),
+            (link, [], True),
+            (root / "gemini.js", ["PRIVATE"], True),
+            (other, [str(launcher), "PRIVATE"], False),
+        ):
+            with self.subTest(script=script):
+                child = subprocess.Popen([node, script, *words], stdin=subprocess.PIPE)
+                try:
+                    self.assertNotIn("PRIVATE", str(u.process_images(self.root)))
+                    if waits:
+                        with self.assertRaisesRegex(u.Refusal, "process_running"):
+                            u.ensure_stopped(gemini, self.root)
+                    else:
+                        u.ensure_stopped(gemini, self.root)
+                finally:
+                    child.communicate()
+
+    def test_a_mac_is_asked_what_only_its_node_programs_run(self):
+        said = {
+            "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n 444 /Applications/A B.app/A B\n",
+            "args=": b"node --max-old-space-size=8043 /nowhere/bin/gemini -p PRIVATE\n"
+            b"node -r ./PRIVATE.js /nowhere/app.js\nnode -e PRIVATE /nowhere/x.js\nnode PRIVATE\n",
+        }
+        asked = []
+
+        def command(argv, cwd):
+            asked.append(argv)
+            return said[argv[3]]
+
+        with patch.object(u, "command", side_effect=command):
+            images = u.process_images(self.root)
+            self.assertEqual(asked[1][-2:], ["-p", "22,333"])
+            self.assertNotIn("PRIVATE", str(images))
+            self.assertIn("/Applications/A B.app/A B", images)
+            self.assertIn("/nowhere/bin/gemini", images)
+            self.assertIn("/nowhere/app.js", images)
+            self.assertNotIn("/nowhere/x.js", images)
+            said["pid=,comm="] = b"   1 /sbin/launchd\n"
+            self.assertEqual(u.process_images(self.root), ["/sbin/launchd"])
+            self.assertEqual(len(asked), 3)
 
     @unittest.skipIf(os.name == "nt", "POSIX umask")
     def test_shared_npm_umask_changes_only_the_child(self):

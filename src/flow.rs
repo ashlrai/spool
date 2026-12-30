@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -167,45 +167,120 @@ pub(crate) fn arrived(state: &Path, way: &Way) -> Result<()> {
     Ok(file.write_all(line.as_bytes())?)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ARRIVAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static UNDO_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn load(state: &Path, since: u64) -> Vec<Arrival> {
     let raw = File::open(state.join(FILE)).and_then(|mut file| {
         let size = file.metadata()?.len();
         file.seek(SeekFrom::Start(size.saturating_sub(MOST)))?;
         let mut raw = vec![];
+        #[cfg(test)]
+        ARRIVAL_READS.set(ARRIVAL_READS.get() + 1);
         file.take(MOST).read_to_end(&mut raw)?;
         Ok(raw)
     });
     // Nothing arrived without the file. A damaged line costs only what it said.
     let raw = raw.unwrap_or_default();
     let lines = raw.split(|b| *b == b'\n');
-    let mut all: Vec<Arrival> = lines
+    lines
         .filter_map(|line| serde_json::from_slice(line).ok())
         .filter(|a: &Arrival| a.at > since)
-        .collect();
-    // A crash can have a change counted twice.
+        .collect()
+}
+
+/// A crash can repeat a job. Keep its first line within the requested window.
+fn unique<'a>(all: impl IntoIterator<Item = &'a Arrival>) -> Vec<&'a Arrival> {
     let mut seen = BTreeSet::new();
-    all.retain(|a| seen.insert(a.job.clone()));
-    all
+    all.into_iter().filter(|a| seen.insert(&a.job)).collect()
+}
+
+fn undo_times<'a>(all: impl IntoIterator<Item = &'a Arrival>) -> HashMap<&'a str, Vec<u64>> {
+    let mut times = HashMap::<_, Vec<_>>::new();
+    for a in all {
+        #[cfg(test)]
+        UNDO_CHECKS.set(UNDO_CHECKS.get() + 1 + a.undoes.len());
+        for job in &a.undoes {
+            times.entry(job.as_str()).or_default().push(a.at);
+        }
+    }
+    times
+}
+
+// Each retained job is unique, so each undo time is checked at most once.
+fn undone_within(a: &Arrival, times: &HashMap<&str, Vec<u64>>, window: u64) -> bool {
+    #[cfg(test)]
+    UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
+    let Some(times) = times.get(a.job.as_str()) else {
+        return false;
+    };
+    times.iter().any(|&at| {
+        #[cfg(test)]
+        UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
+        at >= a.at && at - a.at <= window
+    })
+}
+
+/// Nearest rank among sorted durations in seconds.
+fn percentile_ms(sorted: &[u64], p: usize) -> u64 {
+    sorted[(sorted.len() * p).div_ceil(100) - 1] * 1000
 }
 
 /// The middle and the worst tenth, in milliseconds like every time in a report.
 fn spread(mut all: Vec<u64>) -> (u64, u64) {
     all.sort_unstable();
-    let rank = |p: usize| all[(all.len() * p).div_ceil(100) - 1] * 1000;
-    (rank(50), rank(90))
+    (percentile_ms(&all, 50), percentile_ms(&all, 90))
+}
+
+fn whole(a: &Arrival) -> u64 {
+    a.took.values().sum()
+}
+
+/// The ten areas where changes spent the most time altogether.
+fn areas(all: &[&Arrival]) -> Vec<Value> {
+    let mut groups: BTreeMap<_, (u64, Vec<_>)> = BTreeMap::new();
+    for &a in all {
+        let (total, changes) = groups.entry(&a.area).or_default();
+        *total += whole(a);
+        changes.push(a);
+    }
+    // A stable sort leaves areas with equal totals in name order.
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, (total, _))| Reverse(*total));
+    let mut rows = vec![];
+    for (area, (total, changes)) in groups.into_iter().take(10) {
+        let mut times: Vec<_> = changes.iter().map(|a| whole(a)).collect();
+        times.sort_unstable();
+        let (mut longest, mut most) = (None, 0);
+        for (part, _) in PARTS {
+            let seconds: u64 = changes.iter().filter_map(|a| a.took.get(part)).sum();
+            if seconds > most {
+                longest = Some(part);
+                most = seconds;
+            }
+        }
+        rows.push(json!({
+            "area":area, "changes":changes.len(), "total_ms":total * 1000,
+            "mean_ms":total * 1000 / changes.len() as u64,
+            "p95_ms":percentile_ms(&times, 95), "longest":longest,
+        }));
+    }
+    rows
 }
 
 /// Each part of the way of these changes. The averages add up to the whole.
-fn day(all: &[Arrival]) -> Value {
+fn day(all: &[&Arrival]) -> Value {
     if all.is_empty() {
         return Value::Null;
     }
     let many = all.len() as u64;
-    let whole = |a: &Arrival| a.took.values().sum::<u64>();
-    let sum: u64 = all.iter().map(whole).sum();
+    let sum: u64 = all.iter().map(|a| whole(a)).sum();
     let mut rows = vec![];
     for (part, what) in PARTS {
-        let took = |a: &Arrival| a.took.get(part).copied().unwrap_or(0);
+        let took = |a: &&Arrival| a.took.get(part).copied().unwrap_or(0);
         let total: u64 = all.iter().map(took).sum();
         if total == 0 {
             continue;
@@ -222,34 +297,44 @@ fn day(all: &[Arrival]) -> Value {
             "slowest":slowest.collect::<Vec<_>>(),
         }));
     }
-    let (p50, p90) = spread(all.iter().map(whole).collect());
+    let (p50, p90) = spread(all.iter().map(|a| whole(a)).collect());
     let longest = rows.iter().max_by_key(|row| row["mean_ms"].as_u64());
     json!({"changes":many, "mean_ms":sum * 1000 / many, "p50_ms":p50, "p90_ms":p90,
-        "longest":longest.map(|row| row["part"].clone()), "parts":rows})
+        "longest":longest.map(|row| row["part"].clone()), "parts":rows, "areas":areas(all)})
 }
 
 /// So many seconds a landed change has to be taken back or undone to count.
 const WEEK: u64 = 7 * DAY;
 
+/// The daily and weekly reports use the same clock and the same lines.
+pub(crate) struct Fortnight {
+    at: u64,
+    all: Vec<Arrival>,
+}
+
+impl From<&Path> for Fortnight {
+    fn from(state: &Path) -> Self {
+        let at = now();
+        // A landing of eight days ago still has to be seen not to count.
+        let all = load(state, at.saturating_sub(2 * WEEK));
+        Self { at, all }
+    }
+}
+
 /// Landed changes of the last seven days that were taken back or undone within
 /// seven days, and the share of those landed changes.
-pub(crate) fn week(state: &Path) -> Value {
-    let at = now();
-    // An undo can follow a landing of this week by up to seven days, and a
-    // landing of eight days ago still has to be seen not to count.
-    let all = load(state, at.saturating_sub(2 * WEEK));
+pub(crate) fn week(history: impl Into<Fortnight>) -> Value {
+    let Fortnight { at, all } = history.into();
+    let all = unique(&all);
+    let times = undo_times(all.iter().copied());
     let since = at.saturating_sub(WEEK);
     let landed: Vec<_> = all
-        .iter()
+        .into_iter()
         .filter(|a| a.at > since && !take_back(&a.job))
         .collect();
     let undone = landed
         .iter()
-        .filter(|a| {
-            all.iter().any(|b| {
-                b.undoes.iter().any(|job| job == &a.job) && b.at >= a.at && b.at - a.at <= WEEK
-            })
-        })
+        .filter(|a| undone_within(a, &times, WEEK))
         .count() as u64;
     let n = landed.len() as u64;
     json!({
@@ -263,24 +348,23 @@ pub(crate) fn week(state: &Path) -> Value {
 /// one that was taken back within so many seconds does not. It was taken back once each of
 /// its changes was. One that only takes back is none.
 pub(crate) fn verified(state: &Path, window: u64) -> usize {
-    let all = load(state, 0);
-    let stayed = |a: &Arrival| {
-        !all.iter().any(|b| {
-            take_back(&b.job) && b.undoes.contains(&a.job) && b.at >= a.at && b.at - a.at <= window
-        })
-    };
+    let arrivals = load(state, 0);
+    let all = unique(&arrivals);
+    let times = undo_times(all.iter().copied().filter(|a| take_back(&a.job)));
     let made = all.iter().filter(|a| a.passed && !take_back(&a.job));
-    let requests = made.filter(|a| a.request.is_some() && stayed(a));
+    let requests = made.filter(|a| a.request.is_some() && !undone_within(a, &times, window));
     let requests: BTreeSet<_> = requests.map(|a| &a.request).collect();
     requests.len()
 }
 
 /// What a change waited for in the last day, beside the day before.
 pub(crate) fn report(state: &Path) -> Value {
-    let at = now();
-    let mut last = load(state, at.saturating_sub(2 * DAY));
+    let history = Fortnight::from(state);
+    let since = history.at.saturating_sub(2 * DAY);
+    // An older copy can count for the week without hiding a recent arrival here.
+    let mut last = unique(history.all.iter().filter(|a| a.at > since));
     last.retain(|a| !take_back(&a.job));
-    let before: Vec<_> = last.extract_if(.., |a| a.at <= at - DAY).collect();
+    let before: Vec<_> = last.extract_if(.., |a| a.at <= history.at - DAY).collect();
     let mut way = day(&last);
     let Some(arrived) = last.last() else {
         return Value::Null;
@@ -303,7 +387,7 @@ pub(crate) fn report(state: &Path) -> Value {
         many(last.len() as u64, "change")
     ));
     way["day_before"] = day(&before);
-    way["week"] = week(state);
+    way["week"] = week(history);
     way
 }
 
@@ -313,6 +397,10 @@ mod tests {
 
     fn event(at: u64, event: &str) -> Value {
         json!({"at":at, "event":event})
+    }
+
+    fn arrival(job: &str, area: &str, at: u64, took: Value) -> String {
+        json!({"job":job, "area":area, "to":"main", "at":at, "took":took}).to_string()
     }
 
     #[test]
@@ -393,6 +481,91 @@ mod tests {
             json!({"job":"two", "area":"docs", "ms":1_200_000})
         );
         assert_eq!(said["day_before"]["longest"], "sending");
+        assert_eq!(
+            said["day_before"]["areas"],
+            json!([{"area":"docs", "changes":1, "total_ms":7_260_000, "mean_ms":7_260_000,
+                "p95_ms":7_260_000, "longest":"sending"}])
+        );
+    }
+
+    #[test]
+    fn reports_delivery_time_for_each_area() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir(state.join("queue")).unwrap();
+        let at = now();
+        let lines = [
+            arrival("one", "docs", at, json!({"agent":100})),
+            arrival("two", "docs", at, json!({"agent":300})),
+            arrival("three", "ship", at, json!({"github":900})),
+            arrival("two", "docs", at, json!({"agent":300})),
+        ];
+        std::fs::write(state.join(FILE), lines.join("\n")).unwrap();
+
+        ARRIVAL_READS.set(0);
+        let said = report(state);
+        assert_eq!(
+            said["areas"],
+            json!([
+                {"area":"ship", "changes":1, "total_ms":900_000, "mean_ms":900_000,
+                    "p95_ms":900_000, "longest":"github"},
+                {"area":"docs", "changes":2, "total_ms":400_000, "mean_ms":200_000,
+                    "p95_ms":300_000, "longest":"agent"}
+            ])
+        );
+        assert_eq!(ARRIVAL_READS.get(), 1);
+        assert_eq!(said["week"], week(state));
+    }
+
+    #[test]
+    fn each_window_counts_the_first_arrival_of_a_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir(state.join("queue")).unwrap();
+        let at = now();
+        let lines = [
+            arrival("one", "docs", at - 8 * DAY, json!({"agent":60})),
+            arrival("two", "ship", at - DAY - 60, json!({"github":20})),
+            arrival("one", "docs", at - 30, json!({"agent":10})),
+            arrival("two", "ship", at - 20, json!({"github":30})),
+            json!({"job":"undo-two", "area":"ship", "to":"main", "at":at,
+                "took":{"agent":90}, "undoes":["two"]})
+            .to_string(),
+        ];
+        std::fs::write(state.join(FILE), lines.join("\n")).unwrap();
+        let said = report(state);
+        assert_eq!(said["changes"], 1);
+        assert_eq!(said["areas"][0]["total_ms"], 10_000);
+        assert_eq!(said["day_before"]["areas"][0]["total_ms"], 20_000);
+        assert_eq!(
+            said["week"],
+            json!({"landed":1, "undone":1, "share_bps":10_000})
+        );
+        assert_eq!(said["week"], week(state));
+    }
+
+    #[test]
+    fn areas_rank_whole_changes_and_break_ties_by_part_order_and_area_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir(state.join("queue")).unwrap();
+        let at = now();
+        // The first 19 changes together spent as long in agent as the last did in github.
+        let mut lines: Vec<_> = (1..=19)
+            .map(|i| arrival(&format!("job-{i}"), "docs", at, json!({"agent":i})))
+            .collect();
+        lines.push(arrival("last", "docs", at, json!({"github":190})));
+        for name in ["j", "i", "h", "g", "f", "e", "d", "c", "b", "a"] {
+            lines.push(arrival(name, name, at, json!({"proof":1})));
+        }
+        std::fs::write(state.join(FILE), lines.join("\n")).unwrap();
+        let said = report(state);
+        let areas = said["areas"].as_array().unwrap();
+        assert_eq!(areas.len(), 10);
+        assert_eq!(areas[0]["longest"], "agent");
+        assert_eq!(areas[0]["p95_ms"], 19_000);
+        assert_eq!(areas[1]["area"], "a");
+        assert_eq!(areas[9]["area"], "i");
     }
 
     #[test]
@@ -404,6 +577,12 @@ mod tests {
         let said = report(dir.path());
         assert_eq!(said["changes"], 1);
         assert_eq!(said["says"], "A change takes 0 ms from the idea to main.");
+        assert_eq!(
+            said["areas"],
+            json!([{"area":"code", "changes":1, "total_ms":0, "mean_ms":0,
+                "p95_ms":0, "longest":null}])
+        );
+        assert_eq!(said["day_before"], Value::Null);
     }
 
     #[test]
@@ -431,5 +610,48 @@ mod tests {
         assert_eq!(said["undone"], 2, "{said}");
         assert_eq!(said["landed"], 5, "{said}");
         assert_eq!(said["share_bps"], 4_000, "{said}");
+    }
+
+    #[test]
+    fn many_reversals_are_counted_with_one_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir(state.join("queue")).unwrap();
+        let at = now() - 60;
+        let mut lines = vec![];
+        for i in 0..2_000 {
+            lines.push(
+                json!({"job":format!("job-{i}"), "area":"code", "to":"main", "at":at,
+                    "took":{}, "request":format!("request-{i}"), "passed":true})
+                .to_string(),
+            );
+        }
+        let undo = |i: usize, at: u64, jobs: Value| {
+            json!({"job":format!("undo-{i}"), "area":"code", "to":"main", "at":at,
+                "took":{}, "undoes":jobs})
+            .to_string()
+        };
+        // Both ends of the verification window count, and a repeated line counts once.
+        lines.push(undo(0, at, json!(["job-0"])));
+        for i in 1..1_000 {
+            lines.push(undo(i, at + 60, json!([format!("job-{i}")])));
+        }
+        lines.push(undo(0, at, json!(["job-0"])));
+        lines.push(undo(1_000, at - 1, json!(["job-0", "job-1000"])));
+        std::fs::write(state.join(FILE), lines.join("\n")).unwrap();
+
+        UNDO_CHECKS.set(0);
+        let said = report(state);
+        assert_eq!(said["week"]["landed"], 2_000);
+        assert_eq!(said["week"]["undone"], 1_000);
+        let weekly_checks = UNDO_CHECKS.get();
+        assert_eq!(verified(state, 60), 1_000);
+        let checks = UNDO_CHECKS.get();
+        assert!(weekly_checks > 0 && checks > weekly_checks);
+        let undo_entries = 1_003;
+        assert!(
+            checks <= 20 * (lines.len() + undo_entries),
+            "{checks} undo checks"
+        );
     }
 }

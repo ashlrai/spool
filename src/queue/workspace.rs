@@ -26,10 +26,61 @@ fn report(args: &[String], timeout_ms: u64) -> Result<Value> {
         bail!("the workspace was refused: {reason}");
     }
     if said["status"] == "failed" {
-        bail!("the workspace setup failed");
+        let last = said["setup_output"].as_str().unwrap_or_default();
+        let last = last.lines().rev().find(|line| !line.trim().is_empty());
+        let why = match (said["setup_code"].as_i64(), last) {
+            (None, _) => "could not run, or took longer than 15 minutes".into(),
+            (Some(code), None) => format!("ended with {code}"),
+            (Some(code), Some(last)) => format!("ended with {code}: {}", show::line(last)),
+        };
+        // Another try is refused as long as this one is there.
+        let word = |key: &str| said[key].as_str().unwrap_or_default();
+        let git = |words: &[&str]| show::command([&["git", "-C", &args[0]], words].concat());
+        bail!(
+            "the setup of the working copy {why}. The job was not added.{}\n\
+             To try again, take it away first:\n  {}\n  {}",
+            made(&said),
+            git(&["worktree", "remove", "--force", word("dir")]),
+            git(&["branch", "-D", word("branch")])
+        );
     }
     ensure!(out.success, "the workspace could not be read");
     Ok(said)
+}
+
+/// What would be made and run, for a person who has to say whether it may.
+pub(super) fn told(id: &str, shown: &Value) -> String {
+    let words = |value: &Value| show::line(value.as_str().unwrap_or_default());
+    let mut text = format!(
+        "This working copy is not made yet, and {id} is not in the queue.\n\n  \
+         folder  {}\n  branch  {}\n  commit  {}\n",
+        words(&shown["dir"]),
+        words(&shown["branch"]),
+        words(&shown["commit"])
+    );
+    let setup = shown["setup"].as_array().into_iter().flatten();
+    let setup = show::command(setup.filter_map(Value::as_str));
+    if !setup.is_empty() {
+        text += &format!("  runs    {setup}\n");
+    }
+    for copy in shown["copies"].as_array().into_iter().flatten() {
+        let bytes = show::size(copy["bytes"].as_u64().unwrap_or(0));
+        text += &format!("  copies  {}, {bytes}\n", words(&copy["path"]));
+    }
+    let hash = words(&shown["preview_sha256"]);
+    text + &format!(
+        "\nTo make it and add the job, give the same command again with\n  --expect-workspace {hash}\n"
+    )
+}
+
+/// Where a working copy is, after it was made.
+pub(super) fn made(copy: &Value) -> String {
+    let words = |key: &str| show::line(copy[key].as_str().unwrap_or_default());
+    format!(
+        "\nThe working copy is in {}, on the branch {}.",
+        words("dir"),
+        words("branch")
+    )
 }
 
 /// Show the working copy, or make it when the preview hash is named.

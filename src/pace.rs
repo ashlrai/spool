@@ -106,13 +106,23 @@ impl Source<'_> {
                     Window::Rolling { seconds, .. } => {
                         row["reset_at"].as_u64().or_else(|| at.checked_add(seconds))
                     }
+                    // Nothing of it can be lost before it has begun and gone by.
+                    _ if crate::holdings::waits(id, row) => {
+                        crate::holdings::length(pool, id).and_then(|all| at.checked_add(all))
+                    }
                     _ => row["reset_at"].as_u64(),
                 };
-                let (left, kept) = (row["remaining"].as_u64(), row["kept"].as_u64());
+                let left = row["goes_on"].as_u64().or(row["remaining"].as_u64());
+                let kept = row["kept"].as_u64();
                 (left.unwrap_or(0).saturating_sub(kept.unwrap_or(0)), end)
             }
             Self::Live(l, _) if !l.unavailable.contains(id) => {
                 let (left, end) = l.usage.left_and_end(pool, id, at);
+                // Nothing of it can be lost before it has begun and gone by.
+                let end = match l.unbegun.contains(id) {
+                    true => crate::holdings::length(pool, id).and_then(|all| at.checked_add(all)),
+                    false => end,
+                };
                 (left.saturating_sub(l.kept(pool, id, at)), end)
             }
             _ => (0, None),

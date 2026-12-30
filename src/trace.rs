@@ -97,7 +97,7 @@ struct Step {
     /// In the first one: this worker ends its agent once the connection is gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ends: bool,
-    /// Tells two commands apart that read the same in short.
+    /// Tells two steps apart that read the same in short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
 }
@@ -105,6 +105,11 @@ struct Step {
 impl Step {
     fn ms(&self) -> u64 {
         self.end.unwrap_or(self.at).saturating_sub(self.at)
+    }
+
+    /// What a program such as "cat" read is not known, only that its words differ.
+    fn names_a_file(&self, target: &str) -> bool {
+        self.digest.is_none() || target.contains(['.', '/'])
     }
 
     /// The worker may be anyone's program, so nothing it sends is taken as is.
@@ -239,7 +244,10 @@ pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
         .filter_map(|name| {
             Some((
                 name.clone(),
-                std::env::var(name).ok().or_else(|| vault::variable(name))?,
+                std::env::var(name)
+                    .ok()
+                    .filter(|value| vault::real(value.as_ref()))
+                    .or_else(|| vault::variable(name))?,
             ))
         })
         .filter(|(_, value)| value.len() >= 6)
@@ -595,7 +603,7 @@ fn repeated(steps: &[Step], waste: &mut impl FnMut(Waste, Option<&String>, u64, 
             continue;
         };
         match s.kind {
-            Kind::Reading => {
+            Kind::Reading if s.names_a_file(target) => {
                 let seen = reads.entry(target);
                 seen.and_modify(|(count, ms)| (*count, *ms) = (*count + 1, *ms + s.ms()))
                     .or_default();

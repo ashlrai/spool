@@ -56,6 +56,23 @@ impl Fleet {
     }
 
     fn cli(&self, args: &[&str]) -> Value {
+        let sample = json!({
+            "short":{"remaining_bps":4000,"reset_at":self.at+300},
+            "week":{"remaining_bps":100,"reset_at":self.at+604800},
+            "hour":{"remaining_bps":8000,"reset_at":self.at+3500}
+        });
+        serde_json::from_slice(&self.run(args, sample)).unwrap()
+    }
+
+    fn observe(&self, windows: Value) {
+        self.run(&["observe"], windows);
+    }
+
+    fn table(&self) -> String {
+        String::from_utf8(self.run(&["usage", "--table"], json!({}))).unwrap()
+    }
+
+    fn run(&self, args: &[&str], windows: Value) -> Vec<u8> {
         fs::write(self.root.path().join("pool.json"), self.pool.to_string()).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(self.root.path())
@@ -66,16 +83,12 @@ impl Fleet {
             .spawn()
             .unwrap();
         if args == ["observe"] {
-            let sample = json!({"version":1,"observed_at":self.at,"windows":{
-                "short":{"remaining_bps":4000,"reset_at":self.at+300},
-                "week":{"remaining_bps":100,"reset_at":self.at+604800},
-                "hour":{"remaining_bps":8000,"reset_at":self.at+3500}
-            }});
+            let sample = json!({"version":1,"observed_at":self.at,"windows":windows});
             write!(child.stdin.take().unwrap(), "{sample}").unwrap();
         }
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{args:?} {out:?}");
-        serde_json::from_slice(&out.stdout).unwrap()
+        out.stdout
     }
 }
 
@@ -117,6 +130,108 @@ fn handoff_preview_expires_with_the_first_required_reading() {
     assert_eq!(funded["next_reset"], f.at + 3500);
     assert_eq!(fs::read(ledger).unwrap(), snapshot);
     assert!(!root.join("calls").exists());
+}
+
+#[test]
+fn handoff_preview_recommends_the_cheapest_included_writer() {
+    let mut f = Fleet::new();
+    f.pool["windows"]["week"]["max_age_seconds"] = json!(120);
+    f.pool["groups"]["a"]["windows"] = json!(["short"]);
+    f.pool["resources"]["a"]["windows"] = json!(["week"]);
+    f.pool["actions"]["alias"] = json!({"writer":"a"});
+    // A worker that bills each call is in the plan, but a subscription that
+    // is paid anyway is the one named to take over.
+    f.pool["groups"]["api"] = json!({"billing":"api","slots":1,"limit":100});
+    f.pool["resources"]["api"] = json!({"command":["sh","-c","true"],
+        "group":"api","probe":true,"units":1,"context_bytes":8192});
+    f.pool["actions"]["api"] = json!({"writer":"api"});
+    f.cli(&["observe"]);
+    let file = f.root.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    job["budget"] = json!(5);
+    fs::write(&file, job.to_string()).unwrap();
+    let preview = |f: &Fleet| f.cli(&["plan", "job.json", "--forecast", "--all-in"]);
+    let plan = preview(&f);
+    let handoff = &plan["forecast"]["handoff"];
+    assert_eq!(handoff["alternatives"]["a"]["reasons"], json!([]));
+    assert_eq!(handoff["recommended"], json!("a"));
+    assert_ne!(handoff["recommended"], json!("api"));
+
+    // Only the recommended action remains, so nobody can take over.
+    f.pool["actions"] = json!({"a":{"writer":"a"}});
+    let alone = preview(&f);
+    assert_eq!(alone["forecast"]["handoff"]["recommended"], json!(null));
+}
+
+#[test]
+fn a_limit_that_takes_jobs_without_a_reading_says_so() {
+    let mut f = Fleet::new();
+    f.pool["windows"]["hour"]["estimate"] = json!(true);
+    let report = f.cli(&["usage", "--pace"]);
+    assert_eq!(report["windows"]["hour"]["goes_on"], 100);
+    assert_eq!(report["pace"]["workers"]["b"]["funded"], 100);
+    // It has the jobs all the same.
+    assert_eq!(
+        f.cli(&["plan", "job.json", "--all-in"])["pace"]["funded"],
+        100
+    );
+    // The two others wait for a reading.
+    assert!(report["windows"]["week"].get("goes_on").is_none());
+    assert_eq!(report["pace"]["workers"]["a"]["funded"], 0);
+    let table = f.table();
+    let row = |id: &str| {
+        let row = table.lines().find(|line| line.starts_with(id)).unwrap();
+        row.split_whitespace()
+            .take(4)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(row("hour"), ["hour", "-", "-", "100"]);
+    assert_eq!(row("week"), ["week", "-", "-", "0"]);
+    let says = "Without a reading, hour takes jobs until its provider says that it is used up.";
+    let told = table.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(told.contains(says), "{table}");
+    assert!(
+        told.contains("Windows without a current reading offer no units."),
+        "{table}"
+    );
+
+    // With only that one, nothing waits.
+    f.pool["groups"]["a"]["windows"] = json!(["hour"]);
+    f.pool["windows"] = json!({"hour":f.pool["windows"]["hour"]});
+    assert!(!f.table().contains("offer no units"));
+}
+
+#[test]
+fn five_hours_that_nobody_began_do_not_end_in_five_minutes() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["windows"] = json!(["claude-short", "claude-week"]);
+    let observed = f.pool["windows"]["week"].clone();
+    f.pool["windows"] = json!({"claude-short":observed,"claude-week":observed,"hour":observed});
+    // What the reader of Claude says of a limit at 0% without a reset.
+    f.observe(json!({
+        "claude-short":{"remaining_bps":10_000,"reset_at":f.at + 300},
+        "claude-week":{"remaining_bps":4000,"reset_at":f.at + 604_800},
+        "hour":{"remaining_bps":8000,"reset_at":f.at + 3500}
+    }));
+    let report = f.cli(&["usage", "--resets", "--pace"]);
+    let next = |n: usize| ["id", "resets_at"].map(|key| report["resets"][n][key].clone());
+    assert_eq!(next(0), [json!("b"), json!(f.at + 3500)]);
+    assert_eq!(next(1), [json!("a"), json!(f.at + 604_800)]);
+    let limits = &report["accounts"][0]["limits"];
+    let short = limits
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"] == "claude-short")
+        .unwrap();
+    assert_eq!(short["note"], "Its time starts with the first use.");
+    let row = f.table();
+    let row = row
+        .lines()
+        .find(|line| line.starts_with("claude-short"))
+        .unwrap();
+    assert_eq!(row.split_whitespace().nth(4), Some("-"), "{row}");
 }
 
 #[test]
