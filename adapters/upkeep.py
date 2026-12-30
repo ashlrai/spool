@@ -47,6 +47,8 @@ BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"), Path("/home/linuxbrew/.
 MAC_APPS = Path("/Applications")
 # How long the updater of an app may take once the app has ended.
 PATIENCE = 180
+# How long npm may load a new version, and how long an installer may take to end when asked to.
+LOADING, GRACE = 200, 20
 LIMIT = 1024 * 1024
 MAX_ARCHIVE = 768 * LIMIT
 MAX_INSTALL = 2 * 1024 * LIMIT
@@ -224,6 +226,11 @@ def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=Fals
         )
         return data.strip()
     finally:
+        if mutate and child.poll() is None:
+            # npm puts the old version back when it is asked to end, and cannot when it is killed.
+            child.terminate()
+            with suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=GRACE)
         if child.poll() is None:
             child.kill()
             child.wait()
@@ -637,17 +644,14 @@ def restart(install, target, now):
                 require(idle is not None, "idle_unknown")
                 require(idle >= REST, "person_at_work")
             quiet(install, cwd, now)
+            retry_reasons = {
+                "open_app_before_retry",
+                "close_extra_instances_before_retry",
+                "app_in_front",
+            }
             if remote:
                 seen = desktop_ready(install, cwd, now)
-                require(
-                    seen
-                    not in {
-                        "open_app_before_retry",
-                        "close_extra_instances_before_retry",
-                        "app_in_front",
-                    },
-                    seen,
-                )
+                require(seen not in retry_reasons, seen)
                 require(seen == "ready", "desktop_unseen")
             plist = install.path / "Contents/Info.plist"
             stamp = None
@@ -659,12 +663,7 @@ def restart(install, target, now):
             said = command(
                 [*words, "now"] if now or remote else words, cwd, timeout=30
             ).decode().strip()
-            if said in {
-                "open_app_before_retry",
-                "close_extra_instances_before_retry",
-                "person_at_work",
-                "app_in_front",
-            }:
+            if said in retry_reasons or said == "person_at_work":
                 asked = False
                 raise Refusal(said)
             require(said.isdecimal(), "restart_failed")
@@ -937,8 +936,21 @@ def windows_images():
                 kernel.CloseHandle(handle)
 
 
+def node_script(words):
+    """The program that Node.js runs, from the words after `node`. Only that one is kept."""
+    words = iter(words)
+    for word in words:
+        if word in {"-r", "--require", "--import", "--loader"}:
+            next(words, None)
+        elif not word.startswith("-"):
+            # What follows `-e` is no path.
+            return [os.path.realpath(word)] if os.path.isabs(word) else []
+    return []
+
+
 def process_images(cwd):
-    # Never request arguments or environment. Both can contain private input.
+    # Never request the environment, and arguments only of Node.js, whose processes all have
+    # the same image. Both can contain private input.
     if PLATFORM == "windows":
         return list(windows_images())
     if PLATFORM == "linux" and Path("/proc/self/exe").exists():
@@ -946,11 +958,24 @@ def process_images(cwd):
         for path in Path("/proc").glob("[0-9]*/exe"):
             try:
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
+                if os.path.basename(images[-1]) == "node":
+                    words = path.with_name("cmdline").read_bytes().split(b"\0")
+                    images.extend(node_script(map(os.fsdecode, words[1:])))
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
         return images
-    raw = command(["/bin/ps", "-ww", "-axo", "comm="], cwd)
-    return raw.decode("utf-8", "replace").splitlines()
+    raw = command(["/bin/ps", "-ww", "-axo", "pid=,comm="], cwd)
+    rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]
+    rows = [row for row in rows if len(row) == 2]
+    images = [image for _, image in rows]
+    nodes = [pid for pid, image in rows if os.path.basename(image.strip()) == "node"]
+    if nodes:
+        # ps fails when all of them have ended meanwhile.
+        with suppress(Refusal):
+            raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
+            for line in raw.decode("utf-8", "replace").splitlines():
+                images.extend(node_script(line.split()[1:]))
+    return images
 
 
 def process_keys(cwd):
@@ -1082,6 +1107,17 @@ def npm_command(install, target, cwd):
         )
         require(sorted(preview.decode().strip().splitlines()) == sorted(lines), "unexpected_package")
     return argv, {}
+
+
+def npm_load(argv, cwd):
+    """Load all that this command needs, beside what is installed. npm moves the old version
+    aside before it downloads the new one, so a slow line would leave none."""
+    stage, cache = cwd / "stage", ["--cache", cwd / "npm"]
+    stage.mkdir()
+    at = argv.index("--prefix") + 1
+    command([*argv[:at], stage, *argv[at + 1 :], *cache], cwd, timeout=LOADING, mutate=True)
+    shutil.rmtree(stage, ignore_errors=True)
+    return [*argv, *cache, "--prefer-offline"]
 
 
 def validate_npm_plan(plan, root, package, current, target):
@@ -1809,6 +1845,10 @@ def apply(install, target):
             if native_package(install):
                 return apply_package(install, target, cwd)
             argv, env = prepare(install, target, cwd)
+            if install.manager == "npm":
+                began = time.monotonic()
+                argv = npm_load(argv, cwd)
+                deadline += time.monotonic() - began
             require(discover(install.tool, cwd) == install, "plan_changed")
             ensure_stopped(install, cwd)
             remaining = deadline - time.monotonic()

@@ -130,13 +130,15 @@ class WorkerStopped(Ended):
 
 
 class QuotaPaused(Ended, Refusal):
-    """The provider rejected this request at its limit, and may say until when."""
+    """The provider rejected this request at its limit, and may say until when.
+    It can also be the limit of only this model."""
 
     code, status = 75, "quota_paused"
 
-    def __init__(self, until=None):
+    def __init__(self, until=None, model=False):
         super().__init__("the rate limit of the provider is reached")
         self.until = until if type(until) is int else None
+        self.model = model
 
 
 class Reading:
@@ -1112,19 +1114,23 @@ def require_claude_builtins(plugins):
 
 def claude_error(events):
     """The fixed word that Claude Code has for why its last request failed, and
-    when the limit starts over. No model can write these two."""
-    error = until = None
+    when the limit starts over, and whether only the model of this call has it. No
+    model can write these."""
+    error, until, whole, model = None, None, False, False
     for event in events:
         if event.get("type") == "assistant":
             error = event.get("error")
         elif event.get("type") == "rate_limit_event":
             limit = event["rate_limit_info"]
-            # A limit of one model says nothing about the others of the account.
-            if limit["status"] == "rejected" and limit.get("rateLimitType") in ("five_hour", "seven_day"):
-                until = limit.get("resetsAt")
+            kind = limit.get("rateLimitType")
+            if limit["status"] == "rejected" and kind in ("five_hour", "seven_day"):
+                until, whole, model = limit.get("resetsAt"), True, False
+            # A week of one model, like "seven_day_opus". The others of the account can go on.
+            elif limit["status"] == "rejected" and not whole and str(kind).startswith("seven_day_"):
+                until, model = limit.get("resetsAt"), True
     if error in ("authentication_failed", "oauth_org_not_allowed"):
         raise SignedOut("the agent is not signed in")
-    return error, until
+    return error, until, model
 
 
 def shows_only(event):
@@ -1218,7 +1224,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
-        _, until = claude_error(events)
+        _, until, model = claude_error(events)
         # The model may have begun, or something new happened. Only a refusal without that is a pause.
         require(not shown)
         require(code == 1 and status in (None, "rejected"))
@@ -1243,7 +1249,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused(limit or until)
+        raise QuotaPaused(limit or until, model and limit is None)
 
     require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
@@ -1253,11 +1259,13 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # CLI aliases resolve on the provider side and are intentionally distinct.
     if expected_model and expected_model.startswith("claude-"):
         reading.stage = "event_message_shape"
-        require(init.get("model") == expected_model)
-        require(all(a["message"].get("model") == expected_model for a in assistants))
+        # Only the first line and the usage name a larger context, as in "claude-opus-5-6[1m]".
+        pinned = bare_model(expected_model)
+        require(bare_model(init.get("model")) == pinned)
+        require(all(bare_model(a["message"].get("model")) == pinned for a in assistants))
         reading.stage = "usage"
         usage = result.get("modelUsage")
-        require(isinstance(usage, dict) and expected_model in usage)
+        require(isinstance(usage, dict) and pinned in map(bare_model, usage))
     reading.stage = "event_error_flags"
     messages = [event["message"] for event in assistants]
     # An attempt that was refused and repeated on the way is no error of this answer.
@@ -1749,9 +1757,9 @@ def stream_reply(provider, output, reading=None):
         if wrong.get("quota"):
             raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
         output.seek(0)
-        error, until = claude_error(decode(line.decode()) for line in output)
+        error, until, model = claude_error(decode(line.decode()) for line in output)
         if error == "rate_limit":
-            raise QuotaPaused(until)
+            raise QuotaPaused(until, model)
     require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
     return said, total(steps.used())
 
@@ -2562,6 +2570,7 @@ def options():
     require(args.provider not in ANY or not args.model or "{model}" in program, "this agent takes its model from its own words after --")
     require(args.provider in ANY or not args.keep, "--keep needs acp or command")
     if args.project:
+        args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
         require(not (args.replace or args.quota_events), "--project returns whole files")
         require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
@@ -2736,7 +2745,7 @@ def prerequisites(args):
     # No off-host API requests, and no CLI startup except Grok's own free check.
     try:
         if args.provider in API:
-            key(args.provider.upper() + "_API_KEY")
+            key(args.key if args.provider == "openai" else args.provider.upper() + "_API_KEY")
             require_scope(args)
             return "available", "settings_present"
         key("HOME")
@@ -3002,6 +3011,8 @@ if __name__ == "__main__":
             receipt["stage"] = end.args[0]
         if isinstance(end, QuotaPaused) and end.until:
             receipt["resets_at"] = end.until
+        if isinstance(end, QuotaPaused) and end.model:
+            receipt["of"] = "model"
         sys.stdout.buffer.write(json.dumps(receipt, separators=(",", ":")).encode())
         print(reason(end.__cause__ or end), file=sys.stderr)
         sys.exit(end.code)

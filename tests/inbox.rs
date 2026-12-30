@@ -2499,6 +2499,38 @@ fn a_question_about_money_reaches_the_person_in_the_leaders_words() {
 }
 
 #[test]
+fn what_a_teammate_asks_the_person_is_not_hidden_with_all_in() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    f.add("job", json!({}));
+    f.json(&["queue", "work", "--all-in"]);
+    let to = ["--from", "builder", "--to", "operator", "--id", "ask"];
+    f.say(&[&["team", "send"][..], &to].concat(), QUESTION);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.waiting(), ["question"]);
+    f.answer(&f.entry("question"), "quiet");
+    assert_eq!(f.waiting(), [""; 0]);
+}
+
+#[test]
+fn a_job_that_can_hear_no_more_answers_waits_for_none() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":40}));
+    let asks = |n: usize| json!({"brief":format!("Ask the operator: Which way? {n}"),"edits":{}});
+    f.says(&(0..9).map(asks).collect::<Vec<_>>());
+    for n in 0..8 {
+        f.work();
+        assert_eq!(f.job("name")["reason"], "asked", "{n}");
+        f.answer(&f.entry("question"), &format!("Take way {n}."));
+    }
+    f.work();
+    // The ninth answer goes to a new job, which has place for it.
+    assert_eq!(f.job("name")["status"], "failed");
+    f.answer(&f.entry("question"), "Take way 8.");
+    assert_eq!(f.job("name-r2")["status"], "queued");
+}
+
+#[test]
 fn undo_of_a_leader_answer_asks_the_person_and_tells_the_job() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));
