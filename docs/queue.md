@@ -183,7 +183,7 @@ Spool starts each of them again when it ends, after a crash and when you sign in
 works for every command that can run for long, `remote serve` too. A command goes by its
 first word, and `queue schedule` by `schedule`. To keep two of a kind, name one: `spool
 service start --name nights` and then the command. The same name again replaces what it
-stood for.
+stood for. A queue takes its new options at once, and jobs that run already finish beside it.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
 of a round each agent finishes the call it is at, and the next round goes on with its job.

@@ -109,7 +109,7 @@ The report begins with the last day, whatever `--days` says:
 ```
 A change takes 65 min from the idea to main. The longest part is waiting for the
 pull request before it, 20 min. The places of the agents were at work for 37% of the
-last day. Most of the rest, 31%: no job was waiting.
+9h 12m that the queue ran in the last day. Most of the rest, 31%: no job was waiting.
 ```
 
 **Way** follows the changes that the [loop](improve.md) brought to their branch. A change
@@ -155,8 +155,9 @@ in which no loop ran is missing.
 | `conflict` | Its checks passed, but something that was merged before it is in conflict with it |
 | `ready` | Its checks passed, and nobody merged it |
 
-**Places** adds up what each place of each account did while the queue was at work. The
-places of an account are its `slots`. A place that stands idle has one reason:
+**Places** adds up what each place of each account did while the queue ran, and `ran_ms`
+is how long that was. The places of an account are its `slots`. A place that stands idle
+has one reason:
 
 | Reason | What it means |
 | --- | --- |
@@ -170,8 +171,8 @@ places of an account are its `slots`. A place that stands idle has one reason:
 | `paused`, `other` | The queue was paused, or Spool knows no reason |
 
 One waiting job is missing at one place only, however many could have taken it.
-`spool status` says how much of the last day the places stood idle, and the reason that
-took most of it.
+`spool status` says how much of that time the places stood idle, and the reason that took
+most of it.
 
 Both begin with the version that writes them down, in `queue/arrived.jsonl` and
 `queue/places.json`. Nothing of it leaves this computer.

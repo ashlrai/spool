@@ -4581,7 +4581,7 @@ fn a_loop_that_takes_issues_stays_for_the_next_one() {
 }
 
 #[test]
-fn a_queued_proof_has_time_for_three_test_runs() {
+fn a_queued_proof_has_time_for_four_test_runs() {
     let f = Factory::new();
     f.pass();
     f.pass();
@@ -4590,7 +4590,7 @@ fn a_queued_proof_has_time_for_three_test_runs() {
     assert!(jobs.next().is_none());
     let mission: Value =
         serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
-    assert_eq!(mission["timeout_ms"], 90_000, "{mission}");
+    assert_eq!(mission["timeout_ms"], 120_000, "{mission}");
 }
 
 #[test]
@@ -4827,13 +4827,14 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
     let (alone, within) = ("test --locked --test one -- new", format!("{whole} -- new"));
     let new = |word: &str| format!("{OLD}#[test]\nfn new() {{ {word} }}\n");
     for (code, test, text, said, built) in [
-        // The rest of the project has nothing to say about the new test.
+        // The rest of the project has nothing to say about the new test. Only that one has to
+        // fail twice.
         (
             "sum mean",
             "tests/one.rs",
             new("mean"),
             "proven",
-            vec![alone],
+            vec![alone, alone],
         ),
         // A test inside the crate is in none of the named test programs.
         (
@@ -4841,7 +4842,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "src/inner.rs",
             new("mean"),
             "proven",
-            vec![&within],
+            vec![&within, &within],
         ),
         // It passes without the change, and so does everything else.
         (
@@ -4857,7 +4858,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum").replace("helper() { sum", "helper() { mean"),
             "proven",
-            vec![alone, whole],
+            vec![alone, whole, whole],
         ),
         (
             "sum",

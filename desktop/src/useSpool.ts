@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { textSizes, type TextSize, type Theme } from './layout'
 import { dispatch } from './dispatch'
-import { forget, stood, useLasting } from './lasting'
+import { chosenIn, forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
 import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Outside, ReportedCloud, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
@@ -51,16 +51,16 @@ function keepLast(session:Workspace,snapshot:Snapshot){
   try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,all_counts:{},jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
 }
 /** The order of leaders that this person chose for a factory. */
-function routeOf(token:string):string[]|null{
+function routeOf(of:Workspace):string[]|null{
   try{
-    const list=JSON.parse(localStorage.getItem('route:'+token)??'null')
+    const list=JSON.parse(chosenIn('route',of)??'null')
     return Array.isArray(list)&&list.every(x=>typeof x==='string')?list:null
   }catch{return null}
 }
 /** What this person let the leader know of a session outside Spool. After a day it is old. */
-function carriedOf(token:string):Carried|null{
+function carriedOf(of:Workspace):Carried|null{
   try{
-    const said=JSON.parse(localStorage.getItem('carried:'+token)??'null') as Carried|null
+    const said=JSON.parse(chosenIn('carried',of)??'null') as Carried|null
     return said&&seconds()-said.at<86400?said:null
   }catch{return null}
 }
@@ -110,14 +110,14 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [outside,setOutside]=useState<Outside[]>([])
   const [cloudReports,setCloudReports]=useState<ReportedCloud[]>([])
   const cloudRead=useRef({turn:0,poll:0,pending:false,after:0})
-  const [carried,setCarried]=useState(()=>last&&carriedOf(last.session.token))
+  const [carried,setCarried]=useState(()=>last&&carriedOf(last.session))
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
   const [readSlow,setReadSlow]=useState(false)
   const now=useSeconds(10_000)
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
-  const [chosen,setChosen]=useState(()=>last&&routeOf(last.session.token))
+  const [chosen,setChosen]=useState(()=>last&&routeOf(last.session))
   const [pending,setPending]=useState<{id:string;message:string;at:number;of?:Asked;file?:string}|null>(null)
   const [sending,setSending]=useState(false)
   const [query,setQuery]=useLasting('query','')
@@ -125,7 +125,8 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
   const firstRead=useRef(-1)
-  const inAction=useRef(false)
+  const inAction=useRef(false),pressed=useRef(new Set<string>()).current,waits=useRef({turns:0,signIn:false}).current
+  const [signingIn,setSigningIn]=useState(false)
   const choices=useRef<Promise<unknown>>(Promise.resolve())
   const refreshingRef=useRef(false)
   const workingRef=useRef(false)
@@ -168,7 +169,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     active.current=ws.token
     setSession(ws);setBarred(null);observeFactsWorkspace(ws,true)
     setError('');setReadError('');setReadSlow(false);setNotice('')
-    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token));setCarried(carriedOf(ws.token))
+    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws));setCarried(carriedOf(ws))
     lastLive.current=0
     if(reset){forget();navigate('overview')}
   },[navigate,observeFactsWorkspace])
@@ -250,13 +251,15 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const heard=useRef({at:0,open:false})
   const pullHistory=useCallback(async()=>{
     if(!session?.access.trusted)return
+    // The pool file changed while the leader answered. Who asks for that factory now reads it soon.
+    if(active.current!==token){heard.current.at=0;return}
     const generation=epoch.current
     heard.current.at=seconds()
     const updated=await call<History>({op:'history'})
     if(epoch.current!==generation)return
     heard.current.open=updated.turns.some(t=>t.status==='running')
     setHistory(was=>same(was,updated)?was:updated)
-  },[call,session])
+  },[call,session,token])
   // Nobody waits for a live check that the timer began. If it fails, the age of the last one says enough.
   const pull=useCallback(async(refresh=false,asked=true)=>{
     if(!session||active.current!==token)return
@@ -346,6 +349,12 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     setPendingOp(true);setError('')
     try{await fn()}catch(e){report(e)}finally{inAction.current=false;setPendingOp(false)}
   },[report])
+  /** A sign-in waits for this person in a window of its own, so nothing else here waits for it. */
+  const signIn=async(fn:()=>Promise<void>)=>{
+    if(waits.signIn)return
+    waits.signIn=true;setSigningIn(true);setError('')
+    try{await fn()}catch(e){report(e)}finally{waits.signIn=false;setSigningIn(false)}
+  }
   const requireTrust=()=>{
     if(!session?.access.trusted){open({type:'access'});return false}
     return true
@@ -402,19 +411,27 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     await pull();navigate('queue')
     tell(result.duplicate?'This job is already in the queue.':'Job added to the queue.')
   })
-  const control=(action:Control,id?:string)=>perform(async()=>{
+  /** What stops something waits for nothing else that is under way. The same press twice is one. */
+  const control=async(action:Control,id?:string)=>{
+    const from=sheet,press=action+' '+id
+    if(!requireTrust()||pressed.has(press))return
+    pressed.add(press);setError('')
+    try{
+      const told=await call<{cancels?:string}|null>({op:'control',action,id});await pull()
+      // Only what it was pressed in, not what somebody opened meanwhile.
+      setSheet(now=>now===from?null:now)
+      tell(({pause:'New work is paused. Jobs at work go on.',resume:'New work may start again.',again:'It goes on with the options and the time it had.',checkpoint:'The queue stops once the agents have answered.',drain:'The queue stops once the jobs at work are done.',retry:'The job is in the queue again.',cancel:told?.cancels?'The job is cancelled once its agent has ended.':'Job cancelled.',
+        handsStop:'Agents can no longer use apps.',handsResume:'Agents may use their apps again.'})[action])
+    }catch(e){report(e)}finally{pressed.delete(press)}
+  }
+  const turn=(id:string,on:boolean)=>{
     if(!requireTrust())return
-    const told=await call<{cancels?:string}|null>({op:'control',action,id});await pull();close()
-    tell(({pause:'New work is paused. Jobs at work go on.',resume:'New work may start again.',again:'It goes on with the options and the time it had.',checkpoint:'The queue stops once the agents have answered.',drain:'The queue stops once the jobs at work are done.',retry:'The job is in the queue again.',cancel:told?.cancels?'The job is cancelled once its agent has ended.':'Job cancelled.',
-      handsStop:'Agents can no longer use apps.',handsResume:'Agents may use their apps again.'})[action])
-  })
-  const turn=(id:string,on:boolean)=>perform(async()=>{
-    if(!requireTrust())return
-    // Shown at once. The next snapshot confirms it, or puts it back.
+    // Shown at once. The snapshot after the last of them confirms it, or puts it back.
     setSnapshot(s=>s&&{...s,workers:{...s.workers,[id]:{...s.workers[id],off:!on}}})
-    try{await call({op:'switch',worker:id,on})}finally{await pull()}
-    tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new jobs.'))
-  })
+    waits.turns++
+    return choices.current=choices.current.then(()=>call({op:'switch',worker:id,on}))
+      .then(()=>tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new jobs.')),report).then(()=>{if(!--waits.turns)return pull()})
+  }
   /** Without accounts it is for the whole pool. */
   const mayUse=(accounts:string[],how:string)=>{
     if(!requireTrust())return
@@ -437,12 +454,12 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     }catch(e){report(e)}finally{setWorking(false);workingRef.current=false;await pull()}
   }
   function saveRouting(list:string[]){
-    localStorage.setItem('route:'+token,JSON.stringify(list));setChosen(list);close()
+    localStorage.setItem('route:'+session?.file,JSON.stringify(list));setChosen(list);close()
   }
   /** From the next question on the leader knows this, or no longer. */
   function carry(of:Pick<Carried,'tool'|'text'>|null){
     const next=of&&{...of,at:seconds()}
-    if(next)localStorage.setItem('carried:'+token,JSON.stringify(next));else localStorage.removeItem('carried:'+token)
+    if(next)localStorage.setItem('carried:'+session?.file,JSON.stringify(next));else localStorage.removeItem('carried:'+session?.file)
     setCarried(next)
   }
   const leadFirst=(id:string)=>{saveRouting([id,...leaders.filter(x=>x!==id)].slice(0,16));tell(workerName(id)+' is asked first.')}
@@ -485,6 +502,6 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     /** Only its own factory shows it, also after the pool file of that one changed. */
     pending:pending?.file===session?.file?pending:null,sending,query,setQuery,navigate,
     /** When the last live check began. */
-    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,leftovers,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
+    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,signIn,signingIn,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,leftovers,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>

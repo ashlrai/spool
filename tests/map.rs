@@ -538,6 +538,21 @@ fn a_kind_a_name_and_two_names_have_an_answer() {
 }
 
 #[test]
+fn nobody_gets_the_credit_for_a_job_whose_check_passed_before() {
+    let f = Factory::new();
+    fs::write(f.root().join("PRIVATE_FILE"), "fixed").unwrap();
+    f.add("before", "good");
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    let job = &f.map(&["job:before"])["things"][0];
+    assert_eq!(job["state"], "already_passing", "{job}");
+    assert!(job["links"].is_null(), "{job}");
+    let agent = &f.map(&["agent:good"])["things"][0];
+    assert_eq!(agent["numbers"]["day"], json!({"jobs":0}), "{agent}");
+    // It ended, and no change of it passed.
+    assert_eq!(f.map(&[])["numbers"]["day"], json!({"jobs":1}));
+}
+
+#[test]
 fn what_nobody_knows_names_the_nearest_question() {
     let f = Factory::new().worked();
     for (asked, nearest) in [
