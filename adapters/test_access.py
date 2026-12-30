@@ -185,6 +185,7 @@ class Readiness(unittest.TestCase):
             ("devin", 0, "Logged in as PRIVATE\nSigned out."),
             ("devin", 0, "Not logged in.\nNetwork unavailable"),
             ("devin", 0, "Not logged in.\nFailed to read keychain"),
+            ("devin", 0, "Not logged in.\nKeychain: Operation not permitted"),
             ("devin", 0, "Not logged in.\nFailed to fetch from server: Connection failed"),
             ("devin", 0, "Logged in (via Devin).\nToken expired"),
             ("devin", 0, "Logged in (via Devin).\nFailed to fetch from server: Invalid token"),
@@ -200,6 +201,7 @@ class Readiness(unittest.TestCase):
             ("grok", 0, "Keychain lookup timed out\nYou are not authenticated."),
             ("grok", 0, "Keychain locked\nYou are not authenticated."),
             ("grok", 0, "You are not authenticated.\nPermission denied"),
+            ("grok", 0, "Keychain: Operation not permitted\nYou are not authenticated."),
         ]:
             with self.assertRaises((access.Unavailable, ValueError)):
                 access.classify(tool, code, text)
