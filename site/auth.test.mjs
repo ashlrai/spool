@@ -300,7 +300,8 @@ test('webhook signatures, entitlement updates and duplicate events', async () =>
   }))
   assert.equal((await app.store.entitlement(user.user_id)).status, 'past_due')
   assert.equal((await app.store.entitlement(user.user_id)).interval, 'year')
-  assert.equal((await app.store.entitlement(user.user_id)).until_at, 1800000000)
+  // What is not paid for ends now, though Stripe has begun the next period.
+  assert.equal((await app.store.entitlement(user.user_id)).until_at, Date.parse('2026-12-30T12:00:00Z') / 1000)
   const older = JSON.stringify({
     id: 'evt_3', type: 'customer.subscription.updated',
     data: { object: { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_end: 1900000000, metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ price: { id: 'price_test_cloud', recurring: { interval: 'year' } } }] } } },

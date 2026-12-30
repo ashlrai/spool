@@ -144,6 +144,26 @@ if '--probe' not in sys.argv:
         d
     }
 
+    /// A plan whose check needs something that is away after each answer.
+    fn holding() -> Self {
+        let d = Self::new(&["fix"]);
+        let worker = d.root().join("fix/worker.py");
+        let source = fs::read_to_string(&worker).unwrap();
+        let log = "if '--probe' not in sys.argv:\n";
+        let away = format!("{log}    (Path(__file__).parent.parent / 'away').touch()\n");
+        fs::write(&worker, source.replacen(log, &away, 1)).unwrap();
+        for mission in ["fix/boundary.json", "fix/balance.json"] {
+            d.edit(mission, |m| {
+                let original = m["verify"][4].as_str().unwrap();
+                let setup = "import sys\nfrom pathlib import Path\n\
+                    if Path(sys.argv[1], 'away').exists(): sys.exit(2)\n";
+                m["verify"][4] = json!(format!("{setup}{original}"));
+                m["verify"].as_array_mut().unwrap().push(json!(d.root()));
+            });
+        }
+        d
+    }
+
     fn time_is_up(&self) {
         let ledger = |l: &mut Value| l["pending"]["q-seq-fix-1"]["until"] = json!(1);
         self.edit(".spool/capacity.json", ledger);
@@ -588,6 +608,55 @@ fn a_plan_waits_for_an_uncertain_child_and_then_goes_on() {
 }
 
 #[test]
+fn a_plan_goes_on_once_its_held_job_was_tried_again() {
+    let d = Shift::holding();
+    d.enqueue("fix", false);
+    for calls in [1, 2] {
+        let job = format!("seq-fix-{calls}");
+        for _ in 0..2 {
+            let report = d.run(&["work"]);
+            let plan = &report["plans"]["fix"];
+            assert_eq!(plan["status"], "stopped", "{report}");
+            assert_eq!(plan["job"], json!(job));
+            assert_eq!(plan["job_status"], "held");
+            assert_eq!(d.calls(), calls);
+        }
+        fs::remove_file(d.root().join("away")).unwrap();
+        d.run(&["retry", &job]);
+    }
+    let report = d.run(&["work"]);
+    verified(&report, "fix");
+    // What was paid for is checked again. No agent answers twice.
+    assert_eq!(d.calls(), 2);
+    let marker = d.root().join(".spool/queue/registered/open-v2/fix");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_plan_that_waits_for_its_held_job_can_be_dropped() {
+    let d = Shift::holding();
+    d.enqueue("fix", false);
+    d.run(&["work"]);
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    let marker = d.root().join(".spool/queue/registered/open-v2/fix");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_plan_goes_on_once_its_cancelled_job_is_back() {
+    let d = Shift::blocked();
+    d.run(&["cancel", "seq-fix-1"]);
+    let work = ["work", "--allow", "subscription"];
+    let report = d.run(&work);
+    assert_eq!(report["plans"]["fix"]["status"], "stopped");
+    assert_eq!(d.calls(), 0);
+    d.run(&["retry", "seq-fix-1"]);
+    verified(&d.run(&work), "fix");
+    assert_eq!(d.calls(), 2);
+}
+
+#[test]
 fn nobody_is_asked_again_for_the_uncertain_child_of_a_closed_plan() {
     for closed in ["cancelled", "invalid"] {
         let d = Shift::losing();
@@ -701,7 +770,8 @@ sys.exit(75)
         p["resources"]["primary"] = json!({"group":"first","command":["python3","-I","-S",primary],"units":1,"context_bytes":32768});
         p["actions"]["primary"] = json!({"writer":"primary"});
     });
-    d.edit("fix/plan.json", |p| p["budget"] = json!(3));
+    // The refused call takes nothing of it, but the plan tells it with the others.
+    d.edit("fix/plan.json", |p| p["budget"] = json!(2));
     d.enqueue("fix", false);
     let work = ["work", "--all-in", "--learn"];
     thread::scope(|scope| {

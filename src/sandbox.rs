@@ -2,7 +2,7 @@
 //! starts it. What it keeps out is up to that command.
 use crate::{
     spec::{MAX, Pool},
-    transport::{Output, invoke, runs},
+    transport::{Output, ends_with_spool, invoke, runs},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -61,6 +61,9 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
             "--unshare-all",
             "--die-with-parent",
             "--new-session",
+            // Root could mount all of it again and write.
+            "--cap-drop",
+            "ALL",
             "--",
             "env",
             "TMPDIR=/tmp",
@@ -80,11 +83,25 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(fence[0]))
         .find(|bin| runs(bin))?;
-    Some(
-        std::iter::once(bin.to_str()?.to_owned())
-            .chain(fence[1..].iter().chain(WITH_CACHES).map(|&s| s.to_owned()))
-            .collect(),
-    )
+    let mut words: Vec<_> = std::iter::once(bin.to_str()?)
+        .chain(fence[1..].iter().chain(WITH_CACHES).copied())
+        .map(str::to_owned)
+        .collect();
+    // Docker does outside what it is asked. Docker Desktop has its sockets in the
+    // home folder, and the rules of macOS close all sockets already.
+    if cfg!(target_os = "linux")
+        && let Some(home) = std::env::home_dir()
+    {
+        let at = words.iter().position(|word| word == "--tmpfs")?;
+        for folder in [".docker/desktop", ".docker/run"] {
+            if let Ok(folder) = home.join(folder).canonicalize()
+                && folder.is_dir()
+            {
+                words.splice(at..at, ["--tmpfs".into(), folder.to_str()?.to_owned()]);
+            }
+        }
+    }
+    Some(words)
 }
 
 /// Each ends with code 7, which no check may end with, if it can see the file
@@ -107,7 +124,7 @@ const HARMLESS: &[&[&str]] = &[
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
 pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
     let Some(inside) = &pool.check_inside else {
-        return invoke(check, dir, &[], timeout_ms, MAX, &[]);
+        return ends_with_spool(|| invoke(check, dir, &[], timeout_ms, MAX, &[]));
     };
     // The sandbox would take it for an option of its own, and could open up. The
     // env at the end of one would take it for a variable, and could run nothing.
@@ -131,7 +148,7 @@ pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) ->
         .map(|arg| arg.replace("{seconds}", &seconds).replace("{dir}", folder))
         .chain(check.iter().cloned())
         .collect();
-    invoke(&command, dir, &[], timeout_ms, MAX, &[])
+    ends_with_spool(|| invoke(&command, dir, &[], timeout_ms, MAX, &[]))
 }
 
 /// Try the sandbox before anything depends on it. Some end with code 1 when they

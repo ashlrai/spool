@@ -66,7 +66,9 @@ In the app a press on a job shows the same:
 </picture>
 
 If the program of a check crashes, the check runs once more. A second crash counts as
-not passed. The trace says so with `crashed`, also when the second run was fine.
+not passed. So does a check that does not end in time twice, or prints more than 2 MiB
+twice, if it works without the answer. The trace says so with `crashed`, also when the second
+run was fine.
 
 The queue keeps a copy of the files as they were when you added the job. Adding
 the same job again changes nothing. A changed job needs a new ID.
@@ -91,7 +93,8 @@ awake](#keep-computers-awake) and [frees disk space](storage.md). After the time
 up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
 
-A shift ends with the terminal that you started it in. With `--background` it does not. The
+A shift ends with the terminal that you started it in, and so does a check that it runs. The
+next shift checks that answer again. With `--background` it does not end then. The
 command returns once the shift works, and `spool queue stop` ends it. `spool improve run`
 can do that too. The app and your phone always start a shift this way, so it goes on when
 you quit the app.
@@ -145,7 +148,10 @@ finish first, and if they pass, the job is done after all.
 A job that was too large for every worker can have been split into smaller ones, such as
 `ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
 as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
-that nothing counts twice.
+that nothing counts twice. Together they stay within the budget of the job: each may spend an
+equal share, and the last one, which runs your checks, what they leave. A job whose budget does
+not pay for one call each is not split, and says so. The check of a smaller one only says that
+it changed something, so `spool queue land` takes the whole job, never one of these.
 
 ### Take over a local queue
 
@@ -358,6 +364,10 @@ skips what is there. `--onto` names another branch or commit to start from. A jo
 that an older Spool added does not know its folder, so run the command there and
 name the pool with `--pool`.
 
+A change in a submodule cannot land, but `spool queue patch` gives it to you. If you have a
+branch named `spool`, choose another one than `spool/ready` with `--branch`. Git has no room
+for both.
+
 ## When a job does not get done
 
 What only you can change is also in [your inbox](inbox.md), with a button for each answer.
@@ -371,7 +381,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
-| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID` |
+| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
@@ -393,8 +403,8 @@ at once.
 If the third call ends within five seconds, nobody
 else has to show that the job can be done, because the agent has not even read it. Such a
 rest stays at about ten minutes until somebody else answers, as this computer may be offline.
-`spool status` says until when an agent rests. For a worker without probe support, use
-`spool pool --on ID` to end the rest after checking the worker yourself.
+`spool status` says until when an agent rests. For a worker without probe support, the next
+job after that time tries it, and `spool pool --on ID` ends the rest at once.
 
 ## When everything stands still
 

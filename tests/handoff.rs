@@ -1052,6 +1052,8 @@ fn a_displaced_checkpoint_cannot_supply_a_writer_stage_or_handoff() {
 #[test]
 fn hard_mission_budget_and_pins_still_apply() {
     let mut f = Fixture::new();
+    // A provider that only refuses takes nothing of it.
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
     f.mission["budget"] = json!(2);
     f.invoke(
         &[
@@ -1518,6 +1520,43 @@ fn queue_hands_off_only_the_writer_with_the_same_required_review() {
 }
 
 #[test]
+fn a_result_counts_for_the_agent_that_answered_after_a_way_back() {
+    let mut f = Fixture::new();
+    f.pool["default"] = json!("solo");
+    f.pool["actions"] = json!({"solo":{"writer":"primary"},"next":{"writer":"backup"}});
+    f.mission["attempts"] = json!(1);
+    // Both plans are used up. The first one has room again before the other.
+    fs::write(f.dir.path().join("primary"), "each stop solo").unwrap();
+    fs::write(f.dir.path().join("backup"), "stop").unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "back"], 0);
+    let work = ["queue", "work", "--all-in", "--live", "--learn"];
+    assert_eq!(f.cli(&work, 0)["counts"], json!({"paused":1}));
+    let books = f.dir.path().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&books).unwrap()).unwrap();
+    assert!(
+        ledger["cooldowns"]
+            .as_object_mut()
+            .unwrap()
+            .remove("first")
+            .is_some()
+    );
+    fs::write(&books, ledger.to_string()).unwrap();
+    assert_eq!(f.cli(&work, 0)["counts"], json!({"verified":1}));
+    assert_eq!(f.calls(), "primary\nbackup\nprimary\n");
+    let results = f.dir.path().join(".spool/queue/results.jsonl");
+    let known = fs::read_to_string(results).unwrap();
+    let known: Vec<Value> = known
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(known.len(), 1, "{known:?}");
+    assert_eq!(
+        (&known[0]["way"], &known[0]["passed"]),
+        (&json!("primary"), &json!(true))
+    );
+}
+
+#[test]
 fn queue_refreshes_the_successor_meter_after_a_team_pause() {
     let mut f = Fixture::mirrored_team();
     let ready = f.dir.path().join("ready");
@@ -1763,7 +1802,8 @@ fn forecast_reports_the_missing_budget_in_units() {
     f.pool["resources"]["review"]["units"] = json!(2);
     f.pool["resources"]["primary"]["units"] = json!(3);
     f.pool["resources"]["backup"]["units"] = json!(4);
-    // Both teams fit in isolation. Stopping the primary consumes five units.
+    // Both teams fit in isolation. A useless answer of the primary consumes five units.
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
     f.mission["budget"] = json!(6);
     let preview = handoff_forecast(&f);
     assert_eq!(preview["first_units"], 5);

@@ -63,6 +63,8 @@ create table grants (
 
 -- Added later. What the person calls it, which the scope does not say.
 alter table grants add column if not exists name text;
+-- And how many seats are paid for. 0 is a number that Stripe has not said yet.
+alter table entitlements add column if not exists seats bigint not null default 0;
 
 alter table users enable row level security;
 alter table sessions enable row level security;

@@ -26,8 +26,8 @@ are separate from phone pairing.
    The companion is the smaller page at `/companion`. It shows jobs at work and how
    they ended. Add that page too if you want only that.
 
-This works while the app is open. From a terminal, start the server in your pool's
-folder and leave it running:
+This works while the app is open. If its server ends, the app starts it again within a
+minute. From a terminal, start the server in your pool's folder and leave it running:
 
 ```sh
 spool remote serve --start --leader codex,claude --live --all-in

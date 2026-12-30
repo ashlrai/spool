@@ -118,6 +118,8 @@ export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
   may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
+  /** Why each idle place stands idle, by the key in `src/flow/places.rs`. Working places are left out. */
+  idle_why?:Record<string,string>
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; away?:Job[]; awake?:Awake
@@ -125,8 +127,9 @@ export type Snapshot = {
     hold?:{reason:'update'; until:number}
     /** Jobs that ended longer ago than the ten thousand that are listed. */
     older?:number
-    // Starts again after each shift, until somebody stops it. The last one can have failed.
-    kept?:{error:string|null}|null}
+    // Starts again after each shift, until somebody stops it. The last one can have failed, or
+    // another computer that shares the queue works on it now.
+    kept?:{error:string|null;waits?:string}|null}
   inbox?:Inbox
   /** What stands still, the most expensive first. Nothing while all goes on. */
   still?:Still[]
@@ -290,7 +293,8 @@ export type Operation =
   | {op:'teamForget';id:string;expect:string}
   | {op:'teamSend';id:string;to:string;text:string;replyTo?:string}
   | {op:'teamRead';id:string;kind:'message'|'memory'}
-  | {op:'teamAck'|'teamRespond';id:string}
+  | {op:'teamAck';id:string;leader?:true}
+  | {op:'teamRespond';id:string}
   | {op:'teamWork';poolSha256:string;revision:number;agents:string[];messages:string[]}
   | {op:'providers';refresh:boolean;cloud?:boolean}
   | {op:'offers';refresh:boolean;openUsage?:boolean}

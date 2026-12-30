@@ -302,7 +302,7 @@ fn restore(
             promotion.units == entry.units && promotion.candidate_sha256 == hash(&files)?,
             "changed promotion"
         );
-        spent += entry.units;
+        spent += entry.counted();
         prior = &promotion.passing;
     }
     Ok((files, spent))
@@ -460,7 +460,7 @@ impl Producer<'_> {
                 });
                 history.pending = None;
                 self.persist(&history)?;
-                spent += e.units;
+                spent += e.counted();
                 files = after;
                 checked = true;
             }
@@ -512,11 +512,13 @@ impl Producer<'_> {
             return Ok(Value::Null);
         }
 
+        // Refused calls are told too, although they count on no budget.
+        let promoted: u64 = history.promotions.iter().map(|p| p.units).sum();
         let mut result = json!({"version":1,"id":opts.id,"plan_sha256":suite.fingerprint,
             "source_sha256":hash(&suite.files)?,"current_sha256":hash(&files)?,
             "checks":suite.missions.len(),"passed":history.passing().len(),
             "promotions":history.promotions.iter().map(|p| &p.job).collect::<Vec<_>>(),
-            "budget":budget,"units":spent});
+            "budget":budget,"units":promoted});
         let Some(target) = target else {
             result["status"] = json!(if history.promotions.is_empty() {
                 "already_passing"
@@ -581,10 +583,10 @@ impl Producer<'_> {
         result["job"] = json!(id);
         result["job_status"] = view["status"].clone();
         if opts.enqueue {
-            result["promoted_units"] = json!(spent);
+            result["promoted_units"] = json!(promoted);
         }
         result["units"] = json!(
-            spent
+            promoted
                 .checked_add(view["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?
         );

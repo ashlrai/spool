@@ -20,20 +20,21 @@ spool usage --refresh
 ```text
 At this pace 20% of Codex's week would expire on Sunday at 10 AM.
 
-Window             Used      Left  Units left   Reset/end  Reading
-claude-week      42.00%    58.00%        5800      3d 13h  1s ago
-codex-primary    31.00%    69.00%        6900      4d 13h  1s ago
+Window            Used      Left  Units left   Reset/end  Reading
+claude-week     42.00%    58.00%        5800      3d 13h  1s ago
+codex-week      31.00%    69.00%        6900      4d 13h  1s ago
 Percentages come from providers. Units include local reservations.
 
-claude-week    At this pace Claude's week is used up on Friday at about 1 PM, 21 hours
-               before it starts over. Its last periods ended with 0%, 12% left, the
-               latest first.
-codex-primary  At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
-               period ended with 31% left.
-claude-week    Claude's week had 0% left at its last reset. Over four weeks it was 4% on
-               average, which is under 5%.
-codex-primary  Codex's week had 31% left at its last reset. Over four weeks it was 31% on
-               average, which is not under 5%.
+claude-week   At this pace Claude's week is used up on Friday at about 1 PM, 21 hours
+              before it starts over. Its last periods ended with 0%, 12% left, the
+              latest first.
+codex-week    At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
+              period ended with 31% left.
+
+claude-week   Claude's week had 0% left at its last reset. Over four weeks it was 4% on
+              average, which is under 5%.
+codex-week    Codex's week had 31% left at its last reset. Over four weeks it was 31% on
+              average, which is not under 5%.
 ```
 
 This starts no model. Without `--refresh` you see the last readings. `--watch 120`
@@ -422,4 +423,10 @@ the first one 0. Spool keeps the last list of each tool, and [the leader](lead.m
 offers what is in it.
 
 Some plans start a limit with its first use and name no reset before that. Then give a
-time five minutes ahead.
+time five minutes ahead. A plan that does not have one of the limits at all names it under
+`absent_windows`. It then holds nothing back and is in no table until a reading comes:
+
+```json
+{"version": 1, "observed_at": 1893456000, "absent_windows": ["short"],
+ "windows": {"plan": {"remaining_bps": 6250, "reset_at": 1893474000}}}
+```

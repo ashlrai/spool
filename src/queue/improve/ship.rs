@@ -615,12 +615,11 @@ fn limited(out: &transport::Output, stderr: &str) -> bool {
     refused && (text.contains("api rate limit exceeded") || text.contains("secondary rate limit"))
 }
 
+/// Another header can name this one, so it has to begin a line.
 fn header(text: &str, name: &str) -> Option<u64> {
-    let lower = text.to_ascii_lowercase();
-    let at = lower.find(&name.to_ascii_lowercase())?;
-    let rest = text[at + name.len()..].trim_start_matches([':', ' ', '\t']);
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    let mut lines = text.lines().filter_map(|line| line.split_once(':'));
+    let (_, value) = lines.find(|(said, _)| said.trim().eq_ignore_ascii_case(name))?;
+    value.trim().parse().ok()
 }
 
 fn pause(seconds: u64) {
@@ -637,6 +636,7 @@ fn pause(seconds: u64) {
     thread::sleep(Duration::from_secs(seconds));
 }
 
+/// How long until GitHub answers again, as far as it says so.
 fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
     if let Some(after) = header(said, "retry-after") {
         return after;
@@ -644,16 +644,23 @@ fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
     if let Some(reset) = header(said, "x-ratelimit-reset") {
         return reset.saturating_sub(store::now());
     }
-    if let Ok((out, stderr)) = spoke(dir, &["gh", "api", "-i", "rate_limit"], &[]) {
-        let said = format!("{} {stderr}", String::from_utf8_lossy(&out.stdout));
-        if let Some(after) = header(&said, "retry-after") {
-            return after;
-        }
-        if let Some(reset) = header(&said, "x-ratelimit-reset") {
-            return reset.saturating_sub(store::now());
-        }
+    // GitHub asks for a minute then, and shows this limit nowhere.
+    if said.to_ascii_lowercase().contains("secondary rate limit") {
+        return MOST_WAIT;
     }
-    1u64 << attempt.min(5)
+    // Asking for the limits counts for none of them.
+    let limits = spoke(dir, &["gh", "api", "rate_limit"], &[]).ok();
+    let limits = limits.and_then(|(out, _)| serde_json::from_slice::<Value>(&out.stdout).ok());
+    let used_up = ["core", "graphql", "search"]
+        .into_iter()
+        .filter_map(|name| {
+            let limit = &limits.as_ref()?["resources"][name];
+            (limit["remaining"] == 0).then(|| limit["reset"].as_u64())?
+        });
+    match used_up.max() {
+        Some(reset) => reset.saturating_sub(store::now()),
+        None => 1 << attempt.min(5),
+    }
 }
 
 fn spoke(dir: &Path, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
@@ -709,7 +716,7 @@ fn gh_call(dir: &Path, argv: &[&str], input: &[u8], retry: bool) -> Result<trans
         if out.success || !retry || !reading(argv) || !limited(&out, &stderr) || attempt >= TRIES {
             return Ok(out);
         }
-        let said = format!("{} {stderr}", String::from_utf8_lossy(&out.stdout));
+        let said = format!("{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
         pause(wait_for(dir, &said, attempt));
         attempt += 1;
     }
@@ -1283,7 +1290,9 @@ impl<'a> Hub<'a> {
                 .log
                 .iter()
                 .find(|c| c.commit.as_deref() == Some(commit));
-            if let Some(issue) = change.and_then(|c| c.issue) {
+            // Taken back since then, also if that only goes out with the next request.
+            let kept = |c: &&Change| !self.log.iter().any(|other| other.takes_back(&c.job));
+            if let Some(issue) = change.filter(kept).and_then(|c| c.issue) {
                 body.push_str(&format!("\n\nCloses #{issue}"));
             }
         }

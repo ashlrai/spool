@@ -345,6 +345,7 @@ impl Options {
             limits: Map::new(),
             revision: None,
             source: Default::default(),
+            programs: Default::default(),
         })
     }
 }

@@ -230,6 +230,22 @@ pub(crate) struct Identity {
     // In a trial of a part of a request, the half that this job is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trial: Option<improve::Lot>,
+    // A smaller job says which one it is a piece of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece: Option<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Piece {
+    of: String,
+    /// Whether it has all the files and runs the checks of the whole. The others only show
+    /// that they changed something.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    last: bool,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -250,13 +266,16 @@ pub(crate) struct Entry {
     pub(crate) updated_at: u64,
     pub(crate) status: Status,
     pub(crate) units: u64,
+    /// Of these units, those of calls that a provider refused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    refused: u64,
     pub(crate) action: Option<String>,
     pub(crate) writer: Option<String>,
     /// What its writer worked with. The same worker can have another model by now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     used: Option<name::Use>,
     pub(crate) handoffs: u64,
-    binding: Option<String>,
+    pub(crate) binding: Option<String>,
     pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
     #[serde(default)]
@@ -286,8 +305,24 @@ impl Entry {
         self.writer = writer.map(str::to_owned);
         self.used = writer.and_then(|id| rec.worked_with(id));
         self.handoffs = handoffs;
+        self.refused = rec.refused();
         // The steps beside a record say more only about a call that still runs.
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
+    }
+
+    /// The job that it is a smaller piece of. What counts is the result of that one.
+    pub(crate) fn piece_of(&self) -> Option<&str> {
+        Some(&self.identity.piece.as_ref()?.of)
+    }
+
+    /// Whether its check says something about its change.
+    fn proves(&self) -> bool {
+        self.identity.piece.as_ref().is_none_or(|piece| piece.last)
+    }
+
+    /// What counts on a budget.
+    fn counted(&self) -> u64 {
+        self.units.saturating_sub(self.refused)
     }
 
     /// Whether it goes on by itself.
@@ -618,7 +653,7 @@ impl Queue<'_> {
     pub(crate) fn speaks(&self) -> bool {
         self.dir.join("worker.json").exists()
     }
-    fn stopping(&self) -> Result<bool> {
+    pub(crate) fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
     /// Read one snapshot: another shift can publish or clear the flag.
@@ -905,7 +940,7 @@ impl Queue<'_> {
         Ok(ids)
     }
 
-    fn active_entries(&self) -> Result<Vec<Entry>> {
+    pub(crate) fn active_entries(&self) -> Result<Vec<Entry>> {
         let ids = self.active_ids(true)?;
         let found = spread(&ids, |id| self.get(id));
         let mut entries = Vec::new();
@@ -970,6 +1005,7 @@ impl Queue<'_> {
             view.as_object_mut().map(|row| row.remove("why"));
         }
         view.as_object_mut().map(|row| row.remove("used"));
+        view.as_object_mut().map(|row| row.remove("refused"));
         let tell = |view: &mut Value, used: Option<name::Use>| {
             if let Some(words) = used.and_then(|used| name::in_words(&used)) {
                 view["uses"] = words;
@@ -1378,8 +1414,8 @@ impl Queue<'_> {
         }
         fs::create_dir_all(self.dir.join("jobs"))?;
         let stage = tempfile::tempdir_in(&self.dir)?;
-        materialize(&stage.path().join("source"), &snapshot.files)?;
         let root = stage.path().join("source");
+        snapshot.mission.place(&root, &snapshot.files)?;
         // Flush the frozen inputs before publishing the receipt, each folder
         // once and the drive itself once.
         let mut folders = std::collections::BTreeSet::new();
@@ -1436,6 +1472,7 @@ impl Queue<'_> {
             updated_at: now(),
             status: Status::Queued,
             units: 0,
+            refused: 0,
             action: None,
             writer: None,
             used: None,
@@ -1541,6 +1578,7 @@ impl Queue<'_> {
         // What stopped it is repaired, as far as anybody knows.
         e.why = None;
         self.save_receipt(&old, &e)?;
+        advance::inbox::expect(self, e.plan.as_deref().into_iter())?;
         Ok(serde_json::to_value(e)?)
     }
 

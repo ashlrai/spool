@@ -716,6 +716,13 @@ impl Change {
         self.at = now();
     }
 
+    /// Whether this took the change of that job back.
+    fn takes_back(&self, job: &str) -> bool {
+        self.angle == look::UNDO
+            && self.state == State::Landed
+            && self.repairs.as_deref() == Some(job)
+    }
+
     /// Write down how long each part of its way took. `sent` is the request that
     /// brought it to the branch `to`, if it did not only land here.
     fn arrived(&self, state: &Path, to: &str, sent: Option<flow::Sent>) -> Result<()> {
@@ -1077,6 +1084,45 @@ impl Round<'_> {
         files
     }
 
+    /// What people noted since the last round goes first, in the order of their notes. A plan
+    /// shows it and leaves it for the loop.
+    fn take_ideas(&mut self, plan: bool) -> Result<()> {
+        let inbox = self.dir.join("ideas");
+        if !inbox.try_exists()? {
+            return Ok(());
+        }
+        let mut notes: Vec<_> = fs::read_dir(inbox)?.filter_map(|e| e.ok()).collect();
+        notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        for note in notes {
+            let (area, text): (String, String) = match read(&note.path()) {
+                Ok(idea) => idea,
+                Err(err) => {
+                    eprintln!(
+                        "skipping an unreadable idea in {}; fix or delete it: {err}",
+                        note.path().display()
+                    );
+                    continue;
+                }
+            };
+            if self.program.area(&area).is_some() {
+                let ideas = &mut self.progress.areas.entry(area).or_default().ideas;
+                let idea = Idea {
+                    text,
+                    at: Some(now()),
+                    ..Idea::default()
+                };
+                ideas.insert(0, idea);
+            } else if !plan {
+                eprintln!("dropping an idea for an area that the program does not have: {area:?}");
+            }
+            if !plan {
+                self.save()?;
+                fs::remove_file(note.path())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The next area to ask about: urgent ideas first, then all others, then
     /// whoever waited longest.
     /// Areas being worked on are left alone, and so are any sharing a file. For
@@ -1336,6 +1382,7 @@ impl Round<'_> {
             limits: Map::new(),
             revision: None,
             source: Source::default(),
+            programs: Default::default(),
         };
         (mission, tests)
     }
@@ -1588,6 +1635,7 @@ impl Round<'_> {
             revision: None,
             // Its files are the judge's own folder, but they come from the project.
             source: Source::of(&self.tree.dir),
+            programs: Default::default(),
         };
         self.progress.granted += 2;
         self.save()?;
@@ -1773,7 +1821,7 @@ impl Round<'_> {
                 }
                 let size = |files| crate::prove::size(files).0 as i64;
                 let lines = size(&after) - size(&before);
-                (patch::diff(&before, &after)?, lines)
+                (self.tree.change(&before, &after)?, lines)
             };
             said.push_str(&format!("\n\nSpool-Job: {}\n", change.job));
             if let Some(writer) = &change.by {
@@ -2631,6 +2679,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             p.tree.elsewhere || p.tree.text(&["cat-file", "-e", "HEAD:checks.json"]).is_ok(),
             "this repository has no checks.json. Write one with `spool check --write`, then commit it"
         );
+        p.take_ideas(true)?;
         let mut next = vec![];
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();
@@ -2723,40 +2772,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             });
             continue;
         }
-        for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
-            if item.file_name() != "ideas" {
-                continue;
-            }
-            let mut notes: Vec<_> = fs::read_dir(item.path())?.filter_map(|e| e.ok()).collect();
-            notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
-            for note in notes {
-                let (area, text): (String, String) = match read(&note.path()) {
-                    Ok(idea) => idea,
-                    Err(err) => {
-                        eprintln!(
-                            "skipping an unreadable idea in {}; fix or delete it: {err}",
-                            note.path().display()
-                        );
-                        continue;
-                    }
-                };
-                if p.program.area(&area).is_some() {
-                    let ideas = &mut p.progress.areas.entry(area).or_default().ideas;
-                    let idea = Idea {
-                        text,
-                        at: Some(now()),
-                        ..Idea::default()
-                    };
-                    ideas.insert(0, idea);
-                    p.save()?;
-                } else {
-                    eprintln!(
-                        "dropping an idea for an area that the program does not have: {area:?}"
-                    );
-                }
-                fs::remove_file(note.path())?;
-            }
-        }
+        p.take_ideas(false)?;
         // What Spool noticed about itself goes first to the area with that file.
         crate::rehearsal::hand_over(p.q.state, |file, text| {
             let has = |area: &&Area| area.files.iter().any(|name| name == file);

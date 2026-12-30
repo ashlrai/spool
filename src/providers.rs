@@ -259,7 +259,7 @@ fn cloud() -> Result<Cloud> {
 }
 
 pub(crate) fn present(key: &str) -> bool {
-    std::env::var_os(key).is_some_and(|s| !s.is_empty())
+    std::env::var_os(key).is_some_and(|value| crate::vault::real(&value))
 }
 
 fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Value> {

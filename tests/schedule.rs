@@ -123,6 +123,109 @@ fn an_approved_mission_that_is_due_gets_into_the_queue_once() {
     );
 }
 
+fn approve_while_waiting(example: &Example, before_approval: impl FnOnce()) -> String {
+    let file = example.root().join("nightly.json");
+    let mut approved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let out = example.run(&["schedule", "nightly.json"]);
+    approved["schedules"][0]["mission_sha256"] = out["schedules"]["tidy"]["mission_sha256"].clone();
+    approved["schedules"].as_array_mut().unwrap().pop();
+
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            example
+                .command(&["schedule", "nightly.json", "--for-seconds", "20"])
+                .output()
+                .unwrap()
+        });
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(example.jobs(), 0);
+        before_approval();
+        let replacement = file.with_extension("tmp");
+        fs::write(&replacement, approved.to_string()).unwrap();
+        fs::rename(replacement, file).unwrap();
+
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut jobs = example.jobs();
+        while jobs == 0 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(100));
+            jobs = example.jobs();
+        }
+        example.run(&["stop"]);
+        let output = waiting.join().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{error}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(jobs, 1, "no job within ten seconds: {result}");
+        let job = result["added"][0].as_str().unwrap();
+        assert_eq!(result["added"], json!([job]));
+        assert_eq!(example.run(&["status", job])["status"], "queued");
+        assert_eq!(
+            result["schedules"],
+            json!({"tidy": {"state":"queued", "job":job}})
+        );
+        error
+    })
+}
+
+#[test]
+fn an_approved_schedule_edit_wakes_the_waiting_command() {
+    approve_while_waiting(&Example::new(""), || {});
+}
+
+#[test]
+fn a_waiting_schedule_recovers_after_an_invalid_edit() {
+    let example = Example::new("");
+    let file = example.root().join("nightly.json");
+    let error = approve_while_waiting(&example, || {
+        fs::write(&file, "{").unwrap();
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(example.jobs(), 0);
+    });
+    // A watcher that overlooked the broken file could also have queued the job.
+    assert_eq!(error.matches("invalid").count(), 1, "{error}");
+
+    fs::write(file, "{").unwrap();
+    let start = Instant::now();
+    let out = example
+        .command(&["schedule", "nightly.json", "--for-seconds", "20"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("invalid"), "{error}");
+}
+
+#[test]
+fn a_mission_edit_during_a_precheck_keeps_the_other_schedules_result() {
+    let example = Example::new("open('later.json', 'w').write('{}')\nsys.exit(3)");
+    example.approve_what_it_names();
+    let root = example.root();
+    let mut list: Value =
+        serde_json::from_slice(&fs::read(root.join("nightly.json")).unwrap()).unwrap();
+    let schedules = list["schedules"].as_array_mut().unwrap();
+    schedules[0]["mission"] = json!("../mission.json");
+    schedules[0]["precheck"] = json!(["python3", "-I", "../precheck.py"]);
+    schedules[1]["enabled"] = json!(true);
+    schedules[1]["mission"] = json!("later.json");
+    // Look at later before tidy creates its missing mission in the schedules folder.
+    schedules.reverse();
+    fs::create_dir(root.join("plans")).unwrap();
+    fs::write(root.join("plans/nightly.json"), list.to_string()).unwrap();
+
+    let out = example.run(&["schedule", "plans/nightly.json", "--for-seconds", "5"]);
+    assert_eq!(
+        out["schedules"]["later"]["state"], "mission_changed",
+        "{out}"
+    );
+    // Tidy has already used its due time and says nothing on the second look.
+    assert_eq!(
+        out["schedules"]["tidy"]["state"], "precheck_failed",
+        "{out}"
+    );
+    assert_eq!(example.jobs(), 0);
+}
+
 #[test]
 fn a_schedule_says_why_nothing_was_added() {
     let example = Example::new("sys.exit(3)");

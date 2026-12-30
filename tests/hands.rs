@@ -1189,6 +1189,32 @@ fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
 }
 
 #[test]
+fn a_text_to_find_does_not_match_inside_a_reference() {
+    let button = view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![button],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let line = view.target("Add").unwrap().expect("button");
+    let code = line.reference.strip_prefix('@').expect("reference");
+    assert!(view.matching(code).is_empty(), "{code}");
+    assert_eq!(view.matching(&line.reference).len(), 2);
+    assert_eq!(view.matching("add").len(), 2);
+}
+
+#[test]
 fn matching_only_quotes_a_value_that_matches() {
     let field = |name: &str, value: &str| view::Part {
         role: "TextArea".into(),

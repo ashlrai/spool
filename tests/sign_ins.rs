@@ -330,6 +330,46 @@ fn a_refused_key_gets_one_more_call_before_a_person_is_needed() {
 }
 
 #[test]
+fn a_refused_key_says_nothing_about_another_key_of_the_same_provider() {
+    let mut place = Place::new();
+    let mut second = place.pool["resources"]["openai"].clone();
+    let own = [json!("--key"), json!("SECOND_PROJECT")];
+    second["command"].as_array_mut().unwrap().extend(own);
+    place.pool["resources"]["second"] = second;
+    place.pool["actions"]["second"] = json!({"writer":"second"});
+    let refused = |place: &mut Place, worker: &str| {
+        place.says("openai", REFUSED);
+        place.run(worker);
+        place.later();
+        place.run(worker);
+        place.says("openai", ANSWER);
+    };
+    let asks = |place: &Place| -> Vec<String> {
+        let entries = place.cli(&["inbox"])["entries"].take();
+        let ours = entries.as_array().unwrap().iter();
+        let ours = ours.filter(|entry| entry["kind"] == "signin");
+        ours.map(|entry| entry["ask"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    refused(&mut place, "openai");
+    assert_eq!(
+        asks(&place),
+        ["Replace the key of OpenAI on this computer."]
+    );
+    assert_eq!(place.run("second")["status"], "verified");
+    assert_eq!(asks(&place).len(), 1);
+    // And the other way round.
+    place.later();
+    assert_eq!(place.run("openai")["status"], "verified");
+    refused(&mut place, "second");
+    assert_eq!(
+        asks(&place),
+        ["Replace the key of OpenAI (SECOND_PROJECT) on this computer."]
+    );
+    assert_eq!(place.run("openai")["status"], "verified");
+}
+
+#[test]
 fn a_limit_rests_until_the_time_that_its_provider_named() {
     for (named, rests) in [(7200, 7200), (40 * 24 * 3600, 300), (0, 300)] {
         let mut place = Place::new();
@@ -342,6 +382,19 @@ fn a_limit_rests_until_the_time_that_its_provider_named() {
         let paused = place.ledger()["cooldowns"]["openai"].as_u64().unwrap();
         assert!(paused.abs_diff(now() + rests) < 30, "{named}: {paused}");
     }
+}
+
+#[test]
+fn a_limit_of_one_model_pauses_its_worker_and_not_its_account() {
+    let mut place = Place::new();
+    let until = now() + 7200;
+    let said =
+        format!(r#"75 {{"version":1,"status":"quota_paused","resets_at":{until},"of":"model"}}"#);
+    place.says("openai", &said);
+    place.run("openai");
+    let ledger = place.ledger();
+    assert_eq!(ledger["rests"]["openai"]["until"], until);
+    assert_eq!(ledger["cooldowns"], Value::Null, "{ledger}");
 }
 
 #[test]
@@ -391,6 +444,50 @@ fn one_press_opens_the_sign_in_and_the_entry_goes_when_it_works() {
         window.contains("Sign in to Grok Build on this computer."),
         "{window}"
     );
+}
+
+/// What a shift found just before, and what nobody could ask, says nothing about the
+/// person who has signed in since.
+#[test]
+fn a_report_from_before_the_sign_in_does_not_count() {
+    let mut place = Place::new();
+    let root = place.root().to_owned();
+    fs::write(root.join("person"), "").unwrap();
+    let state =
+        |said: &Value, host: &str| said["machines"][host]["providers"]["grok"]["state"].clone();
+    let before = place.cli(&["access", "--refresh"]);
+    assert_eq!(state(&before, "local"), "signed_out");
+    let scan = fs::read_dir(root.join(".spool/inventory"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with(".scan.lock"))
+        .unwrap();
+    // As the shift does every ten minutes.
+    let scan = fs::File::open(scan).unwrap();
+    scan.lock().unwrap();
+    std::thread::scope(|scope| {
+        let press = scope.spawn(|| place.cli(&["access", "--sign-in", "grok"]));
+        while !root.join("signed-in").exists() {
+            assert!(!press.is_finished(), "{}", press.join().unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        scan.unlock().unwrap();
+        let said = press.join().unwrap();
+        assert_eq!(said["state"], "signed_in", "{said}");
+    });
+
+    // The other computer answers once and never again.
+    place.pool["resources"]["grok"]["host"] = json!("peer");
+    let ssh = "#!/bin/sh\n[ \"$1\" = -t ] || { cat \"$HOME/report\" && rm \"$HOME/report\"; }\n";
+    fs::write(root.join("bin/ssh"), ssh).unwrap();
+    let report = json!({"version":1,"observed_at":now(),"platform":"linux",
+        "providers":{"grok":{"state":"signed_out","evidence":"status"}}});
+    fs::write(root.join("report"), report.to_string()).unwrap();
+    let before = place.cli(&["access", "--refresh", "--host", "peer"]);
+    assert_eq!(state(&before, "peer"), "signed_out");
+    let said = place.cli(&["access", "--sign-in", "grok", "--host", "peer"]);
+    assert_eq!(said["state"], "unknown", "{said}");
 }
 
 #[test]

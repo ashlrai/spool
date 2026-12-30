@@ -124,7 +124,7 @@ test('after a mistake the line stays, after a cut or a silence the next question
     await assert.rejects(query('SELECT 1'), code('42P01'))
     assert.deepEqual(await query('SELECT 2'), [])
     assert.equal(seen.lines, 1)
-    await assert.rejects(query('SELECT 3'), code('line'))
+    await assert.rejects(query('UPDATE plan SET done = true'), code('line'))
     await assert.rejects(query('SELECT 4'), code('time'))
     assert.deepEqual(await query('SELECT 5'), [])
     assert.equal(seen.lines, 3)
@@ -207,6 +207,11 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
       await Promise.all([store.saveEntitlement(event(at + 1, 'canceled')), other.saveEntitlement(event(at, 'active'))])
       assert.equal((await store.entitlement('u1')).status, 'canceled')
     }
+    // The seats of the last one stay, and one that says none has none.
+    await store.saveEntitlement({ ...event(191, 'active'), seats: 5 })
+    assert.equal(Number((await other.entitlement('u1')).seats), 5)
+    await store.saveEntitlement(event(191, 'canceled'))
+    assert.equal(Number((await other.entitlement('u1')).seats), 0)
     // Two of one second both count, and so does one that does not say when it was.
     for (const [at, status, now = status] of [[191, 'active'], [undefined, 'past_due'], [190, 'active', 'past_due'], [191, 'active']]) {
       await other.saveEntitlement(event(at, status))

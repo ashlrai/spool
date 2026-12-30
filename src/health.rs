@@ -251,7 +251,7 @@ pub(crate) fn inspect_dispatch<'a>(
     ledger: &Ledger,
     checked: &Map<Observation>,
 ) -> Map<Observation> {
-    let needs = |id: &str| rests::needs_probe(ledger, id);
+    let needs = |id: &str| rests::needs_probe(pool, ledger, id);
     inspect_with(
         pool,
         state,
@@ -277,15 +277,12 @@ pub(crate) fn inspect_dispatch<'a>(
 }
 
 fn recovery_probe(pool: &Pool, state: &Path, id: &String, first: bool) -> Observation {
-    if !pool.resources[id].probe {
-        return Observation::unknown("probe_unsupported");
-    }
     let mut lease = None;
     let claimed = change(state, |ledger| {
         let at = now();
         let mut trial = ledger.clone();
         trial.first = first;
-        if rests::needs_probe(ledger, id)
+        if rests::needs_probe(pool, ledger, id)
             && trial.stage_at(pool, std::slice::from_ref(id), at).is_ok()
         {
             let end = at + 60;
@@ -369,11 +366,12 @@ pub(crate) fn back(away: &BTreeSet<String>, reports: &Map<Observation>) -> bool 
 }
 
 pub(crate) fn require_recovery<'a>(
+    pool: &Pool,
     reports: &Map<Observation>,
     ledger: &Ledger,
     ids: impl Iterator<Item = &'a String>,
 ) -> Result<()> {
-    for id in ids.filter(|id| rests::needs_probe(ledger, id)) {
+    for id in ids.filter(|id| rests::needs_probe(pool, ledger, id)) {
         reports
             .get(id)
             .context("missing recovery probe")?

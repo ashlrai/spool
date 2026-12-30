@@ -50,6 +50,21 @@ fn elsewhere(repo: &Path, full: &str) -> Option<String> {
     Some(block.lines().next()?.strip_prefix("worktree ")?.into())
 }
 
+/// A branch of the project that leaves no room for this one. Git keeps branches like files
+/// in folders, so `spool` and `spool/ready` cannot both be there.
+fn in_the_way(repo: &Path, full: &str) -> Option<String> {
+    let below = format!("{full}/");
+    let above = full.match_indices('/').skip(2).map(|(at, _)| &full[..at]);
+    let names: Vec<_> = above.chain([&*below]).collect();
+    let args = [&["for-each-ref", "--format=%(refname)"], &*names].concat();
+    let out = transport::project_git(repo, &args, &[], None).ok()?.stdout;
+    let out = String::from_utf8(out).ok()?;
+    let mut found = out
+        .lines()
+        .filter(|name| names.contains(name) || name.starts_with(&below));
+    Some(found.next()?.strip_prefix("refs/heads/")?.into())
+}
+
 impl Tree {
     pub(super) fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
         transport::project_git(&self.dir, args, input, None)
@@ -133,7 +148,12 @@ impl Tree {
                     Some(other) => bail!(
                         "`{branch}` is in use in {other}, such as by another factory. Go on there, or name another `branch` in improve.json"
                     ),
-                    None => bail!("cannot create `{branch}`. Commit your project first"),
+                    None => match in_the_way(repo, &full) {
+                        Some(other) => bail!(
+                            "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
+                        ),
+                        None => bail!("cannot create `{branch}`. Commit your project first"),
+                    },
                 }
             }
         }
@@ -495,6 +515,31 @@ impl Tree {
                 None => {}
             }
         }
+    }
+
+    /// What a job changed, as a patch for this branch. It is empty if only line ends differ.
+    /// A job can start from a draft that nobody committed. Git needs that file to know
+    /// where a change belongs. Otherwise it takes lines that look the same, which can be
+    /// those of another function.
+    pub(super) fn change(&self, before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
+        let (mut before, mut after) = (before.clone(), after.clone());
+        after.retain(|name, text| before.get(name) != Some(&*text));
+        before.retain(|name, _| after.contains_key(name));
+        for (name, was) in &mut before {
+            let now = after.get_mut(name).context("missing file")?;
+            let there = self.git(&["cat-file", "blob", &format!("HEAD:{name}")], &[]);
+            let there = there.map_or(vec![], |out| out.stdout);
+            (*was, *now) = as_kept(&there, was, now);
+            if there != was.as_bytes() {
+                let args = ["hash-object", "-w", "--no-filters", "--stdin"];
+                let kept = self.git(&args, was.as_bytes())?;
+                ensure!(kept.success, "cannot keep what {name} was before");
+            }
+        }
+        if before == after {
+            return Ok(vec![]);
+        }
+        patch::diff(&before, &after)
     }
 
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
@@ -1083,6 +1128,16 @@ impl Tree {
         self.text(&["reset", "--hard", "HEAD"])?;
         landing
     }
+}
+
+/// A file before and after a change, with the line ends it has in the repository. Git can
+/// give a checkout others, and does so by itself on Windows.
+pub(super) fn as_kept(there: &[u8], before: &str, after: &str) -> (String, String) {
+    let crlf = |text: &[u8]| text.windows(2).any(|two| two == b"\r\n");
+    if !crlf(before.as_bytes()) || crlf(there) {
+        return (before.into(), after.into());
+    }
+    (before.replace("\r\n", "\n"), after.replace("\r\n", "\n"))
 }
 
 /// The commit of each change that fits, and why some were taken out.

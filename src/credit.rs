@@ -31,7 +31,7 @@ const KEPT: usize = 12;
 pub(crate) struct Credit {
     /// In millionths of a dollar, without what calls cost since somebody said it.
     left: u64,
-    of: u64,
+    pub(crate) of: u64,
     /// Nobody knows it if nothing is left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ends_at: Option<u64>,

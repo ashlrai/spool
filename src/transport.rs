@@ -20,7 +20,8 @@ pub(crate) use unix::{end, ended};
 #[cfg(windows)]
 pub(crate) use windows::{end, ended, wait_stdio};
 
-/// While `spool check` runs, Ctrl-C and SIGTERM end every command it started.
+/// While `spool check` runs, Ctrl-C, SIGTERM and a terminal that closes end every
+/// command it started.
 pub(crate) struct Watch;
 
 impl Watch {
@@ -38,6 +39,21 @@ impl Drop for Watch {
     }
 }
 
+/// Run a check of a shift or a single run on this thread. A signal that ends Spool ends
+/// it too, because then nobody waits for its result or knows when its time is up. An
+/// agent hears of that by itself and first saves its sign-in, so no signal ends one. On
+/// Windows both are in a job that ends with Spool, whatever ended it.
+pub(crate) fn ends_with_spool<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        unix::ends_with_spool(run)
+    }
+    #[cfg(windows)]
+    {
+        run()
+    }
+}
+
 pub(crate) fn interrupted() -> bool {
     #[cfg(unix)]
     {
@@ -49,12 +65,10 @@ pub(crate) fn interrupted() -> bool {
     }
 }
 
-/// Leave with the code a shell expects, if a signal asked `spool check` to stop.
+/// Leave if a signal asked for it.
 pub(crate) fn leave_if_interrupted() {
     #[cfg(unix)]
-    if let Some(code) = unix::interrupt_code() {
-        std::process::exit(code);
-    }
+    unix::leave_if_interrupted();
 }
 
 // Use the standard local installer name when generating commands. Literal
@@ -619,8 +633,14 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         } else {
             value
         };
-        // The operator's pool named it, so a key kept in the vault will do.
-        let value = value.or_else(|| crate::vault::variable(key).map(Into::into));
+        // The operator's pool named it, so a key kept in the vault will do. Without
+        // one, an empty value stays, because to some programs it says something.
+        let value = match value {
+            Some(value) if crate::vault::real(&value) => Some(value),
+            other => crate::vault::variable(key)
+                .map(Into::into)
+                .or(other.filter(|value| value.is_empty())),
+        };
         if let Some(value) = value {
             command.env(key, value);
         }
