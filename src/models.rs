@@ -60,3 +60,112 @@ pub fn annotate<'a>(pool: &Pool, keys: impl Iterator<Item = &'a String>, value: 
         value["picked"] = json!(picked)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picked(command: Value, uses: Value) -> Result<Resource> {
+        let mut r: Resource = serde_json::from_value(json!({
+            "group":"test", "command":command, "units":1, "context_bytes":1024
+        }))?;
+        r.pick = Some(serde_json::from_value(json!({"uses":uses, "exact":uses}))?);
+        Ok(r)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_model_replaces_inline_and_repeated_flags() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().canonicalize()?.join("args.json");
+        let script = r#"import json, sys
+sys.stdin.read()
+with open(sys.argv[1], "w") as f:
+    json.dump(sys.argv[2:], f)"#;
+        let r = picked(
+            json!([
+                crate::transport::PYTHON,
+                "-I",
+                "-S",
+                "-B",
+                "-c",
+                script,
+                path,
+                "--model=old",
+                "--model",
+                "older",
+                "--effort=low",
+                "--fast=true",
+                "--",
+                "--model=literal"
+            ]),
+            json!({"model":"new", "effort":"high"}),
+        )?;
+        let out = crate::transport::worker(&r, Some((b"{}", 60_000)), None, None)?;
+        assert!(out.success);
+        let args: Vec<String> = serde_json::from_slice(&std::fs::read(path)?)?;
+        assert_eq!(
+            args,
+            [
+                "--model",
+                "new",
+                "--effort",
+                "high",
+                "--",
+                "--model=literal"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pick_keeps_the_program_and_appends_only_the_chosen_options() -> Result<()> {
+        let mut r = picked(
+            json!([
+                "--model",
+                "--model",
+                "old",
+                "--model",
+                "older",
+                "--model-name=keep",
+                "--effort",
+                "low",
+                "--effort",
+                "medium",
+                "--fast",
+                "--fast",
+                "--fastest"
+            ]),
+            json!({"model":"new", "fast":true}),
+        )?;
+        assert_eq!(
+            command(&r),
+            [
+                "--model",
+                "--model-name=keep",
+                "--fastest",
+                "--model",
+                "new",
+                "--fast"
+            ]
+        );
+        r.pick = None;
+        assert_eq!(command(&r), r.command);
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_value_cannot_consume_the_separator() -> Result<()> {
+        let r = picked(
+            json!(["worker", "--effort", "--", "--model", "literal", "--fast"]),
+            json!({"model":"new", "fast":true}),
+        )?;
+        assert_eq!(
+            command(&r),
+            [
+                "worker", "--model", "new", "--fast", "--", "--model", "literal", "--fast"
+            ]
+        );
+        Ok(())
+    }
+}
