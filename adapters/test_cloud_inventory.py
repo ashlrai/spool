@@ -177,7 +177,7 @@ class InventoryTests(unittest.TestCase):
         self.assertIsNone(row["active_local"])
 
     def test_claude_ignores_unsupported_agent_flags(self):
-        for heading in ("Unsupported options:", "  Removed Flags:"):
+        for heading in ("Unsupported options:", "  Removed Flags:", "Unsupported:", "  Removed:"):
             help_text = (f"Usage: claude agents [options]\n{heading}\n    --setting-sources <list>\n"
                          "Options:\n  --json")
             row = self.inspect("claude", "Commands:\n  agents [options]",
