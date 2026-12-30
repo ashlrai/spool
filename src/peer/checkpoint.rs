@@ -3,12 +3,20 @@
 //! Only an allowlist is read. Pairing books, vault files, auth, config, push
 //! and chat state, and any other `.spool` path stay out. Unknown names inside
 //! an allowlisted folder refuse the export rather than travel with it.
+//!
+//! A standby takes it only into a factory without jobs, and as a whole: they all appear
+//! at once, after everything they rely on is there.
+use crate::{
+    queue::Queue,
+    store::{self, Ledger},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -32,6 +40,8 @@ const RUN_FILES: &[&str] = &["record.json"];
 /// What a standby does not need: the lock of this computer, and what agents did here step by
 /// step and in apps, which can name private things.
 const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
+/// Lists of the plans that are still open. Each computer makes its own from the plans.
+const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
 /// How the names of files begin that are not finished yet. A crash can leave one behind.
 const UNFINISHED: &str = ".tmp";
 
@@ -83,6 +93,134 @@ pub fn parse(bytes: &[u8]) -> Result<Checkpoint> {
 pub fn read_file(path: &Path) -> Result<Value> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     Ok(serde_json::to_value(parse(&bytes)?)?)
+}
+
+/// Put a checkpoint into a factory that has no jobs. After an error it still has none, and
+/// the same checkpoint can be tried again.
+pub fn restore(state: &Path, file: &Path) -> Result<Value> {
+    let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
+    let checkpoint = parse(&bytes)?;
+    let spent: Option<Ledger> = checkpoint
+        .capacity
+        .clone()
+        .map(serde_json::from_value)
+        .transpose()
+        .context("invalid checkpoint")?;
+    fs::create_dir_all(state)?;
+    let root = state_root(state)?;
+    let dir = root.join("queue");
+    inspect(&root, &dir)?;
+    // Whoever adds a job waits until the ones from the checkpoint are there.
+    let _alone = Queue::new(&root).edit()?;
+    let jobs = dir.join("jobs");
+    ensure!(
+        !exists_dir(&root, &jobs)? || names(&root, &jobs)?.is_empty(),
+        "this factory has jobs of its own, and a checkpoint would hide them. Restore it into \
+         a new one"
+    );
+    let stage = tempfile::tempdir_in(&dir)?;
+    let staged = stage.path().join("jobs");
+    fs::create_dir(&staged)?;
+    for job in &checkpoint.jobs {
+        fs::create_dir(staged.join(&job.id))?;
+        for (name, text) in &job.files {
+            fresh(&staged.join(&job.id).join(name), text)?;
+        }
+    }
+    let mut beside = BTreeMap::new();
+    for run in &checkpoint.runs {
+        for (name, text) in &run.files {
+            let path = root.join("runs").join(&run.id).join(name);
+            beside.insert(path, text.clone());
+        }
+    }
+    for (folder, plans) in [
+        ("plans", &checkpoint.plans),
+        ("registered", &checkpoint.registered),
+    ] {
+        for plan in plans {
+            let path = dir.join(folder).join(format!("{}.json", plan.id));
+            beside.insert(path, serde_json::to_string_pretty(&plan.body)?);
+        }
+    }
+    // A restore that was cut off can have left some of them. Nothing else may be there.
+    let mut missing = Vec::new();
+    for (path, text) in &beside {
+        match inspect(&root, path)? {
+            None => missing.push((path, text)),
+            Some(_) => ensure!(
+                read_text(&root, path)? == *text,
+                "this factory has another {}",
+                path.strip_prefix(&root).unwrap_or(path).display()
+            ),
+        }
+    }
+    if let Some(mut spent) = spent {
+        store::change(&root, |here| {
+            // What a person chose on this computer stays.
+            spent.off.extend(here.off.iter().cloned());
+            spent.uses.append(&mut here.uses.clone());
+            ensure!(
+                here.spent.is_empty() && here.pending.is_empty()
+                    || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?,
+                "this factory has already counted calls of its own"
+            );
+            *here = spent;
+            Ok(())
+        })?;
+    }
+    for (path, text) in missing {
+        place(path, text)?;
+    }
+    // Whoever reads a run locks it first, and `queue patch` does not make that file.
+    for run in &checkpoint.runs {
+        store::lock_file(&root.join("runs").join(&run.id).join("lock"))?;
+    }
+    // A plan that has not begun relies on this folder, and has nothing in it yet.
+    fs::create_dir_all(dir.join("plans"))?;
+    if checkpoint.paused {
+        place(&dir.join("paused"), "")?;
+    }
+    // The next shift makes the list of open jobs anew. The one in the checkpoint can be a
+    // moment older than the jobs, and one that is missing there would never be done.
+    gone(fs::remove_dir_all(dir.join("active")))?;
+    gone(fs::remove_dir(&jobs))?;
+    store::sync_directory(&staged)?;
+    store::rename(&staged, &jobs)?;
+    store::sync_directory(&dir)?;
+    Ok(json!({
+        "version": VERSION,
+        "status": "restored",
+        "jobs": checkpoint.jobs.len(),
+        "runs": checkpoint.runs.len(),
+        "paused": checkpoint.paused,
+    }))
+}
+
+/// Writes a file that must not be there, also not under a name that only differs in case.
+fn fresh(path: &Path, text: &str) -> Result<()> {
+    fs::create_dir_all(path.parent().context("refused path")?)?;
+    let mut file = fs::File::create_new(path)?;
+    file.write_all(text.as_bytes())?;
+    store::sync_file(&file)
+}
+
+/// Writes a file so that it is there as a whole or not at all.
+fn place(path: &Path, text: &str) -> Result<()> {
+    let dir = path.parent().context("refused path")?;
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(text.as_bytes())?;
+    store::replace(file, path)?;
+    store::sync_directory(dir)
+}
+
+/// What is not there needs no removing.
+fn gone(removed: std::io::Result<()>) -> Result<()> {
+    match removed {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 fn collect(state: &Path) -> Result<Checkpoint> {
@@ -148,6 +286,7 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
         for path in job.files.keys() {
             allowed_job_path(path)?;
         }
+        ensure!(whole(&job.files), "job is missing mission or receipt");
     }
     for id in &checkpoint.active {
         job_id(id)?;
@@ -203,11 +342,12 @@ fn job_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
             bail!("unrecognized job file {name}");
         }
     }
-    ensure!(
-        files.contains_key("mission.json") && files.contains_key("receipt.json"),
-        "job is missing mission or receipt"
-    );
+    ensure!(whole(&files), "job is missing mission or receipt");
     Ok(files)
+}
+
+fn whole(job: &BTreeMap<String, String>) -> bool {
+    job.contains_key("mission.json") && job.contains_key("receipt.json")
 }
 
 fn run_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
@@ -262,7 +402,8 @@ fn named_json(root: &Path, dir: &Path) -> Result<Vec<Named>> {
         return Ok(out);
     }
     for name in finished(root, dir)? {
-        if name.ends_with(".lock") || name.ends_with(".part") {
+        if name.ends_with(".lock") || name.ends_with(".part") || PLAN_LISTS.contains(&name.as_str())
+        {
             continue;
         }
         let Some(id) = name.strip_suffix(".json") else {

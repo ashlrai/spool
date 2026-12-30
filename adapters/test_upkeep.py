@@ -393,6 +393,95 @@ class UpkeepTests(unittest.TestCase):
                     u.discover("grok", self.root)
             alias.unlink()
 
+    @unittest.skipIf(os.name == "nt", "POSIX native symlinks")
+    def test_grok_in_its_own_bin_folder_is_the_maker_layout(self):
+        folder = self.home / ".grok/downloads"
+        folder.mkdir(parents=True)
+        binary = folder / "grok-macos-aarch64"
+        binary.touch()
+        binary.chmod(0o755)
+        alias = self.home / ".grok/bin/grok"
+        alias.parent.mkdir()
+        alias.symlink_to(Path("../downloads/grok-macos-aarch64"))
+        with (
+            patch.dict(os.environ, {"PATH": str(alias.parent)}),
+            patch.object(u, "signed"),
+            patch.object(u, "probed", return_value="1.0.116"),
+        ):
+            found = u.discover("grok", self.root)
+        self.assertEqual((found.current, found.manager, found.path), ("1.0.116", "native", alias))
+
+    @unittest.skipIf(os.name == "nt", "POSIX native symlinks")
+    def test_grok_unified_agent_host_layout_is_the_maker_layout(self):
+        folder = self.home / ".grok/downloads"
+        folder.mkdir(parents=True)
+        binary = folder / "agent-host-1.0.116-macos-aarch64"
+        binary.touch()
+        binary.chmod(0o755)
+        host = self.home / ".grok/bin/agent-host"
+        host.parent.mkdir()
+        host.symlink_to(Path("../downloads") / binary.name)
+        alias = host.with_name("grok")
+        alias.symlink_to("agent-host")
+        self.grok.path.symlink_to(alias)
+        with patch.object(u, "signed"), patch.object(u, "probed", return_value="1.0.116"):
+            found = u.discover("grok", self.root)
+        self.assertEqual((found.current, found.manager), ("1.0.116", "native"))
+
+    @unittest.skipIf(os.name == "nt", "POSIX native binaries")
+    def test_lms_commit_only_version_says_how_to_update(self):
+        folder = self.home / ".lmstudio/bin"
+        folder.mkdir(parents=True)
+        exe = folder / "lms"
+        exe.write_text("#!/bin/sh\necho 'CLI commit: abcdef0'\n")
+        exe.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": str(folder)}), patch.object(u, "signed"):
+            row = self.cli("--check", "--tool", "lms")["lms"]
+        self.assertEqual((row["state"], row["detail"]), ("manual", "update_lms_with_lm_studio"))
+        self.assertIsNone(row["current"])
+
+    def test_lmstudio_ahead_of_its_cask_receipt_uses_the_app_updater(self):
+        self.bundle(u.MAC_APPS / "LM Studio.app", "lm-studio", "0.4.32+3")
+        (self.brew / "Caskroom/lm-studio/0.4.31,2").mkdir(parents=True)
+        with patch.object(u, "release", return_value="0.4.33+1"):
+            row = self.cli("--check", "--tool", "lm-studio")["lm-studio"]
+        self.assertEqual(
+            (row["state"], row["detail"], row["manager"], row["current"]),
+            ("manual", "use_vendor_updater", "app", "0.4.32+3"),
+        )
+
+    def test_lmstudio_keeps_the_cask_receipt_that_matches_the_app(self):
+        self.bundle(u.MAC_APPS / "LM Studio.app", "lm-studio", "0.4.32+3")
+        cask = self.brew / "Caskroom/lm-studio"
+        (cask / "0.4.31,2").mkdir(parents=True)
+        (cask / "0.4.32,3").mkdir()
+        found = u.mac_app("lm-studio")
+        self.assertEqual((found.manager, found.receipt, found.current), ("homebrew-cask", "0.4.32,3", "0.4.32+3"))
+
+    @unittest.skipIf(os.name == "nt", "POSIX path checks")
+    def test_unknown_grok_lms_and_lmstudio_layouts_stay_blocked(self):
+        stranger = self.root / "elsewhere"
+        stranger.mkdir()
+        grok = stranger / "grok"
+        grok.touch()
+        grok.chmod(0o755)
+        lms = stranger / "lms"
+        lms.touch()
+        lms.chmod(0o755)
+        self.bundle(u.MAC_APPS / "LM Studio.app", "lm-studio", "0.4.30+1")
+        cask = self.brew / "Caskroom/lm-studio"
+        (cask / "0.4.31,2").mkdir(parents=True)
+        (cask / "0.4.32,3").mkdir()
+        with patch.object(u, "command") as launch:
+            with patch.dict(os.environ, {"PATH": str(stranger)}):
+                grok_row = self.cli("--apply", "--tool", "grok")["grok"]
+                lms_row = self.cli("--apply", "--tool", "lms")["lms"]
+            studio = self.cli("--apply", "--tool", "lm-studio")["lm-studio"]
+        self.assertEqual((grok_row["state"], grok_row["detail"]), ("blocked", "unrecognized_path"))
+        self.assertEqual((lms_row["state"], lms_row["detail"]), ("blocked", "unrecognized_path"))
+        self.assertEqual((studio["state"], studio["detail"]), ("blocked", "manager_version_mismatch"))
+        launch.assert_not_called()
+
     def test_nonzero_install_requires_a_verified_postcondition_and_never_replays(self):
         newer = u.Install("grok", "1.0.116", "native", self.grok.path)
         with (
