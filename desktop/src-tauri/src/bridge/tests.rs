@@ -2397,12 +2397,16 @@ fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Re
     assert!(!app.unattended());
     drop(shift);
 
-    // Turned off, it reads nothing.
+    // Turned off, it reads nothing, and the readings are kept current all the same
+    // once the window has not asked for a while.
     app.handle("", Request::MenuBar { on: Some(false) })?;
+    app.look.lock().unwrap().alone = false;
     later(&app);
     assert_eq!(app.glance(), None);
     assert!(!app.unattended());
     assert!(app.look.lock().unwrap().asked.elapsed() >= glance::EVERY);
+    app.look.lock().unwrap().asked = Instant::now().checked_sub(glance::SILENT).unwrap();
+    assert!(app.unattended());
     app.handle("", Request::MenuBar { on: Some(true) })?;
     // Facts of a pool that changed since the person chose it are not shown.
     fs::write(&ws.file, b"{}")?;
