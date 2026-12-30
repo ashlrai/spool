@@ -76,8 +76,8 @@ how old everything is. It goes on by itself once there is a connection again.
   waits in **Inbox**. Open the inbox to answer it. A stale reading shows what was last seen, not
   what is working now. Coming back to the page keeps the view you chose.
 - The host groups describe worker configuration, not where a call ran. Jobs lists up to 60
-  jobs of this pool, and what is open goes on after an edit of it. Home queue totals can
-  include more.
+  jobs of this pool, and what is open goes on after an edit of it. What runs comes first,
+  then what is stuck, what waits and the latest results. Home queue totals can include more.
 - **Persistent agents** have a list of their own, with the age of the last sign of each. A dashed
   mark in the loop is a [report from your computer](team.md#current-activity-reported-by-the-owner)
   that one works now. It ends after two minutes unless it is renewed, also between two looks, and

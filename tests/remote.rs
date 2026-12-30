@@ -265,6 +265,36 @@ fn a_phone_still_lists_the_open_jobs_after_an_edit_of_the_pool() {
 }
 
 #[test]
+fn a_job_that_is_stuck_stays_on_the_phone_behind_any_number_of_newer_ones() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let add = |id: &str| factory.json(&["queue", "add", "m.json", "--id", id]);
+    let edit = |id: &str, status: &str, at: u64| {
+        let path = factory.root().join(".spool/queue/jobs").join(id);
+        let path = path.join("receipt.json");
+        let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        (row["status"], row["updated_at"]) = (json!(status), json!(at));
+        fs::write(path, row.to_string()).unwrap();
+    };
+    let at = Chat::now() - 1000;
+    add("stuck");
+    edit("stuck", "blocked", at - 500);
+    for n in 0..45 {
+        add(&format!("waits-{n}"));
+        edit(&format!("waits-{n}"), "queued", at - 100 + n);
+        add(&format!("over-{n}"));
+        edit(&format!("over-{n}"), "verified", at + n);
+    }
+    let jobs = listed(&factory, &token);
+    assert_eq!(jobs[0], ("stuck".into(), "blocked".into()), "{jobs:?}");
+    let count = |state: &str| jobs.iter().filter(|(_, is)| is == state).count();
+    assert_eq!((count("queued"), count("verified")), (39, 20), "{jobs:?}");
+    // The latest of each.
+    let has = |id: &str| jobs.iter().any(|(job, _)| job == id);
+    assert!(has("waits-44") && has("over-44") && has("over-25") && !has("over-24"));
+}
+
+#[test]
 fn a_phone_companion_shows_a_running_job_and_its_end() {
     let factory = Factory::new(&[]);
     assert_eq!(factory.get("/api/companion", "").0, 401);

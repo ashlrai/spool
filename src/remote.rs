@@ -46,6 +46,8 @@ const PAIR_SECONDS: u64 = 600;
 const PAIR_ATTEMPTS: u8 = 5;
 // No 0, 1, I, L, O or U. A code may be typed from a screen.
 const ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// So many jobs a phone lists at most.
+const LISTED: usize = 60;
 const FRESH: Duration = Duration::from_millis(900);
 /// The improvement loop the app shows, and `spool improve` runs by default.
 const LOOP: &str = "main";
@@ -1035,13 +1037,19 @@ impl Server {
                 )
             })
             .collect();
-        jobs.sort_by_key(|j| {
-            (
-                j["status"] != "running",
-                std::cmp::Reverse(j["updated_at"].as_u64()),
-            )
-        });
-        jobs.truncate(60);
+        // What somebody may have to look at must not drop out behind what is newer.
+        let place = |j: &Value| match j["status"].as_str() {
+            Some("running") => 0,
+            Some("queued") => 2,
+            _ if queue::finished(j) => 3,
+            _ => 1,
+        };
+        jobs.sort_by_key(|j| (place(j), std::cmp::Reverse(j["updated_at"].as_u64())));
+        // A long queue leaves room for the latest results.
+        let open = jobs.partition_point(|j| !queue::finished(j));
+        let results = (jobs.len() - open).min(LISTED / 3);
+        jobs.drain(open.min(LISTED - results)..open);
+        jobs.truncate(LISTED);
         let mut allowances = rows(
             "windows",
             &[
