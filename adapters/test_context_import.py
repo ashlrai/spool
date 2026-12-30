@@ -996,6 +996,8 @@ class Import(unittest.TestCase):
             for _ in range(3):
                 with self.assertRaises((converter.Refused, OSError)):
                     self.convert(*save)
+            with self.assertRaisesRegex(converter.Refused, "output_exists_choose_new_path"):
+                self.convert(*save[:-1], str(self.output) + os.sep)
         self.assertEqual(read.call_count, 0)
         self.assertEqual(self.output.read_bytes(), packet)
 

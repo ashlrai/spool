@@ -434,9 +434,10 @@ def convert(args):
     if args.out is not None:
         require(args.expect is not None, "review_required_preview_without_out")
         require(re.fullmatch(r"[a-f0-9]{64}", args.expect), "invalid_expect_use_preview_sha256")
-        check_output(Path(args.out))
+        out = Path(args.out)
+        check_output(out)
         # An existing packet can never be replaced, so do not read the source again.
-        require(not os.path.lexists(args.out), "output_exists_choose_new_path")
+        require(not os.path.lexists(out), "output_exists_choose_new_path")
     else:
         require(args.expect is None, "expect_requires_out")
     check_selection(args)
@@ -461,7 +462,7 @@ def convert(args):
                                  sha256=digest(encoded))])
     if args.expect is not None:
         require(args.expect == checksum, "changed_since_preview_review_again")
-        write_packet(Path(args.out), packet)
+        write_packet(out, packet)
         result["status"] = "written"
     return result
 
