@@ -2372,16 +2372,6 @@ def fenced(args, *folders):
     return fence
 
 
-def any_state(args):
-    if not shutil.which(args.program[0]):
-        return "unavailable", "cli_missing"
-    try:
-        fenced(args)
-    except Refusal:
-        return "unavailable", "settings_missing"
-    return "available", "cli_present"
-
-
 def run_any(args, task, room, env, tmp):
     """Like run_cli. All that the agent started has ended when this returns."""
     scratch, speaks = Path(env["TMPDIR"]), args.provider == "acp"
@@ -2897,6 +2887,11 @@ def prerequisites(args):
             fenced(args)
         if args.project and not project_ready(args):
             return "unavailable", "project_invalid"
+        if args.provider in ANY:
+            if not shutil.which(args.program[0]):
+                return "unavailable", "cli_missing"
+            fenced(args)
+            return "available", "cli_present"
     except Refusal:
         return "unavailable", "settings_missing"
     if args.provider == "devin":
@@ -2904,8 +2899,6 @@ def prerequisites(args):
             require(empty_workspace(args.devin_workspace))
         except (Refusal, OSError):
             return "unavailable", "workspace_invalid"
-    if args.provider in ANY:
-        return any_state(args)
     if not cli_binary("claude" if args.provider == "glm" else args.provider):
         return "unavailable", "cli_missing"
     if args.provider == "devin" and args.devin_included and not devin_companion():
