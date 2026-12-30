@@ -705,7 +705,12 @@ impl View {
         // A line escapes quotes and cuts long text, so what it shows counts in full.
         let mut has = |l: &Line| {
             let fits = |t: &str| t.to_lowercase().contains(&text);
-            fits(&l.text)
+            // A reference is not on screen, so only a text with its mark can mean one.
+            let shown = match text.contains('@') {
+                true => l.text.as_str(),
+                false => l.text.strip_suffix(&l.reference).unwrap_or(&l.text),
+            };
+            fits(shown)
                 || fits(&l.part.name)
                 || l.part.value.as_deref().is_some_and(|v| {
                     fits(v) && l.text.contains(&self.quote(v, self.longest, &mut extra))

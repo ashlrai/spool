@@ -1335,6 +1335,14 @@ sys.stdin.read()"""
         list(storage.Storage(60).caches(models))
         self.assertLessEqual(models.found.reads, 12)
 
+        for roots in ([], [str(self.work / "missing")]):
+            self.given["CACHES"] = roots
+            models.found.reads = 0
+            told = storage.Storage(60)
+            self.assertEqual(list(told.caches(models)), [])
+            self.assertEqual(models.found.reads, 0)
+            self.assertEqual(list(told.refused), roots)
+
     def test_a_cache_scan_does_not_compare_every_cache_against_every_other(self):
         for n in range(12):
             self.target(f"{n}/target")

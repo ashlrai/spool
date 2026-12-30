@@ -459,6 +459,8 @@ class UpdateTests(unittest.TestCase):
         target = self.app().destination
         with self.assertRaisesRegex(updater.Stop, "missing_executable_identity"):
             self.app().run("adopt", None)
+        with self.assertRaises(TypeError):
+            self.app().run("adopt", None, running=str(running), checksum=b"0" * 64)
         with self.assertRaisesRegex(updater.Stop, "identity_mismatch"):
             self.app().run("adopt", None, running=str(running), checksum="0" * 64)
         self.assertFalse(self.calls)
