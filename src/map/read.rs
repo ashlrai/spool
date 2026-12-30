@@ -123,6 +123,26 @@ pub struct World<'a> {
     numbers: Option<Map<[Sum; 4]>>,
 }
 
+/// The limit of an account that runs out first. That is not always the one with the least
+/// left, which can start over long before. A limit of one model says nothing about the rest.
+fn first_out(limits: &[Value]) -> Option<&Value> {
+    let tightest = limits.iter().find(|l| l["tightest"] == true);
+    let gone = |l: &&Value| {
+        ["used_up", "blocked"]
+            .iter()
+            .any(|state| l["state"] == *state)
+    };
+    let ends = |l: &&Value| l["only_for"].is_null() && l["runs_out_at"].is_u64();
+    let soonest = limits.iter().filter(ends);
+    let soonest = soonest.min_by_key(|l| l["runs_out_at"].as_u64());
+    tightest.filter(gone).or(soonest).or(tightest)
+}
+
+/// A percentage with no more digits than anybody reads.
+fn share(percent: &Value) -> Option<f64> {
+    percent.as_f64().map(|n| (n * 100.0).round() / 100.0)
+}
+
 fn slug(name: &str) -> String {
     let words = name.to_lowercase();
     let words = words.split(|c: char| !c.is_alphanumeric() && c != '.');
@@ -314,7 +334,7 @@ impl<'a> World<'a> {
         let id = row["id"].as_str().unwrap_or_default();
         let own = format!("account:{id}");
         let limits = || row["limits"].as_array().into_iter().flatten();
-        let tightest = limits().find(|l| l["tightest"] == true);
+        let tightest = first_out(row["limits"].as_array().map_or(&[], Vec::as_slice));
         let of = |fact: &str| tightest.map_or(Value::Null, |l| l[fact].clone());
         // What Spool counts itself is from now, and the rest from the last reading.
         let now = json!(self.at);
@@ -328,7 +348,7 @@ impl<'a> World<'a> {
             id,
             json!({
                 "name":row["name"],"state":row["state"],"type":row["kind"],
-                "percent_left":of("percent_left"),"resets_at":of("resets_at"),
+                "percent_left":share(&of("percent_left")),"resets_at":of("resets_at"),
                 "runs_out_at":of("runs_out_at"),"paused_until":row["paused_until"],
                 "note":row["note"],"at":at,"from":from,
             }),
@@ -355,7 +375,7 @@ impl<'a> World<'a> {
                 &name,
                 json!({
                     "name":limit["name"],"state":limit["state"],"at":at,"from":from,
-                    "percent_left":limit["percent_left"],"units_left":limit["units_left"],
+                    "percent_left":share(&limit["percent_left"]),"units_left":limit["units_left"],
                     "resets_at":limit["resets_at"],"ends_at":limit["ends_at"],
                     "runs_out_at":limit["runs_out_at"],"lasts_until_reset":limit["lasts_until_reset"],
                     "note":limit["note"],
@@ -728,4 +748,43 @@ fn cause(rec: &Record, calls: &[activity::Call]) -> Option<String> {
         _ => "nothing says why it was not enough",
     });
     Some(format!("{}: {why}.", last.worker))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_names_the_limit_that_runs_out_first() -> Result<()> {
+        let pool = serde_json::from_value(json!({"version":1,"default":"a","groups":{},
+            "resources":{},"actions":{}}))?;
+        let state = tempfile::tempdir()?;
+        let told = |limits: Value| -> Result<_> {
+            let mut world = World::new(&pool, state.path())?;
+            world.account(&json!({"id":"claude","name":"Claude","limits":limits}));
+            let account = world.find("account:claude").expect("account");
+            Ok(["percent_left", "resets_at", "runs_out_at"].map(|fact| account.number(fact)))
+        };
+        let short = json!({"id":"short","state":"current","percent_left":60.0,"resets_at":2000,
+            "lasts_until_reset":true,"tightest":true});
+        let week = json!({"id":"week","state":"current","percent_left":86.0,"resets_at":9000,
+            "lasts_until_reset":false,"runs_out_at":7000});
+        let all = Some;
+        assert_eq!(
+            told(json!([short, week]))?,
+            [all(86.0), all(9000.0), all(7000.0)]
+        );
+        // Nobody can use what is left of the week before the short one starts over.
+        let mut empty = short.clone();
+        (empty["state"], empty["percent_left"]) = (json!("used_up"), json!(0.0));
+        assert_eq!(told(json!([empty, week]))?, [all(0.0), all(2000.0), None]);
+        // One model alone can run out sooner than the account.
+        let mut model = week.clone();
+        model["only_for"] = json!(["opus"]);
+        assert_eq!(told(json!([short, model]))?, [all(60.0), all(2000.0), None]);
+        // Ten of twelve calls of a limit that Spool counts itself.
+        let own = json!({"id":"own","state":"current","percent_left":250.0 / 3.0,"tightest":true});
+        assert_eq!(told(json!([own]))?, [all(83.33), None, None]);
+        Ok(())
+    }
 }
