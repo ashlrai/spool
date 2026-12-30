@@ -196,7 +196,10 @@ if __name__ == "__main__":
                          "Run the command again.")
             sys.exit("Claude offer output could not be written. "
                      "Check the output destination and run the command again.")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        if isinstance(exc, json.JSONDecodeError) and exc.msg == "Extra data":
+            sys.exit("Claude offer JSON was followed by extra data. "
+                     "Pipe one Usage dialog object per run.")
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
