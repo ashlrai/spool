@@ -18,6 +18,10 @@ const NET: &str = "HTTPS_PROXY https_proxy NO_PROXY no_proxy SSL_CERT_FILE NODE_
 const TOOLS: &str = "cargo test|cargo nextest run|cargo clippy|cargo check|cargo fmt|go test|\
     go vet|staticcheck|golangci-lint run|pytest|unittest|ruff check|ruff format|black|isort|\
     flake8|pylint|mypy|pyright|node --test|bun test|eslint|tsc|prettier|vitest run|jest|mocha";
+/// Other programs that check, by their own name. Spool cannot tell what they change or load,
+/// so it only says that they were left out.
+const LEFT: &str = "tox nox pre-commit prek rspec minitest rubocop rake phpunit pest phpstan psalm \
+    ctest behave ava biome oxlint shellcheck actionlint ktlint detekt swiftlint credo cypress";
 /// What can stand before it.
 const THROUGH: &str = "python3 -m |npx --no-install |pnpm exec |bunx |yarn |uv run |poetry run ";
 /// Tools that change files, unless one of `LOOK` tells them not to.
@@ -257,9 +261,15 @@ fn sounds(line: &str) -> bool {
     let first = line.split(' ').next().unwrap_or_default();
     let parsed = words(line).unwrap_or_else(|| argv(line));
     let mut words = line.split(|c: char| !c.is_alphanumeric());
+    // As in `vendor/bin/phpunit`, `bundle exec rspec` or `python -m tox`.
+    let starter = "bundle exec python python3 -m uvx uv pipx poetry pipenv hatch run php";
+    let program = parsed.iter().find(|w| !one_of(w, starter));
+    let program = program.and_then(|w| w.rsplit('/').next());
     !one_of(first, "test echo printf if elif for while [")
         && !parsed.iter().any(|w| w == "install")
-        && (words.any(|w| one_of(w, VERB)) || TOOLS.split('|').any(|tool| line.contains(tool)))
+        && (words.any(|w| one_of(w, VERB))
+            || TOOLS.split('|').any(|tool| line.contains(tool))
+            || program.is_some_and(|w| one_of(w, LEFT)))
 }
 
 /// A script or target whose name says that it checks, and does nothing else.
@@ -1481,6 +1491,12 @@ mod tests {
             "python tests/run.py",
             "pip install pytest",
             "make test",
+            "tox -e py",
+            "uvx pre-commit run --all-files",
+            "bundle exec rspec",
+            "vendor/bin/phpunit",
+            "gem install rubocop",
+            "git add tox",
             "cd web && cargo test --doc",
         ];
         let flow = format!("steps:\n  - run: |\n      {}\n", lines.join("\n      "));
@@ -1502,6 +1518,10 @@ mod tests {
             ("ruff check --fix", CHANGES),
             ("cargo fmt", CHANGES),
             ("python tests/run.py", UNKNOWN),
+            ("tox -e py", UNKNOWN),
+            ("uvx pre-commit run --all-files", UNKNOWN),
+            ("bundle exec rspec", UNKNOWN),
+            ("vendor/bin/phpunit", UNKNOWN),
             ("make test", none),
             ("cargo test --doc", APART),
         ] {
@@ -1510,7 +1530,9 @@ mod tests {
         }
         assert_eq!(left.matches("cargo test $X").count(), 1);
         assert!(
-            !left.contains("publish") && !left.contains("install"),
+            !["publish", "install", "git add"]
+                .iter()
+                .any(|run| left.contains(run)),
             "{left}"
         );
     }
