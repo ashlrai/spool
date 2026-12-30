@@ -1988,8 +1988,8 @@ def main():
                        expect_installed=args.expect_installed, failed=args.failed)
     except (Stop, SourceError) as error:
         reason = str(error)
-    except PermissionError:
-        reason = "destination_busy"
+    except OSError as error:
+        reason = because(error)
     except Exception:
         # OS diagnostics, provider URLs and malformed public input stay local.
         reason = "invalid_or_unavailable"

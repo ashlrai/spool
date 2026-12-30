@@ -1484,6 +1484,16 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, "unexpected_redirect"):
                 updater.Redirects().redirect_request(None, None, 302, "", {}, url)
 
+    def test_a_full_disk_when_syncing_a_download_is_reported(self):
+        args = ["install.py", "stage", "--kind", "cli", "--current", "0.9.0"]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target), \
+             patch.object(updater.os, "fsync", side_effect=OSError(errno.ENOSPC, "disk full")):
+            reply = updater.main()
+        self.assertEqual((reply["status"], reply["reason"]), ("error", "disk_full"))
+        self.assertFalse(self.app().record.exists())
+        self.assertFalse(list(self.app().base.glob("cache-*")))
+
     def test_exceptions_do_not_leak_private_environment_or_command_output(self):
         args = ["install.py", "check", "--kind", "cli", "--current", "1.0.0"]
         with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home):
