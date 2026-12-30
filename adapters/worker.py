@@ -341,7 +341,6 @@ class Steps:
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
         self.spent, self.said, self.recount = {}, [], False
-        self.sums = None
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -361,11 +360,7 @@ class Steps:
             self.changed.append(step)
 
     def record(self, key, row):
-        if row and (old := self.spent.get(key)) != row:
-            if old is not None:  # A correction can change the model or remove a count.
-                self.sums = None
-            elif self.sums is not None:
-                self.add(row)
+        if row and self.spent.get(key) != row:
             self.spent[key] = row
             self.recount = True
 
@@ -382,7 +377,6 @@ class Steps:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
             self.spent = dict(enumerate(rows))
-            self.sums = None
             self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
@@ -393,19 +387,14 @@ class Steps:
         elif change.get("usage"):
             self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
 
-    def add(self, row):
-        sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
-        for part, n in row.items():
-            sums[part] = sums.get(part, 0) + n if type(n) is int else n
-
     def used(self):
         """One row for each model, with the most tokens first."""
-        if self.sums is None:
-            self.sums = {}
-            for row in filter(None, self.spent.values()):
-                self.add(row)
-        # Later messages must leave what the trace already said as it was.
-        return sorted(map(dict.copy, self.sums.values()), key=lambda row: total([row]) or 0, reverse=True)
+        rows = {}
+        for row in filter(None, self.spent.values()):
+            sums = rows.setdefault((row.get("model"), row.get("fast")), {})
+            for part, n in row.items():
+                sums[part] = sums.get(part, 0) + n if type(n) is int else n
+        return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
         if self.on and self.recount and (used := self.used()) != self.said:
@@ -428,8 +417,7 @@ class Steps:
                 step["n"] = self.count
             self.write({k: v for k, v in step.items() if v is not None and v is not False})
         words, self.words = self.words, []
-        for kind, parts in words:
-            text = "".join(parts)
+        for kind, text in words:
             for at in range(0, len(text), 160):  # Even 6 bytes for each letter fit in a line.
                 self.write({kind: text[at:at + 160]})
 
@@ -441,8 +429,8 @@ class Steps:
         """A part of the "thought" or the "text" of the model, in order."""
         if self.talks and isinstance(text, str) and text:
             if not self.words or self.words[-1][0] != kind:
-                self.words.append((kind, []))
-            self.words[-1][1].append(text)
+                self.words.append([kind, ""])
+            self.words[-1][1] += text
 
     def tell(self, source="tool", **said):
         """What the agent works with: its model, its effort, and whether it is fast."""
@@ -1860,13 +1848,14 @@ def stream_reply(provider, output, reading=None):
     finished, wrong, steps = False, {}, Steps()
     if not speaks_in_events(output):
         return None
-    reading = reading or Reading()
     for line in output:
         if not looks_like_json(line):  # A notice of the tool, or of what it runs in.
             continue
-        reading.stage = "stream_decode"
+        if reading is not None:
+            reading.stage = "stream_decode"
         value = decode(line.decode())
-        reading.stage = "event_shape"
+        if reading is not None:
+            reading.stage = "event_shape"
         for event in common(value):
             with suppress(Exception):
                 steps.spend(event)
@@ -1884,7 +1873,8 @@ def stream_reply(provider, output, reading=None):
                     said = event["result"] if provider == "claude" else said or event.get("result")
             elif kind in ("turn.completed", "turn.failed"):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
-    reading.stage = "terminal"
+    if reading is not None:
+        reading.stage = "terminal"
     if not finished:
         if wrong.get("kind") == "authRequired":
             raise SignedOut("the agent is not signed in")
