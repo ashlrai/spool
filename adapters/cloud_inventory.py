@@ -239,7 +239,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=2, check=False,
+                                       stderr=subprocess.DEVNULL, env=environment(cwd),
+                                       timeout=2, check=False,
                                        creationflags=subprocess.CREATE_NO_WINDOW)
                     finally:
                         child.kill()

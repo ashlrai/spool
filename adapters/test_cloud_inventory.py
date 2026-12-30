@@ -808,6 +808,8 @@ class InventoryTests(unittest.TestCase):
             child, = started
             self.assertNotEqual(child.wait(timeout=5), 0)
             self.assertEqual(kill.call_args[0][0][0], str(Path(r"C:\Windows") / "System32/taskkill.exe"))
+            self.assertIn("env", kill.call_args[1])
+            self.assertNotIn("SystemRoot", kill.call_args[1]["env"])
 
     def test_windows_environment_ignores_untrusted_systemroot(self):
         for bad in ("", "relative", r"\\evil\share"):
