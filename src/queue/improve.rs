@@ -27,13 +27,13 @@ use super::{
     *,
 };
 use crate::{checks, cores, engine::billing, flow, pace, transport};
+pub(crate) use issues::{RIGHTS, seen, unlinked};
 pub(crate) use issues::{ready, ready_issues};
-pub(crate) use issues::{seen, unlinked};
 #[cfg(test)]
 pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
-pub(crate) use ship::Hub;
 pub(crate) use ship::verify as check_delivery;
+pub(crate) use ship::{Hub, check_lines};
 use std::{
     collections::{BTreeMap, BTreeSet},
     slice::from_ref,
@@ -2202,11 +2202,13 @@ impl Round<'_> {
         let base = self.tree.head()?;
         let (open, over) = channel::<()>();
         let (tree, at) = (self.tree.clone(), base.clone());
+        let areas = self.program.areas.clone();
         let trial = spawn(move || {
             let _open = open;
             let tree = tree.beside("landing", &at)?;
             if tree.elsewhere {
-                return Ok((tree.glance(&at, &patches)?, Trial::Passed));
+                let tests = |files: &BTreeSet<String>| areas::tests_of(&areas, files);
+                return Ok((tree.glance(&at, &patches, &tests)?, Trial::Passed));
             }
             let made = tree.stack(&at, &patches, true)?;
             let trial = tree.trial(&at, &made)?;

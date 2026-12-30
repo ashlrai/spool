@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::{Duration, SystemTime},
 };
 
@@ -83,7 +85,7 @@ impl Factory {
         // The app asks for this one every few seconds.
         match args[0] {
             "snapshot" => cmd.arg("status").args(&args[1..]),
-            "inbox" | "usage" | "lead" => cmd.args(args),
+            "inbox" | "usage" | "remote" | "lead" => cmd.args(args),
             _ => cmd.arg("queue").args(args),
         };
         cmd
@@ -238,6 +240,76 @@ impl Factory {
         );
         let counts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         (report, counts)
+    }
+
+    /// What a phone shows that looks once, and what its server read for that.
+    fn phone(&self) -> (Value, Value) {
+        let file = self.root().join("io.json");
+        let _ = fs::remove_file(&file);
+        let mut server = self
+            .command(&["remote", "serve", "--port", "0", "--attached"])
+            .env("SPOOL_IO_COUNTS_FILE", &file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let out = server.stdout.take().unwrap();
+        BufReader::new(out).read_line(&mut line).unwrap();
+        let hello: Value = serde_json::from_str(&line).unwrap();
+        let host = hello["address"].as_str().unwrap();
+        let host = host.strip_prefix("http://").unwrap();
+        let ask = |head: String, body: &str| -> Value {
+            let mut stream = TcpStream::connect(host).unwrap();
+            let from = format!("Host: {host}\r\nOrigin: http://{host}\r\n");
+            write!(stream, "{head}{from}\r\n{body}").unwrap();
+            let mut said = String::new();
+            stream.read_to_string(&mut said).unwrap();
+            assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+            serde_json::from_str(said.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        let url = "https://phone.example.test";
+        let code = self.run(&["remote", "pair", "--url", url])["code"].take();
+        let body = json!({"code":code,"name":"Phone"}).to_string();
+        let head = format!(
+            "POST /api/pair HTTP/1.1\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n",
+            body.len()
+        );
+        let joined = ask(head, &body);
+        let token = joined["token"].as_str().unwrap();
+        let head = format!("GET /api/state HTTP/1.1\r\nAuthorization: Bearer {token}\r\n");
+        let shown = ask(head, "");
+        self.run(&["remote", "revoke", "--all"]);
+        // It ends with whoever started it.
+        drop(server.stdin.take());
+        assert!(server.wait().unwrap().success());
+        let counts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        (shown, counts)
+    }
+
+    /// The jobs that a phone lists of all there are, worked out from their receipts: what
+    /// is open first, and of what is over those of this pool that ended last.
+    fn listed(&self) -> Vec<Value> {
+        let pool = self.run(&["snapshot"])["pool_sha256"].take();
+        let jobs = fs::read_dir(self.queue().join("jobs")).unwrap();
+        let read = |path: PathBuf| fs::read(path.join("receipt.json")).unwrap();
+        let jobs = jobs.map(|job| read(job.unwrap().path()));
+        let jobs = jobs.map(|raw| serde_json::from_slice::<Value>(&raw).unwrap());
+        let open = |job: &Value| job["status"] == "queued";
+        let mut jobs: Vec<_> = jobs
+            .filter(|job| open(job) || job["pool_sha256"] == pool)
+            .collect();
+        jobs.sort_by_key(|job| {
+            let number = |key: &str| job[key].as_u64().unwrap();
+            let last = std::cmp::Reverse((number("updated_at"), number("priority")));
+            let id = job["id"].as_str().unwrap().to_owned();
+            (!open(job), last, number("submitted_ns"), id)
+        });
+        jobs.truncate(60);
+        jobs.iter()
+            .map(|job| json!([job["id"], job["status"], job["updated_at"]]))
+            .collect()
     }
 }
 
@@ -485,6 +557,139 @@ fn a_look_at_a_factory_does_not_grow_with_its_history() {
         let (_, counts) = factory.measured(&["snapshot", "--jobs", "--since", &since]);
         assert!(counts["dir_entries_read"].as_u64().unwrap() < 5, "{counts}");
     }
+}
+
+#[test]
+fn a_look_from_a_phone_does_not_grow_with_the_history_of_a_factory() {
+    let mut before = None;
+    for total in [100, 1_000] {
+        let factory = Factory::new();
+        factory.seed(total);
+        factory.add("fresh");
+        let shown = |what: &str, shown: &Value| {
+            let jobs = shown["jobs"].as_array().unwrap();
+            assert_eq!(jobs.len(), 60, "{what}");
+            let row = |job: &Value| json!([job["id"], job["status"], job["updated_at"]]);
+            assert_eq!(
+                jobs.iter().map(row).collect::<Vec<_>>(),
+                factory.listed(),
+                "{what}"
+            );
+            assert_eq!(
+                shown["queue"]["counts"],
+                json!({"cancelled":total,"queued":1}),
+                "{what}"
+            );
+        };
+        // The first look can have to make the index.
+        shown("first", &factory.phone().0);
+        let (said, counts) = factory.phone();
+        println!("{total} historical jobs (phone): {counts}");
+        shown("second", &said);
+        assert!(counts["files_read"].as_u64().unwrap() < 150, "{counts}");
+        assert!(
+            counts["dir_entries_read"].as_u64().unwrap() < 10,
+            "{counts}"
+        );
+        let read = ["files_read", "dir_entries_read"].map(|key| counts[key].clone());
+        assert_eq!(*before.get_or_insert_with(|| read.clone()), read);
+    }
+}
+
+#[test]
+fn a_phone_lists_from_the_index_what_it_lists_from_every_job() {
+    let factory = Factory::new();
+    factory.seed(200);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    let ended = ["verified", "failed", "cancelled", "abandoned"];
+    for n in 0..200_u64 {
+        let path = factory.receipt(&format!("past-{n:04}"));
+        let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        job["status"] = json!(ended[n as usize % ended.len()]);
+        // Seven end in each second, so the place in line says which are the last. Some
+        // were put before others, and some belong to another pool.
+        job["updated_at"] = json!(now - 40 - n / 7 * 1000);
+        job["priority"] = json!(n % 3);
+        job["submitted_ns"] = json!(1000 + n * 37 % 11);
+        if n % 5 == 3 {
+            job["pool_sha256"] = json!("0".repeat(64));
+        }
+        fs::write(path, job.to_string()).unwrap();
+    }
+    let _ = fs::remove_file(factory.counts());
+    let index = || -> Value {
+        serde_json::from_slice(&fs::read(factory.counts()).expect("an index")).unwrap()
+    };
+    let same = |what: &str, whole: bool| {
+        let (shown, counts) = factory.phone();
+        // Whether it had to look at every job.
+        let looked = counts["dir_entries_read"].as_u64().unwrap() >= 200;
+        assert_eq!(looked, whole, "{what}: {counts}");
+        let jobs = shown["jobs"].as_array().unwrap().iter();
+        let jobs = jobs.map(|job| json!([job["id"], job["status"], job["updated_at"]]));
+        assert_eq!(jobs.collect::<Vec<_>>(), factory.listed(), "{what}");
+        // The same as somebody at the computer sees.
+        let all = factory.run(&["snapshot", "--jobs"])["queue"].take();
+        for key in ["all_counts", "units"] {
+            assert_eq!(shown["queue"][key], all[key], "{what}");
+        }
+        // An older Spool takes no index with more than twenty here.
+        let index = index();
+        assert_eq!(index["version"], 2, "{what}");
+        assert_eq!(index["latest"].as_array().unwrap().len(), 20, "{what}");
+    };
+    same("no index", true);
+    same("the index", false);
+    // An older Spool leaves no word of the others, also after a job ended.
+    let older = || {
+        let mut old = index();
+        for sums in old["pools"].as_object_mut().unwrap().values_mut() {
+            sums.as_object_mut().unwrap().remove("last");
+        }
+        fs::write(factory.counts(), old.to_string()).unwrap();
+    };
+    older();
+    same("the index of an older version", true);
+    same("that index once more", false);
+    for id in ["one", "two", "three"] {
+        factory.add(id);
+    }
+    same("some that wait", false);
+    factory.run(&["cancel", "two"]);
+    same("one more over", false);
+    factory.run(&["retry", "two"]);
+    same("one that waits again", true);
+    older();
+    factory.run(&["cancel", "one"]);
+    same("one that ended under an older version", true);
+    assert_eq!(factory.measured_work().0["finished"], 2);
+    same("after a shift", false);
+
+    // Each edit of the pool file makes another pool, and what is kept of each is no more
+    // than a few pages. Back at an earlier one, all is there again after one look.
+    let pool = factory.root().join("fleet.json");
+    let first = fs::read_to_string(&pool).unwrap();
+    for limit in 101..108 {
+        let edited = first.replace("\"limit\":100", &format!("\"limit\":{limit}"));
+        assert_ne!(edited, first);
+        fs::write(&pool, edited).unwrap();
+        let id = format!("pool-{limit}");
+        factory.add(&id);
+        factory.run(&["cancel", &id]);
+        same(&id, false);
+        assert_eq!(factory.listed().len(), 1);
+    }
+    let kept = || {
+        let index = index();
+        let pools = index["pools"].as_object().unwrap().values();
+        pools.filter(|sums| sums["last"].is_array()).count()
+    };
+    assert_eq!(kept(), 4);
+    fs::write(&pool, &first).unwrap();
+    same("back at the first pool", true);
+    same("back for longer", false);
+    assert_eq!(kept(), 4);
 }
 
 #[test]

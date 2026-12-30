@@ -40,7 +40,7 @@ function lookingSheet(of:Sheet):{map:string;says:string}|null{
       return node?mapOf(node):null
     }
     case 'access':case 'work':case 'add':case 'command':case 'route':case 'phone':case 'switch':case 'alone':case 'leftovers':
-    case 'factory':case 'draft':case 'challenge':case 'setup':case 'offer':case 'keys':
+    case 'factory':case 'draft':case 'challenge':case 'setup':case 'offer':case 'keys':case 'talk':
       return null
     default:{
       const never:never=of
