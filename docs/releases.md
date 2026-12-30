@@ -247,6 +247,10 @@ It does not select any older release by version number. If no previous version i
 see [how to choose a download](#choose-a-download) and [verify it](#check-a-download-before-you-run-it).
 For a Homebrew-managed installation, use Homebrew rather than Spool's rollback.
 
+For this Spool keeps a copy of each version, up to three for each program. If you move or
+delete a program, its copies go 30 days later. They stay as long as the folder that it was in
+is missing too, because a disk may only be away. Files that came halfway go after a day.
+
 If the computer went off during an update, the next look settles that. To do it at once, run
 `spool upkeep self recover`, or the same with `--kind desktop`.
 
