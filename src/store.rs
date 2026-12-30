@@ -1092,7 +1092,7 @@ impl Staging {
     }
 }
 
-const LEDGER: &str = "capacity.json";
+pub(crate) const LEDGER: &str = "capacity.json";
 
 /// Put into `new` what stands in `all` and not in `known`, which is as much of it as
 /// this version understands. True if that is more than an empty field.

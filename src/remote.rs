@@ -47,7 +47,7 @@ const PAIR_ATTEMPTS: u8 = 5;
 // No 0, 1, I, L, O or U. A code may be typed from a screen.
 const ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// So many jobs a phone lists at most.
-const LISTED: usize = 60;
+const LISTED: usize = queue::LAST;
 const FRESH: Duration = Duration::from_millis(900);
 /// The improvement loop the app shows, and `spool improve` runs by default.
 const LOOP: &str = "main";
@@ -679,6 +679,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
             let _ = std::io::stdin().read_to_end(&mut rest);
             // Every write is atomic, so there is nothing to finish. A shift
             // started here is its own process and ends on its own schedule.
+            let _ = crate::io_counts::finish();
             std::process::exit(0);
         });
     }
@@ -770,6 +771,22 @@ struct LeaderBody {
 
 fn body<T: serde::de::DeserializeOwned>(request: &Request) -> Result<T> {
     transport::object(&request.body).context("Invalid request")
+}
+
+/// Only Spool's own words. Those of a check can name private files.
+fn stills(events: &Value) -> Vec<Value> {
+    let row = |event: &Value| {
+        let mut row = pick(event, &["id", "kind", "since", "what"]);
+        let says = |key: &str| event[key].as_str().unwrap_or_default();
+        row["says"] = json!(format!(
+            "{}: {}. {}",
+            says("what"),
+            says("why"),
+            says("does")
+        ));
+        row
+    };
+    events.as_array().into_iter().flatten().map(row).collect()
 }
 
 impl Server {
@@ -998,6 +1015,12 @@ impl Server {
         queue::Queue::new(&self.state).consumer_active()
     }
 
+    /// What waits, as a phone or a chat may see it.
+    fn away(&self, report: &Value) -> Value {
+        let reviewed = self.reviewed().is_ok();
+        inbox::away(&self.state, &report["inbox"], reviewed)
+    }
+
     /// Chosen field by field, so a new private field cannot reach the phone
     /// just because the engine started reporting it.
     fn collect(&self) -> Result<Value> {
@@ -1010,9 +1033,8 @@ impl Server {
         };
         // The calls first. So the job of each one that works already names it.
         let live = activity::run(&self.state, &hour)?;
-        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
+        let report = overview::run(&pool, &self.state, overview::Options::phone())?;
         let queue = &report["queue"];
-        let reviewed = self.reviewed().is_ok();
         let rows = |key: &str, keys: &[&str]| -> serde_json::Map<_, _> {
             let all = report[key].as_object().into_iter().flatten();
             all.map(|(id, row)| (id.clone(), pick(row, keys))).collect()
@@ -1109,23 +1131,6 @@ impl Server {
             row["trouble"] = json!(ship["why"].is_string());
             row
         });
-        // Only Spool's own words. Those of a check can name private files.
-        let still = report["still"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|event| {
-                let mut row = pick(event, &["id", "kind", "since", "what"]);
-                let says = |key: &str| event[key].as_str().unwrap_or_default();
-                row["says"] = json!(format!(
-                    "{}: {}. {}",
-                    says("what"),
-                    says("why"),
-                    says("does")
-                ));
-                row
-            });
-        let still: Vec<_> = still.collect();
         let (name, elsewhere) = factories::beside(&self.pool);
         let mut totals = pick(
             queue,
@@ -1148,7 +1153,7 @@ impl Server {
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "queue":totals,
-            "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
+            "still":stills(&report["still"]), "inbox":self.away(&report),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
             "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),
