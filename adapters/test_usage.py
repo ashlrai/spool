@@ -230,6 +230,8 @@ if asked:
         valid = row("gpt-6.3-astra", True)
         for bad in (
             row("gpt-6.2-sol", "true"),
+            dict(row("gpt-6.2-sol", True), defaultReasoningEffort="persistent",
+                 supportedReasoningEfforts=[{"reasoningEffort": "persistent"}]),
             dict(valid, isDefault=False, defaultServiceTier=None),
             dict(valid, model="--config=" + PRIVATE),
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),

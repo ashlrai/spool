@@ -475,6 +475,7 @@ def read_codex(child, *, want_models=True):
                 if effort in ("ultra", "persistent"):
                     levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
                     if "max" not in levels:
+                        require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
