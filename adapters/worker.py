@@ -2154,7 +2154,10 @@ def project_copy(args, request, room, agent_env):
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
-    commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    try:
+        commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    except subprocess.CalledProcessError:
+        raise Refusal("Git could not resolve --at to a commit in --project") from None
     source = ["."]
     if trusted:
         # A clone starts a program that looks again at whose folder it is, without these

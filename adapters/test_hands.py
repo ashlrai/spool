@@ -773,6 +773,12 @@ pathlib.Path('new.py').write_text('x')
         self.assertEqual((done.returncode, done.stderr), (1, why))
         self.assertIsNone(self.seen)
 
+    def test_at_reports_a_missing_commit_before_the_agent_starts(self):
+        done = self.start("pass", options=("--at", "HEAD~1"))
+        self.assertEqual((done.returncode, done.stderr), (68, "Git could not resolve --at to a commit in --project\n"))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+        self.assertIsNone(self.seen)
+
     def test_a_project_probe_rejects_a_range_of_commits(self):
         done = self.start("pass", options=("--at", "HEAD..HEAD", "--probe"))
         reply = json.loads(done.stdout)
