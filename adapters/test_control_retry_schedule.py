@@ -58,10 +58,21 @@ class ControlRetryTests(unittest.TestCase):
 
     def test_permanent_and_exhausted_failures_have_reasons_and_never_retry(self):
         rows = [operation("bad", failure_class="permanent"),
-                operation("limit", attempt_count=5), operation("over", attempt_count=6)]
+                operation("limit", attempt_count=5), operation("over", attempt_count=6),
+                operation("copy", idempotency_key="bad", attempt_count=2),
+                operation("stale", idempotency_key="limit")]
         self.assertEqual(self.plan(rows, now=1000), dict(ready=[], future=[], failed=[
             dict(id="bad", reason="permanent"), dict(id="limit", reason="max_attempts"),
             dict(id="over", reason="max_attempts")]))
+
+    def test_new_pending_work_is_ready_once_and_cannot_bypass_backoff(self):
+        pending = operation("new", status="pending", failure_class=None,
+                            attempt_count=0, last_attempt_at=None)
+        copy = pending | dict(id="copy")
+        self.assertEqual(self.plan([]), dict(ready=[], future=[], failed=[]))
+        self.assertEqual(self.plan([pending, copy]), dict(ready=["new"], future=[], failed=[]))
+        retry = operation("retry", idempotency_key="new", status="pending")
+        self.assertEqual(self.plan([pending, retry]), self.plan([retry]))
 
     def test_pending_duplicates_share_one_retry_only_within_a_user(self):
         rows = [
@@ -72,28 +83,33 @@ class ControlRetryTests(unittest.TestCase):
         plan = self.plan(rows + [rows[1]])
         self.assertEqual(plan["ready"], ["other"])
         self.assertEqual([row["id"] for row in plan["future"]], ["flush"])
+        self.assertTrue(120 <= plan["future"][0]["retry_at"] <= 122)
         self.assertEqual(self.plan(rows[::-1]), plan)
 
     def test_jitter_depends_on_id_and_stays_within_both_limits(self):
         rows = [operation(str(i)) for i in range(32)]
         plan = self.plan(rows)
         self.assertEqual(self.plan(rows), plan)
+        self.assertEqual(self.plan(rows[::-1])["future"], plan["future"][::-1])
         times = {row["retry_at"] for row in plan["future"]}
         self.assertGreater(len(times), 1)
         self.assertTrue(all(110 <= at <= 111 for at in times))
         capped = self.plan(rows, max_delay=10)
         self.assertEqual(capped["future"], [dict(id=row["id"], retry_at=110) for row in rows])
+        fourth = self.plan([operation("four", attempt_count=4)])
+        self.assertEqual(fourth["future"], [dict(id="four", retry_at=160)])
         huge = self.plan([operation("many", attempt_count=10**10)], max_attempts=10**11)
         self.assertEqual(huge["future"], [dict(id="many", retry_at=160)])
 
     def test_malformed_input_fails_without_a_partial_schedule(self):
-        cases = [b"{", b"\xff", b"[]", b'{"now":1,"now":2}', request({}),
+        cases = [b"{", b"\xff", b"[]", b"{}", b'{"now":1,' + request([])[1:], request({}),
                  request([], now=float("nan")), request([], base_delay=-1),
-                 request([], max_delay=0), request([], max_attempts=True)]
+                 request([], max_delay=0), request([], max_attempts=True), request([{}]),
+                 request([operation("same"), operation("same", status="completed")])]
         for change in (dict(id=" "), dict(user_id=None), dict(factory_id=1), dict(kind="run"),
-                       dict(status="unknown"), dict(failure_class="unknown"),
+                       dict(status="unknown"), dict(failure_class="unknown"), dict(failure_class=None),
                        dict(attempt_count=0), dict(attempt_count=True), dict(last_attempt_at=None),
-                       dict(idempotency_key="")):
+                       dict(status="pending", attempt_count=0), dict(idempotency_key="")):
             cases.append(request([operation("good"), operation("bad", **change)]))
         for raw in cases:
             with self.subTest(raw=raw):

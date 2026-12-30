@@ -19,15 +19,16 @@ running operations are skipped and may have null failure and time fields.
 
 Write one JSON object to standard output. For example, a mixed queue can give
 
-    {"ready": ["b"], "future": [{"id": "a", "retry_at": 110}],
+    {"ready": ["b"], "future": [{"id": "a", "retry_at": 110.4}],
      "failed": [{"id": "c", "reason": "permanent"}]}
 
 Keep one operation per (user_id, idempotency_key) in first-seen key order.
 Completed or running work blocks the key. Permanent failure takes precedence,
-then the most attempts, then the latest attempt. Failure reasons are permanent
-and max_attempts. New work is ready immediately. For temporary failures the
-delay doubles after each attempt, plus 0 to 10 percent based on the ID, up to
-max_delay. A retry is ready at or after retry_at.
+then the most attempts, then the latest attempt, then the greatest ID.
+Failure reasons are permanent and max_attempts. New work is ready immediately.
+The first temporary failure waits base_delay. Each further failure doubles
+the delay. Add 0 to 10 percent based on the ID and cap the total at max_delay.
+The retry is ready at or after retry_at.
 
 Malformed input writes an error to standard error, exits 2 and prints nothing.
 """
