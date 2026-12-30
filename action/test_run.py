@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -266,18 +267,28 @@ class ActionFileTests(unittest.TestCase):
         self.assertLess(check, save)
 
 
-class WindowsPathTests(unittest.TestCase):
-    def test_git_is_given_a_plain_windows_path(self):
-        self.assertEqual(run.plain_windows(r"\\?\C:\work\repo"), r"C:\work\repo")
-        self.assertEqual(run.plain_windows(r"\\?\UNC\host\share\repo"), r"\\host\share\repo")
-        self.assertEqual(run.plain_windows(r"C:\work\repo"), r"C:\work\repo")
-        self.assertEqual(run.plain_windows("/tmp/repo"), "/tmp/repo")
+class OnWindows:
+    """`os`, as a computer with Windows has it."""
+    name = "nt"
 
-    def test_the_check_step_prepares_git_on_windows(self):
-        text = Path(run.__file__).read_text(encoding="utf-8")
-        self.assertIn("ready_git()", text)
-        self.assertIn("GIT_INDEX_FILE", run.GIT_WRAPPER)
-        self.assertIn("\\\\?\\", run.GIT_WRAPPER)
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+class CheckTests(unittest.TestCase):
+    def test_the_check_is_all_that_starts_on_windows_too(self):
+        with tempfile.TemporaryDirectory() as room:
+            begun, path = [], os.environ["PATH"]
+
+            def start(argv, **options):
+                begun.append((argv, options.get("env"), os.environ["PATH"]))
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"passed": True}) + "\n", "")
+
+            with patch.object(run, "os", OnWindows()), patch.object(run.subprocess, "run", start), \
+                    patch.dict(os.environ, RUNNER_TEMP=room):
+                code, report, _, _ = run.run_check("spool.exe", "", "", "")
+        self.assertEqual((code, report), (0, {"passed": True}))
+        self.assertEqual([(argv[:2], env, seen) for argv, env, seen in begun], [(["spool.exe", "check"], None, path)])
 
 
 class ExampleWorkflowTests(unittest.TestCase):
