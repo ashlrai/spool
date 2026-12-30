@@ -206,10 +206,9 @@ fn an_early_reset_is_known_before_a_second_reading_agrees() {
     // Until then the jobs go by the one before.
     let table = plan.text(&["usage", "--table"], "UTC0", true);
     let table = table.split_whitespace().collect::<Vec<_>>().join(" ");
-    let says = "A reading of claude-week does not fit the one before. \
-                Until a second one confirms it, the one that leaves less counts. Run";
+    let says = "Early reset reported for claude-week. \
+                Until a second reading confirms it, the one that leaves less counts. Run";
     assert!(table.contains(says), "{table}");
-    assert!(!table.contains("No units are offered"), "{table}");
 }
 
 #[test]

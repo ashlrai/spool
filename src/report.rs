@@ -339,8 +339,8 @@ pub fn table(report: &Value) -> String {
         let how = how.join(" and ");
         write!(
             text,
-            "\nA reading of {} does not fit the one before. Until a second one confirms it, the one that leaves less counts. Run {how} in a minute.",
-            doubted.join(" and of ")
+            "\nEarly reset reported for {}. Until a second reading confirms it, the one that leaves less counts. Run {how} in a minute.",
+            doubted.join(", ")
         )
         .unwrap();
     }
