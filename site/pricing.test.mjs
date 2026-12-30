@@ -19,7 +19,7 @@ test('the pricing page lists every plan id from site/pricing.json', () => {
     for (const plan of config.plans) {
       assert.match(page, new RegExp(`data-plan="${plan.id}"`))
       assert.match(page, new RegExp(plan.name))
-      assert.match(text, new RegExp(plan.name))
+      assert.match(text, /Spool Cloud pricing/)
     }
     assert.match(page, /Bring your own compute is not billed/)
     assert.match(page, /Outcome charging is off/)

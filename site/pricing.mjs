@@ -50,7 +50,7 @@ ${stripe}
 </article>`
   }).join('\n')
   return `<main id="content" class="pricing">
-<h1>Pricing</h1>
+<h1>Spool Cloud pricing</h1>
 <p>Local stays free. Paid plans keep a factory running when the laptop is closed. A year is ${safe(config.annual_months_charged)} months of the monthly price.</p>
 <p>Bring your own compute is not billed. Outcome charging is off.</p>
 ${plans}
@@ -65,7 +65,7 @@ export function markdown(config) {
 
 ${priceLine(plan)}. Included each month: ${included(plan)}. Hosted factory: ${plan.hosted_factory ? 'yes' : 'no'}. Outcome charging: ${plan.billing.outcome ? 'on' : 'off'}.${stripe}`
   }).join('\n\n')
-  return `# Pricing
+  return `# Spool Cloud pricing
 
 Local stays free. Paid plans keep a factory running when the laptop is closed. A year is ${config.annual_months_charged} months of the monthly price.
 

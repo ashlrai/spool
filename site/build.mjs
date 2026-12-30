@@ -16,7 +16,7 @@ import { starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
 import contactForm from './contact-form.mjs'
-import { html as pricingHtml, load as loadPricing, markdown as pricingMarkdown } from './pricing.mjs'
+import { html as pricingHtml, load as loadPricing } from './pricing.mjs'
 import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -381,12 +381,11 @@ const crumbs = (...steps) => [{ '@type': 'BreadcrumbList', itemListElement: step
 /* Contact, with its own small script and field styles, outside the home page's first load. */
 const pricing = loadPricing(ROOT)
 page('site/pricing.md', '/pricing', {
-  title: 'Pricing', words: 'Pricing', article: false,
+  title: 'Spool Cloud pricing', words: 'Spool Cloud pricing',
   about: 'Plans for Spool Cloud: Local, pay as you go, Pro, Team and Enterprise.',
-  nodes: crumbs(['Spool', '/'], ['Pricing', '/pricing']),
+  nodes: crumbs(['Spool', '/'], ['Spool Cloud pricing', '/pricing']),
   main: `<link rel="stylesheet" href="${named('pricing.css')}">\n${pricingHtml(pricing)}`,
 })
-write('pricing.md', pricingMarkdown(pricing))
 
 page('site/contact.md', '/contact', {
   title: 'Contact the Spool team', words: 'Contact the Spool team', article: false,
@@ -463,7 +462,7 @@ write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
   size: `${Math.round(full.length / 1000)} KB`,
   'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status, page }) => `- ${name}: ${status ? status + '. ' : ''}${how} [Guide](${away(page, '')})`).join('\n')}`).join('\n\n'),
-  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
+  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
 const skill = read('skills/spool/SKILL.md'), skillAt = '/.well-known/agent-skills/spool/SKILL.md'
