@@ -6,6 +6,7 @@ Only normalized feature IDs, versions and an optional local count leave it.
 """
 
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import suppress
 import errno
 from functools import lru_cache
 import json
@@ -30,6 +31,7 @@ DEADLINE = 18
 CLEANUP = 3  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
+PROBE_ERRORS = (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError)
 STDOUT_ERROR = "cloud inventory could not write its report; run it again with an open stdout"
 WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
@@ -337,11 +339,9 @@ def inspect(tool, exe, folder, deadline):
 
     def optional(*path):
         # Never request nested help for a command the top-level help omits.
-        try:
+        with suppress(Invalid, *PROBE_ERRORS):
             if path[0] in commands:
                 return (*help_for(*path), True)
-        except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
-            pass
         return set(), set(), False
 
     evidence = []
@@ -368,14 +368,12 @@ def inspect(tool, exe, folder, deadline):
         record("remote-control" in flags or "remote-control" in commands, "claude_remote_control")
         agent_flags = optional("agents")[0]
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
-            try:
+            with suppress(Invalid, KeyError, *PROBE_ERRORS):
                 profile = user_home() / ".claude"
                 if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
-            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
-                pass
     elif tool == "devin":
         local = record("print" in flags, "devin_print")
         cloud = record("cloud" in flags, "devin_cloud")
@@ -406,7 +404,7 @@ def probe(tool, deadline):
                 pass  # A CLI's leftover child must not lose the result.
     except (Invalid, UnicodeError):
         return empty("unrecognized")
-    except (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError):
+    except PROBE_ERRORS:
         return empty("failed")
 
 
