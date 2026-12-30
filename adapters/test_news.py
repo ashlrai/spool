@@ -2325,6 +2325,22 @@ class NewsTests(unittest.TestCase):
         row["prerelease"] = False
         self.assertEqual(len(self.read("ollama", json.dumps([row]))["entries"]), 1)
 
+    def test_date_parsing_stops_after_64_distinct_entries(self):
+        day = "2026-12-21T00:00:00Z"
+        titles = [f"v1.{n}.0" for n in range(100, 0, -1)]
+        versions = [titles[0], *titles]
+        feed = "".join(f"<entry><title>{v}</title><updated>{day}</updated></entry>" for v in versions)
+        # One duplicate, and Markdown needs the next heading to end the last entry.
+        for source, page, count in (
+            ("mlx", f"<feed>{feed}</feed>", 65),
+            ("ollama", json.dumps([{"name": v, "published_at": day} for v in versions]), 65),
+            ("tauri", "".join(f"## {v}\n{day}\n" for v in versions), 66),
+        ):
+            with self.subTest(source), patch.object(news, "when", wraps=news.when) as dates:
+                rows = self.read(source, page)["entries"]
+                self.assertEqual([row["title"] for row in rows], titles[:64])
+                self.assertEqual(dates.call_count, count)
+
     def test_a_page_without_dates_gives_its_newest_64_and_none_of_them_twice(self):
         versions = [99, *range(99, 0, -1)]
         rows = self.read("tauri", "".join(f"## 2.{n}.0\n- Change {n}\n" for n in versions))["entries"]

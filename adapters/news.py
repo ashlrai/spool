@@ -2343,7 +2343,8 @@ def feed(url, text):
     # LM Studio has no feed. Its page has an <article> for each release, with the date last.
     kind = "entry|item" if url.endswith((".atom", ".xml")) else "article"
     # Stop at the next entry when a close tag is missing, so one gap cannot swallow it.
-    for row in re.findall(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+    for match in re.finditer(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+        row = match[0]
         if kind == "article":
             yield tag(row, "h2"), when(row[-60:]), row.split("</h2>", 1)[-1], None
             continue
@@ -2383,7 +2384,8 @@ def sections(url, text):
     if tab := urlsplit(url).query.partition("=")[2]:
         text = "".join(re.findall(rf"(?ims)^## [\w ]*\b{tab}\r?$(.*?)(?=^## |\Z)", text))
     text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
-    heads, month, dated = [], None, False
+    previous, published, start = "", None, 0
+    month, dated = None, False
     for head in HEAD.finditer(text):
         title, at = head["under"] or head["title"] or head["bold"], when(head[0])
         if name := re.fullmatch(rf"({'|'.join(MONTHS)}),?(?: (20\d\d))?", title):
@@ -2402,10 +2404,11 @@ def sections(url, text):
             # Part of the notes. That goes for a bare version too where entries have dates.
             continue
         dated = dated or bool(at)
-        heads.append((head.start(), head.end(), title, at))
-    for (_, start, title, at), end in zip(heads, [h[0] for h in heads[1:]] + [len(text)]):
-        if title:
-            yield title, at, text[start:end], None
+        if previous:
+            yield previous, published, text[start:head.start()], None
+        previous, published, start = title, at, head.end()
+    if previous:
+        yield previous, published, text[start:], None
 
 
 def shown_at(url):
@@ -2427,11 +2430,13 @@ def read(source, since=None):
     for title, at, body, link in parser(url, fetch(url)):
         found = True
         # Eight is enough of what is older. Never keep more than 64.
-        enough = len(rows) >= 64 or len(rows) >= ENTRIES and at is not None and at < start
+        enough = len(rows) >= ENTRIES and at is not None and at < start
         if enough or EARLY.search(title + " " + (link or "").partition("/releases/tag/")[2]):
             continue
         if row := entry(source, page, title, at, body, link):
             rows.setdefault(row["id"], row)
+            if len(rows) == 64:
+                break
     # A list can hold only early versions. A page with no entries has moved.
     if not found:
         raise ValueError("the page has no entries")
