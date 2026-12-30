@@ -347,6 +347,31 @@ mod tests {
     }
 
     #[test]
+    fn persistently_unknown_requests_are_polled_less_often() {
+        let (mut record, mut at) = (Record::default(), 10 * DAY);
+        let unknown = (7, "SUCCESS", "UNKNOWN");
+        let first = found(&[unknown], &[]);
+        for seconds in [10, 20, 40, 80, 120, 120] {
+            assert_eq!(record.take(&first, at), seconds);
+            at += seconds;
+        }
+
+        let saved = serde_json::to_vec(&record).unwrap();
+        let mut record: Record = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(record.take(&first, at), 120);
+
+        // The new request comes first in the map. Its shorter wait must win.
+        let both = found(&[(6, "SUCCESS", "UNKNOWN"), unknown], &[]);
+        assert_eq!(record.take(&both, at + 120), 10);
+        let ready = (6, "SUCCESS", "MERGEABLE");
+        let known = found(&[ready, (7, "SUCCESS", "MERGEABLE")], &[]);
+        assert_eq!(record.take(&known, at + 130), 120);
+        let again = found(&[ready, unknown], &[]);
+        assert_eq!(record.take(&again, at + 250), 10);
+        assert_eq!(record.requests[&7].waits, "ready");
+    }
+
+    #[test]
     fn time_in_which_nobody_looked_counts_for_nothing() {
         let mut record = Record::default();
         let green = found(&[(7, "SUCCESS", "CONFLICTING")], &[]);
