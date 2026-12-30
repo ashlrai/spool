@@ -12,9 +12,11 @@ mod receipt;
 mod split;
 mod tree;
 pub(crate) use forecast::forecast;
+mod group;
 pub(crate) mod notes;
 pub(crate) mod revise;
 mod work;
+mod workspace;
 pub use advance::Plan;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
@@ -137,10 +139,11 @@ pub enum Command {
 #[derive(clap::Args)]
 pub struct Submission {
     /// Mission file. Its checks run on this computer, so trust it first.
-    mission: PathBuf,
+    #[arg(required_unless_present = "group")]
+    mission: Option<PathBuf>,
     /// Stable lowercase identifier, up to 94 characters.
-    #[arg(long)]
-    id: String,
+    #[arg(long, required_unless_present = "group")]
+    id: Option<String>,
     /// Higher values go first, then earlier submissions.
     #[arg(long, default_value_t = 0)]
     priority: u8,
@@ -153,6 +156,18 @@ pub struct Submission {
     /// Add it only with this definition_sha256, which inspect prints.
     #[arg(long)]
     expect_definition: Option<String>,
+    /// Folder outside the checkout for a working copy from `.spool-workspace.json`.
+    #[arg(long, value_name = "DIR")]
+    workspace: Option<PathBuf>,
+    /// The preview_sha256 of that working copy. Without it, the copy is only shown.
+    #[arg(long, requires = "workspace", value_name = "SHA256")]
+    expect_workspace: Option<String>,
+    /// Plan a change that spans several repositories. Nothing is added or merged.
+    #[arg(long, value_name = "CHANGE", conflicts_with_all = ["mission", "id", "workspace"])]
+    group: Option<PathBuf>,
+    /// Results of the missions of that change.
+    #[arg(long, requires = "group", value_name = "RESULTS")]
+    results: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1093,7 +1108,13 @@ impl Queue<'_> {
             expect_input,
             expect_pool,
             expect_definition,
+            workspace: _,
+            expect_workspace: _,
+            group: _,
+            results: _,
         } = submission;
+        let mission = mission.context("missing mission")?;
+        let id = id.context("missing ID")?;
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
         let snapshot = Snapshot::capture(&mission, pool)?;
@@ -2018,8 +2039,18 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     discover::repair::run(&queue, &pool, pool_path, options)
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
+                Command::Add(s) if s.group.is_some() => group::plan(&s),
                 Command::Add(s) => {
+                    let id = s.id.as_deref().context("missing ID")?;
+                    let workspace = if queue.has_job(id)? {
+                        None
+                    } else {
+                        workspace::prepare(&s)?
+                    };
                     let mut job = queue.add(s, &pool)?;
+                    if let Some(workspace) = workspace {
+                        job["workspace"] = workspace;
+                    }
                     if job["duplicate"] != true {
                         let next = if queue.paused()? {
                             "The queue is paused. `spool queue resume` allows new jobs again."
