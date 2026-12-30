@@ -272,7 +272,7 @@ def help_fields(text, usage):
     tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
     match = re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain)
     require(match)
-    plain = re.split(r"(?i)\nusage:", plain[match.start():], maxsplit=1)[0]
+    plain = re.split(r"(?i)\n[ \t]*usage:", plain[match.start():], maxsplit=1)[0]
     flags = set()
     if "--" in plain:
         # Flag matches stay on one line, so only excluded groups need boundaries.

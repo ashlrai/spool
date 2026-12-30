@@ -317,6 +317,8 @@ class InventoryTests(unittest.TestCase):
         top = "Commands:\n  sessions  List sessions\nOptions:\n  -p, --single [prompt]\n"
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
                               ("grok 2.0.0", top + "          cloud send is available elsewhere"),
+                              ("grok 2.0.0", top + "  Usage: grok sessions [COMMAND]\nCommands:\n"
+                                             "  cloud  List cloud sessions"),
                               ("grok 2.0.0", top + "Unsupported Commands:\n  cloud  Not available"),
                               ("grok 2.0.0", "Commands:\n  sessions  List sessions\n  Unsupported Commands:\n"
                                              "    cloud  Not available\nOptions:\n  -p, --single"),
