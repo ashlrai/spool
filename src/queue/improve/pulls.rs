@@ -650,7 +650,7 @@ impl Desk<'_, '_> {
         let seconds = area
             .parallel_proof_seconds
             .unwrap_or_else(|| p.program.timeout_ms.div_ceil(1000));
-        let mut command = vec![path(&std::env::current_exe()?)?, "prove".into()];
+        let mut command = vec![path(&crate::upkeep::program()?)?, "prove".into()];
         for (flag, value) in [
             ("--original", path(&was)?),
             ("--project", path(&p.tree.dir)?),

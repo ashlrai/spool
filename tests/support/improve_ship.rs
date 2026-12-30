@@ -549,6 +549,71 @@ fn a_repair_waits_for_github_and_goes_out_once_that_answers() {
     assert_eq!(f.requests("delivery-repair").len(), 1);
 }
 
+/// Linux calls the program of a running loop `spool (deleted)` once an update took its place.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_loop_whose_program_was_replaced_gives_its_jobs_the_new_one() {
+    let f = pending_delivery_repair();
+    let (own, next) = (f.root().join("own-spool"), f.root().join("next-spool"));
+    edit(&f.root().join("improve.json"), |plan| {
+        let then = "echo $SPOOL_BIN > ../../../../released_by";
+        plan["ship"]["then"] = json!(["sh", "-c", then]);
+    });
+    let patch = format!(
+        "diff --git a/outside.py b/outside.py\n--- a/outside.py\n+++ b/outside.py\n{READY}"
+    );
+    let answer = json!({"brief":"Make the full check pass.","edits":{"repair.diff":patch}});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    for file in [&own, &next] {
+        fs::copy(env!("CARGO_BIN_EXE_spool"), file).unwrap();
+    }
+    let jobs = || -> std::collections::BTreeSet<_> {
+        let all = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+        all.map(|e| e.unwrap().path()).collect()
+    };
+    let old = jobs();
+
+    f.json(&["improve", "pause"]);
+    let as_usual = f.spool(&[
+        "improve", "run", "improve.json", "--for-seconds", "300", "--interval-seconds", "1",
+    ]);
+    let mut command = Command::new(&own);
+    command.current_dir(f.root()).args(as_usual.get_args());
+    command.envs(as_usual.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    let mut running = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let start = Instant::now();
+    let waits = |what: &str, done: &dyn Fn() -> bool| {
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(240), "no {what}");
+            sleep(Duration::from_millis(100));
+        }
+    };
+    let program = format!("/proc/{}/exe", running.id());
+    waits("loop", &|| fs::read_link(&program).is_ok_and(|p| p == own));
+    fs::rename(&next, &own).unwrap();
+    f.json(&["improve", "continue"]);
+
+    let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        waits("release", &|| {
+            f.json(&["queue", "work", "--live"]);
+            for job in jobs().difference(&old) {
+                let Ok(text) = fs::read(job.join("mission.json")) else {
+                    continue;
+                };
+                let mission: Value = serde_json::from_slice(&text).unwrap();
+                assert_eq!(mission["verify"][0], own.to_str().unwrap(), "{mission}");
+            }
+            f.root().join("released_by").exists()
+        });
+    }));
+    running.kill().unwrap();
+    running.wait().unwrap();
+    seen.unwrap();
+    assert_eq!(f.requests("delivery-repair").len(), 1);
+    let by = fs::read_to_string(f.root().join("released_by")).unwrap();
+    assert_eq!(by.trim(), own.to_str().unwrap());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failed_repair_publication_releases_only_its_unpublished_grant() {
