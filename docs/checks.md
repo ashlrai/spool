@@ -238,8 +238,9 @@ them, also when there is room here.
 
 A factory with this pool also lets them [prove its changes](improve.md#checks) while this
 computer is full, unless its checks run [in a sandbox](sandbox.md). Once the same tests have
-passed there, a change that fails them there has failed, and its agent hears why. Before that,
-after five failures in a row and when the time was up, it is proven here again.
+passed there with the same versions of `tools`, a change that fails them there has failed, and
+its agent hears why. Before that, after five failures in a row and when the time was up, it is
+proven here again.
 
 - **What it needs there.** The same system and kind of processor, Python, Git and an SSH
   connection that asks for nothing. Spool sends itself and the files that the checks use,
@@ -254,7 +255,8 @@ after five failures in a row and when the time was up, it is proven here again.
   free](queue.md#keep-room-for-yourself) as you say there. One that finds no room stays here.
 - **When it is slow or gone.** After 12 seconds of silence, the check runs here. So does one
   that takes much longer than it did before. While nobody knows yet how long a check takes
-  there, it keeps its place in the line here.
+  there, it keeps its place in the line here. A computer that says nothing for three seconds,
+  such as one that sleeps, keeps no other waiting. For an hour it is asked after the others.
 - **What stays there.** Everything is in `~/spool-home/checks`: the files, what was built, and
   a home folder for the programs that the checks start, with the packages they download. The
   checks end with the connection. To take all of it back, delete that folder.

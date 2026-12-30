@@ -45,8 +45,14 @@ class PeerSetupTests(unittest.TestCase):
         stream = io.StringIO()
         with redirect_stdout(stream):
             peer.main(sha, expected, payload)
-        self.assertEqual(json.loads(stream.getvalue()), dict(
+        said = json.loads(stream.getvalue())
+        why = said.pop("why", None), said.pop("at", None)
+        self.assertEqual(said, dict(
             version=1, status=status, installed_sha256=current, backup_sha256=backup))
+        # Only a refusal needs a reason, and never one of another kind.
+        words = peer.WHY if status == "unsafe" else (None,)
+        self.assertIn(why[0], words)
+        return why
 
     def prior(self):
         self.folder.mkdir(mode=0o700)
@@ -421,6 +427,41 @@ class PeerSetupTests(unittest.TestCase):
         self.call("different", current=BEFORE)
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
+    def test_a_refusal_says_what_is_wrong_and_where(self):
+        home, folder, worker = "~", "~/spool-home", "~/spool-home/worker.py"
+        self.prior()
+        for path, at in ((self.home, home), (self.folder, folder), (self.worker, worker)):
+            mode = stat.S_IMODE(path.stat().st_mode)
+            # As a umask of 002 leaves it.
+            path.chmod(mode | 0o020)
+            self.assertEqual(self.call("unsafe"), ("others_can_write", at))
+            path.chmod(mode)
+            real = path.with_name(path.name + "-real")
+            path.rename(real)
+            path.symlink_to(real)
+            self.assertEqual(self.call("unsafe"), ("link", at))
+            path.unlink()
+            real.rename(path)
+        self.worker.chmod(0o200)
+        self.assertEqual(self.call("unsafe"), ("no_access", worker))
+        self.worker.unlink()
+        self.worker.mkdir(mode=0o700)
+        self.assertEqual(self.call("unsafe"), ("other", worker))
+        self.worker.rmdir()
+        with patch.object(os, "access", return_value=False):
+            self.assertEqual(self.call("unsafe"), ("no_access", folder))
+            self.folder.rmdir()
+            self.assertEqual(self.call("unsafe"), ("no_access", home))
+        with patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertEqual(self.call("unsafe"), ("not_yours", home))
+
+    def test_a_home_behind_a_link_further_up_is_named_too(self):
+        real = self.home / "disk"
+        (real / "me").mkdir(parents=True, mode=0o700)
+        (self.home / "home").symlink_to(real)
+        with patch.dict(os.environ, {"HOME": str(self.home / "home/me")}):
+            self.assertEqual(self.call("unsafe"), ("link", "~"))
 
     def test_special_files_links_permissions_and_sizes(self):
         together.outside(self, "A program that runs as its owner")

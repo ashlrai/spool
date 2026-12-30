@@ -66,7 +66,7 @@ class HandsTests(unittest.TestCase):
 
     def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, worker=WORKER, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
-                       briefs=[], writable=["sum.py", "new.py"], feedback="", **more)
+                       briefs=[], writable=["sum.py", "new.py"], **{"feedback": "", **more})
         env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
         if apps:
             env["SPOOL_APPS"] = json.dumps(apps)
@@ -281,6 +281,46 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
 
+    def test_work_without_a_last_word_is_still_checked(self):
+        for agent in ("claude", "codex", "grok"):
+            with self.subTest(agent):
+                code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n'); text = ''", agent)
+                self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
+                self.assertEqual(reply["brief"], "The agent said nothing about its changes.")
+                # Neither words nor work.
+                self.assertEqual(self.work("text = ''", agent)[0], 68)
+        # Codex then has no message at all.
+        code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n'); print = lambda line, show=print: 'agent_message' in line or show(line)", "codex")
+        self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
+
+    def test_an_odd_name_or_letter_costs_no_work(self):
+        fix = "pathlib.Path('sum.py').write_text('a + b\\n'); "
+        for odd, brief in (
+            # A Mac takes no such name.
+            *[("open(b'caf\\xe9.txt', 'w').close()", "Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: caf\ufffd.txt")] * (not MAC),
+            ("text = 'Done \\ud83d'", "Done \ufffd"),
+        ):
+            with self.subTest(odd):
+                code, reply = self.work(fix + odd, "claude")
+                self.assertEqual((code, reply.get("edits"), reply.get("brief")), (0, {"sum.py": "a + b\n"}, brief))
+
+    @unittest.skipIf(MAC, "a Mac takes no such name")
+    def test_an_agent_starts_in_a_project_with_an_odd_name(self):
+        (self.repo / os.fsdecode(b"caf\xe9.txt")).write_text("")
+        self.git("add", "-A")
+        self.git("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Second")
+        (self.repo / "build").write_text("")
+        code, reply = self.work("pathlib.Path('sum.py').write_text('b')", options=("--carry", "build"))
+        self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "b"}), reply)
+
+    def test_only_a_second_attempt_hears_that_one_was_not_accepted(self):
+        for stage, more, first in ("baseline", {}, True), ("retry", {}, False), ("baseline", dict(proposal_rejections=["It was cut off."]), False):
+            with self.subTest(stage, more=more):
+                self.work("pass", feedback=json.dumps(dict(version=1, stage=stage, hints=["The sum is wrong."], **more)))
+                self.assertIn("The sum is wrong.", self.seen["said"])
+                self.assertEqual("The last attempt was not accepted" in self.seen["said"], not first)
+                self.assertEqual("before anything is changed" in self.seen["said"], first)
+
     def test_an_agent_that_needs_a_person_can_ask_and_leave_all_as_it_is(self):
         ask = "**Ask the operator:** May it be negative? I would say no.\n- yes\n- no"
         do = f"text = 'I looked.\\n\\n' + {ask!r}"
@@ -293,6 +333,30 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         code, reply = self.work(do)
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
         self.assertEqual(reply["brief"], "I looked.\n\nAlso changed, but not kept: tool.py\n\n" + ask)
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS does not tell whose a program is once its parent is gone")
+    def test_what_an_agent_forgot_ends_with_its_call(self):
+        other = subprocess.Popen(["sleep", "60"], cwd=self.repo, start_new_session=True, env=dict(os.environ, TMPDIR="/tmp/spool-other/t/scratch"))
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        do = """
+pathlib.Path('sum.py').write_text('a + b\\n')
+def start(words, **how):
+    return subprocess.Popen(["sh", "-c", "cd ~; " + words], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **how)
+start("sleep 60 & echo $! > server").wait()
+start("cat; sleep 1; echo > tidied", stdin=subprocess.PIPE)  # Such as a server for its tools, which ends after it.
+"""
+
+        def one(copy, agent, end, wanted):
+            code, reply = copy.work(do + end, agent)
+            copy.assertEqual((code, reply.get("edits")), wanted)
+            copy.assertTrue(copy.gone("server"))
+            copy.assertTrue((copy.home / "tidied").exists())
+
+        good = "", (0, {"sum.py": "a + b\n"})
+        cases = ("claude", *good), ("codex", *good), ("grok", *good), ("claude", "'FAIL'", (68, None))
+        together.cases(self, [({"case": case}, lambda copy, case=case: one(copy, *case)) for case in cases])
+        self.assertIsNone(other.poll())  # Not of this call.
 
     def test_nothing_the_agent_leaves_for_git_runs(self):
         # It would run without the agent's sandbox, as the person.

@@ -207,7 +207,7 @@ needs the matching object on standard output, with nothing else in it:
 | --- | --- | --- |
 | 75 | `{"version":1,"status":"quota_paused"}` | The provider refused the call because the plan is used up. The account rests |
 | 65 | `{"version":1,"status":"edit_rejected"}` | The answer is complete, but its edits do not fit the files |
-| 66 | `{"version":1,"status":"proposal_rejected"}` | The answer is complete, but it is not a proposal |
+| 66 | `{"version":1,"status":"proposal_rejected"}` | The answer is over, but it is not a proposal |
 | 68 | `{"version":1,"status":"worker_stopped","stage":"deadline"}` | The worker ended its agent and every helper, and there is no answer |
 | 67 | `{"version":1,"status":"dispatch_declined"}` | Only for the bundled Devin worker: it stopped before it asked |
 | 70 | `{"version":1,"status":"uncertain","stage":"transport"}` | The agent may still run, and ends within `timeout_ms`. The call [stays reserved](#settle-an-uncertain-call) until then |
@@ -224,6 +224,9 @@ then on. The units of each call stay spent. Only a call that ended with 75 takes
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
   again or change the key, or `no_answer`, when a model ended its turn without a word.
+  With 66 it says why there is no proposal: `reply_size`, when the answer was cut off at
+  the limit of `--max-tokens`, or `refused`, when the model did not want to answer. The next
+  attempt is told so.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
   rests until that moment, and without it for five minutes. With `"of":"model"` only the model
   of this worker has reached a limit. Then only this worker rests.
