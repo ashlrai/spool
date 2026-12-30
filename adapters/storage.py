@@ -425,8 +425,10 @@ class Models:
         for place, (other, row) in enumerate(self.found.items()):
             prefixes.setdefault(str(other) + os.sep, (place, row))
         keys = sorted(prefixes)
-        for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
-            for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        model = settings.get("model")
+        dirs = model.get("model_dirs") if isinstance(model, dict) else None
+        for root in (dirs if isinstance(dirs, list) else []) or [os.path.join(base, "models")]:
+            for name in sorted(os.listdir(root)) if isinstance(root, str) and os.path.isdir(root) else []:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
                 hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
                            if char == os.sep and path[:end + 1] in prefixes), default=None)
@@ -442,7 +444,9 @@ class Models:
                             prefixes.setdefault(path, (len(self.found), row))
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
-        kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")
+        cache = settings.get("cache")
+        kept = cache.get("ssd_cache_dir") if isinstance(cache, dict) else None
+        kept = kept if isinstance(kept, str) and kept else os.path.join(base, "kvcache")
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 
