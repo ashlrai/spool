@@ -208,6 +208,108 @@ fn a_comment_on_a_change_never_reaches_a_phone() {
 }
 
 #[test]
+fn a_phone_companion_shows_a_running_job_and_its_end() {
+    let factory = Factory::new(&[]);
+    assert_eq!(factory.get("/api/companion", "").0, 401);
+    let token = factory.join();
+    let picture = || factory.get("/api/companion", &token);
+    let (status, rest) = picture();
+    assert_eq!(status, 200, "{rest}");
+    assert_eq!(rest["threads"], json!([]));
+    assert_eq!(rest["running"], 0);
+
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    fs::write(factory.root().join("hold"), "").unwrap();
+    let mut shift = factory
+        .command(&["queue", "work"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    factory.until("running", || {
+        picture().1["threads"].as_array().is_some_and(|threads| {
+            threads
+                .iter()
+                .any(|thread| thread["id"] == "job" && thread["passed"].is_null())
+        })
+    });
+    let running = picture().1;
+    assert_eq!(running["running"], 1);
+    let said = shown(&running);
+    assert!(
+        said.contains("1 job at work") && said.contains("job") && said.contains("at work"),
+        "{said}"
+    );
+
+    fs::remove_file(factory.root().join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+    factory.until("end", || {
+        picture().1["threads"].as_array().is_some_and(|threads| {
+            threads
+                .iter()
+                .any(|thread| thread["id"] == "job" && thread["passed"] == true)
+        })
+    });
+    let ended = picture().1;
+    assert_eq!(ended["running"], 0);
+    let said = shown(&ended);
+    assert!(
+        said.contains("At rest") && said.contains("job") && said.contains("Passed"),
+        "{said}"
+    );
+
+    factory.json(&["remote", "revoke", "--all"]);
+    assert_eq!(factory.get("/api/companion", &token).0, 401);
+    assert_eq!(factory.get("/api/companion", "").0, 401);
+
+    let host = format!("Host: 127.0.0.1:{}\r\n", factory.port);
+    let (status, page) = factory.raw(&format!("GET /companion HTTP/1.1\r\n{host}\r\n"));
+    assert_eq!(status, 200);
+    assert!(page.contains("/companion.js") && page.contains("/companion.webmanifest"));
+    assert!(page.contains("apple-mobile-web-app-capable"));
+    let (_, script) = factory.raw(&format!("GET /companion.js HTTP/1.1\r\n{host}\r\n"));
+    assert!(script.contains("/api/companion"));
+    assert!(
+        !script.contains("https://")
+            && !script.contains("http://")
+            && !script.contains("innerHTML")
+    );
+}
+
+/// What the companion page writes for this scene, as a person would read it.
+fn shown(scene: &Value) -> String {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/remote/page/companion.js");
+    let script = r#"
+const fs = require('fs');
+const scene = JSON.parse(process.argv[1]);
+const nodes = {};
+function node(id) {
+  return nodes[id] ??= { id, textContent: '', hidden: false, children: [], className: '',
+    append(...kids) { this.children.push(...kids); },
+    replaceChildren(...kids) { this.children = kids; },
+    getContext() { return null; } };
+}
+global.document = { getElementById: node, createElement: () => node('n' + Math.random()) };
+global.localStorage = { getItem: () => null };
+global.matchMedia = () => ({ matches: true });
+global.fetch = async () => ({ ok: true, status: 200, json: async () => scene });
+eval(fs.readFileSync(process.argv[2], 'utf8'));
+paint(scene);
+const walk = n => [n.textContent, ...(n.children || []).map(walk)].filter(Boolean).join(' ');
+process.stdout.write([walk(nodes.answer), walk(nodes.threads)].filter(Boolean).join(' '));
+"#;
+    let out = Command::new("node")
+        .args(["-e", script, &scene.to_string(), page.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
 fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
     let factory = Factory::new(&[]);
     assert_eq!(factory.get("/api/state", "").0, 401);
@@ -628,6 +730,11 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
         "/markdown.mjs",
         "/app.css",
         "/app.webmanifest",
+        "/companion",
+        "/companion.html",
+        "/companion.js",
+        "/companion.css",
+        "/companion.webmanifest",
         "/spool.svg",
         "/brands/claude.svg",
     ] {
