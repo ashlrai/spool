@@ -6,6 +6,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     process::{Command, Stdio},
+    rc::Rc,
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -17,7 +18,7 @@ const COOKIE: &str = "sessioncookievaluefortest";
 
 struct Factory {
     dir: tempfile::TempDir,
-    home: tempfile::TempDir,
+    home: Rc<tempfile::TempDir>,
 }
 
 impl Factory {
@@ -30,7 +31,14 @@ impl Factory {
         fs::write(dir.path().join("pool.json"), pool.to_string()).unwrap();
         Self {
             dir,
-            home: tempfile::tempdir().unwrap(),
+            home: Rc::new(tempfile::tempdir().unwrap()),
+        }
+    }
+    /// Another folder on the same computer.
+    fn beside(&self) -> Self {
+        Self {
+            home: self.home.clone(),
+            ..Self::new()
         }
     }
     fn spool(&self, url: &str, args: &[&str]) -> std::process::Output {
@@ -642,6 +650,61 @@ fn a_computer_that_changes_its_account_gets_an_id_of_its_own_for_it() {
     let out = factory.spool(&url, &["link"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+/// Runs it with these answers, and gives back what was asked and whether all went well.
+fn asks(factory: &Factory, args: &[&str], all: Vec<Option<(u16, Value)>>) -> (Vec<String>, bool) {
+    let (url, asked) = answers(all);
+    let done = factory.spool(&url, args).status.success();
+    let asked = asked.lock().unwrap().clone();
+    (asked, done)
+}
+
+#[test]
+fn each_folder_on_a_computer_is_a_factory_of_its_own() {
+    let first = signed_in();
+    let second = first.beside();
+    let linked = || Some((200, json!({"linked":true})));
+    let shown = || Some((200, json!({"link":{}})));
+    // The ID that was there before goes to the folder that asks first.
+    assert!(asks(&first, &["link"], vec![linked()]).1);
+    let (asked, _) = asks(&first, &["status"], vec![shown()]);
+    assert_eq!(asked, ["GET /api/cloud/status?factory_id=mine"]);
+    let (asked, _) = asks(&second, &["status"], vec![shown()]);
+    let own = asked[0].split_once("factory_id=").unwrap().1.to_owned();
+    assert!(own.len() == 16 && own != "mine", "{own}");
+    assert_eq!(asks(&second, &["status"], vec![shown()]).0, asked);
+    // The service asks the lease for the same ones.
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let url = serve(heard.clone());
+    for factory in [&first, &second] {
+        let pool = factory.dir.path().join("pool.json");
+        let mut lease = Command::new(SPOOL);
+        lease.arg("--pool").arg(pool).args(["lease", "status"]);
+        lease.env("SPOOL_CLOUD_URL", &url);
+        lease.env("XDG_CONFIG_HOME", factory.home.path());
+        assert!(lease.output().unwrap().status.success());
+    }
+    let heard = heard.lock().unwrap();
+    let heard: Vec<_> = heard.iter().map(|body| &body["factory_id"]).collect();
+    assert_eq!(heard, ["mine", &own]);
+
+    // Signing out is about all of them. A second computer works on the queue of one.
+    let both = || vec![holds("laptop", 99), holds("standby", 99), None];
+    let (asked, done) = asks(&first, &["logout"], both());
+    assert!(!done && asked.len() == 2, "{asked:?}");
+
+    // The end of one link leaves the other one as it is.
+    let gone = Some((200, json!({"unlinked":true})));
+    assert!(asks(&second, &["unlink"], vec![holds("laptop", 99), gone]).1);
+    assert_eq!(kept(&first), json!({"token":TOKEN,"factory_id":"mine"}));
+    let (asked, _) = asks(&first, &["status"], vec![shown()]);
+    assert_eq!(asked, ["GET /api/cloud/status?factory_id=mine"]);
+    let (asked, _) = asks(&second, &["status"], vec![shown()]);
+    assert!(
+        !asked[0].contains(&own),
+        "it is another factory from now on"
+    );
 }
 
 /// What this computer keeps about the cloud.

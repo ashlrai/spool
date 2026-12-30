@@ -353,7 +353,8 @@ never printed again.
 4. Linking a factory sends the token, a factory id the CLI creates, and the
    pool hash. The API records the link. It does not receive the vault. The
    factory stays with the account that linked it first, and the API answers
-   `taken` to every other one.
+   `taken` to every other one. Each folder with a `pool.json` is a factory
+   with an id of its own, so say `spool cloud link` in each that you want there.
 5. Status reports the user, the entitlement, whether this factory is linked,
    who holds the lease, and the last heartbeat.
 
