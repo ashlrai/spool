@@ -1156,7 +1156,7 @@ RUBY_IMPORT_TOKENS = re.compile(
 )
 IMPORT_SCANS = {
     "Go": ({".go"}, "Static scan of committed Go source for literal import paths under the module"),
-    "crates.io": ({".rs"}, "Static scan of committed Rust use and extern crate declarations"
+    "crates.io": ({".rs"}, "Static scan of committed Rust use and extern crate declarations and paths"
                   " (crate name with hyphens replaced by underscores)"),
     "PyPI": ({".py", ".pyi"}, "Static scan of committed Python import and from declarations"),
     "RubyGems": ({".rb", ".rake", ".gemspec", ".ru"}, "Static scan of committed Ruby source for literal require calls"
@@ -1236,8 +1236,10 @@ def go_literal_imports(source):
 
 def rust_literal_imports(source):
     tokens, complete = import_tokens(source, RUST_IMPORT_TOKENS)
-    found = []
-    for i, (token, _) in enumerate(tokens):
+    found, used = [], 0
+    # A module of the file itself hides a crate of the same name.
+    own = {name for (token, _), (name, _) in zip(tokens, tokens[1:]) if token == "mod"}
+    for i, (token, line) in enumerate(tokens):
         if token in ("libloading", "dlopen", "LoadLibraryA", "LoadLibraryW", "include"):
             complete = False
         if token == "extern" and i + 2 < len(tokens) and tokens[i + 1][0] == "crate":
@@ -1262,6 +1264,13 @@ def rust_literal_imports(source):
                     if not any(levels) and re.fullmatch(SOURCE_WORD, crate):
                         found.append((crate, line))
                     want_root = False
+                used = j
+        elif i > used and tokens[i + 1:i + 2] and tokens[i + 1][0] == "::":
+            # The start of a path, which needs no `use`.
+            crate = token.removeprefix("r#")
+            inside = i > 1 and tokens[i - 1][0] == "::" and re.fullmatch(rf"(?:r#)?{SOURCE_WORD}|>", tokens[i - 2][0])
+            if re.fullmatch(SOURCE_WORD, crate) and crate not in own and not inside:
+                found.append((crate, line))
     return found, complete
 
 

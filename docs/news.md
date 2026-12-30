@@ -138,7 +138,7 @@ This is evidence about a package import, not whether vulnerable functions run.
 
 Go, Cargo, PyPI and RubyGems use the same report fields. Their methods look
 for Go import paths under the selected module, Rust `use` or `extern crate`
-declarations (hyphens become underscores), Python `import` or `from`
+declarations and paths such as `regex::Regex` (hyphens become underscores), Python `import` or `from`
 declarations, and literal Ruby `require` calls. The Python scan uses
 `top_level.txt` only when the name is recorded in the lock entry. Otherwise
 it marks the normalized distribution name as a guess. Ruby compares the first

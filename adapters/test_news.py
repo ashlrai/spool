@@ -109,6 +109,15 @@ class RepairImportEvidenceTests(unittest.TestCase):
         self.assertEqual(news.rust_literal_imports("use {foo::{decoy, bar}, r#good::x};\nextern crate another;"),
                          ([("foo", 1), ("good", 1), ("another", 2)], True))
 
+    def test_a_rust_path_reaches_a_crate_without_a_use(self):
+        source = ("use foo::{bar::baz, qux};\n"
+                  "#[tokio::main]\nasync fn main() {\n    let found = regex::Regex::new(r\"a::b\");\n"
+                  "    let row = ::r#serde_json::json!({ \"time::now\": 1 });\n}\n"
+                  "mod log;\nfn note() { log::info() } // rand::random()\n")
+        found, complete = news.rust_literal_imports(source)
+        self.assertTrue(complete)
+        self.assertEqual(found, [("foo", 1), ("tokio", 2), ("regex", 4), ("serde_json", 5)])
+
 
 class PypiRepairTests(unittest.TestCase):
     checkout_depth = 1
