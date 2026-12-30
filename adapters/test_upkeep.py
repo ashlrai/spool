@@ -527,6 +527,27 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(row["state"], "current")
         update.assert_not_called()
 
+    def test_cask_update_requires_a_receipt_matching_the_new_app_version(self):
+        path = u.MAC_APPS / "Claude Duet.app"
+        app = u.Install("claude-duet", "1.261214", "homebrew-cask", path, self.brew, "1.261214,123")
+        for receipt, error, state, detail in (
+            (app.receipt, None, "failed", "update_unconfirmed"),
+            (app.receipt, u.Refusal("command_failed"), "failed", "update_unconfirmed"),
+            ("1.261220,456", u.Refusal("command_failed"), "updated", "verified_after_nonzero"),
+        ):
+            newer = u.Install(app.tool, "1.261220", app.manager, path, self.brew, receipt)
+            with (
+                self.subTest(receipt=receipt, error=error),
+                patch.object(u, "process_images", return_value=["/bin/sh"]),
+                patch.object(u, "discover", side_effect=[app, app, newer]),
+                patch.object(u, "signed"),
+                patch.object(u, "brew_command", return_value=(["brew"], {})),
+                patch.object(u, "command", side_effect=error) as launch,
+            ):
+                result = u.apply(app, newer.current)
+                self.assertEqual((result["state"], result["detail"]), (state, detail))
+                launch.assert_called_once()
+
     def test_applied_version_is_observed_and_failure_never_retries(self):
         newer = u.Install("claude", "2.1.354", "native", self.claude.path)
         for final, error, state in (
