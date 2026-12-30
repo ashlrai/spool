@@ -1660,6 +1660,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
 
+    def test_label_drops_email_addresses(self):
+        for text in ("alex@example.org", "Model X (Alex+work@lab.example.COM)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Example CPU@3.20GHz"), "Example CPU@3.20GHz")
+
     def test_label_drops_login_and_logon_names(self):
         for text in ("login-of-alex", "Model X (Login: alex)", "Model X (Logon: alex)"):
             self.assertIsNone(m.label(text), text)
