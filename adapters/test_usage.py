@@ -1126,6 +1126,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
 
+    def test_agy_help_says_how_to_find_an_enabled_group(self):
+        result = self.invoke({}, *AGY, "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_text = b" ".join(result.stdout.split())
+        self.assertIn(b"agy --map requires the exact name of an enabled group", help_text)
+        self.assertIn(b"Use --inventory instead of --group and --map", help_text)
+
     def test_an_absent_agy_group_says_how_to_list_exact_names(self):
         self.reject(
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP

@@ -692,7 +692,10 @@ def main():
     parser.add_argument("--limit-id", action="append", help="select a Codex rate limit bucket")
     parser.add_argument("--require-complete", action="store_true",
                         help="map all Codex windows and require same-bucket views to agree on them")
-    parser.add_argument("--group", action="append", help="exact model group for agy usage")
+    parser.add_argument("--group", action="append",
+                        help="agy --map requires the exact name of an enabled group. "
+                             "Use --inventory instead of --group and --map to check group "
+                             "names and quotas")
     parser.add_argument("--fetch", action="store_true", help="contact Codex, agy or Muse Code for usage")
     parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-30, default 30)")
     args = parser.parse_args()
