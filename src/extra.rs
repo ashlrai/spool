@@ -1,6 +1,6 @@
 //! More places for a plan while something of it would be lost. `slots` in the pool is
-//! what a person thought right for every day. With a lot left and little time, one
-//! place more gets more of it done, and the next follows only once that one worked.
+//! what a person thought right for every day. Try one more place at a time, or up to
+//! four in the last hour when there may be no time to wait for calls to finish.
 use crate::{
     spec::{Map, Pool},
     store::{Ledger, change, now},
@@ -42,7 +42,7 @@ pub(crate) fn all(ledger: &Ledger, pool: &Pool, at: u64) -> usize {
     pool.groups.keys().map(places).sum()
 }
 
-/// Gives a place to each account that would lose something, and takes them back from the
+/// Gives more places to accounts that would lose something, and takes them back from the
 /// others. `lost` says when what is left of an account expires.
 fn plan(all: &Map<Extra>, pool: &Pool, lost: &BTreeMap<String, u64>, at: u64) -> Map<Extra> {
     let mut next = all.clone();
@@ -56,15 +56,18 @@ fn plan(all: &Map<Extra>, pool: &Pool, lost: &BTreeMap<String, u64>, at: u64) ->
     for (id, &ends_at) in lost {
         // A key costs only what it is used for, and a computer has more tomorrow.
         let paid = |billing: &str| !matches!(billing, "api" | "local");
-        if !pool.groups.get(id).is_some_and(|g| paid(&g.billing)) {
+        let Some(group) = pool.groups.get(id).filter(|g| paid(&g.billing)) else {
             continue;
-        }
+        };
         let extra = next.entry(id.clone()).or_insert(Extra {
             places: 1,
             until: 0,
             ends_at,
             refused_at: None,
         });
+        if (1..=HOUR).contains(&ends_at.saturating_sub(at)) && !quiet(extra) {
+            extra.places = extra.places.max(i64::from(group.slots.clamp(1, 4)));
+        }
         extra.ends_at = ends_at;
         // Not in every round, or each of them would write.
         if extra.until < ends_at.min(at + HOUR / 2) || extra.until > ends_at {
@@ -243,6 +246,21 @@ mod tests {
         l.extra = plan(&Map::new(), &wide, &lost, at);
         assert_eq!(places(&l, &wide, "plan", at), 14);
         Ok(())
+    }
+
+    #[test]
+    fn expiring_credit_keeps_places_earned_by_successful_calls() {
+        let (mut pool, at) = (pool(4), 1_000_000);
+        pool.groups.get_mut("plan").unwrap().billing = "credit".into();
+        let lost = BTreeMap::from([("plan".to_owned(), at + 1)]);
+        let mut l = Ledger::default();
+        l.extra = plan(&l.extra, &pool, &lost, at);
+        assert_eq!(places(&l, &pool, "plan", at), 8);
+
+        busy(&mut l, 8);
+        worked(&mut l, &pool, "plan", at);
+        l.extra = plan(&l.extra, &pool, &lost, at);
+        assert_eq!(places(&l, &pool, "plan", at), 9);
     }
 
     #[test]
