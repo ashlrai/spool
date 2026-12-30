@@ -129,8 +129,8 @@ Claude Duet's 24 hours start with the first use. Until then the page names no en
 them, and Spool counts all of them as left.
 
 `"offers": true` beside `windows` also notes when a
-[free reset](usage.md#use-a-free-claude-reset) ends. The extension never presses
-anything.
+[free reset](usage.md#use-a-free-claude-reset) ends. The group in the pool has to be called
+`claude`. The extension never presses anything.
 
 ## When a reading fails
 

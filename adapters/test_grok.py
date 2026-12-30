@@ -140,6 +140,16 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_a_slash_at_the_end_of_a_path_entry_hides_no_grok(self):
+        exe = self.root / ("grok.exe" if grok.WINDOWS else "grok")
+        exe.write_text("")
+        exe.chmod(0o700)
+        around = os.path.join(str(self.root), "deeper", "..")
+        for entry, state in ((str(self.root) + os.sep, "ok"), (around, "missing")):
+            os.environ["PATH"] = entry
+            with self.subTest(entry), patch("grok.local_command", return_value=b"grok 1.0.0"):
+                self.assertEqual(self.invoke(["inventory"])["cli"], state)
+
     def test_cli_temporary_files_stay_in_the_private_directory(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         if grok.WINDOWS:
