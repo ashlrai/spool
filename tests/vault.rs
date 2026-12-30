@@ -455,6 +455,23 @@ fn a_change_that_fails_half_way_mixes_nothing_up() {
 }
 
 #[test]
+fn a_name_that_differs_only_in_capitals_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    keep(home, &["work/OPENAI_API_KEY"], "sk-of-work-1234");
+    let set = |name: &str| spool(home, &["vault", "set", name]);
+    let out = feed(set("Work/OPENAI_API_KEY"), "sk-of-another-1234");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success());
+    let why = "there is a key called work/OPENAI_API_KEY already";
+    assert!(said.contains(why), "{said}");
+    let all = good(spool(home, &["vault", "list"]).output().unwrap()).to_string();
+    assert!(!all.contains("Work/"), "{all}");
+    // The same name again is a new value for it.
+    keep(home, &["work/OPENAI_API_KEY"], "sk-of-work-5678");
+}
+
+#[test]
 fn a_key_that_cannot_be_replaced_stays_listed() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

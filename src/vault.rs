@@ -318,6 +318,11 @@ impl Vault {
     }
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
+        // Their files would be one and the same on most Macs.
+        let same = |n: &&String| **n != name && n.eq_ignore_ascii_case(name);
+        if let Some(other) = self.list.keys.keys().find(same) {
+            bail!("there is a key called {other} already, so nothing was kept");
+        }
         // Cut short after the value, the list must not send it to the old hosts.
         let old = self
             .list
