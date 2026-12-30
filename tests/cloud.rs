@@ -45,11 +45,14 @@ impl Factory {
         self.command(url, args).output().unwrap()
     }
     fn command(&self, url: &str, args: &[&str]) -> Command {
+        self.any(url, &[&["cloud"], args].concat())
+    }
+    fn any(&self, url: &str, args: &[&str]) -> Command {
         let mut command = Command::new(SPOOL);
         command
             .arg("--pool")
             .arg(self.dir.path().join("pool.json"))
-            .args(["--json", "cloud"])
+            .arg("--json")
             .args(args)
             .env("SPOOL_CLOUD_URL", url)
             .env("XDG_CONFIG_HOME", self.home.path())
@@ -553,6 +556,10 @@ fn a_token_that_no_longer_counts_is_an_error_that_says_what_to_do() {
         assert_eq!(out.status.code(), Some(2), "{command}: {error}");
         assert!(error.contains("spool cloud login"), "{command}: {error}");
     }
+    let (url, _) = answers(vec![Some((429, json!({"error":"slow_down"})))]);
+    let out = factory.any(&url, &["lease", "status"]).output().unwrap();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("in a minute"), "{error}");
     let (url, _) = answers(vec![Some((400, json!({"error":"missing"})))]);
     let out = factory.spool(&url, &["link"]);
     let error = String::from_utf8(out.stderr).unwrap();
@@ -678,11 +685,7 @@ fn each_folder_on_a_computer_is_a_factory_of_its_own() {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let url = serve(heard.clone());
     for factory in [&first, &second] {
-        let pool = factory.dir.path().join("pool.json");
-        let mut lease = Command::new(SPOOL);
-        lease.arg("--pool").arg(pool).args(["lease", "status"]);
-        lease.env("SPOOL_CLOUD_URL", &url);
-        lease.env("XDG_CONFIG_HOME", factory.home.path());
+        let mut lease = factory.any(&url, &["lease", "status"]);
         assert!(lease.output().unwrap().status.success());
     }
     let heard = heard.lock().unwrap();

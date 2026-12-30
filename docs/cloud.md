@@ -471,8 +471,9 @@ decides then, by its own clock. While it does not answer, they start nothing.
 
 The lease keeps the checkpoint of its holder in parts, one for each job, run and
 plan, so only what changed is sent. It takes no other part, such as a vault, and
-none from a computer that does not hold the lease. Containers need the Workers
-Paid plan; the lease Worker does not.
+none from a computer that does not hold the lease. It keeps up to 200 MB of one
+factory, and `spool service status` says so when there is more. Containers need
+the Workers Paid plan; the lease Worker does not.
 
 Provider keys the person allowed are stored as ciphertext. The laptop vault
 is not uploaded. The person adds a cloud grant for each key the standby may

@@ -233,6 +233,30 @@ test('what a factory kept is all gone once that is asked for, and it begins anew
   assert.equal((await ask({op: 'beat', host: 'standby'})).holder, 'standby')
 })
 
+test('one factory has room for 200 MB, and what is no longer needed makes room again', async () => {
+  const {ask, kept} = factory()
+  const mine = {host: 'laptop', epoch: 1}
+  await ask({op: 'beat', host: 'laptop'})
+  const first = {head: 'head 1', 'jobs/large': 'l'.repeat(1000), 'jobs/older': 'from an older lease'}
+  await ask({op: 'put_parts', ...mine, parts: parts(first)})
+  await ask({op: 'save_checkpoint', ...mine, records: records(first)})
+  // As if that one text were so large that 100 bytes are left besides the one that nobody counted yet.
+  const [head, large, older] = Object.values(records(first))
+  kept().set('parts', {[head]: [1, 6], [large]: [1, 200_000_000 - 125], [older]: 1})
+  const second = {head: 'ü'.repeat(51), 'jobs/older': first['jobs/older']}
+  const full = await ask({op: 'put_parts', ...mine, parts: parts(second)})
+  assert.match(full.error, /^the cloud lease keeps up to 200 MB of one factory/)
+  assert.deepEqual((await ask({op: 'load_checkpoint'})).checkpoint.records, records(first))
+  assert.deepEqual((await ask({op: 'save_checkpoint', ...mine, records: records(second)})).missing, [hash(second.head)])
+
+  const less = {...second, head: 'ü'.repeat(50)}
+  assert.deepEqual(await ask({op: 'put_parts', ...mine, parts: parts(less)}), {kept: 2})
+  // The same texts once more need no more room.
+  assert.deepEqual(await ask({op: 'put_parts', ...mine, parts: parts(less)}), {kept: 2})
+  assert.deepEqual(await ask({op: 'save_checkpoint', ...mine, records: records(less)}), {stored: true})
+  assert.deepEqual(await ask({op: 'put_parts', ...mine, parts: parts(second)}), {kept: 2})
+})
+
 test('a checkpoint takes no vault, and only from the computer that has the lease', async () => {
   const {ask} = factory()
   await ask({op: 'beat', host: 'laptop'})

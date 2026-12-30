@@ -3,6 +3,9 @@ import {json, route} from './device.mjs'
 import {ownedFactory} from './state.mjs'
 
 const DEADLINE = 8000
+/** The most questions of one account in a minute. A busy computer has up to 48 for each factory, and a first
+ * upload some hundred, so this is only for what goes wrong. */
+const MOST = 6000
 
 async function ask(factoryId, asked) {
   const base = process.env.SPOOL_LEASE_URL
@@ -46,6 +49,8 @@ async function ask(factoryId, asked) {
 }
 
 export const POST = route('POST', async ({user, store, body}) => {
+  const minute = Math.floor(Date.now() / 60000) * 60000
+  if (await store.hitLimit(`cloud-writer:${user.user_id}`, minute) > MOST) return json({error: 'slow_down'}, 429)
   const factory = await ownedFactory(store, user.user_id, body.factory_id)
   if (!factory) return json({error: 'unlinked'}, 400)
   const {factory_id, ...asked} = body

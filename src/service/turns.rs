@@ -32,6 +32,10 @@ const THERE: u64 = 15;
 const BACK: u64 = 30;
 /// About how much is sent at once. The site takes 4.5 MB, and a text can get longer on its way.
 const MUCH: usize = 2_000_000;
+/// How the lease begins when a factory has more than it keeps for one, and how long until it is
+/// asked again. Each time all that is new goes there, and there is no more room in a moment.
+const FULL: &str = "the cloud lease keeps up to";
+const AGAIN: Duration = Duration::from_secs(300);
 /// How long the end of the work here waits until the lease has the last of it.
 const LAST: Duration = Duration::from_secs(60);
 const FILE: &str = "turns.json";
@@ -120,6 +124,7 @@ impl Turns {
             parts: Parts::default(),
             back: None,
             sent: None,
+            full: None,
             asked: 0,
         };
         thread::spawn(move || side.run());
@@ -177,6 +182,8 @@ struct Side {
     back: Option<Instant>,
     /// The parts that the lease has, and their head without its time.
     sent: Option<(BTreeMap<String, String>, String)>,
+    /// When the lease had no room, and what it said.
+    full: Option<(Instant, String)>,
     /// When the last question was asked that has an answer. This computer can sleep in between,
     /// so the answer says nothing about the moment at which it is read.
     asked: u64,
@@ -340,6 +347,9 @@ impl Side {
         }
         self.allow();
         if self.state.join("queue").exists() {
+            if let Some((_, full)) = self.full.as_ref().filter(|(at, _)| at.elapsed() < AGAIN) {
+                bail!("{full}");
+            }
             self.parts.read(&self.state)?;
             self.send(&epoch)?;
         }
@@ -374,15 +384,16 @@ impl Side {
         if book["checkpoint"] != true {
             // One that could not take over did nothing, and what the laptop left is still there.
             if *epoch == self.kept.epoch {
-                match self.parts.read(&self.state) {
-                    Ok(()) => self.send(epoch)?,
-                    // It would never get better, and the laptop must not wait for that.
-                    Err(err) => {
-                        log(
-                            &self.state,
-                            json!({"event": "turn", "error": format!("{err:#}")}),
-                        );
+                let read = self.parts.read(&self.state);
+                let readable = read.is_ok();
+                let done = read.and_then(|()| self.send(epoch));
+                // Some errors never get better, and the laptop must not wait for that.
+                match done {
+                    Err(err) if !readable || self.full.is_some() => {
+                        let error = format!("{err:#}");
+                        log(&self.state, json!({"event": "turn", "error": error}));
                     }
+                    done => done?,
                 }
             }
             self.ask("checkpoint", epoch, json!({}))?;
@@ -483,13 +494,12 @@ impl Side {
                 much += text.len();
                 some.insert(hash, text.clone());
                 if much > MUCH {
-                    let parts = json!({"parts": std::mem::take(&mut some)});
-                    self.ask("put_parts", epoch, parts)?;
+                    self.put(epoch, std::mem::take(&mut some))?;
                     self.still(epoch)?;
                     much = 0;
                 }
             }
-            self.ask("put_parts", epoch, json!({"parts": some}))?;
+            self.put(epoch, some)?;
             answer = self.ask("save_checkpoint", epoch, records)?;
         }
         ensure!(
@@ -499,6 +509,14 @@ impl Side {
         self.parts.texts.clear();
         self.sent = Some((self.parts.hashes.clone(), self.parts.head.clone()));
         Ok(())
+    }
+
+    fn put(&mut self, epoch: &Value, some: BTreeMap<String, String>) -> Result<()> {
+        let done = self.ask("put_parts", epoch, json!({"parts": some}));
+        let said = done.as_ref().err().map(ToString::to_string);
+        let full = said.filter(|said| said.starts_with(FULL));
+        self.full = full.map(|said| (Instant::now(), said));
+        done.map(drop)
     }
 
     /// For whoever asks how it goes. Written only when it is new.
@@ -522,13 +540,18 @@ mod tests {
         net::TcpListener,
     };
 
-    /// A lease that says each time that the laptop has it, so many seconds after it was asked.
-    fn late(answers: usize, seconds: u64) -> String {
+    type Heard = Arc<Mutex<Vec<String>>>;
+
+    /// A lease that `host` has. It answers after so many seconds, and can be without room. With it
+    /// comes what it was asked.
+    fn lease(host: &'static str, seconds: u64, full: bool) -> (String, Heard) {
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", door.local_addr().unwrap());
+        let heard = Heard::default();
+        let asked_for = heard.clone();
         thread::spawn(move || {
-            for _ in 0..answers {
-                let (mut stream, _) = door.accept().unwrap();
+            for stream in door.incoming() {
+                let mut stream = stream.unwrap();
                 let mut asked = BufReader::new(stream.try_clone().unwrap());
                 let (mut line, mut long) = (String::new(), 0);
                 while asked.read_line(&mut line).unwrap() > 2 {
@@ -537,34 +560,42 @@ mod tests {
                     }
                     line.clear();
                 }
-                asked.read_exact(&mut vec![0; long]).unwrap();
+                let mut body = vec![0; long];
+                asked.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let op = body["op"].as_str().unwrap().to_owned();
+                let answer = match op.as_str() {
+                    "save_checkpoint" => {
+                        let hashes = body["records"].as_object().unwrap().values();
+                        json!({"stored": !full, "missing": hashes.collect::<Vec<_>>()})
+                    }
+                    "put_parts" => json!({"error": format!("{FULL} so much")}),
+                    _ => json!({"holder": host, "epoch": 1, "at": 9, "last_beat": 9, "other": 9}),
+                };
+                asked_for.lock().unwrap().push(op);
                 thread::sleep(Duration::from_secs(seconds));
-                let book = r#"{"holder":"laptop","epoch":1,"at":9,"last_beat":9,"other":9}"#;
-                let size = book.len();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n{book}"
-                )
-                .unwrap();
+                let (answer, head) = (answer.to_string(), "HTTP/1.1 200 OK\r\nContent-Length:");
+                write!(stream, "{head} {}\r\n\r\n{answer}", answer.len()).unwrap();
             }
         });
-        url
+        (url, heard)
     }
 
-    /// A computer can sleep while an answer is on its way, and by then the other one works.
-    #[test]
-    fn an_answer_that_comes_late_allows_no_work_beyond_what_was_asked() {
-        let state = tempfile::tempdir().unwrap();
-        let lease =
-            json!({"url": late(2, 3), "token": "made-up", "factory": "one", "host": "laptop"});
-        let turns = Turns {
-            shared: Arc::default(),
-            lease: serde_json::from_value(lease).unwrap(),
+    /// One of two that were both there once.
+    fn side(state: &Path, host: &str, url: &str) -> Side {
+        let lease = json!({"url": url, "token": "made-up", "factory": "one", "host": host});
+        let shared = Shared {
+            wanted: true,
+            idle: true,
+            ..Shared::default()
         };
-        let mut side = Side {
-            state: state.path().to_owned(),
+        Side {
+            state: state.to_owned(),
             pool: PathBuf::new(),
-            turns,
+            turns: Turns {
+                shared: Arc::new(Mutex::new(shared)),
+                lease: serde_json::from_value(lease).unwrap(),
+            },
             kept: Kept {
                 epoch: 1,
                 shared: true,
@@ -574,8 +605,17 @@ mod tests {
             parts: Parts::default(),
             back: None,
             sent: None,
+            full: None,
             asked: 0,
-        };
+        }
+    }
+
+    /// A computer can sleep while an answer is on its way, and by then the other one works.
+    #[test]
+    fn an_answer_that_comes_late_allows_no_work_beyond_what_was_asked() {
+        let state = tempfile::tempdir().unwrap();
+        let (url, _) = lease("laptop", 3, false);
+        let mut side = side(state.path(), "laptop", &url);
         let asked = now();
         side.step().unwrap();
         let until = side.turns.lock().until;
@@ -584,5 +624,25 @@ mod tests {
         side.still(&json!(1)).unwrap();
         let until = side.turns.lock().until;
         assert!((asked + TRUST..asked + TRUST + 2).contains(&until));
+    }
+
+    #[test]
+    fn a_lease_without_room_is_not_asked_every_few_seconds_and_keeps_nobody_out() {
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir(state.path().join("queue")).unwrap();
+        let (url, heard) = lease("standby", 0, true);
+        let mut side = side(state.path(), "standby", &url);
+        for _ in 0..3 {
+            let said = side.step().unwrap_err().to_string();
+            assert_eq!(said, format!("{FULL} so much"));
+            assert!(side.turns.lock().until > 0, "its work goes on");
+        }
+        let asked = |op: &str| heard.lock().unwrap().iter().filter(|o| *o == op).count();
+        assert_eq!((asked("beat"), asked("put_parts")), (3, 1));
+
+        // The laptop goes on with what the lease has, and does not wait for good.
+        side.turns.lock().idle = true;
+        side.give_back(&json!({}), &json!(1), false).unwrap();
+        assert_eq!(asked("checkpoint"), 1);
     }
 }

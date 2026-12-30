@@ -671,6 +671,9 @@ impl Line {
             Some("another computer has this role") => bail!(lease.taken()),
             Some("unavailable") => bail!("the cloud has no lease now"),
             Some("lease_timeout") => bail!("the cloud lease did not answer"),
+            Some("slow_down") => bail!(
+                "Spool Cloud gets too many questions from this account. It answers again in a minute"
+            ),
             Some("unlinked") => bail!("this factory is not linked yet. Say spool cloud link"),
             Some(error) => bail!("{error}"),
             None if value.is_object() => Ok(value),
