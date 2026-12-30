@@ -1948,6 +1948,11 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);
             view["stopping"] = json!(active && queue.stopping()?);
+            if let Some(parts) = split::parts(&queue, &id)? {
+                let used = parts.values().filter_map(|part| part["units"].as_u64());
+                view["units"] = json!(used.sum::<u64>());
+                view["parts"] = json!(parts);
+            }
             if view["status"] == "failed" {
                 // Only its log says what went wrong.
                 view["more"] = json!(format!("spool trace q-{id}"));
