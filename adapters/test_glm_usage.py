@@ -594,6 +594,20 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
         self.assertEqual(fraction.call_count, 0)
 
+    def test_disabled_flag_is_read_once_per_model_row(self):
+        class CountingRow(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key == "disabled":
+                    self.reads += 1
+                return super().get(key, default)
+
+        for row in (CountingRow(WEEK), CountingRow(WEEK, disabled=False)):
+            windows = glm_usage.readings([row], NOW)
+            self.assertEqual(windows["weekly"]["remaining_bps"], 0)
+            self.assertEqual(row.reads, 1)
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):
