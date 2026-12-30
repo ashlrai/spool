@@ -5,7 +5,7 @@ import {memoryStore} from '../../lib/store.mjs'
 import {POST as checkpoint} from './checkpoint.mjs'
 import {POST as lease} from './lease.mjs'
 import {POST as link} from './link.mjs'
-import {useStore} from './state.mjs'
+import {cloudStore, useStore} from './state.mjs'
 import {GET as status} from './status.mjs'
 
 const now = 1_800_000_000
@@ -81,6 +81,8 @@ test('status selects the owned factory for both outcomes and lease, defaulting t
   await linkFactory('second')
   assert.deepEqual((await call(status, 'status?factory_id=second')).outcomes, empty)
   await save([pr(1, now)], 'second')
+  // Taking a lease needs a hosted plan. Linking alone is not enough.
+  await (await cloudStore()).saveEntitlement({user_id: 'owner', plan: 'pro', status: 'active'})
   await call(lease, 'lease', {body: {factory_id: 'second', epoch: 2}})
   const selected = await call(status, 'status?factory_id=second')
   assert.equal(selected.link.factory_id, 'second')
