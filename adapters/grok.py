@@ -285,12 +285,13 @@ def inventory(usage):
         return info
 
     try:
+        seps = os.sep + (os.altsep or "")
         entries = list(
             dict.fromkeys(
                 os.path.normpath(entry)
                 for entry in os.environ.get("PATH", "").split(os.pathsep)
                 if os.path.isabs(entry)
-                and os.path.normpath(entry) in (entry, entry.rstrip(os.sep))
+                and os.path.normpath(entry) in (entry, entry.rstrip(seps))
             )
         )
         name = "grok.exe" if WINDOWS else "grok"
