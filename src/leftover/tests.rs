@@ -364,6 +364,20 @@ fn what_went_before_the_first_reading_of_a_period_counts() {
 }
 
 #[test]
+fn a_night_in_which_nobody_worked_does_not_slow_the_morning_down() {
+    let pool = pool();
+    // Five hours ended at midnight. The next ones began at eight, with the first request.
+    // An eighth went in each hour of work, before the night and after it.
+    let (midnight, end) = (NOW - 10 * HOUR, NOW + 3 * HOUR);
+    let mut levels = until(midnight - HOUR, 3, 1250, 4000, midnight);
+    note(&mut levels, Level::new(NOW, 7500, end));
+    let data = told(&pool, history(vec![("google-short", levels)]));
+    let short = &data["windows"]["google-short"]["forecast"];
+    assert_eq!(short["bps_per_hour"], 1250);
+    assert_eq!(short["left_bps"], 3750);
+}
+
+#[test]
 fn what_an_early_reset_gave_back_is_no_use() {
     let pool = pool();
     let (old, new) = (NOW + 9 * HOUR, NOW + 60 * HOUR);
@@ -1060,8 +1074,8 @@ fn a_broken_line_does_not_cost_the_others() {
 fn what_jobs_took_begins_where_all_of_them_are_known() {
     let levels = steady(2, 600, 5000, NOW + DAY);
     let jobs = [(NOW, 600_000), (NOW - HOUR, 600_000)];
-    assert_eq!(took(&levels, 0, &jobs), (200.0, 2.0));
-    assert_eq!(took(&levels, NOW - HOUR, &jobs), (100.0, 1.0));
+    assert_eq!(took(&levels, None, 0, &jobs), (200.0, 2.0));
+    assert_eq!(took(&levels, None, NOW - HOUR, &jobs), (100.0, 1.0));
 }
 
 #[test]
