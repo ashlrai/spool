@@ -231,12 +231,13 @@ class Import(unittest.TestCase):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])
         end = raw.rfind(b"PK\x05\x06")
-        damaged = raw[:end + 8] + b"\x02\x00\x02\x00" + raw[end + 12:]
-        bundle.write_bytes(damaged)
         args = self.args("claude-memory", bundle, "--member", "summary.md")
-        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
-            self.convert(*args)
-        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        for counts in (b"\x02\x00\x02\x00", b"\x02\x00\x01\x00"):
+            bundle.write_bytes(raw[:end + 8] + counts + raw[end + 12:])
+            with self.subTest(counts=counts):
+                with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
     def test_corrupted_archive_member_reports_unsupported_format(self):
         bundle = self.root / "export.zip"

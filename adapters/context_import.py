@@ -184,7 +184,9 @@ def archive_entries(stream):
             offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
             comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
             if pos + 22 + comment == len(tail) and offset + directory == base + pos:
+                disk_entries = int.from_bytes(tail[pos + 8:pos + 10], "little")
                 entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
+                require(disk_entries == entries)
                 if offset >= base:
                     require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
                     return entries
