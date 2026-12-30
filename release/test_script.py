@@ -513,7 +513,7 @@ function Move-Item {
     @unittest.skipUnless(MAC, "needs ditto")
     def test_a_mac_app_that_spool_updates_itself_is_left_to_it(self):
         self.release("v9.8.7")
-        keeper = updater.Installer(self.root, "desktop", updater.MAC, "9.8.7")
+        keeper = updater.Installer(self.root, "desktop", HERE, "9.8.7")
         keeper.tree(keeper.base, create=True)
         keeper.save()
         self.assertEqual(self.install(app="--app").returncode, 0)
@@ -524,10 +524,18 @@ function Move-Item {
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("Spool keeps this app up to date itself", done.stderr)
         self.assertEqual(self.app(), "9.8.7")
+        # A note that came along from a Mac with another chip keeps nothing up to date here.
+        other = updater.Installer(self.root, "desktop", next(cpu for cpu in updater.MAC_CPU if cpu != HERE), "9.8.7")
+        other.save(installed={"tag": "v9.8.7"})
+        self.assertEqual(self.install(app="--app").returncode, 0)
+        self.assertEqual(self.app(), "9.9.0")
+        keeper.save(installed={"tag": "v9.9.0"})
+        self.release("v9.10.0")
+        self.assertNotEqual(self.install(app="--app").returncode, 0)
         # Whoever turned that off has only this line.
         (keeper.base.parent / "off").write_text("")
         self.assertEqual(self.install(app="--app").returncode, 0)
-        self.assertEqual(self.app(), "9.9.0")
+        self.assertEqual(self.app(), "9.10.0")
 
     @unittest.skipUnless(MAC, "needs ditto")
     def test_a_second_mac_app_is_named(self):

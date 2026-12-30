@@ -170,12 +170,14 @@ main() {
     esac
     has=${has#spool }
     has=${has% installed}
+    # One that came along from a Mac with another chip still names that chip, and is not updated.
+    updates=$HOME/.local/share/spool/updates/desktop/state.json
     if [ "$has" = "$version" ] || newer "$has"; then
       echo "The app $has is already here: $place"
     elif pgrep -u "$(id -u)" -x spool-desktop >/dev/null 2>&1; then
       stop "The app is running. Quit Spool, then run this line again."
     elif [ -e "$place" ] && ! [ -e "$HOME/.local/share/spool/updates/off" ] && [ "${DISABLE_UPDATES:-}" != 1 ] &&
-      grep -qs '"installed":{' "$HOME/.local/share/spool/updates/desktop/state.json"; then
+      grep -qs '"installed":{' "$updates" && grep -qs "\"target\":\"$system\"" "$updates"; then
       stop "Spool keeps this app up to date itself. See https://spoolsf.com/docs/releases"
     else
       echo "Downloading the app $version"
