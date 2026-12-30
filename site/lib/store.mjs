@@ -107,6 +107,7 @@ function memory() {
     },
     async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
     async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
+    async checkpointOf(userId, factoryId) { return checkpoints.get(userId + ':' + factoryId) ?? null },
   }
 }
 
@@ -278,6 +279,10 @@ function tables(query) {
       `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
        ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body`,
       [row.user_id, row.factory_id, row.body],
+    ),
+    checkpointOf: (userId, factoryId) => one(
+      'SELECT user_id, factory_id, body FROM checkpoints WHERE user_id = $1 AND factory_id = $2',
+      [userId, factoryId],
     ),
   }
 }
