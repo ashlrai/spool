@@ -172,6 +172,10 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     for (path, text) in missing {
         place(path, text)?;
     }
+    // Whoever reads a run locks it first, and `queue patch` does not make that file.
+    for run in &checkpoint.runs {
+        store::lock_file(&root.join("runs").join(&run.id).join("lock"))?;
+    }
     // A plan that has not begun relies on this folder, and has nothing in it yet.
     fs::create_dir_all(dir.join("plans"))?;
     if checkpoint.paused {

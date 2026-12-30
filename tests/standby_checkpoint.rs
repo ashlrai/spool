@@ -652,6 +652,11 @@ fn a_standby_goes_on_where_a_lost_computer_stopped() {
     );
     assert_eq!(kept(standby), kept(laptop), "nothing got lost on the way");
 
+    let patch = queue(standby, &["patch", "done"]).output().unwrap();
+    let said = String::from_utf8_lossy(&patch.stderr);
+    assert!(patch.status.success(), "{said}");
+    assert!(String::from_utf8_lossy(&patch.stdout).contains("+ok"));
+
     let report = work(standby);
     assert_eq!(status_of(&report, "done"), "verified");
     assert_eq!(status_of(&report, "next"), "verified");
