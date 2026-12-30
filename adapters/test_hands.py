@@ -1,4 +1,5 @@
 """An agent works in a copy with its own tools. Only a proposal comes out."""
+import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only
+from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only, stream_reply, total
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -316,6 +317,15 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.tool("undo", "Edit", dict(file_path="sum.py", old_string="", new_string="a - b"))
         steps.close()
         self.assertEqual([line["target"] for line in lines if line.get("undone")], ["sum.py"])
+
+    def test_a_stream_reply_needs_only_one_token_total(self):
+        usage = dict(input_tokens=1, cache_creation_input_tokens=1, cache_read_input_tokens=3, output_tokens=2)
+        models = {f"m{n}": usage for n in range(100)}
+        event = dict(type="result", subtype="success", is_error=False, result="Done", modelUsage=models)
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"), patch("worker.total", wraps=total) as sums:
+            reply = stream_reply("claude", io.BytesIO(json.dumps(event).encode()))
+        self.assertEqual(sums.call_count, 1)
+        self.assertEqual(reply, ("Done", 700))
 
     def test_a_bad_usage_row_does_not_hide_tokens_from_another_model(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):

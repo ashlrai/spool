@@ -399,6 +399,10 @@ class Steps:
         for part, n in row.items():
             sums[part] = sums.get(part, 0) + n if type(n) is int else n
 
+    def tokens(self):
+        """Use the sums if the trace already made them."""
+        return total((self.sums or self.spent).values())
+
     def used(self):
         """One row for each model, with the most tokens first."""
         if self.sums is None:
@@ -1910,7 +1914,7 @@ def stream_reply(provider, output, reading=None):
         if error == "rate_limit":
             raise QuotaPaused(until, model)
     require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")
-    return said or "", total(steps.used())
+    return said or "", steps.tokens()
 
 
 def effort_word(value):
@@ -2501,7 +2505,7 @@ def run_any(args, task, room, env, tmp):
                 pass  # The fence keeps this open until all is gone.
             agent.wait()
             signal.setitimer(signal.ITIMER_REAL, left if done else 0)
-    return text, 0, tokens or total(args.steps.used())
+    return text, 0, tokens or args.steps.tokens()
 
 
 def acp_call(calls, change):
