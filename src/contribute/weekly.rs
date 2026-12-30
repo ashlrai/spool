@@ -270,7 +270,8 @@ fn refresh(state: &Path) {
         };
         if now == "landed" {
             let first = !all.iter().any(|d| d.repo == all[at].repo && d.state == now);
-            all[at].place = first.then(|| place(&all[at].repo)).flatten();
+            let url = all[at].url.as_deref().filter(|_| first);
+            all[at].place = url.and_then(|url| place(&all[at].repo, url));
         }
         changed |= now != all[at].state;
         all[at].state = now.into();
@@ -296,12 +297,15 @@ fn whereabouts(done: &Done) -> Option<&'static str> {
     })
 }
 
-/// How many people had a change land there, the one who asks included. GitHub shows that
-/// to everybody.
-pub(super) fn place(repo: &str) -> Option<usize> {
+/// Which person in a row the author of this request is whose change landed there. Nothing if
+/// it was not their first one. GitHub shows that to everybody.
+pub(super) fn place(repo: &str, url: &str) -> Option<usize> {
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Row {
         author: Option<Who>,
+        url: String,
+        merged_at: String,
     }
     #[derive(Deserialize)]
     struct Who {
@@ -312,15 +316,28 @@ pub(super) fn place(repo: &str) -> Option<usize> {
     let folder = tempfile::tempdir().ok()?;
     let gh = GitHub::new(folder.path(), repo);
     let args = [
-        "pr", "list", "--repo", repo, "--state", "merged", "--limit", "5000", "--json", "author",
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "merged",
+        "--limit",
+        "5000",
+        "--json",
+        "author,url,mergedAt",
     ];
     let rows: Vec<Row> = gh.json(&args, "GitHub did not answer").ok()?;
-    let people = rows.into_iter().filter_map(|row| row.author);
-    let people: BTreeSet<_> = people
-        .filter(|who| !who.is_bot)
-        .map(|who| who.login)
-        .collect();
-    Some(people.len()).filter(|many| *many > 0)
+    let own = rows.iter().find(|row| row.url.eq_ignore_ascii_case(url))?;
+    let login = |row: &Row| {
+        let who = row.author.as_ref().filter(|who| !who.is_bot);
+        who.map(|who| who.login.clone())
+    };
+    let me = login(own)?;
+    // GitHub writes each time in the same way, so the text has the order of the times.
+    let before = rows.iter().filter(|row| row.merged_at < own.merged_at);
+    let before: BTreeSet<_> = before.filter_map(login).collect();
+    (!before.contains(&me)).then(|| before.len() + 1)
 }
 
 pub(super) fn nth(n: usize) -> String {
