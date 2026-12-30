@@ -13,7 +13,9 @@ export function handler(options = {}) {
     if (!current) return fail('Sign in required', 401)
     const csrf = requireCsrf(request, current.session, body.value)
     if (csrf) return csrf
-    const code = typeof body.value.user_code === 'string' ? body.value.user_code.trim().toUpperCase() : ''
+    const entered = typeof body.value.user_code === 'string' ? body.value.user_code.trim() : ''
+    const grouped = /^([^\s-]{4})[- ]([^\s-]{4})$/.exec(entered)
+    const code = (grouped ? grouped[1] + grouped[2] : entered).toUpperCase()
     const row = code ? await ctx.store.deviceByUserCode(code, ctx.now()) : null
     if (!row || row.status !== 'pending') return fail('That code is not waiting', 400)
     const ok = await ctx.store.approveDevice(row.device_hash, current.user.user_id)
