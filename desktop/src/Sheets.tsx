@@ -96,9 +96,15 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   const row=inventory(s,null).find(r=>r.worker===id)!,g=s.groups[w.group],near=Object.keys(s.workers).filter(k=>k!==id&&s.workers[k].group===w.group)
   const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(s,w.group),now=jobsOf(s,id)
   const offers=s.accounts?.find(a=>a.workers.includes(id))?.models?.map(m=>m.name)??[]
+  const targetKinds={hosted_session:'hosted session',vm:'VM',serverless:'serverless',computer:'computer use'}
+  const placement=w.target?' · configured '+targetKinds[w.target.kind]+' target':' on '+hostIn(row.host!)
+  const stale=staleQueue(s,app.readError)
+  const known=(n:number|undefined):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0
+  const show=(n:number|undefined)=>known(n)?formatNum(n):'Unknown'
+  const free=w.funding?.free_slots, places=w.slot_limit
   return <Modal app={app} own title={workerName(id)}>
     <div className="body">
-      <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]} {w.target?.kind==='hosted_session'?'in the cloud':'on '+hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
+      <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]}{placement}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
       {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new jobs. The leader may still ask it.</p>:
         row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer}/>:reason&&<p className="hint">{reason}. {help}</p>}
       {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} title={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}><JobName id={j.id}/></button>)}</span></Detail>}
@@ -123,8 +129,12 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
         {!!capabilities.length&&<Detail label="Capabilities">{capabilities.join(', ')}</Detail>}
         <Detail label="Context">{formatNum(w.context_bytes)} bytes per request</Detail>
         <Detail label="Cost">{w.units} {w.units===1?'unit':'units'} per call</Detail>
-        <Detail label="Group slots">{w.funding.free_slots} of {w.slot_limit} free</Detail>
-        <Detail label="Calls left">{formatNum(w.funding.funded)}</Detail>
+        <Detail label="Configured group slots">{show(g?.slots)}</Detail>
+        <Detail label="Reserved group places">{stale?'Unknown':show(g?.active)}</Detail>
+        <Detail label="Effective group places">{!stale&&known(free)&&known(places)&&free<=places?show(free)+' of '+show(places)+' free':'Unknown'}</Detail>
+        <Detail label="Estimated funded calls">{stale?'Unknown':show(w.funding?.funded)}</Detail>
+        {stale&&<p className="caption warn" role="status">Last reading only. Current places and funding unknown.</p>}
+        <p className="caption">Group places include Spool's reservations, not observed provider sessions. Funding is a pool estimate, not a provider concurrency entitlement.</p>
         {g&&<Detail label="Used so far">{formatNum(g.used)} {g.used===1?'unit':'units'}</Detail>}
         <Detail label="Last check">{w.observation?pretty(w.observation.evidence)+', '+elapsed(w.observation.checked_at,app.now).toLowerCase():w.probe?'Not lately':'It has none'}</Detail>
       </details>

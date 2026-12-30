@@ -139,7 +139,11 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await expect(sheet).toContainText('Launch hostThis computer')
   await expect(sheet).toContainText('Execution targetDevin VM')
   await expect(sheet).toContainText('Shares limits withclireviewer')
-  await expect(sheet).toContainText('Group slots1 of 2 free')
+  await expect(sheet).toContainText('Subscription · configured VM target')
+  await expect(sheet).toContainText('Configured group slots2')
+  await expect(sheet).toContainText('Reserved group places1')
+  await expect(sheet).toContainText('Effective group places1 of 2 free')
+  await expect(sheet).toContainText('Estimated funded calls2')
   await expect(sheet).toContainText('T4, matched by probe')
   await page.clock.fastForward(30_000)
   await expect(sheet).toContainText('T4, unconfirmed')
@@ -148,9 +152,14 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await close()
   await page.getByRole('button',{name:'Clear filters'}).click()
   await open('cli')
+  await expect(sheet).toContainText('Subscription on this computer')
   await expect(sheet).not.toContainText('Execution target')
   await close()
   await expect(row('reviewer')).toContainText('Studio')
+  await open('reviewer')
+  await expect(sheet).toContainText('Subscription · configured hosted session target')
+  await expect(sheet).toContainText('Launch hostStudio')
+  await close()
   await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
   expect(errors).toEqual([])
 })
@@ -489,6 +498,39 @@ test('a cached computer reading ages on the map and a failed read never appears 
   expect(errors).toEqual([])
 })
 
+
+test('worker details distinguish configured slots, reserved places and effective capacity without inferring execution location',async({page})=>{
+  await page.setViewportSize({width:840,height:650})
+  await page.clock.install()
+  const {calls,sheet,open,close}=await boot(page,s=>{
+    fleet(s)
+    s.groups.shared.slots=4
+    s.groups.shared.active=3
+    s.workers.devin={...s.workers.devin,slot_limit:5,funding:{...s.workers.devin.funding,free_slots:2,funded:7}}
+    s.workers.serverless={...s.workers.devin,target:{kind:'serverless',provider:'example'},observation:null}
+    s.workers.computer={...s.workers.devin,target:{kind:'computer',provider:'example'},observation:null}
+  })
+  await visit(page,'Everything')
+  for(const [name,kind] of [['Devin','VM'],['serverless','serverless'],['computer','computer use']]){
+    await open(name)
+    await expect(sheet).toContainText('Subscription · configured '+kind+' target')
+    await expect(sheet).toContainText('Launch hostThis computer')
+    await expect(sheet).toContainText('Configured group slots4')
+    await expect(sheet).toContainText('Reserved group places3')
+    await expect(sheet).toContainText('Effective group places2 of 5 free')
+    await expect(sheet).toContainText('Estimated funded calls7')
+    await expect(sheet).toContainText('not observed provider sessions')
+    await expect(sheet).toContainText('not a provider concurrency entitlement')
+    await close()
+  }
+  await open('Devin')
+  await page.clock.fastForward(31_000)
+  await expect(sheet).toContainText('Current places and funding unknown.')
+  await expect(sheet).toContainText('Reserved group placesUnknown')
+  await expect(sheet).toContainText('Effective group placesUnknown')
+  await expect(sheet).toContainText('Estimated funded callsUnknown')
+  expect(calls.filter(r=>['work','refresh','queue','updateItself'].includes(r.op))).toEqual([])
+})
 
 test('fleet map separates declared targets from measured hosts and only current modeled activity moves',async({page})=>{
   await page.setViewportSize({width:840,height:650})
