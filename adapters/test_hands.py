@@ -294,6 +294,30 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
         self.assertEqual(reply["brief"], "I looked.\n\nAlso changed, but not kept: tool.py\n\n" + ask)
 
+    @unittest.skipUnless(sys.platform == "linux", "macOS does not tell whose a program is once its parent is gone")
+    def test_what_an_agent_forgot_ends_with_its_call(self):
+        other = subprocess.Popen(["sleep", "60"], cwd=self.repo, start_new_session=True, env=dict(os.environ, TMPDIR="/tmp/spool-other/t/scratch"))
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        do = """
+pathlib.Path('sum.py').write_text('a + b\\n')
+def start(words, **how):
+    return subprocess.Popen(["sh", "-c", "cd ~; " + words], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **how)
+start("sleep 60 & echo $! > server").wait()
+start("cat; sleep 1; echo > tidied", stdin=subprocess.PIPE)  # Such as a server for its tools, which ends after it.
+"""
+
+        def one(copy, agent, end, wanted):
+            code, reply = copy.work(do + end, agent)
+            copy.assertEqual((code, reply.get("edits")), wanted)
+            copy.assertTrue(copy.gone("server"))
+            copy.assertTrue((copy.home / "tidied").exists())
+
+        good = "", (0, {"sum.py": "a + b\n"})
+        cases = ("claude", *good), ("codex", *good), ("grok", *good), ("claude", "'FAIL'", (68, None))
+        together.cases(self, [({"case": case}, lambda copy, case=case: one(copy, *case)) for case in cases])
+        self.assertIsNone(other.poll())  # Not of this call.
+
     def test_nothing_the_agent_leaves_for_git_runs(self):
         # It would run without the agent's sandbox, as the person.
         ran, trap = self.home / "ran", self.home / "trap"

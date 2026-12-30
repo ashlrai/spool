@@ -827,12 +827,17 @@ def wake(args):
     if not args.models_in or answers(args.port):
         return
     require(ollama_program(), "Ollama is not installed")
-    # In a session of its own it outlives this call, unless that is stopped. On Windows
-    # it always ends with it.
-    subprocess.Popen(
-        [sys.executable, "-I", str(HERE), *sys.argv[1:], "--serve"], cwd=key("HOME"),
+    # Other calls use it too, so it has to outlive this one. In a session of its own, started
+    # by a shell that leaves at once, end_children does not take it for a part of this call.
+    # On Windows it always ends with it.
+    aside = [] if WINDOWS else ["/bin/sh", "-c", '"$@" &', "sh"]
+    started = subprocess.Popen(
+        [*aside, sys.executable, "-I", str(HERE), *sys.argv[1:], "--serve"], cwd=key("HOME"),
+        env={name: value for name, value in os.environ.items() if name != "TMPDIR"},
         start_new_session=not WINDOWS, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+    if aside:
+        started.wait()
     end = time.monotonic() + 30
     while not answers(args.port):
         require(time.monotonic() < end, "Ollama did not start")
@@ -1478,11 +1483,20 @@ def claude_env(args):
     return env
 
 
+def cli_env(provider):
+    """What every CLI gets. Dedicated local sign-ins only: no ambient API credentials or
+    provider URL overrides for a subscription command. A second account of a tool has a
+    settings folder of its own. The variable for it is here only if the pool names it."""
+    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    folder = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}.get(provider)
+    if os.environ.get(folder or ""):
+        env[folder] = key(folder)
+    return env
+
+
 def cli_request(args, task, role, tmp):
     provider = args.provider
-    # Dedicated local sign-ins only. Do not pass ambient API credentials or
-    # provider URL overrides to a subscription command.
-    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    env = cli_env(provider)
     if WINDOWS:
         env.update(SYSTEMROOT=key("SYSTEMROOT"), USERPROFILE=env["HOME"])
     cwd = tmp
@@ -1758,10 +1772,10 @@ def stream_reply(provider, output, reading=None):
     if not speaks_in_events(output):
         return None
     for line in output:
+        if not looks_like_json(line):  # A notice of the tool, or of what it runs in.
+            continue
         if reading is not None:
             reading.stage = "stream_decode"
-        elif not looks_like_json(line):  # A notice of the tool, or of what it runs in.
-            continue
         value = decode(line.decode())
         if reading is not None:
             reading.stage = "event_shape"
@@ -2208,6 +2222,20 @@ def desk(args, room, scratch, env):
         server.wait()
 
 
+@contextmanager
+def leaving_nothing(args, scratch):
+    """End what an agent started and forgot, such as a server, whatever came of its work.
+    For those with a fence of Spool's own, the fence does it."""
+    if args.provider in ANY:
+        yield
+        return
+    args.mark = f"TMPDIR={scratch}".encode()
+    try:
+        yield
+    finally:
+        end_children(args, 3)
+
+
 def hands_request(args, request, tmp):
     """Let the agent work in a copy of the project with its own tools, and turn
     what it left in the writable files into an ordinary proposal."""
@@ -2225,7 +2253,7 @@ def hands_request(args, request, tmp):
     if args.effort:  # Claude Code takes the variable before its own option.
         env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
     changed = project_copy(args, request, room, env)
-    with desk(args, room, scratch, env) as apps:
+    with leaving_nothing(args, scratch), desk(args, room, scratch, env) as apps:
         prompt.write_bytes(hands_prompt(request, args, apps))
         argv, given = hands_command(args, room, env, prompt)
         text, _, tokens = run_cli(args, argv, given, room, env, tmp)
@@ -2318,6 +2346,7 @@ def run_any(args, task, room, env, tmp):
         agent = subprocess.Popen(
             [*fence, "--", *argv], cwd=room, env=env,
             stdin=subprocess.PIPE if speaks else given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        args.fence = agent.pid
 
         def lines():
             for line in iter(lambda: agent.stdout.readline(16 * LIMIT), b""):
@@ -2345,7 +2374,7 @@ def run_any(args, task, room, env, tmp):
             if speaks:
                 with suppress(OSError):
                     agent.stdin.close()
-            if done:
+            if left:
                 with suppress(subprocess.TimeoutExpired):  # It may be saving a renewed sign-in.
                     agent.wait(min(3, left))
             agent.kill()
@@ -2742,7 +2771,7 @@ def grok_signed_out(args):
     none and says so. Only that exact sentence counts."""
     result = subprocess.run(
         cli_argv(["grok", "models"]),
-        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"},
+        env=cli_env("grok"),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -2901,12 +2930,23 @@ def processes():
         return []
 
 
-def end_children(args):
+def marked(args):
+    """What has the temp folder of this call among its variables, so that an agent of this
+    call started it, whoever its parent is now. Only Linux shows them."""
+    mark, found = getattr(args, "mark", None), set()
+    for variables in Path("/proc").glob("[0-9]*/environ") if mark else ():
+        with suppress(OSError):  # It has ended, or belongs to somebody else.
+            if mark in variables.read_bytes().split(b"\0"):
+                found.add(int(variables.parent.name))
+    return found
+
+
+def end_children(args, patience=0):
     """End all that this worker started, before anybody says that nothing of it
     runs. Many agents give their commands and servers a session of their own, and
-    once their parent is gone nobody knows whose they were. So call this while the
-    agent still runs. It is asked first, to save its sign-in and to end what only
-    it can find."""
+    once their parent is gone only Linux still tells whose they were. So call this while
+    the agent still runs. It is asked first, to save its sign-in and to end what only
+    it can find. When it has finished, what it started gets some seconds to end by itself."""
     if WINDOWS:
         return  # The supervisor's job object covers these.
     alarm(0)  # The deadline must not cut this short.
@@ -2915,8 +2955,9 @@ def end_children(args):
     # A group that it does not lead has others in it.
     ours, groups = set(), {me} if own == me else set()
     # Grok can take 10 s to stop its own work. A short job leaves less time until
-    # Spool ends the call itself.
-    for sign, seconds in ((signal.SIGTERM, min(12, args.timeout / 30)), (signal.SIGKILL, 1)):
+    # Spool ends the call itself. Signal 0 does nothing.
+    rounds = (signal.SIGTERM, min(12, args.timeout / 30)), (signal.SIGKILL, 1)
+    for sign, seconds in ((0, patience), *rounds) if patience else rounds:
         told, until = set(), time.monotonic() + seconds
         while True:
             table = processes()
@@ -2925,7 +2966,7 @@ def end_children(args):
                     os.killpg(me, signal.SIGTERM)
                     time.sleep(0.5)
                 return
-            found, before = {me}, 0
+            found, before = {me} | marked(args) & {pid for pid, _, _ in table}, 0
             while len(found) > before:
                 before = len(found)
                 found |= {pid for pid, parent, group in table if parent in found or group in groups or pid in ours}
@@ -2933,7 +2974,9 @@ def end_children(args):
             ours = found - {me}
             if not ours:
                 return
-            for pid in ours - told:
+            # Bubblewrap ends all inside with it, so while that saves something it stays.
+            fence = {getattr(args, "fence", None)} if sign == signal.SIGTERM and sys.platform == "linux" else set()
+            for pid in ours - told - fence:
                 with suppress(OSError):
                     os.kill(pid, sign)
             told |= ours

@@ -300,6 +300,44 @@ update("token_usage", model="model-3", usage="much")
             jobs.append(({"ending": name}, one))
         together.cases(self, jobs)
 
+    def test_an_agent_that_failed_can_still_save_its_sign_in(self):
+        error = 'say(id=turn["id"], error=dict(code=-32603, message="x"))\n'
+        self.assertEqual(self.work(error + 'sys.stdin.read()\ntime.sleep(0.5)\n(home / ".agent/saved").write_text("")\nsys.exit()')[0], 68)
+        self.assertTrue((self.kept / "saved").exists())
+
+    @unittest.skipUnless(FENCE, "needs a fence")
+    def test_an_agent_in_its_fence_has_time_to_save_its_sign_in_at_the_deadline(self):
+        do = """
+import signal
+def save(*_):
+    time.sleep(0.5)
+    (home / ".agent/saved").write_text("")
+    os._exit(0)
+signal.signal(signal.SIGTERM, save)
+leave()
+time.sleep(60)
+"""
+        worker = subprocess.Popen(
+            [sys.executable, "-I", WORKER, "acp", "--allow-remote", "--project", self.repo, "--keep", ".agent", "--timeout", "600", "--", "agent"],
+            env=dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(worker.kill)
+        worker.stdin.write(json.dumps({**BASE, "goal": f"Fix it. DO:{do}END"}).encode())
+        worker.stdin.close()
+        until = time.monotonic() + 60
+        while not (self.kept / "port").exists() or not (self.kept / "port").read_text():
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+        began = time.monotonic()
+        worker.send_signal(signal.SIGALRM)  # As its clock does.
+        self.assertEqual(json.loads(worker.stdout.read())["stage"], "deadline")
+        worker.stdout.close()
+        self.assertEqual(worker.wait(), 68)
+        self.assertLess(time.monotonic() - began, 10)  # The 12 seconds are for one that does not listen.
+        self.assertTrue((self.kept / "saved").exists())
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", int((self.kept / "port").read_text())), 5)
+
     def test_no_change_is_no_proposal(self):
         self.assertEqual(self.work("pass"), (65, {"version": 1, "status": "edit_rejected"}))
 
