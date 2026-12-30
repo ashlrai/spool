@@ -627,6 +627,15 @@ class Import(unittest.TestCase):
             converter.safe_text("é" * 64 + "\n" + ANS)
         self.assertEqual(scan.call_count, 1)
 
+    def test_repeated_characters_reuse_utf8_widths(self):
+        note = "Café ☕ + 🍰" * 256
+        self.assertEqual(len(note.encode()), converter.NOTE_LIMIT)
+        with mock.patch.object(converter, "ord", wraps=ord, create=True) as lookup:
+            converter.safe_text(note)
+        self.assertEqual(lookup.call_count, 3)
+        with self.assertRaisesRegex(converter.Refused, "select_shorter_note"):
+            converter.safe_text(note + "x")
+
     def test_preview_entry_encodes_the_selected_note_once(self):
         class Text(str):
             encodings = 0

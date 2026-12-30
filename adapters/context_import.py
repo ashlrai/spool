@@ -109,14 +109,17 @@ def safe_text(text):
     if ascii_only:
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
-        seen = set()
+        seen = {}
         # Skip printable ASCII and allowed whitespace in mixed notes.
         for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
             for c in run[0]:
-                if c not in seen:
+                extra = seen.get(c)
+                if extra is None:
                     require(unicodedata.category(c) not in ("Cc", "Cf", "Cs"), "control_characters")
-                    seen.add(c)
-                size += 1 if ord(c) < 2048 else 2 if ord(c) < 65536 else 3
+                    code = ord(c)
+                    extra = 1 if code < 2048 else 2 if code < 65536 else 3
+                    seen[c] = extra
+                size += extra
     require(text.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
