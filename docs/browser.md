@@ -125,6 +125,9 @@ Code already [reports the week](providers.md), leave out `claude-web` and the fi
 }
 ```
 
+Claude Duet's 24 hours start with the first use. Until then the page names no end for
+them, and Spool counts all of them as left.
+
 `"offers": true` beside `windows` also notes when a
 [free reset](usage.md#use-a-free-claude-reset) ends. The extension never presses
 anything.

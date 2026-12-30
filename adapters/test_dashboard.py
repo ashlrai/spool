@@ -153,6 +153,22 @@ class Dashboard(unittest.TestCase):
                 read("24-hour limit", label)
             self.assertEqual(read("This week", label)["remaining_bps"], 10000)
 
+    def test_a_day_of_duet_that_nobody_used_yet_does_not_hide_the_others(self):
+        """Its 24 hours start with the first use, so the page names no end before."""
+        week = ["This week", "38% used", "Resets Friday 12:00 PM"]
+        maps = ["This week=week", "24-hour limit=day"]
+
+        def read(used):
+            return D["normalize"]("claude", [week, ["24-hour limit", used, ""]], ZONE, NOW, maps)["windows"]
+
+        for used in ("$0 / $12 USD used", "$0.00 / $12 USD used", "0% used"):
+            windows = read(used)
+            self.assertEqual(windows["week"]["remaining_bps"], 6200)
+            self.assertEqual(windows["day"], {"remaining_bps": 10000, "reset_at": NOW + 900})
+        for used in ("$0.01 / $12 USD used", "$0.01 / $1,000 USD used", "0.001% used", "100% used"):
+            with self.subTest(used=used), self.assertRaises(ValueError):
+                read(used)
+
     def test_claude_daily_reset_crossing_fall_back_is_not_rejected(self):
         start = int(datetime.datetime(2030, 11, 2, 9, 9, tzinfo=ZONE).timestamp())
         end = int(datetime.datetime(2030, 11, 3, 9, 8, tzinfo=ZONE).timestamp())

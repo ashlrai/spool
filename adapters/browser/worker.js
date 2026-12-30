@@ -174,7 +174,8 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         !/(?: {2}|[^\S ]|\p{C})/u.test(value);
       const grid = list => Array.isArray(list) && list.length <= 32 &&
         list.every(row => Array.isArray(row) && row.length === width &&
-          row.every(v => printable(v)));
+          // Claude names no end for a limit that nobody has used yet.
+          row.every((v, i) => printable(v, source === "claude" && i === 2)));
       if (!grid(rows) || (!rows.length && !offer)) return null;
       // The host gets the known fields of an offer and nothing else from the page.
       if (offer && (!grid(offer.rows) ||
