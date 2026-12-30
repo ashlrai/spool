@@ -82,6 +82,17 @@ class DurationEstimate(unittest.TestCase):
         ], limit=1)
         self.assertEqual(checks[0]["seconds"], 2)
 
+    def test_fractional_median_ties_the_default(self):
+        checks = self.estimates([{"id": "a", "check": "new"}, {"id": "b", "check": "lint"}], [
+            run("lint", 0.1, 1), run("lint", 0.2, 2),
+        ], default=0.15)
+        self.assertEqual([(c["id"], c["seconds"]) for c in checks], [("a", 0.15), ("b", 0.15)])
+
+    def test_whole_seconds_keep_their_value_beyond_float_precision(self):
+        seconds = 2**53 + 1
+        checks = self.estimates([{"id": "a", "check": "lint"}], [run("lint", seconds, 1)])
+        self.assertEqual(checks[0]["seconds"], seconds)
+
     def test_no_waiting_checks(self):
         self.assertEqual(self.estimates([], [run("lint", 1, 10)]), [])
 
@@ -90,6 +101,7 @@ class DurationEstimate(unittest.TestCase):
                  "history_limit": 2, "default_seconds": 5}
         for data in (
             b"{", b"\xff", [], {}, dict(valid, waiting=None), dict(valid, runs=[None]),
+            b'{"waiting":[],"runs":[],"default_seconds":1,"history_limit":1,"history_limit":2}',
             dict(valid, waiting=valid["waiting"] * 2), dict(valid, waiting=[{"id": "a"}]),
             dict(valid, waiting=[{"id": " ", "check": "lint"}]),
             dict(valid, history_limit=0), dict(valid, history_limit=True),

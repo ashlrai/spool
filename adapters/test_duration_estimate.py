@@ -26,6 +26,7 @@ Bad input writes an error to stderr, nothing to stdout and exits 2.
 from decimal import Decimal, DecimalException, Inexact, localcontext
 from heapq import nlargest
 import json
+import math
 from operator import itemgetter
 from statistics import median
 import sys
@@ -68,6 +69,11 @@ def seconds(row, field):
 
 
 def estimate(runs, limit, default):
+    """A zero median is still an estimate and can reveal a slowdown.
+
+    >>> estimate([(1, 30), (4, 1), (2, 0), (3, 0)], 3, 10)
+    {'seconds': 0, 'runs_used': 3, 'fallback': False, 'changed': True}
+    """
     recent = nlargest(limit, runs, key=itemgetter(0))
     durations = [duration for _, duration in recent]
     duration = median(durations) if durations else default
@@ -107,6 +113,12 @@ def plan(data):
     return {"checks": checks}
 
 
+def json_number(value):
+    if not math.isfinite(value):
+        raise ValueError("duration out of range")
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
 def main():
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8"), parse_float=Decimal,
@@ -114,12 +126,20 @@ def main():
         # Rounding a fractional median could break a tie or flag a false slowdown.
         with localcontext() as context:
             context.traps[Inexact] = True
-            report = json.dumps(plan(data), default=float, allow_nan=False)
+            report = json.dumps(plan(data), default=json_number, allow_nan=False)
     except (ValueError, DecimalException, RecursionError, OverflowError) as error:
         print(f"Invalid input: {error}", file=sys.stderr)
         return 2
     print(report)
     return 0
+
+
+def load_tests(loader, tests, pattern):
+    # The adapter checks run unittest discovery on each test_*.py, including this command.
+    import doctest
+
+    tests.addTests(doctest.DocTestSuite())
+    return tests
 
 
 if __name__ == "__main__":
