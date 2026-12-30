@@ -152,10 +152,19 @@ impl Bridge {
         !ws.access.trusted && self.allowed_version(&ws.file).is_some()
     }
 
+    /// The open factory, with the new version of its file if that changed. The page looks
+    /// for one too, but only while somebody sees it.
+    pub fn present(&self) -> Result<Option<Workspace>> {
+        self.selected().or_else(|_| {
+            self.handle("", Request::Bootstrap {})?;
+            self.selected()
+        })
+    }
+
     /// The open factory, if anything goes on in it while nobody looks. One that nobody
     /// has ever allowed is only there to look at.
     pub fn watched(&self) -> Option<Workspace> {
-        let open = self.selected().ok().flatten();
+        let open = self.present().ok().flatten();
         open.filter(|ws| ws.access.trusted || self.waits(ws))
     }
 

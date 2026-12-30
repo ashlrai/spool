@@ -1890,6 +1890,30 @@ fn a_notification_ends_with_the_factory_that_it_came_from() -> Result<()> {
 }
 
 #[test]
+fn what_goes_on_in_the_background_goes_on_with_a_new_version_that_nobody_looks_at() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle("", Request::MenuBar { on: Some(false) })?;
+    for (limit, trusted) in [(2, true), (9, false)] {
+        rewrite(&ws.file, |pool| {
+            pool["groups"]["cpu"]["limit"] = json!(limit)
+        })?;
+        assert!(app.selected().is_err() && app.glance().is_none());
+        let now = app.watched().unwrap();
+        assert_eq!(now.token, Workspace::open(&ws.file)?.token);
+        assert_eq!(now.access.trusted, trusted);
+    }
+    // One that is cut off while somebody writes it is looked at again.
+    let text = fs::read(&ws.file)?;
+    fs::write(&ws.file, "{")?;
+    assert!(app.watched().is_none());
+    fs::write(&ws.file, text)?;
+    assert!(app.watched().is_some());
+    Ok(())
+}
+
+#[test]
 fn a_changed_pool_that_waits_for_a_yes_is_told_once_and_with_it_what_else_waits() -> Result<()> {
     let root = tempfile::tempdir()?;
     let app = setup(root.path())?;

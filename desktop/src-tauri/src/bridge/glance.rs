@@ -368,12 +368,7 @@ impl Bridge {
         if look.asked.elapsed() >= EVERY {
             look.asked = Instant::now();
             drop(look);
-            let mut selected = self.selected();
-            if selected.is_err() {
-                // Its file changed. Go on with the new version.
-                let _ = self.handle("", Request::Bootstrap {});
-                selected = self.selected();
-            }
+            let selected = self.present();
             if let Ok(Some(ws)) = &selected {
                 // The answer comes through `tell`, whoever asked. Only the companion
                 // shows jobs that are over.
