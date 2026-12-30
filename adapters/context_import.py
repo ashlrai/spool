@@ -48,10 +48,10 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?[*_]{0,2}"
+    r"^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?(?P<heading>#{1,6}[ \t]+)?[*_]{0,2}"
     r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
-    r"(?:[*_]{1,2})?(?:[ \t]*:|[ \t]*$)", re.IGNORECASE | re.MULTILINE,
+    r"(?:[*_]{1,2})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
 
 
