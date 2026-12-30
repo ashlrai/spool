@@ -10,7 +10,7 @@ use std::io::Read;
 
 pub(crate) const MAX_BYTES: usize = 2000;
 pub(crate) const MAX_NOTES: usize = 8;
-/// What a job hears when a person takes an answer back.
+/// So begins the note after an Undo of an answer.
 pub(crate) const TAKEN_BACK: &str = "The answer no longer holds.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,22 +115,17 @@ fn recipients(rec: &Record, id: u8) -> Vec<Value> {
     out
 }
 
-/// Whether the job has this text already. What it said before an answer was taken back
-/// counts no more, so the same answer can be given again.
-fn repeated(notes: &[Note], text: &str) -> bool {
-    let mut newest = notes.iter().rev().map(|note| &*note.text);
-    match text == TAKEN_BACK {
-        true => newest.next() == Some(text),
-        false => newest
-            .take_while(|said| *said != TAKEN_BACK)
-            .any(|said| said == text),
-    }
-}
-
 /// Whether a later call can still carry a note. A shift can die between the end
 /// of a run and its receipt, and the next one only records the result.
 fn reachable(entry: &Entry, record: Option<&Record>) -> bool {
     entry.open() && (entry.status != Status::Running || record.is_none_or(|rec| rec.open()))
+}
+
+/// Whether an agent of this job will still read a note.
+pub(crate) fn heard(state: &Path, id: &str) -> bool {
+    let queue = Queue::new(state);
+    let reads = |entry: Entry| reachable(&entry, queue.record(&entry).as_ref());
+    queue.get(id).is_ok_and(reads)
 }
 
 fn omitted(rec: &Record, id: u8) -> bool {
@@ -177,7 +172,13 @@ impl Queue<'_> {
         let mut notes = self.notes(id)?;
         // A repeated click or retried command must not send the text twice. Its
         // first answer can be lost, so confirm it even after the job finished.
-        let duplicate = repeated(&notes, &text);
+        // Only an answer that was taken back since then is a new one.
+        let back = |text: &str| text.starts_with(TAKEN_BACK);
+        let since = match back(&text) {
+            true => notes.len().saturating_sub(1),
+            false => notes.iter().rposition(|note| back(&note.text)).unwrap_or(0),
+        };
+        let duplicate = notes[since..].iter().any(|note| note.text == text);
         ensure!(
             duplicate || reachable(&entry, self.record(&entry).as_ref()),
             "this job will not call another agent, so no agent would read a note"
@@ -248,25 +249,6 @@ impl Queue<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_answer_can_be_given_again_after_it_was_taken_back() {
-        let notes = |texts: &[&str]| {
-            let note = |(id, text): (u8, &&str)| Note {
-                id,
-                at: 0,
-                text: (*text).into(),
-            };
-            (1..).zip(texts).map(note).collect::<Vec<_>>()
-        };
-        let quiet = "Take quiet.";
-        assert!(repeated(&notes(&[quiet]), quiet));
-        assert!(!repeated(&notes(&[quiet, TAKEN_BACK]), quiet));
-        assert!(repeated(&notes(&[quiet, TAKEN_BACK, quiet]), quiet));
-        assert!(repeated(&notes(&[quiet, TAKEN_BACK]), TAKEN_BACK));
-        assert!(!repeated(&notes(&[quiet, TAKEN_BACK, quiet]), TAKEN_BACK));
-        assert!(!repeated(&notes(&[quiet]), TAKEN_BACK));
-    }
 
     #[test]
     fn text_is_bounded_and_normalized() {

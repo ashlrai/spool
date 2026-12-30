@@ -3,6 +3,7 @@
 use crate::{
     dialog,
     engine::{Engine, digest, read_limited},
+    notify,
     requests::{Artifact, Control, Factory, Request},
     session::{Access, Draft, Workspace, alias, identifier, names},
 };
@@ -96,6 +97,8 @@ pub struct Bridge {
     browser_reader: Mutex<()>,
     usage_access: Mutex<()>,
     maintenance: Mutex<()>,
+    /// The factory that a pass of maintenance began in. Another one can be open.
+    maintained: Mutex<Option<PathBuf>>,
     compute: Mutex<()>,
     peer: peer::Gate,
     proposal: proposal::Gate,
@@ -131,6 +134,20 @@ fn queue_work_args<'a>(jobs: Option<&'a str>, duration: &'a str, allowed: &'a st
     ]);
     args
 }
+/// A look for a new Spool that failed says why. The engine writes down most of the
+/// reasons, but not that another look is at work.
+fn tell_why(report: &mut Value, done: &Value) {
+    let told = |why: &str| {
+        let answer = report["spool"]["answer"].as_str();
+        answer.is_some_and(|answer| answer.contains(why))
+    };
+    if done["status"] == "error"
+        && let Some(why) = done["reason"].as_str()
+        && !told(why)
+    {
+        report["spool"]["answer"] = json!(format!("{why}."));
+    }
+}
 fn stamp() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
 }
@@ -153,6 +170,7 @@ impl Bridge {
             browser_reader: Mutex::new(()),
             usage_access: Mutex::new(()),
             maintenance: Mutex::new(()),
+            maintained: Mutex::default(),
             compute: Mutex::new(()),
             peer: peer::Gate::default(),
             proposal: proposal::Gate::default(),
@@ -210,8 +228,15 @@ impl Bridge {
         self.record(&ws)?;
         state.draft = None;
         state.checked_case = None;
-        state.pool = Some(ws.clone());
+        let before = state.pool.replace(ws.clone());
         drop(state);
+        if before.is_some_and(|before| before.file != ws.file) {
+            // The button of a notification answers the open factory, so none of
+            // the one before stays on the screen.
+            let mut look = self.look.lock().unwrap();
+            (look.waits, look.shown) = (None, Some(vec![]));
+            notify::clear();
+        }
         self.look_again();
         // Phone access follows the factory and access it was allowed for.
         self.phone_sync(&ws);
@@ -432,7 +457,7 @@ impl Bridge {
                     if let Ok(guard) = self.session.try_write() {
                         break guard;
                     }
-                    let work = [&self.worker, &self.leader, &self.maintenance];
+                    let work = [&self.worker, &self.leader];
                     let work = work.iter().any(|busy| busy.try_lock().is_err());
                     ensure!(
                         asked.elapsed() < Duration::from_millis(if work { 1_500 } else { 40_000 }),
@@ -460,7 +485,10 @@ impl Bridge {
             | Request::Resumed {}
             | Request::UpdateItself { .. }
             | Request::Outside { .. }
-            | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
+            | Request::SaveCheckedCase { .. }
+            // A pass can wait a quarter of an hour for the agents. It goes on in the
+            // factory and with the access that it began with, whatever changes here.
+            | Request::Maintain { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
                     anyhow::anyhow!("Wait for the factory or access change to finish")
@@ -503,8 +531,9 @@ impl Bridge {
             }
             Request::UpdateItself { on } => {
                 let turn = on.map_or("update", |on| if on { "on" } else { "off" });
-                self.engine.json(None, &["upkeep", "self", turn], None)?;
+                let done = self.engine.json(None, &["upkeep", "self", turn], None)?;
                 let mut report = self.engine.json(None, &["upkeep", "status"], None)?;
+                tell_why(&mut report, &done);
                 return Ok(report["spool"].take());
             }
             Request::Catalog {} => {
@@ -1192,22 +1221,24 @@ impl Bridge {
                 let checked = if refresh {
                     // Spool itself is made ready at once. Of the others it only
                     // reads the versions.
-                    call(&["upkeep", "self", "update", "--unasked"])?;
+                    let done = call(&["upkeep", "self", "update", "--unasked"])?;
                     let mut check = vec!["upkeep", "check"];
                     if ws.access.all_in {
                         check.push("--fleet")
                     }
-                    Some(call(&check)?)
+                    Some((done, call(&check)?))
                 } else {
                     None
                 };
                 let mut status = call(&args)?;
-                status["maintaining"] = json!(self.maintenance.try_lock().is_err());
+                let maintained = self.maintained.lock().unwrap().clone();
+                status["maintaining"] = json!(maintained.as_ref() == Some(&ws.file));
                 status["authorized"] = json!(
                     ws.maintenance.is_some()
                         && status["policy_sha256"].as_str() == ws.maintenance.as_deref()
                 );
-                if let Some(check) = checked {
+                if let Some((done, check)) = checked {
+                    tell_why(&mut status, &done);
                     status["checked"] = check;
                 }
                 Ok(status)
@@ -1256,8 +1287,11 @@ impl Bridge {
                             .to_owned(),
                     );
                 } else {
-                    call(&["upkeep", "disable"])?;
+                    // The engine refuses while a pass runs. None may follow that one.
+                    let disabled = call(&["upkeep", "disable"]);
                     ws.maintenance = None;
+                    let off = self.select(ws)?;
+                    return disabled.map(|_| off);
                 }
                 self.select(ws)
             }
@@ -1267,10 +1301,15 @@ impl Bridge {
                     .maintenance
                     .as_ref()
                     .context("Review maintenance settings first")?;
-                let _guard = self
-                    .maintenance
-                    .try_lock()
-                    .map_err(|_| anyhow::anyhow!("Maintenance is already running"))?;
+                let _guard = self.maintenance.try_lock().map_err(|_| {
+                    let maintained = self.maintained.lock().unwrap();
+                    let elsewhere = maintained.as_ref().is_some_and(|file| *file != ws.file);
+                    anyhow::anyhow!(if elsewhere {
+                        "Maintenance of another factory is still running"
+                    } else {
+                        "Maintenance is already running"
+                    })
+                })?;
                 let mut args = vec![
                     "upkeep",
                     "maintain",
@@ -1282,7 +1321,10 @@ impl Bridge {
                 if if_due {
                     args.push("--if-due")
                 }
-                call(&args)
+                *self.maintained.lock().unwrap() = Some(ws.file.clone());
+                let done = call(&args);
+                *self.maintained.lock().unwrap() = None;
+                done
             }
             Request::Settings { access } => {
                 ws.answer(access)?;

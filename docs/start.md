@@ -237,6 +237,8 @@ until you update.
 - **Link this factory to Spool Cloud.** `spool cloud login` prints a short code.
   Then `spool cloud link` and `spool cloud status`. The token stays in the Spool
   home and is not printed again.
+- **Go on while the laptop is closed.** A second computer
+  [takes over by itself](three-macs.md#let-that-happen-by-itself) and gives the work back.
 
 To undo everything, run `spool service stop` in `spool-home` if you keep something
 running. Then delete the three folders, `~/.local/bin/spool`, `~/.local/share/spool`,
