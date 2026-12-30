@@ -206,7 +206,8 @@ def limits(raw):
     except KeyError:
         require("success" in data or "error" in data)
     else:
-        require(type(code) is int)
+        if type(code) is not int:
+            raise QuotaError("The code field in the quota response must be an integer.")
         if code not in (0, 200):
             refuse(code)
     success = data.get("success", True)

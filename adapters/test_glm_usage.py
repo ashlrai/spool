@@ -279,6 +279,14 @@ class GlmTests(unittest.TestCase):
                 self.invoke(envelope(SHORT), "--fetch", reason="timed out")
                 step.side_effect = None
 
+    def test_invalid_quota_code_names_the_field(self):
+        reason = "code field in the quota response must be an integer"
+        for code in (None, False, True, "200", 200.0, PRIVATE):
+            with self.subTest(code=code):
+                data = dict(envelope(SHORT, WEEK), code=code)
+                self.invoke(data, reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
         for code, reason in ((401, "Plan Overview"), (403, "Plan Overview"), (429, "rate limited")):
             with self.subTest(code=code):
