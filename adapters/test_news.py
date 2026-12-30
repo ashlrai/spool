@@ -976,6 +976,9 @@ class GoRepairTests(unittest.TestCase):
             self.command(self.repo, ["git", *args])
         self.drift = None
         self.tested = []
+        self.holes = {("example.org/good", "1.0.0"), ("example.org/broken", "1.0.0"), ("example.org/unfixed", "1.0.0")}
+        # What a version asks for besides itself.
+        self.needs = {}
         self.patches = (
             patch.object(news, "repair_command", side_effect=self.commands),
             patch.object(news, "osv_matches", side_effect=self.matches),
@@ -1002,7 +1005,7 @@ class GoRepairTests(unittest.TestCase):
         command = args[1:]
         module = manifest.splitlines()[0].split()[1]
         if command == ["mod", "edit", "-json"]:
-            out = json.dumps({"Module": {"Path": module},
+            out = json.dumps({"Module": {"Path": module}, "Go": re.search(r"(?m)^go (.+)$", manifest)[1],
                               "Require": [{"Path": name, "Version": version, "Indirect": indirect}
                                           for name, version, indirect in entries]}).encode()
         elif command == ["list", "-mod=readonly", "-m", "all"]:
@@ -1010,17 +1013,26 @@ class GoRepairTests(unittest.TestCase):
                    for name, version, _ in entries)).encode()
             if self.drift == "graph" and "v1.0.1" in manifest:
                 out = out.replace(b"leaf v1.0.0", b"leaf v1.0.2")
-        elif command[:2] == ["mod", "download"]:
-            name, version = command[2].split("@")
-            self.assertIn(f"{name} {version}", manifest)
-            with (root / "go.sum").open("ab") as sums:
-                sums.write(f"{name} {version} h1:fixed=\n{name} {version}/go.mod h1:mod=\n".encode())
-                if self.drift == "sums":
+        elif command == ["mod", "graph"]:
+            out = "".join(f"{asker} {need}\n" for asker, needs in self.needs.items() for need in needs).encode()
+        elif command == ["mod", "tidy", "-diff"]:
+            return subprocess.CompletedProcess(args, 1)
+        elif command[0] == "get":
+            for need in (command[1], *self.needs.get(command[1], ())):
+                name, version = need.split("@")
+                manifest = re.sub(rf"(?m)({name}) v\S+", rf"\1 {version}", manifest)
+                with (root / "go.sum").open("ab") as sums:
+                    sums.write(f"{name} {version} h1:fixed=\n{name} {version}/go.mod h1:mod=\n".encode())
+            if self.drift == "go":
+                manifest = manifest.replace("go 1.23", "go 1.25.0")
+            if self.drift == "sums":
+                with (root / "go.sum").open("ab") as sums:
                     sums.write(b"example.org/leaf v1.0.2 h1:unexpected=\n")
+            (root / "go.mod").write_text(manifest, encoding="utf-8")
             out = None
         else:
             self.assertEqual(command, ["test", "-mod=readonly", "-count=1", "-json", "./..."])
-            fixed, = [name for name, version, _ in entries if version == "v1.0.1"]
+            fixed = [name for name, version, _ in entries if version == "v1.0.1"][0]
             self.tested.append(fixed)
             if self.drift == "source":
                 (root / "module_test.go").write_text("package changed\n", encoding="utf-8")
@@ -1033,8 +1045,7 @@ class GoRepairTests(unittest.TestCase):
 
     def matches(self, versions, ecosystem):
         self.assertEqual(ecosystem, "Go")
-        self.assertNotIn("example.org/leaf", dict(versions))
-        return [{"GO-2026-1234"} if version == "1.0.0" else set() for _, version in versions]
+        return [{"GO-2026-1234"} if pin in self.holes else set() for pin in versions]
 
     def fixes(self, advisory, names, ecosystem):
         self.assertEqual((advisory, ecosystem), ("GO-2026-1234", "Go"))
@@ -1054,10 +1065,10 @@ class GoRepairTests(unittest.TestCase):
         unfixed = self.single("unfixed")
         self.assertEqual(unfixed["status"], "no_fixed_version_listed")
         self.assertIn("Remove or replace", unfixed["mitigation"])
-        with self.assertRaisesRegex(ValueError, "selected direct module"):
-            self.single("leaf")
+        with self.assertRaisesRegex(ValueError, "no such module"):
+            self.single("missing")
         batch = news.go_repair_all(self.root)
-        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 1, 1))
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (4, 0, 1))
         rows = {row["package"].split("/")[-1]: row for row in batch["repairs"]}
         self.assertEqual({name: row["reached"] for name, row in rows.items()},
                          {"good": "imported", "broken": "not imported", "unfixed": "not imported"})
@@ -1102,11 +1113,42 @@ class GoRepairTests(unittest.TestCase):
         self.assertEqual(self.single()["reachability_location"], {"file": "app.go", "line": 2})
 
     def test_go_refuses_graph_checksum_or_test_edits_and_empty_test_runs(self):
-        for self.drift, message in (("graph", "selected module version"), ("sums", "and its checksums"),
+        for self.drift, message in (("graph", "selected module and what it needs"), ("sums", "the checksums"),
                                     ("source", "tests changed the repair diff"), ("no_tests", "passing project test")):
             with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
                 self.single()
         self.assertEqual(self.tested, ["example.org/good", "example.org/good"])
+
+    def test_a_fixed_go_module_brings_what_it_needs(self):
+        self.needs = {"example.org/good@v1.0.1": ["example.org/leaf@v1.2.0"]}
+        single = self.single()
+        self.assertEqual(single["status"], "tested")
+        self.assertIn("+\texample.org/leaf v1.2.0 // indirect\n", single["patch"])
+        self.assertIn("+example.org/leaf v1.2.0 h1:fixed=\n", single["patch"])
+        self.assertNotIn("go_version_upgrade", single)
+        # A hole in it that was there before is another repair. A new one is not taken.
+        self.holes |= {("example.org/leaf", "1.0.0"), ("example.org/leaf", "1.2.0")}
+        self.assertEqual(self.single()["status"], "tested")
+        self.holes.discard(("example.org/leaf", "1.0.0"))
+        with self.assertRaisesRegex(ValueError, "needs another vulnerable module"):
+            self.single()
+
+    def test_a_go_module_that_only_others_ask_for_is_repaired_and_they_are_named(self):
+        self.holes = {("example.org/leaf", "1.0.0")}
+        self.needs = {"example.org/project": ["example.org/leaf@v1.0.0"],
+                      "example.org/good@v1.0.0": ["example.org/leaf@v1.0.0"],
+                      "example.org/broken@v0.9.0": ["example.org/leaf@v0.9.0"]}
+        batch = news.go_repair_all(self.root)
+        repair, = batch["repairs"]
+        self.assertEqual((repair["package"], repair["status"], repair["brought_by"]),
+                         ("example.org/leaf", "tested", ["example.org/good@v1.0.0"]))
+        self.assertIn("+\texample.org/leaf v1.0.1 // indirect\n", repair["patch"])
+
+    def test_a_repair_that_needs_a_newer_go_says_so(self):
+        self.drift = "go"
+        single = self.single()
+        self.assertEqual(single["go_version_upgrade"], {"from": "1.23", "to": "1.25.0"})
+        self.assertIn("+go 1.25.0\n", single["patch"])
 
     def test_go_repair_refuses_a_committed_vendor_tree_without_a_patch(self):
         vendor = self.root / "vendor"

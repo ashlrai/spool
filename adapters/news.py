@@ -1569,57 +1569,92 @@ def go_selected(root, workspace):
     return dict(line.split() for line in out.decode("utf-8").splitlines()[1:])
 
 
-def go_direct(clone, relative):
+def go_module(root, workspace):
+    """What Go reads in go.mod."""
+    return json.loads(go_repair_command(root, workspace, ["mod", "edit", "-json"], capture=True).stdout)
+
+
+def go_project(clone, relative):
+    """The module, the version that Go selects of each module that go.mod names, and all that Go selects."""
     root = clone / relative
     vendor = root / "vendor" / "modules.txt"
     if vendor.exists() or vendor.is_symlink():
         raise ValueError("vendored modules not supported yet")
-    manifest, sums = go_repair_files(root)
-    mod = json.loads(go_repair_command(root, clone.parent, ["mod", "edit", "-json"], capture=True).stdout)
-    if mod.get("Replace"):
+    before = go_repair_files(root)
+    module = go_module(root, clone.parent)
+    if module.get("Replace"):
         raise ValueError("Go repair does not support go.mod replacements")
-    required = mod.get("Require") or []
-    direct = {entry["Path"]: entry["Version"] for entry in required if not entry.get("Indirect")
-              and GO_MODULE.fullmatch(entry["Path"]) and GO_VERSION.fullmatch(entry["Version"])}
-    selected = go_selected(root, clone.parent) if direct else {}
-    if go_repair_files(root) != [manifest, sums]:
+    names = {entry["Path"] for entry in module.get("Require") or [] if GO_MODULE.fullmatch(entry["Path"])}
+    selected = go_selected(root, clone.parent) if names else {}
+    if go_repair_files(root) != before:
         raise ValueError("Go repair needs a baseline that does not change module files on listing")
-    return ({name: version[1:] for name, version in direct.items() if selected.get(name) == version},
-            len(required), selected, (mod.get("Module") or {}).get("Path"))
+    versions = {name: selected[name][1:] for name in names if GO_VERSION.fullmatch(selected.get(name, ""))}
+    return module, versions, selected
+
+
+def go_graph(root, workspace):
+    """What each version of a module asks for."""
+    out = go_repair_command(root, workspace, ["mod", "graph"], capture=True).stdout.decode("utf-8")
+    graph = {}
+    for line in out.splitlines():
+        asker, needed = line.split()
+        graph.setdefault(asker, set()).add(needed)
+    return graph
+
+
+def go_brought_by(clone, relative, module, selected, name):
+    """Which modules ask for this one, unless the code here imports it itself."""
+    if not any(entry["Path"] == name and entry.get("Indirect") for entry in module.get("Require") or []):
+        return {}
+    graph = go_graph(clone / relative, clone.parent)
+    return {"brought_by": sorted(asker for asker, needs in graph.items()
+                                 if asker.partition("@")[2] == selected.get(asker.partition("@")[0])
+                                 and any(need.partition("@")[0] == name for need in needs))}
 
 
 def go_sum_rows(raw):
     return {tuple(line.split()) for line in raw.decode("utf-8").splitlines() if line.strip()}
 
 
-def go_test_pin(clone, relative, name, fixed):
-    root = clone / relative
-    manifest, sums = go_repair_files(root)
-    selected = go_selected(root, clone.parent)
-    old = selected.get(name)
-    if old is None or old == f"v{fixed}":
-        raise ValueError("Go repair needs a different fixed version of a selected direct module")
-    # Match the exact require in either a one-line or block directive; the Go parser
-    # and module graph checks establish that the edit changes the selected module.
-    path = re.escape(name.encode())
-    requirement = re.compile(rb'(?m)^([ \t]*(?:require[ \t]+)?(?:"' + path + rb'"|' + path +
-                             rb')[ \t]+)' + re.escape(old.encode()) + rb"(?=[ \t\r\n]|//|$)")
-    expected, count = requirement.subn(lambda match: match[1] + f"v{fixed}".encode(), manifest)
-    if count != 1:
-        raise ValueError("Go repair needs one editable direct require")
-    (root / "go.mod").write_bytes(expected)
-    go_repair_command(root, clone.parent, ["mod", "download", f"{name}@v{fixed}"])
-    selected[name] = f"v{fixed}"
-    if go_selected(root, clone.parent) != selected:
-        raise ValueError("Go changed more than the selected module version")
-    new_manifest, new_sums = go_repair_files(root)
-    old_rows, rows = go_sum_rows(sums), go_sum_rows(new_sums)
-    added = rows - old_rows
-    if (new_manifest != expected or not old_rows <= rows
-            or not any(row[:2] == (name, f"v{fixed}") for row in rows)
-            or any(len(row) != 3 or row[0] != name or row[1] not in (f"v{fixed}", f"v{fixed}/go.mod")
-                   for row in added)):
-        raise ValueError("Go changed more than the selected module and its checksums")
+def go_test_fix(clone, relative, name, fixed):
+    root, target = clone / relative, f"{name}@v{fixed}"
+
+    def go(*args, **options):
+        return go_repair_command(root, clone.parent, list(args), **options)
+
+    _, sums = go_repair_files(root)
+    before, locked, old = go_project(clone, relative)
+    # A module file that was tidy stays so. One that was not keeps what is not of this repair.
+    tidy = not go("mod", "tidy", "-diff", check=False).returncode
+    go("get", target)
+    if tidy:
+        go("mod", "tidy")
+    after, versions, new = go_project(clone, relative)
+    if new.get(name) != f"v{fixed}":
+        raise ValueError("Go selected another version than the fixed one")
+    graph = go_graph(root, clone.parent)
+    needed, todo = {target}, [target]
+    while todo:
+        fresh = graph.get(todo.pop(), set()) - needed
+        needed |= fresh
+        todo.extend(fresh)
+    needed = {row.partition("@")[0] for row in needed}
+    changed = {module for module in new if new[module] != old.get(module)}
+
+    def others(module):
+        """What go.mod says of all else."""
+        asked = {entry["Path"]: entry for entry in module.get("Require") or [] if entry["Path"] not in changed}
+        return {**module, "Go": None, "Toolchain": None, "Require": {
+            path: entry["Version"] for path, entry in asked.items() if not entry.get("Indirect")}}
+
+    if changed - needed or others(before) != others(after):
+        raise ValueError("Go changed more than the selected module and what it needs")
+    added = go_sum_rows(go_repair_files(root)[1]) - go_sum_rows(sums)
+    if any(len(row) != 3 or row[0] not in needed for row in added):
+        raise ValueError("Go changed more than the checksums of the selected module and what it needs")
+    pins = [set(versions.items()) for versions in (locked, versions)]
+    if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "Go"):
+        raise ValueError("the fixed version needs another vulnerable module")
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / file).as_posix()) for file in ("go.mod", "go.sum")}
@@ -1628,8 +1663,7 @@ def go_test_pin(clone, relative, name, fixed):
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
-    result = go_repair_command(root, clone.parent, ["test", "-mod=readonly", "-count=1", "-json", "./..."],
-                               capture=True, check=False)
+    result = go("test", "-mod=readonly", "-count=1", "-json", "./...", capture=True, check=False)
     if result.returncode:
         return {"status": "tests_failed", "test_exit": result.returncode}
     if not any(event.get("Action") == "pass" and event.get("Test")
@@ -1637,7 +1671,10 @@ def go_test_pin(clone, relative, name, fixed):
         raise ValueError("Go repair needs at least one passing project test")
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
-    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    repair = {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    if before.get("Go") != after.get("Go"):
+        repair["go_version_upgrade"] = {"from": before.get("Go"), "to": after.get("Go")}
+    return repair
 
 
 def go_repair(project, name, advisory, fixed):
@@ -1645,16 +1682,17 @@ def go_repair(project, name, advisory, fixed):
         raise ValueError("expected a Go module, advisory ID and exact fixed version")
     fixed = fixed.removeprefix("v")
     with repair_checkout(project) as (clone, relative):
-        versions, _, selected, own_module = go_direct(clone, relative)
+        module, versions, selected = go_project(clone, relative)
         version = versions.get(name)
         if version is None:
-            raise ValueError("Go repair needs a selected direct module in go.mod")
+            raise ValueError("go.mod has no such module from a public source")
         if advisory not in osv_matches([(name, version)], "Go")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "Go").get(name)
-        evidence = pinned_import_evidence(clone / relative, [name], "Go",
-                                          modules=selected, own_module=own_module)[name]
-        report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
+        evidence = pinned_import_evidence(clone / relative, [name], "Go", modules=selected,
+                                          own_module=(module.get("Module") or {}).get("Path"))[name]
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version,
+                  **go_brought_by(clone, relative, module, selected, name), **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": GO_REPAIR_MITIGATION}
@@ -1662,7 +1700,7 @@ def go_repair(project, name, advisory, fixed):
             raise ValueError("OSV does not list this fixed version for the module")
         if osv_matches([(name, fixed)], "Go")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        result = go_test_pin(clone, relative, name, fixed)
+        result = go_test_fix(clone, relative, name, fixed)
         return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
 
 
@@ -1670,13 +1708,16 @@ def go_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        versions, total, selected, own_module = go_direct(clone, relative)
+        module, versions, selected = go_project(clone, relative)
         findings = advisory_findings(sorted(versions.items()), "Go")
-        add_import_evidence(root, findings, "Go", modules=selected, own_module=own_module)
+        add_import_evidence(root, findings, "Go", modules=selected,
+                            own_module=(module.get("Module") or {}).get("Path"))
+        for finding in findings:
+            finding.update(go_brought_by(clone, relative, module, selected, finding["package"]))
         add_fix_evidence(findings, "Go", GO_REPAIR_MITIGATION)
-        repairs = [repair_cause(root, finding, "Go", go_test_pin) for finding in findings]
+        repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "Go", go_test_fix))
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": total - len(versions),
+                "skipped": len(module.get("Require") or []) - len(versions),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
