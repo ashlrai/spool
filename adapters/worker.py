@@ -470,7 +470,8 @@ class Steps:
         target = short_path(path, self.room) if path else name[:40]
         old, new = (next((v for k, v in given.items() if k.startswith(side)), None) for side in ("old", "new"))
         undone = old is not None and hash((target, new, old)) in self.edits
-        self.edits.add(hash((target, old, new)))
+        if new is not None:  # A later edit must name it as the old text.
+            self.edits.add(hash((target, old, new)))
         apart = digest(json.dumps(given, sort_keys=True)) if kind == "reading" and not path else None
         self.begin(key, kind, target, undone=undone, digest=apart)
 

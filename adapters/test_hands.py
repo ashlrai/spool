@@ -298,6 +298,23 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertIn("Change nothing", self.seen["said"])
         self.assertNotIn("edit files in place", self.seen["said"].lower())
 
+    def test_reads_are_traced_without_keeping_them_as_edits(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        steps.tool("cut", "Edit", dict(file_path="sum.py", old_string="a - b", new_string=""))
+        steps.back("cut", False)
+        for n in range(100):
+            steps.tool(n, "Read", dict(file_path=f"{n}.py"))
+            steps.back(n, False)
+        steps.flush()
+        self.assertEqual(len(steps.edits), 1)
+        self.assertEqual(sum(line["kind"] == "reading" for line in lines), 100)
+        steps.tool("undo", "Edit", dict(file_path="sum.py", old_string="", new_string="a - b"))
+        steps.close()
+        self.assertEqual([line["target"] for line in lines if line.get("undone")], ["sum.py"])
+
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
             scans = 0
