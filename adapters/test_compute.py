@@ -1427,7 +1427,21 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(argv), 1)
             collect.assert_not_called()
             self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
-                                             "because the output is not writable.\n")
+                                             "because the output is not writable. "
+                                             "Redirect stdout to a writable file or pipe and try again.\n")
+
+    def test_read_only_stdout_skips_sampling_and_explains_how_to_retry(self):
+        out = Mock(closed=False)
+        out.writable.return_value = False
+        out.write.side_effect = io.UnsupportedOperation("not writable")
+        for argv in ([], ["--disk-only"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    patch.object(m, "collect", return_value={"disk_pressure": "normal"}) as collect:
+                self.assertEqual(m.main(argv), 1)
+            collect.assert_not_called()
+            out.write.assert_not_called()
+            self.assertIn("Redirect stdout to a writable file or pipe and try again.", err.getvalue())
 
     def test_a_closed_pipe_is_explained_instead_of_crashing(self):
         class Closed:

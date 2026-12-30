@@ -867,8 +867,9 @@ def main(argv=()):
         explain("Compute sampling has no standard output. "
                 "Redirect stdout to a writable file or pipe and try again.")
         return 1
-    if getattr(sys.stdout, "closed", False):
-        explain("Compute sampling could not write its report because the output is not writable.")
+    if getattr(sys.stdout, "closed", False) or optional(lambda: sys.stdout.writable()) is False:
+        explain("Compute sampling could not write its report because the output is not writable. "
+                "Redirect stdout to a writable file or pipe and try again.")
         return 1
     try:
         if list(argv) == ["--disk-only"]:
