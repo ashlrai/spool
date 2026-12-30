@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {register} from 'node:module'
 import {accept} from './checkpoint.mjs'
 import {apply, empty} from './lease.mjs'
@@ -66,6 +67,20 @@ test('a checkpoint keeps the queue and refuses the vault', () => {
   const refused = accept({factory_id: 'one', vault: {key: 'no'}})
   assert.equal(refused.ok, false)
   assert.equal(refused.key, 'vault')
+})
+
+test('a checkpoint the Mac exports is kept', () => {
+  const src = readFileSync(new URL('../src/peer/checkpoint.rs', import.meta.url), 'utf8')
+  const block = src.match(/pub struct Checkpoint \{([\s\S]*?)\n\}/)
+  assert.ok(block)
+  const fields = [...block[1].matchAll(/^\s*pub (\w+):/gm)].map((match) => match[1])
+  assert.ok(fields.includes('made_at'))
+  assert.ok(fields.includes('common'))
+  const body = Object.fromEntries(
+    fields.map((field) => [field, field === 'version' || field === 'made_at' ? 1 : []]),
+  )
+  const kept = accept(body)
+  assert.equal(kept.ok, true, kept.key)
 })
 
 test('handback waits for a confirmed checkpoint', () => {
