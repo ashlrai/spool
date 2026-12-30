@@ -1,9 +1,11 @@
-//! Offline checkpoint export. Synthetic state only: no pool work, no network.
+//! Offline checkpoint export, from made-up state and from jobs that made-up workers did. No network.
 use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 const JOB: &str = "empty-mean";
@@ -22,6 +24,20 @@ const PUSH: &str = "push-state-canary-66aa";
 const CHAT: &str = "chat-state-canary-77bb";
 const EXTRA: &str = "whatever-dir-canary-88cc";
 const OUTSIDE: &str = "symlink-outside-canary-99dd";
+const STEP: &str = "step-canary-aa11";
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+/// Says what it does on the way, as a real worker does, and can be held in the middle of a call.
+const WORKER: &str = r#"
+import json, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+request = json.load(sys.stdin)
+print(json.dumps(dict(n=1, kind="command", at=0, end=1, target="step-canary-aa11")), file=sys.stderr, flush=True)
+(root / "started").touch()
+while (root / "hold").exists():
+    time.sleep(.02)
+print(json.dumps(dict(brief="done", edits={name: "ok\n" for name in request["writable"]})))
+"#;
 
 fn pool() -> Value {
     json!({
@@ -385,4 +401,174 @@ fn path_traversal_is_rejected() {
         ],
     );
     assert!(!out.status.success());
+}
+
+/// A factory whose worker takes only small jobs.
+fn working() -> tempfile::TempDir {
+    let tmp = factory();
+    let root = tmp.path();
+    fs::create_dir(root.join("home")).unwrap();
+    fs::write(root.join("worker.py"), WORKER).unwrap();
+    let mut pool = pool();
+    pool["groups"]["local"]["limit"] = json!(20);
+    pool["resources"]["cpu"]["context_bytes"] = json!(393_216);
+    pool["resources"]["cpu"]["command"] = json!([PYTHON, "-I", "-S", root.join("worker.py"), root]);
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    tmp
+}
+
+fn queue(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    command
+        .current_dir(root)
+        .args(["--pool", "pool.json", "queue"])
+        .args(args)
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("config"));
+    command
+}
+
+fn add(root: &Path, id: &str, bytes: usize) {
+    let dir = root.join(id);
+    fs::create_dir(&dir).unwrap();
+    for name in ["a", "b"] {
+        fs::write(dir.join(name), name.repeat(bytes) + "\n").unwrap();
+    }
+    let check = "raise SystemExit(any(open(name).read() != 'ok\\n' for name in 'ab'))";
+    let mission = json!({"version":1,"family":"repair","goal":"Make both files ok.","root":".",
+        "files":["a","b"],"writable":["a","b"],"budget":2,"timeout_ms":20000,"verify":[PYTHON,"-c",check]});
+    fs::write(dir.join("mission.json"), mission.to_string()).unwrap();
+    let out = queue(root, &["add", &format!("{id}/mission.json"), "--id", id])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn job<'a>(checkpoint: &'a Value, id: &str) -> &'a Value {
+    let jobs = checkpoint["jobs"].as_array().unwrap();
+    let job = jobs.iter().find(|job| job["id"] == id);
+    &job.unwrap_or_else(|| panic!("no {id}"))["files"]
+}
+
+#[test]
+fn a_factory_that_did_jobs_can_be_exported_and_read_again() {
+    let tmp = working();
+    let root = tmp.path();
+    add(root, "small", 10);
+    // Too large for this worker, so the factory splits it.
+    add(root, "wide", 220_000);
+    let out = queue(root, &["work"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = state(root).join("runs/q-small");
+    assert!(run.join("steps").is_dir(), "the worker told its steps");
+    // What an agent did with apps stays with the run, and a crash can leave a file half written.
+    write(&run.join("hands.jsonl"), STEP);
+    write(&run.join("hands.png"), STEP);
+    write(&run.join(".tmpAb12Cd/a"), STEP);
+    write(&state(root).join("queue/jobs/small/.tmpEf34Gh"), STEP);
+    write(&state(root).join("queue/plans/.tmpIj56Kl"), STEP);
+
+    let checkpoint = export(root);
+    let receipt = |id: &str| -> Value {
+        serde_json::from_str(job(&checkpoint, id)["receipt.json"].as_str().unwrap()).unwrap()
+    };
+    for id in ["small", "wide", "wide-s1", "wide-s2"] {
+        assert_eq!(receipt(id)["status"], "verified", "{id}");
+    }
+    let split: Value =
+        serde_json::from_str(job(&checkpoint, "wide")["split.json"].as_str().unwrap()).unwrap();
+    assert_eq!(split["children"], json!(["wide-s1", "wide-s2"]));
+    let runs = checkpoint["runs"].as_array().unwrap();
+    let small = runs.iter().find(|run| run["id"] == "q-small").unwrap();
+    assert_eq!(small["files"]["candidate/a"], "ok\n");
+    assert!(
+        !bytes_of(&checkpoint).contains(STEP),
+        "what agents did stays here"
+    );
+
+    let path = root.join("checkpoint.json");
+    fs::write(&path, checkpoint.to_string()).unwrap();
+    let read = [
+        "peer",
+        "--checkpoint",
+        "--read-checkpoint",
+        path.to_str().unwrap(),
+    ];
+    let again = invoke(root, &[&["--pool", "pool.json"], &read[..]].concat());
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&again.stdout).unwrap(),
+        checkpoint
+    );
+}
+
+#[test]
+fn a_factory_can_be_exported_in_the_middle_of_a_call() {
+    let tmp = working();
+    let root = tmp.path();
+    add(root, "small", 10);
+    fs::write(root.join("hold"), "").unwrap();
+    let mut shift = queue(root, &["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !root.join("started").exists() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no call began");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let out = invoke(root, &["--pool", "pool.json", "peer", "--checkpoint"]);
+    fs::remove_file(root.join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let checkpoint: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(checkpoint["active"], json!(["small"]));
+    assert_eq!(checkpoint["runs"][0]["id"], "q-small");
+    assert!(
+        checkpoint["capacity"]["pending"]["q-small"].is_object(),
+        "the open call travels too"
+    );
+}
+
+#[test]
+fn a_file_that_nobody_knows_still_refuses_the_export() {
+    let tmp = factory();
+    let root = tmp.path();
+    fs::create_dir(root.join("home")).unwrap();
+    seed_workload(root);
+    for (place, says) in [
+        (
+            format!("runs/{RUN}/strange.json"),
+            "unrecognized run file strange.json",
+        ),
+        (
+            format!("queue/jobs/{JOB}/strange.json"),
+            "unrecognized job file strange.json",
+        ),
+    ] {
+        let path = state(root).join(place);
+        write(&path, EXTRA);
+        let out = invoke(root, &["--pool", "pool.json", "peer", "--checkpoint"]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(says));
+        fs::remove_file(path).unwrap();
+    }
+    export(root);
 }
