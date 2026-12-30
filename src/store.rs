@@ -702,6 +702,10 @@ impl Ledger {
                 if self.unavailable.contains(id) && observed(pool, id) {
                     return fallback;
                 }
+                // On its last day a credit is gone. Nothing comes back then.
+                if self.usage.credit(id).is_some() {
+                    return fallback;
+                }
                 let end = self
                     .usage
                     .window_deadline(pool, id, at, 0)
