@@ -1550,6 +1550,13 @@ impl Engine<'_> {
             };
         } else if !reply.edits.keys().all(allowed) {
             return unusable("The proposal edits a file that is not writable.");
+        } else {
+            // Nobody could ever take it, however well it does in the check.
+            let mut files = self.files.clone();
+            files.extend(reply.edits.clone());
+            if !crate::patch::room(&files) {
+                return unusable("The files would be larger than 2 MiB together.");
+            }
         }
         Ok(Outcome::Reply(reply, question))
     }

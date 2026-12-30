@@ -69,7 +69,7 @@ One job, with everything needed to do it and to judge it:
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
 | `root` | Where the files are, from the mission file |
-| `files` | What the agent gets: up to 512 text files of 2 MiB together. No links, no `.git`. They have to exist, so make an empty one for a new file |
+| `files` | What the agent gets: up to 512 text files of 2 MiB together, also after the change. No links, no `.git`. They have to exist, so make an empty one for a new file |
 | `writable` | Which of them it may change |
 | `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |

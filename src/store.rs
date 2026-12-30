@@ -1445,13 +1445,22 @@ impl Record {
     }
 
     pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
-        if let Some(expected) = &self.candidate_sha256 {
-            ensure!(
-                tree_hash(&dir.join("candidate"))? == *expected,
-                "verified candidate has changed"
-            );
+        if self.candidate_sha256.is_some() {
+            holds(&dir.join("candidate"), self.checked()?)
+                .context("verified candidate has changed")?;
         }
         Ok(())
+    }
+
+    /// The files that the answer wrote which the last check saw.
+    pub(crate) fn checked(&self) -> Result<&Map<String>> {
+        let check = self.events.iter().rev().find(|e| e["event"] == "check");
+        let step = check.context("missing check")?["detail"]["step"].as_u64();
+        let prefix = format!("{}-writer-", step.context("missing attempt")?);
+        let mut writers = self.replies.iter().filter(|(k, _)| k.starts_with(&prefix));
+        let (_, writer) = writers.next().context("missing writer reply")?;
+        ensure!(writers.next().is_none(), "ambiguous writer reply");
+        Ok(&writer.edits)
     }
 
     pub fn summary(&self, dir: &Path) -> Result<Value> {
@@ -1505,6 +1514,22 @@ impl Record {
         }
         out
     }
+}
+
+/// Refuse a folder in which one of these files is missing, a link or not the same. What
+/// else is there came later, as when a person runs the check in it, and is never read.
+pub(crate) fn holds(dir: &Path, files: &Map<String>) -> Result<()> {
+    for (name, text) in files {
+        let mut path = dir.to_path_buf();
+        let mut real = path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        for part in Path::new(name) {
+            path.push(part);
+            real &= path.symlink_metadata().is_ok_and(|m| !m.is_symlink());
+        }
+        let same = real && path.is_file() && fs::read(&path)? == text.as_bytes();
+        ensure!(same, "{name} is not what was checked");
+    }
+    Ok(())
 }
 
 pub fn tree_hash(dir: &Path) -> Result<String> {
