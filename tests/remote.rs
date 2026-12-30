@@ -108,6 +108,7 @@ impl Factory {
         let mut child = self
             .command(&["remote", "serve", "--port", "0", "--attached"])
             .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("SPOOL_IO_COUNTS_FILE", self.root().join("io.json"))
             .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1844,6 +1845,127 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     assert_eq!(Chat(&factory).ask("1"), "Done\n\nNothing needs you");
     let kept = fs::read_to_string(factory.root().join(".spool/chat/numbers.json")).unwrap();
     assert!(!kept.contains("never?"), "{kept}");
+}
+
+/// A factory with a linked chat, and the server ended.
+fn linked() -> Factory {
+    let mut factory = Factory::new(&[]);
+    factory.end();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let said = Chat(&factory).ask(added["code"].as_str().unwrap());
+    assert!(said.contains("linked to"), "{said}");
+    factory.end();
+    factory
+}
+
+impl Factory {
+    /// End the server as the app does, and say what it read and wrote.
+    fn end(&mut self) -> Value {
+        let mut server = self.server.take().unwrap();
+        drop(server.stdin.take());
+        server.wait().unwrap();
+        serde_json::from_slice(&fs::read(self.root().join("io.json")).unwrap()).unwrap()
+    }
+
+    /// Say in the receipt of a job how it stands, as a shift does that ends before anybody
+    /// looks.
+    fn stands(&self, id: &str, status: &str) {
+        let path = self.root().join(".spool/queue/jobs").join(id);
+        let path = path.join("receipt.json");
+        let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        row["status"] = json!(status);
+        fs::write(path.with_extension("new"), row.to_string()).unwrap();
+        fs::rename(path.with_extension("new"), path).unwrap();
+    }
+}
+
+// What makes a file another one is not known elsewhere, so it is read there each time.
+#[cfg(unix)]
+#[test]
+fn a_linked_chat_reads_no_job_again_while_nothing_happens() {
+    let mut factory = linked();
+    factory.json(&["queue", "add", "m.json", "--id", "over"]);
+    factory.json(&["queue", "work"]);
+    factory.json(&["queue", "pause"]);
+    for n in 0..40 {
+        factory.json(&["queue", "add", "m.json", "--id", &format!("waits-{n}")]);
+    }
+    // What was saved just now is read again until it is two seconds old. A muted chat is
+    // told nothing, so all that is left is the look whether a shift has ended.
+    thread::sleep(Duration::from_millis(2500));
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    assert!(Chat(&factory).ask("mute").contains("Muted"));
+    factory.end();
+    let mut read = |seconds: u64| {
+        factory.serve(&["--chat-adapter", "chat.py"]);
+        let began = Instant::now();
+        thread::sleep(Duration::from_secs(seconds));
+        let counts = factory.end();
+        println!("{seconds} seconds: {counts}");
+        let bytes = counts["bytes_read"].as_u64().unwrap();
+        (bytes, began.elapsed())
+    };
+    let ((short, _), (long, took)) = (read(1), read(7));
+    // Every two seconds it looks. With the receipts of those that wait that was 60 kB.
+    let looks = took.as_secs() / 2 + 1;
+    let each = long.saturating_sub(short) / looks;
+    assert!(each < 15_000, "{each} bytes for each of {looks} looks");
+}
+
+#[test]
+fn what_a_phone_and_a_chat_are_told_of_takes_no_look_at_the_runs() {
+    let mut factory = Factory::new(&[]);
+    factory.json(&["queue", "add", "m.json", "--id", "over"]);
+    factory.json(&["queue", "work"]);
+    factory.json(&["ask", "Is it Monday?", "--from", "claude"]);
+    let token = factory.join();
+    let shown = factory.get("/api/notice", &token);
+    assert_eq!((shown.0, &shown.1["count"]), (200, &json!(1)), "{shown:?}");
+    // A computer that nobody looks at asks for this day and night.
+    let counts = factory.end();
+    assert_eq!(counts["run_dir_entries_read"], 0, "{counts}");
+}
+
+#[test]
+fn a_chat_hears_of_a_job_that_stopped_again_after_somebody_let_it_go_on() {
+    let mut factory = linked();
+    factory.json(&["inbox", "tell", "--quiet", "none"]);
+    // A shift that is over makes the index, and nobody works after it.
+    factory.json(&["queue", "add", "m.json", "--id", "over"]);
+    factory.json(&["queue", "work"]);
+    factory.json(&["queue", "pause"]);
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    let news = || {
+        let all = chat.replies().into_iter().map(|(_, text)| text);
+        let news: Vec<_> = all.filter(|t| t.contains("Work has stopped")).collect();
+        news
+    };
+    for times in 1..=2 {
+        // The look before it stopped is what the next one is compared with.
+        factory.until("news", || {
+            factory.stands("job", "queued");
+            thread::sleep(Duration::from_millis(3000));
+            factory.stands("job", "held");
+            thread::sleep(Duration::from_millis(3000));
+            news().len() >= times
+        });
+        let said = "Work has stopped. 0 verified changes, 1 need a look";
+        assert_eq!(news()[times - 1], said);
+    }
+    // A shift that is over before anybody saw it at work is told as well.
+    let before = news().len();
+    factory.json(&["queue", "cancel", "job"]);
+    factory.json(&["queue", "resume"]);
+    thread::sleep(Duration::from_millis(3000));
+    factory.json(&["queue", "add", "m.json", "--id", "short"]);
+    factory.json(&["queue", "work"]);
+    factory.until("news", || news().len() > before);
+    assert_eq!(news()[before], "Work has stopped. 1 verified change");
 }
 
 #[test]

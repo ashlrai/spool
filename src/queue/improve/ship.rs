@@ -482,7 +482,7 @@ fn reason(lines: &[impl AsRef<str>]) -> String {
     text
 }
 
-fn check_lines(log: &str) -> Vec<String> {
+pub(crate) fn check_lines(log: &str) -> Vec<String> {
     // Each line begins with its job, its step and the time.
     let mut lines: Vec<_> = log
         .lines()

@@ -196,6 +196,21 @@ fn told(line: &&Line) -> bool {
     line.issue.is_some() && line.sent != Some(false)
 }
 
+/// What stands in a talk once a person let one go on.
+const GOES_ON: &str = "It gets work again.";
+
+fn closing(issue: u64) -> String {
+    format!("Issue #{issue} is closed.")
+}
+
+/// Written down for whoever reads the talk, and never meant to go out. Without this it
+/// looks like a message of which nobody knows whether it went out.
+fn note(line: &Line) -> bool {
+    let own = |n| line.text == closing(n);
+    line.step == Step::Back
+        || line.sent.is_none() && (line.text == GOES_ON || line.issue.is_some_and(own))
+}
+
 /// The issues it has from Spool, the newest last. Each stays until it is closed or somebody
 /// else may have it. The next one that Spool hands over by itself comes after those.
 fn held(lines: &[Line]) -> Vec<u64> {
@@ -284,9 +299,9 @@ fn current(
             if !closed.is_empty() {
                 // It goes on with one that it had before, so this is no message.
                 lines.extend(
-                    closed.into_iter().map(|n| {
-                        Line::new(format!("Issue #{n} is closed."), project, n, Step::Done)
-                    }),
+                    closed
+                        .into_iter()
+                        .map(|n| Line::new(closing(n), project, n, Step::Done)),
                 );
                 save(&state.join("talks.json"), all)?;
             }
@@ -1330,7 +1345,7 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
                 by: "you".into(),
                 issue: None,
                 project: None,
-                ..Line::new("It gets work again.".into(), "", 0, Step::Done)
+                ..Line::new(GOES_ON.into(), "", 0, Step::Done)
             });
             save(&state.join("talks.json"), &all)?;
         }
@@ -1623,7 +1638,15 @@ pub fn said(pool: &Pool, state: &Path, name: &String) -> Result<Value> {
         pool.teammates.contains_key(name),
         "the pool has no teammate {name}"
     );
+    let said = |line: &Line| {
+        let mut row = serde_json::to_value(line)?;
+        if note(line) {
+            row["note"] = json!(true);
+        }
+        Ok(row)
+    };
     let lines = talks(state)?.remove(name).unwrap_or_default();
+    let lines: Vec<_> = lines.iter().map(said).collect::<Result<_>>()?;
     Ok(json!({"with":name,"lines":lines}))
 }
 

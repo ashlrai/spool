@@ -19,7 +19,8 @@ It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
 these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
 it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
-the requirements or a test ask for it. Then it tries each one:
+the requirements or a test ask for it. Where nothing at the top runs tests of Node, it
+looks at the `test` scripts of the packages below it. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
@@ -327,6 +328,9 @@ Run everything on `main` after each merge, because only that run looks at them.
 ```sh
 spool check --since origin/main
 ```
+
+That commit has to be there. A checkout in CI often has only the newest one, so set
+`fetch-depth: 0` for `actions/checkout`, or fetch the one that you name.
 
 CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no

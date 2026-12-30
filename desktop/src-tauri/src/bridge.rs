@@ -841,6 +841,19 @@ impl Bridge {
                 ws.trusted()?;
                 call(&["queue", "notes", identifier(&id)?])
             }
+            Request::Talk { name } => {
+                ws.trusted()?;
+                call(&["teammates", "--talk", identifier(&name)?])
+            }
+            Request::TalkWrite { name, text } => {
+                ws.trusted()?;
+                // The engine writes it down before it goes out, and never sends the same twice.
+                self.engine.json(
+                    pool,
+                    &["teammates", "--write", identifier(&name)?],
+                    Some(json!({"text":text})),
+                )
+            }
             Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
             Request::PrepareConsole { model } => {
                 ws.trusted()?;
