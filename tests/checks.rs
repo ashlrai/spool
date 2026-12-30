@@ -933,6 +933,78 @@ fn a_file_of_the_project_inside_of_what_is_kept_is_the_one_of_the_project() {
 }
 
 #[test]
+fn a_folder_that_a_check_shut_stops_nothing() {
+    use std::os::unix::{fs::chown, process::CommandExt};
+    // As Go's packages lie there, and what a test of rights leaves.
+    let shut = "for at in left out/kept; do \
+        mkdir -p $at/shut/in; touch $at/shut/file; chmod 555 $at/shut; done";
+    let group =
+        |id: &str, run: &str| json!({"id":id,"run":["sh","-c",run],"needs":["a"],"keep":["out"]});
+    let repo = Repo::new(json!([group("shut", shut)]), &[("a", "")]);
+    // No right is missing to root, so somebody else has to do this.
+    // SAFETY: it only says who runs this.
+    let root = unsafe { libc::geteuid() } == 0;
+    let spool = repo.0.path().join("spool");
+    fs::copy(env!("CARGO_BIN_EXE_spool"), &spool).unwrap();
+    let check = || {
+        if root {
+            let own = "find \"$0\" -exec chown -h 65534 {} +";
+            let own = Command::new("sh")
+                .args(["-c", own])
+                .arg(repo.0.path())
+                .status();
+            assert!(own.unwrap().success());
+            chown(repo.0.path(), Some(65534), None).unwrap();
+        }
+        let mut run = Command::new(&spool);
+        run.args(["check", "--jobs", "1"]).current_dir(repo.root());
+        run.env("XDG_CACHE_HOME", repo.0.path().join("cache"));
+        if root {
+            run.uid(65534);
+        }
+        let out = run.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{err}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (said["ran"].as_u64().unwrap(), err)
+    };
+    assert_eq!(check().0, 1);
+    repo.write("a", "1\n");
+    let (ran, err) = check();
+    assert!(ran == 1 && !err.contains("cannot"), "{err}");
+
+    // Once nobody needs that build any more, it goes, and stops nobody else.
+    let old = |id: &str| {
+        let list = repo.memory().join("built").join(id).join("0.json");
+        let days = Duration::from_secs(3 * 86400);
+        let list = fs::File::options().write(true).open(list).unwrap();
+        list.set_modified(std::time::SystemTime::now() - days)
+            .unwrap();
+    };
+    let next = |id: &str| {
+        let plan = json!({"version":1,"groups":[group(id, &format!("true {id}"))]});
+        repo.write("checks.json", &plan.to_string());
+    };
+    old("shut");
+    next("other");
+    let (ran, err) = check();
+    assert!(ran == 1 && !err.contains("cannot"), "{err}");
+    assert!(!repo.memory().join("built/shut/0").exists());
+
+    // What cannot be removed at all is said.
+    old("other");
+    next("last");
+    let there = repo.memory().join("built/other");
+    fs::set_permissions(&there, fs::Permissions::from_mode(0o555)).unwrap();
+    let (ran, err) = check();
+    fs::set_permissions(&there, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        ran == 1 && err.contains("other/0 cannot be removed: "),
+        "{err}"
+    );
+}
+
+#[test]
 fn an_edit_as_old_as_the_list_of_a_kept_folder_is_undone_too() {
     // As if it was written in the very moment the list was.
     let run = "grep -q 1 a && echo 22 > a && touch -r ../0.json a";

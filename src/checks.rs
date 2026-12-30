@@ -7,6 +7,7 @@
 use crate::{
     cores,
     spec::{Map, command_ok, hash, read, source_path},
+    storage::{Folder, reopen, wipe},
     store::{cache, held, lock, now, save, wait},
     transport,
 };
@@ -641,7 +642,9 @@ impl Source<'_> {
         for (path, (id, mode)) in changed {
             ensure!(source_path(path), "unsupported file name: {path}");
             let to = dir.join(path);
-            fs::create_dir_all(to.parent().context("missing parent")?)?;
+            let parent = to.parent().context("missing parent")?;
+            fs::create_dir_all(parent)?;
+            reopen(parent);
             let _ = fs::remove_file(&to);
             let body = &bodies[id];
             #[cfg(unix)]
@@ -1229,7 +1232,7 @@ impl Room<'_> {
         if let Some(kept) = kept.filter(|_| check.group.built()) {
             return run(&kept.dir);
         }
-        let dir = crate::storage::Folder::new()?;
+        let dir = Folder::new()?;
         // Without links on the way, as a real checkout would be.
         let path = dir.path().canonicalize()?;
         self.source.lay(&path, &Files::new(), files)?;
@@ -1464,7 +1467,7 @@ impl Shelf {
         list.exists()
             && group.keep.iter().enumerate().all(|(n, name)| {
                 let (from, to) = (self.at.join(n.to_string()), dir.join(name));
-                (!to.exists() || fs::remove_dir_all(&to).is_ok())
+                (!to.exists() || wipe(&to).is_ok())
                     && to.parent().is_some_and(|at| fs::create_dir_all(at).is_ok())
                     && twin(&from, &to)
             })
@@ -1502,7 +1505,7 @@ fn twin(from: &Path, to: &Path) -> bool {
 fn twin(from: &Path, to: &Path) -> bool {
     let done = replicate(from, to).is_ok();
     if !done {
-        let _ = fs::remove_dir_all(to);
+        let _ = wipe(to);
     }
     done
 }
@@ -1642,11 +1645,21 @@ impl Kept {
             let slot = base.join(n.to_string());
             let dir = checkout.map_or_else(|| slot.clone(), |name| slot.join(name));
             let list = base.join(format!("{n}.json"));
+            let blocked = |why: anyhow::Error| {
+                // Files of somebody else, as a container leaves them.
+                let dir = dir.display();
+                eprintln!("{dir} cannot be cleared: {why:#}. Another folder takes its place");
+            };
             // A build tool adds files for every change and rarely takes any
             // away. Grown to several times its first size, it starts again.
             let (size, size_at) = (weight(&dir), slot.with_extension("size"));
             match read::<u64>(&size_at) {
-                Ok(first) if size > 3 * first.max(1 << 30) => Self::remove(&slot)?,
+                Ok(first) if size > 3 * first.max(1 << 30) => {
+                    if let Err(why) = Self::remove(&slot) {
+                        blocked(why);
+                        continue;
+                    }
+                }
                 Err(_) if size > 0 => save(&size_at, &size)?,
                 _ => {}
             }
@@ -1660,9 +1673,11 @@ impl Kept {
                 let at = stamp(&dir.join(path));
                 at.is_some() && laid.get(path) == Some(&at)
             });
-            Self::clear(&dir, Path::new(""), keep, &mut |name| {
-                was.contains_key(name)
-            })?;
+            let stays = &mut |name: &str| was.contains_key(name);
+            if let Err(why) = Self::clear(&dir, Path::new(""), keep, stays) {
+                blocked(why);
+                continue;
+            }
             return Ok(Self {
                 dir,
                 list,
@@ -1711,7 +1726,7 @@ impl Kept {
         for of in ["json", "size"] {
             let _ = fs::remove_file(dir.with_extension(of));
         }
-        Ok(fs::remove_dir_all(dir)?)
+        Ok(wipe(dir)?)
     }
 
     /// What was made from a file that is gone since stays in `keep`, and a check that still
@@ -1732,7 +1747,7 @@ impl Kept {
             {
                 continue;
             }
-            fs::remove_dir_all(&at).or_else(|_| fs::remove_file(&at))?;
+            wipe(&at).or_else(|_| fs::remove_file(&at))?;
             self.was
                 .retain(|path, _| !Path::new(path).starts_with(name));
         }
@@ -1819,7 +1834,12 @@ impl Kept {
         keep: &[String],
         stays: &mut dyn FnMut(&str) -> bool,
     ) -> Result<()> {
-        for item in fs::read_dir(top.join(at))? {
+        let here = top.join(at);
+        let again = |_| {
+            reopen(&here);
+            fs::read_dir(&here)
+        };
+        for item in fs::read_dir(&here).or_else(again)? {
             let item = item?;
             let path = at.join(item.file_name());
             let name = path.to_string_lossy().replace('\\', "/");
@@ -1829,10 +1849,12 @@ impl Kept {
             if item.file_type()?.is_dir() {
                 Self::clear(top, &path, keep, stays)?;
                 if !stays(&format!("{name}/")) {
+                    reopen(&here);
                     // Fails unless empty, which is the point.
                     let _ = fs::remove_dir(item.path());
                 }
             } else if !stays(&name) {
+                reopen(&here);
                 fs::remove_file(item.path())?;
             }
         }
@@ -2018,7 +2040,7 @@ fn outside(
     let mut top = files.clone();
     top.retain(|path, (_, mode)| !path.contains('/') && mode != LINK && source_path(path));
     let some = needs.iter().flat_map(|n| select(&top, n)).collect();
-    let folder = crate::storage::Folder::new()?;
+    let folder = Folder::new()?;
     source.lay(folder.path(), &Files::new(), &some)?;
     Ok(tools.iter().map(|t| version(t, folder.path())).collect())
 }
@@ -2650,8 +2672,9 @@ fn run_on(
         // The lock stays. Another run may be about to take it.
         if let Ok(_guard) = lock(&dir.with_extension("lock"))
             && dir.exists()
+            && let Err(why) = Kept::remove(&dir)
         {
-            Kept::remove(&dir)?;
+            eprintln!("{} cannot be removed: {why:#}", dir.display());
         }
     }
     outcomes.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
