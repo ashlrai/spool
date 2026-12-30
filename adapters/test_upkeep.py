@@ -1164,6 +1164,12 @@ class UpkeepTests(unittest.TestCase):
             version("1.14.0")
             with patch.dict(os.environ, DISABLE_UPDATES="1"):
                 self.assertEqual(go("--now"), ("available", "updates_disabled"))
+            (bot.parent / ".spool-recovery-grok-bot").mkdir()
+            self.assertEqual(go("--now"), ("blocked", "recovery_required"))
+            self.assertEqual(calls, [])
+            for mode in ((), ("--check",)):
+                row = self.cli("--tool", "grok-bot", *mode)["grok-bot"]
+                self.assertEqual((row["state"], row["detail"]), ("blocked", "recovery_required"))
 
     @unittest.skipIf(os.name == "nt", "macOS app layouts")
     def test_restart_leaves_a_bundle_with_unreadable_version_closed(self):
