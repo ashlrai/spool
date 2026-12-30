@@ -602,7 +602,7 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["id"], "ctx-markdown-" + topic)
 
     def test_secret_token_topic_slug_is_refused(self):
-        for topic in ("sk-proj-private_abcdefghj01234", "ghp_0123456789abcdef"):
+        for topic in ("sk-proj-private_abcdefghj01234", "ghp_0123456789abcdef", "weekly_ghp_0123456789abcdef"):
             args = self.args("markdown", self.note, "--topic", topic)
             with self.subTest(topic=topic):
                 with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
@@ -725,7 +725,7 @@ class Import(unittest.TestCase):
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
                        "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
-                       "_api_key_ = PRIVATE", "__password__: PRIVATE",
+                       "_api_key_ = PRIVATE", "__password__: PRIVATE", "_glrt-PRIVATE0abcdefghj0123_", 
                        "https://user:PRIVATE@example.invalid", "GITHUB_TOKEN='PRIVATE'"):
             self.note.write_text(secret)
             with self.subTest(length=len(secret)), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
