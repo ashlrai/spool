@@ -46,14 +46,20 @@ function jobLimit(plan) {
 
 /** The jobs marked running in the checkpoints of the customer's other factories. */
 async function runningJobs(store, user_id, except) {
-  let running = 0
-  for (const {factory_id} of await store.factories(user_id)) {
-    if (factory_id === except) continue
+  const others = (await store.factories(user_id)).filter(row => row.factory_id !== except)
+  async function runningAt({factory_id}) {
     let body = (await store.checkpointOf(user_id, factory_id))?.body
     if (typeof body === 'string') {
       try { body = JSON.parse(body) } catch { body = null }
     }
-    if (Array.isArray(body?.jobs)) running += body.jobs.filter(job => job?.status === 'running').length
+    return Array.isArray(body?.jobs) ? body.jobs.filter(job => job?.status === 'running').length : 0
+  }
+
+  let running = 0
+  const batchSize = 8
+  for (let i = 0; i < others.length; i += batchSize) {
+    const counts = await Promise.all(others.slice(i, i + batchSize).map(runningAt))
+    for (const jobs of counts) running += jobs
   }
   return running
 }
@@ -73,15 +79,19 @@ export const POST = route('POST', async ({user: {user_id}, store, body: {factory
   const period = new Date(Date.now()).toISOString().slice(0, 7)
   const {seats} = seatsOf(billed, entitlement)
   const cap = spendCap(billed, seats)
+  const limit = jobLimit(billed)
+  const jobs = limit === null ? null : runningJobs(store, user_id, factory_id)
+  // A spending refusal can return early. Await the original promise below if we need its error.
+  jobs?.catch(() => {})
+
   if (cap !== null) {
     const overage = overageCents(billed, seats, await store.meterTotals(user_id, period))
     if (overage === null) return json({error: 'unavailable'}, 503)
     if (overage >= cap) return json({error: 'spend_cap_reached', cap_cents: cap, overage_cents: overage, period}, 403)
   }
 
-  const limit = jobLimit(billed)
   if (limit !== null) {
-    const running = await runningJobs(store, user_id, factory_id)
+    const running = await jobs
     if (running >= limit) return json({error: 'concurrency_limit', limit, running}, 403)
   }
 
