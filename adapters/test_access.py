@@ -629,9 +629,12 @@ class Readiness(unittest.TestCase):
                     access.environment(folder, True)
 
     def test_windows_environment_rejects_relative_or_unc_system_folders(self):
-        with patch.object(access, "WINDOWS", True):
+        def resolve(path):
+            return r"\\server\share" if path == r"C:\link" else path
+
+        with patch.object(access, "WINDOWS", True), patch.object(os.path, "realpath", resolve):
             for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
-                for bad in ("relative", r"\\server\share", "C:relative"):
+                for bad in ("relative", r"\\server\share", "C:relative", r"C:\link"): 
                     with patch.dict(os.environ, {key: bad}):
                         with self.assertRaises(access.Unavailable):
                             access.environment(self.root, True)

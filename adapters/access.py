@@ -180,6 +180,7 @@ def environment(folder, status):
             elif key in os.environ:
                 value = os.environ[key]
                 require(re.match(r"[A-Za-z]:[\\/]", value))
+                require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(value)))
                 env[key] = value
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
