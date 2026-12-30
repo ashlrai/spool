@@ -522,6 +522,195 @@ fn a_cycle_does_not_claim_credit_for_work_that_already_passed() {
     assert_eq!(report["work"][0]["units"], 0);
 }
 
+/// Three jobs for practice, two for the comparison and two for the winner. The agents
+/// find each word but for a call whose number is in `stop`: there the plan is used up.
+struct Panel(tempfile::TempDir);
+
+impl Panel {
+    fn new(limit: u64) -> Self {
+        let panel = Self(tempfile::tempdir().unwrap());
+        let worker = r#"
+import json, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+goal = json.load(sys.stdin)["goal"]
+with (root / "calls").open("a") as log:
+    print(sys.argv[1], goal, file=log)
+calls = len((root / "calls").read_text().splitlines())
+if (root / "stop").exists() and calls == int((root / "stop").read_text()):
+    print(json.dumps(dict(version=1, status="quota_paused", resets_at=int(time.time()) + 2), separators=(",", ":")))
+    sys.exit(75)
+print(json.dumps(dict(brief="done", edits=dict(answer="pass"))))
+"#;
+        fs::write(panel.path("worker.py"), worker).unwrap();
+        let resource = |name: &str| {
+            json!({"group":"cpu","units":1,"context_bytes":8192,
+                "command":["python3","-I","-S",panel.path("worker.py"),name]})
+        };
+        panel.save(
+            "pool.json",
+            json!({"version":1,"default":"a",
+                "groups":{"cpu":{"slots":1,"billing":"local","limit":limit}},
+                "resources":{"first":resource("first"),"second":resource("second")},
+                "actions":{"a":{"writer":"first"},"b":{"writer":"second"}}}),
+        );
+        for name in [
+            "train0", "train1", "train2", "test0", "test1", "work0", "work1",
+        ] {
+            fs::create_dir(panel.path(name)).unwrap();
+            fs::write(panel.path(name).join("answer"), name).unwrap();
+            panel.save(
+                &format!("{name}.json"),
+                json!({"version":1,"goal":name,"family":"words","root":name,"files":["answer"],
+                    "writable":["answer"],"verify":["grep","-qx","pass","answer"],
+                    "budget":1,"attempts":1,"timeout_ms":20000}),
+            );
+        }
+        panel.save(
+            "spec.json",
+            json!({"train":["train0.json","train1.json","train2.json"],
+                "test":["test0.json","test1.json"],"minimum_per_family":1}),
+        );
+        let cycle = |work: &[&str]| json!({"version":1,"rounds":["spec.json"],"work":work});
+        panel.save("one.json", cycle(&["work0.json"]));
+        panel.save("two.json", cycle(&["work0.json", "work1.json"]));
+        panel
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn save(&self, name: &str, body: Value) {
+        fs::write(self.path(name), body.to_string()).unwrap();
+    }
+
+    fn spool(&self, args: &[&str]) -> (Option<i32>, Value) {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.0.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let said = match out.stdout.is_empty() {
+            true => &out.stderr,
+            false => &out.stdout,
+        };
+        (out.status.code(), serde_json::from_slice(said).unwrap())
+    }
+
+    /// Who was asked, and for what.
+    fn calls(&self) -> Vec<String> {
+        let calls = fs::read_to_string(self.path("calls")).unwrap();
+        calls.lines().map(str::to_owned).collect()
+    }
+
+    /// The plan is used up at this call, and has room again after it.
+    fn stop_at(&self, call: usize) {
+        fs::write(self.path("stop"), call.to_string()).unwrap();
+    }
+
+    fn has_room_again(&self) {
+        fs::remove_file(self.path("stop")).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+}
+
+/// The plan has room for the whole experiment once, and its last call breaks off.
+#[test]
+fn an_experiment_that_broke_off_goes_on_and_pays_for_nothing_twice() {
+    let panel = Panel::new(10);
+    panel.stop_at(8);
+    let args = ["experiment", "spec.json", "--out", "trial"];
+    let (code, said) = panel.spool(&args);
+    assert_eq!(code, Some(2), "{said}");
+    let why = said["error"].as_str().unwrap();
+    assert!(
+        why.contains(" is paused") && why.contains("The same command goes on"),
+        "{why}"
+    );
+    assert!(!panel.path("trial/report.json").exists());
+
+    // Another question is not the same experiment.
+    let mut spec: Value =
+        serde_json::from_slice(&fs::read(panel.path("spec.json")).unwrap()).unwrap();
+    let asked = spec.clone();
+    spec["test"].as_array_mut().unwrap().reverse();
+    panel.save("spec.json", spec);
+    let (code, said) = panel.spool(&args);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said["error"]
+            .as_str()
+            .unwrap()
+            .contains("began with other jobs"),
+        "{said}"
+    );
+    panel.save("spec.json", asked);
+
+    panel.has_room_again();
+    let (code, report) = panel.spool(&args);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["coverage"]["training_runs"], 6);
+    assert_eq!(report["coverage"]["completed_pairs"], 2);
+    assert_eq!(report["elapsed_ms"], json!(null));
+    let calls = panel.calls();
+    assert_eq!(calls.len(), 9, "{calls:?}");
+    assert_eq!(calls[7], calls[8]);
+    let lines = fs::read_to_string(panel.path("trial/train.jsonl")).unwrap();
+    assert_eq!(lines.lines().count(), 6);
+
+    // It has ended now.
+    let (code, said) = panel.spool(&args);
+    assert_eq!(code, Some(2));
+    assert!(
+        said["error"]
+            .as_str()
+            .unwrap()
+            .contains("trial is already there"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_cycle_says_that_its_work_waits_and_goes_on_with_it() {
+    for (spec, stop, done) in [("one.json", 9, 1), ("two.json", 10, 2)] {
+        let panel = Panel::new(30);
+        panel.stop_at(stop);
+        let args = ["cycle", spec, "--out", "rounds"];
+        let (code, said) = panel.spool(&args);
+        assert_eq!(
+            (code, &said["status"]),
+            (Some(1), &json!("paused")),
+            "{said}"
+        );
+        assert_eq!(said["work"].as_array().unwrap().len(), done, "{said}");
+        assert!(
+            said["next"]
+                .as_str()
+                .unwrap()
+                .contains("The same command goes on")
+        );
+
+        panel.has_room_again();
+        let (code, said) = panel.spool(&args);
+        assert_eq!(
+            (code, &said["status"]),
+            (Some(0), &json!("verified")),
+            "{said}"
+        );
+        assert_eq!(said["history"].as_array().unwrap().len(), 1);
+        assert_eq!(panel.calls().len(), stop + 1, "{:?}", panel.calls());
+        let (_, said) = panel.spool(&args);
+        assert!(
+            said["error"]
+                .as_str()
+                .unwrap()
+                .contains("rounds is already there"),
+            "{said}"
+        );
+    }
+}
+
 #[test]
 fn a_learned_retry_limit_is_charged_and_used_on_new_work() {
     let dir = tempfile::tempdir().unwrap();

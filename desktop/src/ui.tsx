@@ -12,7 +12,10 @@ import type { App } from './useSpool'
 export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 
 /** The key that does the same with the command key, for screen readers and for the tip. */
-export const shortcut=(key:string)=>(navigator.platform.includes('Mac')?'Meta+':'Control+')+key
+const mac=()=>navigator.platform.includes('Mac')
+/** Whether the key for commands is held. In a text on a Mac, Control moves the cursor and deletes. */
+export const commanded=(e:{metaKey:boolean;ctrlKey:boolean})=>mac()?e.metaKey&&!e.ctrlKey:e.ctrlKey||e.metaKey
+export const shortcut=(key:string)=>(mac()?'Meta+':'Control+')+key
 export function IconButton({text,keys,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;keys?:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
   return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} aria-keyshortcuts={keys&&shortcut(keys)} onClick={run} disabled={disabled||busy}>
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}

@@ -2,6 +2,8 @@
 //! A shift or a loop that ended without being told to is named at once and started
 //! again, and neither ends with the program that started it. Real processes, whose
 //! agents have nothing to do.
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -369,4 +371,121 @@ fn a_stopped_shift_restarts_after_the_clock_moves_back() {
     assert_eq!(f.says(), "");
     assert_eq!(f.json(&["queue", "again"])["started"], json!([]));
     assert!(!f.working());
+}
+
+/// Whoever types Ctrl-C ends it for good, also when something else gets what it says.
+#[test]
+fn a_shift_that_is_ended_in_its_terminal_does_not_come_back() {
+    let f = Factory::new();
+    let shift = f.command(&SHIFT[..SHIFT.len() - 1]);
+    let script = r#"
+import os, pty, sys
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execvp("sh", ["sh", "-c", '"$@" 2>&1 | cat > said', "sh"] + sys.argv[1:])
+sys.stdin.read()
+os.write(terminal, b"\x03")
+os.waitpid(pid, 0)
+"#;
+    let mut terminal = Command::new("python3");
+    terminal.args(["-c", script]).arg(shift.get_program());
+    terminal.args(shift.get_args()).current_dir(f.root());
+    terminal.env("HOME", f.root()).stdin(Stdio::piped());
+    let mut terminal = terminal.spawn().unwrap();
+    soon("the shift works", || f.working());
+    drop(terminal.stdin.take());
+    assert!(terminal.wait().unwrap().success());
+    soon("the shift ends", || !f.working());
+    assert_eq!(f.says(), "");
+    assert_eq!(f.json(&["queue", "again"])["started"], json!([]));
+}
+
+#[test]
+fn a_shift_starts_again_after_an_update_took_its_folder_away() {
+    let f = Factory::new();
+    // PREFIX/bin/spool is a link into the folder of this version, as Homebrew has it.
+    let version = |name: &str| {
+        let bin = f.root().join("Cellar/spool").join(name).join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        support::install_cli(&bin.join("spool"));
+    };
+    let link = f.root().join("bin/spool");
+    fs::create_dir(f.root().join("bin")).unwrap();
+    version("0.1.1");
+    std::os::unix::fs::symlink("../Cellar/spool/0.1.1/bin/spool", &link).unwrap();
+    let shift = f.command(&SHIFT);
+    let mut old = Command::new(&link);
+    old.args(shift.get_args()).current_dir(f.root());
+    assert!(old.env("HOME", f.root()).status().unwrap().success());
+    soon("the shift works", || f.working());
+
+    version("0.1.2");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("../Cellar/spool/0.1.2/bin/spool", &link).unwrap();
+    f.kill("queue work");
+    fs::remove_dir_all(f.root().join("Cellar/spool/0.1.1")).unwrap();
+    soon("the shift is gone", || !f.working());
+    assert_eq!(f.json(&["queue", "again"])["started"], json!(["queue"]));
+    let note = fs::read(f.root().join(".spool/again/queue.json")).unwrap();
+    let note: Value = serde_json::from_slice(&note).unwrap();
+    assert_eq!(note["program"], json!(link));
+
+    // A note of an older Spool names a folder that is gone.
+    f.kill("queue work");
+    soon("the shift is gone", || !f.working());
+    let mut note = note;
+    note["program"] = json!(f.root().join("Cellar/spool/0.1.1/bin/spool"));
+    let path = f.root().join(".spool/again/queue.json");
+    fs::write(path, note.to_string()).unwrap();
+    assert_eq!(f.json(&["queue", "again"])["started"], json!(["queue"]));
+}
+
+#[test]
+fn a_shift_that_comes_back_without_a_key_of_its_terminal_says_so() {
+    let f = Factory::new();
+    let pool = f.root().join("pool.json");
+    let mut all: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    all["resources"]["a"]["env"] = json!(["MAKER_API_KEY", "NEVER_SET_API_KEY"]);
+    fs::write(&pool, all.to_string()).unwrap();
+    let mut shift = f.command(&SHIFT);
+    assert!(shift.env("MAKER_API_KEY", "k1").status().unwrap().success());
+    soon("the shift works", || f.working());
+    assert_eq!(f.says(), "");
+    let again = |key: Option<&str>| {
+        f.kill("queue work");
+        soon("the shift is gone", || !f.working());
+        let mut again = f.command(&["queue", "again"]);
+        again.envs(key.map(|key| ("MAKER_API_KEY", key)));
+        assert!(again.output().unwrap().status.success());
+        assert!(f.working());
+    };
+    // Whoever starts it does not know the key, now and the next time.
+    for _ in 0..2 {
+        again(None);
+        assert_eq!(
+            f.says(),
+            "The shift goes on without the key MAKER_API_KEY for 1 minute: it was set only \
+             where it first began, and agents that need it fail. Keep it with spool vault set \
+             MAKER_API_KEY, or start it again where it is set."
+        );
+    }
+    let notes = fs::read_dir(f.root().join(".spool/again")).unwrap();
+    for note in notes {
+        let text = fs::read_to_string(note.unwrap().path()).unwrap();
+        assert!(!text.contains("k1"), "a value was kept: {text}");
+    }
+
+    // The vault has it by now, and each call looks there.
+    let config = f.root().join("config");
+    fs::create_dir_all(config.join("spool")).unwrap();
+    let list = json!({"version":1,"keys":{"MAKER_API_KEY":{"hosts":[],"kept":"file","since":1}}});
+    fs::write(config.join("spool/vault.json"), list.to_string()).unwrap();
+    let mut status = f.command(&["queue", "status"]);
+    let said = status.env("XDG_CONFIG_HOME", &config).output().unwrap();
+    let said: Value = serde_json::from_slice(&said.stdout).unwrap();
+    assert_eq!(said["still"], Value::Null, "{said}");
+
+    // Or it starts again from where the key is set.
+    again(Some("k2"));
+    assert_eq!(f.says(), "");
 }

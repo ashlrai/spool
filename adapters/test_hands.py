@@ -8,10 +8,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
+from worker import Steps
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -164,6 +166,16 @@ exec {shutil.which("git")} "$@"
             # Grok's windows can share a background service, which goes on after the call.
             self.assertEqual(self.seen["env"].get("GROK_SHARED_DAEMON"), "0" if agent == "grok" else None)
 
+    def test_the_agent_gets_no_details_of_the_ssh_session(self):
+        # Over SSH the worker looks here first.
+        (self.home / ".local").mkdir()
+        (self.home / ".local/bin").symlink_to(self.bin)
+        ssh = {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22", "SSH_CLIENT": "192.0.2.1 1234 22",
+               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock"}
+        self.assertEqual(self.work("pathlib.Path('new.py').write_text('x')", env=ssh)[0], 0)
+        self.assertFalse(ssh.keys() & self.seen["env"].keys())
+        self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
+
     def test_an_effort_for_one_call_counts_more_than_the_one_around_it(self):
         do, around = "pathlib.Path('new.py').write_text('x')", {"CLAUDE_CODE_EFFORT_LEVEL": "low"}
         for options, level in ([], "low"), (["--effort", "max"], None):
@@ -283,6 +295,29 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
+
+    def test_a_streamed_reply_only_adds_up_new_token_counts(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.talks, steps.write = True, True, lines.append
+        message = dict(id="a", content=[dict(type="text", text="x")], usage=dict(input_tokens=5))
+        with patch.object(steps, "used", wraps=steps.used) as used:
+            for n in range(100):
+                steps.feed(dict(type="assistant", timestamp_ms=n, message=message))
+                steps.flush()
+            steps.feed(dict(type="result", usage=dict(input_tokens=5, output_tokens=2)))
+            steps.close()
+        self.assertEqual(used.call_count, 2)
+        self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
+        self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
+
+    def test_the_trace_counts_tokens_without_a_final_newline(self):
+        done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["tokens"], 7)
+        used = [step["used"] for step in map(json.loads, done.stderr.splitlines()) if "used" in step]
+        self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
 
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
@@ -481,12 +516,15 @@ pathlib.Path('new.py').write_text('x')
 
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "SPOOL_KEYS": "2"}
+        given["SSLKEYLOGFILE"] = str(self.home / "keys")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
         env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
         self.assertNotIn("hunter2", env.values())
         self.assertNotIn("hunter2", self.seen["env"].values())
         self.assertNotIn("paid", env.values())
+        self.assertNotIn("SSLKEYLOGFILE", env)
+        self.assertNotIn("SSLKEYLOGFILE", self.seen["env"])
         self.assertEqual((env["SPOOL_PROJECT"], env["SPOOL_KEYS"], env["RUSTFLAGS"]), (str(self.repo), "2", "-g"))
         self.assertEqual(env["TMPDIR"], self.seen["env"]["TMPDIR"])
         self.assertEqual((self.home / "pwd").read_text().strip(), self.seen["cwd"])
@@ -613,6 +651,12 @@ pathlib.Path('new.py').write_text('x')
                 done = self.start("pass", agent, options=("--no-subagents", "--", "not-an-agent"))
                 self.assertEqual((done.returncode, done.stderr), (1, why))
                 self.assertIsNone(self.seen)
+
+    def test_at_rejects_a_revision_starting_with_a_dash(self):
+        done = self.start("pass", options=("--at=--all",))
+        why = "--at needs a commit or branch without a leading dash\n"
+        self.assertEqual((done.returncode, done.stderr), (1, why))
+        self.assertIsNone(self.seen)
 
     def test_a_project_probe_rejects_a_range_of_commits(self):
         done = self.start("pass", options=("--at", "HEAD..HEAD", "--probe"))

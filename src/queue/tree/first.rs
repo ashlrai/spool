@@ -2,21 +2,155 @@
 //! of the project, so only the states that the search looks at are made, each with one merge.
 use super::*;
 
-/// A part of the branch without a merge of the project in it.
-struct Part {
+/// A state from which some of the steps are taken back.
+struct Anchor {
+    /// The commit of the branch that it stands for. It also has all that is not of the branch.
     end: String,
-    start: String,
+    /// It is this other state up to one of its commits.
+    up: Option<(usize, String)>,
+    made: Option<String>,
 }
 
-/// One landing, or a merge of what landed beside the branch.
-struct Step {
-    part: usize,
-    commit: String,
-    before: String,
-    beside: Option<String>,
+/// The way back from a branch to what it began with, one change after the other.
+pub(in crate::queue) struct Line {
+    anchors: Vec<Anchor>,
+    /// Each change with the state to take it from, the newest first.
+    steps: Vec<(usize, String)>,
+    /// Where the branch began.
+    start: (usize, String),
+}
+
+impl Line {
+    /// `whole` has the branch up to `end`, or most of it, and the project's commits in `base`.
+    pub(in crate::queue) fn new(tree: &Tree, base: &str, end: &str, whole: &str) -> Result<Self> {
+        let own = tree.text(&["rev-list", &format!("{base}..{end}")])?;
+        let first = Anchor {
+            end: end.into(),
+            up: None,
+            made: Some(whole.into()),
+        };
+        let mut line = Self {
+            anchors: vec![first],
+            steps: vec![],
+            start: (0, end.into()),
+        };
+        line.walk(tree, 0, &[base], &own.lines().collect())?;
+        // What a merge left out makes no difference to any of the states.
+        let left = tree.left_out(&format!("{base}..{end}"))?;
+        line.skip(&left.lines().map(str::to_owned).collect::<Vec<_>>());
+        Ok(line)
+    }
+
+    /// Adds what led to one of the states, without what is `known`.
+    fn walk(
+        &mut self,
+        tree: &Tree,
+        mut at: usize,
+        known: &[&str],
+        own: &BTreeSet<&str>,
+    ) -> Result<()> {
+        let end = self.anchors[at].end.clone();
+        let args = ["rev-list", "--first-parent", "--parents", &end, "--not"];
+        let commits = tree.text(&[&args, known].concat())?;
+        for ids in commits.lines() {
+            let ids: Vec<_> = ids.split(' ').collect();
+            let (id, before) = (ids[0], *ids.get(1).context("a branch without a start")?);
+            let mut anchor = |end: &str| {
+                self.anchors.push(Anchor {
+                    end: end.into(),
+                    up: Some((at, id.into())),
+                    made: None,
+                });
+                self.anchors.len() - 1
+            };
+            match ids.get(2) {
+                None => self.steps.push((at, id.into())),
+                // What landed beside the branch came in with one merge.
+                Some(beside) if own.contains(beside) => {
+                    let inner = anchor(beside);
+                    self.walk(tree, inner, &[known, &[before]].concat(), own)?;
+                }
+                // The project's commits stay.
+                Some(_) => at = anchor(before),
+            }
+            self.start = (at, before.into());
+        }
+        Ok(())
+    }
+
+    fn anchor(&mut self, tree: &Tree, at: usize) -> Result<String> {
+        if let Some(made) = &self.anchors[at].made {
+            return Ok(made.clone());
+        }
+        let (up, to) = self.anchors[at].up.clone().context("a state")?;
+        let whole = self.anchor(tree, up)?;
+        let made = tree.undo(&whole, &self.anchors[up].end, &to)?;
+        self.anchors[at].made = Some(made.clone());
+        Ok(made)
+    }
+
+    /// The branch without so many of its newest changes.
+    fn without(&mut self, tree: &Tree, newest: usize) -> Result<String> {
+        let (at, to) = self.steps.get(newest).unwrap_or(&self.start).clone();
+        let whole = self.anchor(tree, at)?;
+        tree.undo(&whole, &self.anchors[at].end, &to)
+    }
+
+    pub(in crate::queue) fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Never look at these. The branch in question does not have them.
+    pub(in crate::queue) fn skip(&mut self, changes: &[String]) {
+        let changes: BTreeSet<_> = changes.iter().collect();
+        self.steps.retain(|(_, commit)| !changes.contains(commit));
+    }
+
+    /// The first so many changes in one commit on `base`. It says what the newest of them says.
+    pub(in crate::queue) fn with(&mut self, tree: &Tree, base: &str, n: usize) -> Result<String> {
+        let newest = self.steps.len() - n;
+        let said = match self.steps.get(newest) {
+            Some((_, commit)) => tree.text(&["show", "-s", "--format=%B", commit])?,
+            None => "No change".into(),
+        };
+        let files = format!("{}^{{tree}}", self.without(tree, newest)?);
+        let args = ["commit-tree", &files, "-p", base, "-F", "-"];
+        let made = tree.git(&args, said.as_bytes())?;
+        ensure!(made.success, "cannot make a state to look at");
+        Ok(String::from_utf8(made.stdout)?.trim().to_owned())
+    }
 }
 
 impl Tree {
+    /// The changes that have to go so that these checks can pass on a merge that nobody checked
+    /// yet: the first with which they fail, and one that it contradicts, if there is one. Nobody
+    /// where that is not certain.
+    pub(super) fn guilty(&self, base: &str, both: &str, checks: &[String]) -> Result<Vec<String>> {
+        if !self.strict {
+            return Ok(vec![]);
+        }
+        let fails = |commit: &str| Ok(!self.failing(commit, checks)?.is_empty());
+        let Some(later) = self.first(base, both, &fails)? else {
+            return Ok(vec![]);
+        };
+        let change = |id: &str| Ok::<_, anyhow::Error>((self.patch(id, false)?, String::new()));
+        let own = change(&later)?;
+        // Where it passes alone, it fails only together with an earlier one.
+        let with = |commit: &str| {
+            let made = self.stack(commit, std::slice::from_ref(&own), false)?;
+            self.text(&["reset", "--hard", "HEAD"])?;
+            made[0].as_deref().map_or(Ok(false), fails)
+        };
+        let earlier = self.first(base, both, &with)?.filter(|id| *id != later);
+        let mut guilty = vec![later];
+        if let Some(earlier) = earlier
+            && self.contradicts(base, &change(&earlier)?, &own)?
+        {
+            guilty.push(earlier);
+        }
+        Ok(guilty)
+    }
+
     /// The first of the changes in `head` and not in `base` with which something fails. None if
     /// it fails without all of them, or if no single one can be found.
     pub(in crate::queue) fn first(
@@ -28,87 +162,56 @@ impl Tree {
         if !fails(head)? || fails(base)? {
             return Ok(None);
         }
-        let own = self.text(&["rev-list", &format!("{base}..{head}")])?;
-        self.first_up_to(head, head, &[base], &own.lines().collect(), fails)
-    }
-
-    /// The same for the branch up to `end` and without what is `known`. `bad` has all of that,
-    /// and fails.
-    fn first_up_to(
-        &self,
-        end: &str,
-        bad: &str,
-        known: &[&str],
-        own: &BTreeSet<&str>,
-        fails: &dyn Fn(&str) -> Result<bool>,
-    ) -> Result<Option<String>> {
-        let line = ["rev-list", "--first-parent", "--parents", end, "--not"];
-        let line = self.text(&[&line, known].concat())?;
-        let part = |end: &str| Part {
-            end: end.into(),
-            start: end.into(),
-        };
-        // Both with the newest first.
-        let (mut parts, mut steps) = (vec![part(end)], vec![]);
-        for ids in line.lines() {
-            let mut ids = ids.split(' ').map(str::to_owned);
-            let (Some(commit), Some(before)) = (ids.next(), ids.next()) else {
-                return Ok(None);
-            };
-            let beside = ids.next();
-            let last = parts.len() - 1;
-            if beside.as_ref().is_some_and(|id| !own.contains(&**id)) {
-                parts[last].start = commit;
-                parts.push(part(&before));
-            } else {
-                parts[last].start = before.clone();
-                steps.push(Step {
-                    part: last,
-                    commit,
-                    before,
-                    beside,
-                });
-            }
-        }
-        // Each part as it ends, with all that is newer undone.
-        let mut ends = vec![bad.to_owned()];
-        // The branch without so many of the newest steps.
-        let mut without = |n: usize| {
-            let last = parts.len() - 1;
-            let (at, to) = match steps.get(n) {
-                Some(step) => (step.part, &step.commit),
-                None => (last, &parts[last].start),
-            };
-            while ends.len() <= at {
-                let above = &parts[ends.len() - 1];
-                let whole = ends.last().expect("a state");
-                ends.push(self.undo(whole, &above.end, &above.start)?);
-            }
-            self.undo(&ends[at], &parts[at].end, to)
-        };
-        let (mut low, mut high, mut bad) = (0, steps.len(), bad.to_owned());
+        let mut line = Line::new(self, base, head, head)?;
+        // It fails without `low` of the newest changes, and not without `high` of them.
+        let (mut low, mut high) = (0, line.steps.len());
         while high - low > 1 {
             let at = (low + high) / 2;
-            let state = without(at)?;
-            match fails(&state)? {
-                true => (low, bad) = (at, state),
+            match fails(&line.without(self, at)?)? {
+                true => low = at,
                 false => high = at,
             }
         }
         // A merge of the project can also have changed something by itself.
-        if high == steps.len() && fails(&without(high)?)? {
+        if high == line.steps.len() && fails(&line.without(self, high)?)? {
             return Ok(None);
         }
-        let Some(step) = steps.get(low) else {
-            return Ok(None);
-        };
-        match &step.beside {
-            None => Ok(Some(step.commit.clone())),
-            Some(end) => {
-                let known = [known, &[&*step.before]].concat();
-                self.first_up_to(end, &bad, &known, own, fails)
-            }
-        }
+        Ok(line.steps.into_iter().nth(low).map(|(_, commit)| commit))
+    }
+
+    /// `head` without some of its changes. None if others need them.
+    pub(in crate::queue) fn taken_back(
+        &self,
+        head: &str,
+        changes: &[String],
+    ) -> Result<Option<String>> {
+        let back = changes.iter().rev();
+        let back = back.map(|id| Ok((self.patch(id, true)?, "Look for the cause".into())));
+        let made = self.stack(head, &back.collect::<Result<Vec<_>>>()?, false)?;
+        self.text(&["reset", "--hard", "HEAD"])?;
+        let all = made.into_iter().collect::<Option<Vec<_>>>();
+        Ok(all.map(|mut all| all.pop().unwrap_or_else(|| head.into())))
+    }
+
+    /// Those changes again, one after the other on this commit. None if that does not lead to
+    /// the same files as `head`, because then it says nothing about that.
+    pub(in crate::queue) fn once_more(
+        &self,
+        on: &str,
+        changes: &[String],
+        head: &str,
+    ) -> Result<Option<Vec<String>>> {
+        let said = |id| self.text(&["show", "-s", "--format=%B", id]);
+        let each = changes
+            .iter()
+            .map(|id| Ok((self.patch(id, false)?, said(id)?)));
+        let made = self.stack(on, &each.collect::<Result<Vec<_>>>()?, false)?;
+        self.text(&["reset", "--hard", "HEAD"])?;
+        let all = made.into_iter().collect::<Option<Vec<_>>>();
+        let files = |commit: &str| self.text(&["rev-parse", &format!("{commit}^{{tree}}")]);
+        let end = all.iter().flatten().next_back();
+        let same = files(end.map_or(on, String::as_str))? == files(head)?;
+        Ok(all.filter(|_| same))
     }
 
     /// `whole` without what the branch did between two commits. The rest stays, such as the
@@ -118,6 +221,11 @@ impl Tree {
         if from == to {
             return Ok(whole.to_owned());
         }
+        // A search can run beside the loop.
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // To Git, both came out of `from`. One of them only takes back what is in between.
         let commit = |files: &str, on: &str| {
             self.text(&["commit-tree", files, "-p", on, "-m", "Look for the cause"])

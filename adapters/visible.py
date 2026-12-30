@@ -78,9 +78,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     const range = document.createRange(), excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
         return excluded.get(el);
     };
+    const hit = r => document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
@@ -109,15 +110,13 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             previous = {text:label, el:el, rect:r};
             continue;
         }
-        const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
-        if (hit !== el) continue;
+        if (hit(r) !== el) continue;
         let name = match[1];
         // On a lower line, an amount outside the label's column belongs to another label.
         if (!name && r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&
-            document.elementFromPoint(prior.rect.left + prior.rect.width/2,
-                prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
+            hit(prior.rect) === prior.el) name = prior.text;
         if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
@@ -170,11 +169,14 @@ _TABLE = r"""
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies);
-    if (bodies.reduce((n, body) => n + body.rows.length, 0) > 32) return '';
+    const count = bodies.reduce((n, body) => n + body.rows.length, 0);
+    if (count > 32) return '';
+    const total = table.getAttribute('aria-rowcount');
+    if (total !== null && total !== String(count + 1)) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
-        document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
+        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length) return '';
     for (const body of bodies) {
         for (const tr of Array.from(body.rows)) {
             // A partial table cannot prove which grant is first or depleted.
@@ -185,18 +187,17 @@ _TABLE = r"""
             rows.push(cells.map(text));
         }
     }
-    const total = table.getAttribute('aria-rowcount');
-    if (total !== null && total !== String(rows.length + 1)) return '';
 """
 
 _BUTTONS = r"""
-    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]'));
-    if (accountControls.some(control => /pagination/i.test(control.getAttribute('aria-label') || '') ||
-        ((control.tagName || '').toUpperCase() === 'A' &&
-         /^(?:next|prev)$/i.test(control.getAttribute('rel') || '')))) return '';
+    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]'));
     for (const b of accountControls) {
+        const label = b.getAttribute('aria-label') || '';
+        if (/pagination/i.test(label) ||
+            ((b.tagName || '').toUpperCase() === 'A' &&
+             /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        const paging = [name, (b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ')].some(v =>
+        const paging = [name, label.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&
@@ -227,7 +228,7 @@ _METERS = r"""
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
             if (!p || p === dialog || shared.has(p)) break;
-            if (p.querySelectorAll('div[role="meter"]').length !== 1) {
+            if (p.querySelectorAll('meter,[role="meter"]').length !== 1) {
                 shared.add(p);
                 break;
             }
@@ -381,9 +382,9 @@ def _read(browser, script, url, limit, *extra):
             reader.start()
             try:
                 status = process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as error:
                 process.kill()
-                raise
+                raise subprocess.TimeoutExpired(argv[0], error.timeout) from None
             reader.join()
             if errors:
                 raise errors[0]
@@ -458,9 +459,12 @@ def remaining(value, args):
                            "label, verify the original grant amount in cents, and retry.")
         return cents * 10000 // args.limit_cents
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
-    require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
+    require(match)
     percent = Fraction(match[1] + (match[2] or ""))
     require(percent <= 100)
+    if match[3] not in (None, "used" if args.percent_used else "remaining"):
+        raise _Problem(f"The visible percentage is marked '{match[3]}'. Check the label and "
+                       f"retry with --percent-{match[3]}.")
     return int((100 - percent if args.percent_used else percent) * 100)
 
 

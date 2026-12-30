@@ -4,7 +4,7 @@
 mod repair;
 
 use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
-use crate::queue::tree::{Landing, ORDER, mentions};
+use crate::queue::tree::{Landing, Line, ORDER, mentions};
 use crate::{accounts, checks, flow::Sent, report::countdown, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
@@ -119,11 +119,18 @@ struct Search {
     said: String,
     /// What they had there before all of it.
     base: String,
-    /// Commits to try: no change, the first one, the first two and so on.
+    /// Commits to try: no change, the first one, the first two and so on. One that nobody
+    /// has asked for yet is empty.
     steps: Vec<String>,
-    /// How many of them change no file that the log names. The others are last.
+    /// How many of them change no file that the log names.
     #[serde(default)]
     others: usize,
+    /// The changes that are last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    last: Vec<String>,
+    /// Everything but these. Each state before them is made from it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    whole: String,
     /// All before `low` pass, and `high` fails.
     low: usize,
     high: usize,
@@ -137,6 +144,51 @@ impl Search {
             others if others > 0 && (self.low..self.high).contains(&others) => others,
             _ => (self.low + self.high) / 2,
         }
+    }
+
+    /// The way from `base` to `head` with these changes at the end. None if they do not fit there.
+    fn new(tree: &Tree, base: &str, head: &str, last: Vec<String>) -> Result<Option<Self>> {
+        let Some(whole) = tree.taken_back(head, &last)? else {
+            return Ok(None);
+        };
+        let mut search = Self {
+            checks: vec![],
+            said: String::new(),
+            base: base.into(),
+            steps: vec![],
+            others: 0,
+            last,
+            whole,
+            low: 0,
+            high: 0,
+        };
+        let mut line = search.line(tree, head)?;
+        search.others = line.len();
+        search.steps.resize(line.len() + 1, String::new());
+        if !search.last.is_empty() {
+            let on = search.state(tree, &mut line, search.others)?;
+            let Some(more) = tree.once_more(&on, &search.last, head)? else {
+                return Ok(None);
+            };
+            search.steps.extend(more);
+        }
+        search.high = search.steps.len() - 1;
+        Ok(Some(search))
+    }
+
+    fn line(&self, tree: &Tree, head: &str) -> Result<Line> {
+        let mut line = Line::new(tree, &self.base, head, &self.whole)?;
+        line.skip(&self.last);
+        Ok(line)
+    }
+
+    /// The commit with so many of the changes. A branch can have thousands, so it is made
+    /// only when somebody asks for it.
+    fn state(&mut self, tree: &Tree, line: &mut Line, n: usize) -> Result<String> {
+        if self.steps[n].is_empty() {
+            self.steps[n] = line.with(tree, &self.base, n)?;
+        }
+        Ok(self.steps[n].clone())
     }
 }
 
@@ -1409,18 +1461,21 @@ impl<'a> Hub<'a> {
             elsewhere: false,
             ..self.tree.clone()
         };
+        let head = d.commit.clone();
         Ok(Some(std::thread::spawn(move || {
-            let fails = |n: usize| {
-                let failing = tree.failing(&search.steps[n], &ids)?;
-                Ok::<_, anyhow::Error>(!failing.is_empty())
+            let mut line = search.line(&tree, &head)?;
+            let mut fails = |search: &mut Search, n: usize| {
+                let state = search.state(&tree, &mut line, n)?;
+                Ok::<_, anyhow::Error>(!tree.failing(&state, &ids)?.is_empty())
             };
             // Only there, or only now and then.
-            if !fails(search.high)? {
+            let all = search.high;
+            if !fails(&mut search, all)? {
                 return Ok(None);
             }
             while search.low < search.high {
                 let at = search.next();
-                if fails(at)? {
+                if fails(&mut search, at)? {
                     search.high = at;
                 } else {
                     search.low = at + 1;
@@ -1532,32 +1587,24 @@ impl<'a> Hub<'a> {
         let said = self.said(bad[0]);
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
         let ids: Vec<_> = made.iter().map(|(change, _)| change.as_str()).collect();
-        let mut last = vec![];
-        for (change, files) in self.tree.files_of(&ids)? {
-            if files.iter().any(|file| mentions(&said, file)) {
-                last.push(change);
-            }
-        }
-        let patches = self.tree.step_patches(&made)?;
-        let mut steps = self.tree.replay_steps(&base, &d.commit, &patches, &last)?;
-        if steps.is_none() && !last.is_empty() {
-            // One of the others needs them. Retry the original order without
-            // reading history or extracting the same patches again.
-            last.clear();
-            steps = self.tree.replay_steps(&base, &d.commit, &patches, &last)?;
-        }
-        let Some(steps) = steps else {
-            return Ok(None);
+        let files = self.tree.files_of(&ids)?;
+        let named_there = |id: &&str| {
+            let files = files.get(*id);
+            files.is_some_and(|files| files.iter().any(|file| mentions(&said, file)))
+        };
+        let last = ids.into_iter().filter(named_there);
+        let last = last.map(str::to_owned).collect();
+        let new = |last| Search::new(self.tree, &base, &d.commit, last);
+        let search = match new(last)? {
+            // One of the others needs them.
+            None => new(vec![])?,
+            search => search,
         };
         let checks: BTreeSet<_> = bad.iter().map(|c| named(c).to_owned()).collect();
-        Ok(Some(Search {
-            base,
+        Ok(search.map(|search| Search {
             checks: checks.into_iter().collect(),
             said,
-            low: 0,
-            high: made.len(),
-            steps,
-            others: made.len() - last.len(),
+            ..search
         }))
     }
 
@@ -1583,29 +1630,40 @@ impl<'a> Hub<'a> {
         }
         let failed = search.checks.join(", ");
         if search.low < search.high {
-            let next = &search.steps[search.next()];
+            let at = search.next();
             let there = self.fetch(&self.tree.branch)?;
             let known = |c: &String| *c == d.commit || search.steps.contains(c);
             if !there.as_ref().is_some_and(known) {
                 // Somebody added something. All of it is checked once more.
                 return self.send(d);
             }
+            let left = count(search.high + 1 - search.low.max(1));
+            d.why = Some(format!(
+                "{failed} failed on GitHub. Looking for the cause among {left}"
+            ));
+            if search.steps[at].is_empty() {
+                let mut line = search.line(self.tree, &d.commit)?;
+                search.state(self.tree, &mut line, at)?;
+                // It goes out the next time, when it is on record as ours. Then a restart in
+                // between does not take it for somebody else's work.
+                if seen.is_some() {
+                    return Ok(());
+                }
+            }
+            let next = &search.steps[at];
             // GitHub can be slow to show what is there already.
             if there.as_ref() != Some(next) {
                 self.push(&self.tree.branch, next, there.as_deref(), &[])?;
                 d.at = store::now();
             }
-            let left = count(search.high + 1 - search.low.max(1));
-            d.why = Some(format!(
-                "{failed} failed on GitHub. Looking for the cause among {left}"
-            ));
             return Ok(());
         }
         let why = why(&failed, &search.said);
         let base = search.base.clone();
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
         // What was put on last to get there, or nothing.
-        let step = &search.steps[search.high];
+        let mut line = search.line(self.tree, &d.commit)?;
+        let step = &search.state(self.tree, &mut line, search.high)?;
         let text = self.tree.text(&["show", "-s", "--format=%s%n%n%b", step])?;
         let found = made.into_iter().find(|(_, own)| *own == text);
         // What somebody else pushed there is not for us to take back.
@@ -2328,6 +2386,72 @@ mod tests {
             ["engine/a"]
         );
         assert!(failed_across_jobs([String::new(), "no check here".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_search_makes_a_state_of_a_long_branch_only_when_it_looks_at_it() -> Result<()> {
+        let long = crate::queue::tree::tests::Long::new()?;
+        let tree = &long.tree;
+        let base = tree.head()?;
+        long.many("before")?;
+        let other = long.change("Needs nobody", &[("shared", "line 10\n => line ten\n")])?;
+        let first = long.change("First", &[("shared", "line 30\n => line thirty\n")])?;
+        // What landed beside the branch came with one step.
+        tree.text(&["switch", "-qc", "side"])?;
+        long.change("Beside", &[("beside", "b\n")])?;
+        tree.text(&["switch", "-q", "own"])?;
+        long.change("Between", &[("shared", "line 50\n => line fifty\n")])?;
+        // It needs the first one. Both can come last.
+        let second = long.change("Second", &[("shared", "line thirty\n => line 300\n")])?;
+        tree.text(&["merge", "-q", "--no-edit", "side"])?;
+        long.many("after")?;
+        let head = tree.head()?;
+
+        let before = long.objects()?;
+        let last = vec![first.clone(), second];
+        let mut search = Search::new(tree, &base, &head, last)?.context("they come off")?;
+        assert_eq!((search.others, search.low, search.high), (83, 0, 85));
+        assert_eq!(search.next(), 83);
+        let mut line = search.line(tree, &head)?;
+        for (n, title, files, lines) in [
+            (0, "No change", 3, [10, 30, 50].as_slice()),
+            (40, "Add before39", 43, &[10, 30, 50]),
+            (41, "Needs nobody", 43, &[30, 50]),
+            (42, "Between", 43, &[30]),
+            (43, "Beside", 44, &[30]),
+            (83, "Add after39", 84, &[30]),
+            (84, "First", 84, &[]),
+            (85, "Second", 84, &[300]),
+        ] {
+            let state = search.state(tree, &mut line, n)?;
+            assert_eq!(tree.text(&["show", "-s", "--format=%B", &state])?, title);
+            let there = tree.text(&["ls-tree", "--name-only", &state])?;
+            assert_eq!(there.lines().count(), files, "{title}");
+            let shared = tree.text(&["show", &format!("{state}:shared")])?;
+            let there = |n: &&i32| shared.lines().any(|line| line == format!("line {n}"));
+            let there: Vec<_> = [10, 30, 50, 300].iter().filter(there).copied().collect();
+            assert_eq!(there, lines, "{title}");
+            // It has them all from the project's own commit on, and is not made twice.
+            tree.text(&["merge-base", "--is-ancestor", &base, &state])?;
+            assert_eq!(search.state(tree, &mut line, n)?, state);
+        }
+        // Not a commit and its files for each of the 85 changes.
+        let new = long.objects()? - before;
+        assert!(new < 40, "{new}");
+        assert_eq!(tree.head()?, head);
+        assert_eq!(tree.text(&["status", "--porcelain"])?, "");
+
+        // Alone, the first one cannot.
+        assert!(Search::new(tree, &base, &head, vec![first, other])?.is_none());
+        assert_eq!(tree.head()?, head);
+
+        // One that a merge left out is in none of the states, so it is not looked at.
+        long.change("Clash", &[("notes", "one\n => ours\n")])?;
+        let base = long.upstream(&[("notes", "one\n => theirs\n")])?;
+        assert_eq!(tree.take(&base)?.len(), 1);
+        let search = Search::new(tree, &base, &tree.head()?, vec![])?.context("a search")?;
+        assert_eq!(search.high, 85);
+        Ok(())
     }
 
     #[test]

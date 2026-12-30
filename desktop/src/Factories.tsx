@@ -23,7 +23,7 @@ export function differences(changed:Changed){
 }
 
 /** Where the cause of a standstill can be seen. */
-const cause:Record<string,[Page,string]>={queue:['queue','See the queue'],worker:['agents','See the agent']}
+const cause:Record<string,[Page,string]>={queue:['queue','See the queue'],worker:['agents','See the agent'],keys:['agents','See the agents']}
 /** What stands still in this factory, the most expensive first, and nothing at all while all goes on. */
 export function Standstill({app}:{app:App}){
   const rows=app.snapshot!.still??[]
