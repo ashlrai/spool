@@ -268,7 +268,7 @@ export async function collect(query, options, config) {
       const list = item.aliases ?? [];
       check(Array.isArray(list));
       for (const alias of [name, ...list]) {
-        check(!seen.has(alias));
+        check(typeof alias === "string" && !seen.has(alias));
         seen.add(alias);
       }
       if (!namesUsage(name)) {
