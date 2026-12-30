@@ -199,7 +199,9 @@ def archive_entries(stream):
             break
         if pos + 22 <= len(tail):
             directory, offset, comment = struct.unpack_from("<IIH", tail, pos + 12)
-            if pos + 22 + comment == len(tail) and offset + directory == base + pos:
+            if offset + directory == base + pos:
+                # zipfile accepts truncated comments and ignores trailing bytes.
+                require(pos + 22 + comment == len(tail))
                 # The current disk and the disk where the directory starts must both be zero.
                 require(tail[pos + 4:pos + 8] == b"\x00" * 4)
                 disk_entries, entries = struct.unpack_from("<HH", tail, pos + 8)

@@ -356,6 +356,20 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_archive_comment_length_mismatch_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        # Declare a one-byte archive comment in the end record.
+        raw = archive([("summary.md", ANS)])[:-2] + b"\x01\x00"
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        for comment in (b"", b"xx"):
+            bundle.write_bytes(raw + comment)
+            with self.subTest(comment=comment):
+                with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        bundle.write_bytes(raw + b"x")
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_nonzero_archive_disk_numbers_report_unsupported_format(self):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])
