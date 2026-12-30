@@ -717,10 +717,15 @@ fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
     let tried = broke["tried"].as_str().unwrap();
     p.spool("app", &["check", "--commit", tried], 1);
     p.spool("app", &["check", "--commit", "spool/ready"], 0);
+    let mark = "--format=%(trailers:key=Spool-Change,valueonly,separator=%x20)";
+    let mark = p.git(&["log", "-1", mark, "spool/ready"]);
+    assert_eq!(mark.len(), 16);
     assert_eq!(
         p.git(&["log", "-1", "--format=%an%n%B", "spool/ready"]),
-        "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
-         Spool-Job: top\nWritten-By: a"
+        format!(
+            "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
+             Spool-Job: top\nSpool-Change: {mark}\nWritten-By: a"
+        )
     );
 
     let mode = p.git(&["ls-tree", "spool/ready", "sums.py"]);
@@ -1086,6 +1091,106 @@ fn the_checkout_you_are_in_counts_for_a_job_from_another_worktree() {
     p.git(&["worktree", "remove", "--force", "../side"]);
     p.land_from("app", &["top", "--branch", "late"], 0);
     assert_eq!(p.on("late"), ["top"]);
+}
+
+#[test]
+fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
+    let p = Project::new();
+    let one = |name: &str, pick: &str| {
+        format!(
+            "def {name}(rows):\n    if not rows:\n        raise ValueError()\n    \
+             best = rows[0]\n    for row in rows:\n        best = {pick}(best, row)\n    \
+             return best\n\n\n"
+        )
+    };
+    let (low, high) = (one("low", "max"), one("high", "max"));
+    p.write("rows.py", &format!("{low}{high}"));
+    p.commit("Two of a kind");
+    // Somebody is adding a third one, so nobody committed what the job starts from.
+    p.write("rows.py", &format!("{}{low}{high}", one("middle", "max")));
+    let fixed = one("low", "min");
+    let claim = "from rows import low, high; assert (low([1, 2]), high([1, 2])) == (1, 2)";
+    p.job("low", "app", &[("rows.py", &low, &fixed)], claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["low"]);
+    assert_eq!(done["landed"][0]["id"], "low", "{done}");
+    let rows = p.git(&["show", "spool/ready:rows.py"]);
+    assert_eq!(rows, format!("{fixed}{high}").trim_end());
+}
+
+#[test]
+fn a_change_lands_with_the_line_ends_of_the_repository() {
+    // Git gives them to a checkout for a rule of the project, or for a setting of the
+    // person that Spool's own Git does not read.
+    for rule in ["*.py text eol=crlf\n", ""] {
+        let p = Project::new();
+        p.write(".gitattributes", rule);
+        p.commit("Say how lines end");
+        for name in ["sums.py", "test_top.py"] {
+            let text = p.git(&["show", &format!("HEAD:{name}")]) + "\n";
+            p.write(name, &text.replace('\n', "\r\n"));
+        }
+        let claim = "from sums import top; assert top([]) is None";
+        let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+        p.job("top", "app", &top, claim);
+        // This one answers with other line ends than it was given, in both files.
+        let claim = "from sums import mean; assert mean([]) == 0";
+        let mean = [
+            ("sums.py", "/ len(rows)", "/ max(len(rows), 1)"),
+            ("test_top.py", "top", "top"),
+        ];
+        p.job("mean", "app", &mean, claim);
+        let reply = p.0.root().join("mean.reply");
+        let said = fs::read_to_string(&reply).unwrap().replace("\\r", "");
+        fs::write(&reply, said).unwrap();
+        p.0.json(&["work"]);
+        let plan = p.land(&["top", "--plan"]);
+        let matches = json!([{"id":"top","status":"matches_base"}]);
+        assert_eq!(plan["base_check"], matches, "{rule}");
+
+        let done = p.land(&["top", "mean"]);
+        assert_eq!(p.on("spool/ready"), ["top", "mean"], "{done}");
+        let sums = SUMS.replace("max(rows)", "max(rows, default=None)");
+        let sums = sums.replace("/ len(rows)", "/ max(len(rows), 1)");
+        assert_eq!(p.git(&["show", "spool/ready:sums.py"]) + "\n", sums);
+        let changed = p.git(&["diff", "--name-only", "main", "spool/ready"]);
+        assert_eq!(changed, "sums.py");
+    }
+}
+
+#[test]
+fn another_job_of_the_same_name_is_not_there_already() {
+    let p = Project::new();
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("fix", "app", &top, claim);
+    p.0.json(&["work"]);
+    p.land(&["fix"]);
+    p.git(&["merge", "-q", "spool/ready"]);
+
+    // A new home for the queue knows nothing of the names used before.
+    let old = p.0.root().join("old");
+    fs::rename(p.0.root().join(".spool"), &old).unwrap();
+    let mean = [("sums.py", "/ len(rows)", "/ max(len(rows), 1)")];
+    let claim = "from sums import mean; assert mean([]) == 0";
+    p.job("fix", "app", &mean, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["fix"]);
+    assert_eq!(done["landed"][0]["id"], "fix", "{done}");
+    let sums = p.git(&["show", "spool/ready:sums.py"]);
+    assert!(sums.contains("default=None") && sums.contains("max(len(rows), 1)"));
+    let again = p.land(&["fix"]);
+    assert_eq!(again["already_there"], json!(["fix"]));
+
+    // A commit of an older version names only the job. What it changed says the rest.
+    p.git(&["switch", "-q", "spool/ready"]);
+    let said = "Land fix\n\nSpool-Job: fix\nWritten-By: a";
+    p.git(&["commit", "-q", "--amend", "-m", said]);
+    p.git(&["switch", "-q", "main"]);
+    let head = p.git(&["rev-parse", "spool/ready"]);
+    let again = p.land(&["fix"]);
+    assert_eq!(again["already_there"], json!(["fix"]), "{again}");
+    assert_eq!(p.git(&["rev-parse", "spool/ready"]), head);
 }
 
 #[test]
