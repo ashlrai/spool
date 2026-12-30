@@ -201,7 +201,8 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
 - Name them in `windows` of a group, or of one worker if they hold for that model only.
   A call needs room in all of them. One name in two groups is one shared limit.
 - The times of a window stay fixed for its name, and so does the limit of an `observed`
-  one. To change them, use a new name.
+  one. To change them, use a new name. You can change the limit of the others at any time,
+  and what was used of it stays used.
 
 Nobody can read the limits of some accounts, such as Claude Code signed in with a token.
 Such an account gets no work until you choose a limit for it. In a new factory, `--limit`
