@@ -176,6 +176,93 @@ test('checkout reads the paid plan from pricing config and refuses a missing CSR
   assert.doesNotMatch(JSON.stringify(pricing), /price_live/)
 })
 
+/** Somebody who is signed in, with what each of their requests needs. */
+async function member(settings = {}) {
+  const calls = []
+  const app = world()
+  const jar = await signIn(app)
+  app.store.hitLimit = async () => 1 // That limit has a test of its own.
+  Object.assign(app.options, settings, { fetcher: async (url, { body }) => {
+    calls.push(Object.fromEntries(new URLSearchParams(String(body))))
+    return Response.json({ url: 'https://checkout.stripe.com/c/pay/cs_test' })
+  } })
+  const headers = { cookie: cookieHeader(jar), 'content-type': 'application/json' }
+  const { csrf } = await (await app.account(req('/api/account', { headers }))).json()
+  const stamp = Math.floor(app.options.now() / 1000)
+  return {
+    app, calls, me: async () => (await app.account(req('/api/account', { headers }))).json(), user: await app.store.userByGithub('42'),
+    buy: body => app.checkout(req('/api/billing/checkout', { method: 'POST', headers: { ...headers, 'x-csrf-token': csrf }, body })),
+    stripe: event => {
+      const body = JSON.stringify(event)
+      const v1 = createHmac('sha256', env.STRIPE_WEBHOOK_SECRET).update(`${stamp}.${body}`).digest('hex')
+      return app.webhook(req('/api/billing/webhook', { method: 'POST', headers: { 'stripe-signature': `t=${stamp},v1=${v1}` }, body }))
+    },
+  }
+}
+const bought = (user, subscription, id = 'evt_' + subscription) => ({
+  id, type: 'checkout.session.completed',
+  data: { object: { client_reference_id: user.user_id, customer: 'cus_1', subscription, metadata: { plan_id: 'cloud' } } },
+})
+
+test('checkout asks for the price, the interval and the seats that the pricing file names', async () => {
+  const prices = { STRIPE_PRICE_PRO_MONTHLY: 'price_pro_month', STRIPE_PRICE_PRO_ANNUAL: 'price_pro_year', STRIPE_PRICE_TEAM_MONTHLY: 'price_team_month' }
+  const { buy, calls } = await member({ pricing: undefined, env: { ...env, ...prices } })
+  const item = () => { const { 'line_items[0][price]': price, 'line_items[0][quantity]': seats, 'line_items[0][adjustable_quantity][minimum]': least } = calls.at(-1); return [price, seats, least] }
+  assert.equal((await buy({ plan: 'pro' })).status, 200)
+  assert.deepEqual(item(), ['price_pro_month', '1', undefined])
+  assert.equal((await buy({ plan: 'pro', interval: 'year' })).status, 200)
+  assert.deepEqual(item(), ['price_pro_year', '1', undefined])
+  // Without a number, a team begins with the fewest seats, and can add some on the page of Stripe.
+  assert.equal((await buy({ plan: 'team' })).status, 200)
+  assert.deepEqual(item(), ['price_team_month', '2', '2'])
+  assert.equal((await buy({ plan: 'team', seats: 7 })).status, 200)
+  assert.deepEqual(item(), ['price_team_month', '7', '2'])
+  const before = calls.length
+  for (const [body, status] of [[{ plan: 'team', seats: 1 }, 400], [{ plan: 'team', seats: 2.5 }, 400], [{ plan: 'pro', seats: 2 }, 400],
+    [{ plan: 'pro', interval: 'week' }, 400], [{ plan: 'enterprise' }, 400], [{ plan: 'local' }, 400], [{ plan: 'team', interval: 'year' }, 503], [{ plan: 'none' }, 503]]) {
+    assert.equal((await buy(body)).status, status, JSON.stringify(body))
+  }
+  assert.equal(calls.length, before)
+})
+
+test('whoever has a subscription cannot buy a second one', async () => {
+  const { buy, stripe, user, me, calls } = await member()
+  assert.equal((await me()).plan.subscribed, false)
+  await stripe(bought(user, 'sub_1'))
+  const refused = await buy({ plan: 'cloud' })
+  assert.equal(refused.status, 409)
+  assert.equal((await refused.json()).manage, true)
+  assert.equal(calls.length, 0)
+  // Nor while a payment is late. Once it is over they can come back.
+  const object = { id: 'sub_1', customer: 'cus_1', status: 'past_due' }
+  await stripe({ id: 'evt_late', type: 'customer.subscription.updated', data: { object } })
+  assert.equal((await buy({ plan: 'cloud' })).status, 409)
+  assert.equal((await me()).plan.subscribed, true)
+  await stripe({ id: 'evt_over', type: 'customer.subscription.deleted', data: { object } })
+  assert.equal((await me()).plan.subscribed, false)
+  assert.equal((await buy({ plan: 'cloud' })).status, 200)
+})
+
+test('the end of an earlier subscription takes nothing from the one after it', async () => {
+  const { app, stripe, user } = await member()
+  await stripe(bought(user, 'sub_1'))
+  await stripe(bought(user, 'sub_2'))
+  await stripe({ id: 'evt_end', type: 'customer.subscription.deleted', data: { object: { id: 'sub_1', customer: 'cus_1', status: 'canceled' } } })
+  const { plan, status, stripe_subscription_id } = await app.store.entitlement(user.user_id)
+  assert.deepEqual([plan, status, stripe_subscription_id], ['cloud', 'active', 'sub_2'])
+})
+
+test('a payment that could not be saved is saved when Stripe sends it again', async () => {
+  const { app, stripe, user } = await member()
+  const save = app.store.saveEntitlement
+  app.store.saveEntitlement = async () => { throw new Error('store') }
+  assert.equal((await stripe(bought(user, 'sub_1'))).status, 503)
+  app.store.saveEntitlement = save
+  assert.deepEqual(await (await stripe(bought(user, 'sub_1'))).json(), { received: true })
+  assert.equal((await app.store.entitlement(user.user_id)).plan, 'cloud')
+  assert.equal((await (await stripe(bought(user, 'sub_1'))).json()).duplicate, true)
+})
+
 test('webhook signatures, entitlement updates and duplicate events', async () => {
   const app = world()
   await signIn(app)

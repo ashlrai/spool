@@ -370,6 +370,7 @@ aside and goes on with the others.
 | --- | --- | --- |
 | Changes wait and none lands | 15 minutes | 1 hour |
 | The loop | 10 minutes | 30 minutes |
+| Places are free and issues with the label of the loop are open, but it begins none | 10 minutes | 30 minutes |
 | A pull request of the loop | 90 minutes | 4 hours |
 | The command that follows a merge | 30 minutes | 30 minutes |
 | An agent whose calls only break off | 20 minutes | 4 hours |
@@ -546,4 +547,5 @@ With `--resume` it goes on after an interruption. The report is in
 - [Missions at set times](#add-missions-at-set-times) that you approved once.
 - [Spool's own search](improve.md) for what to improve next.
 - [A change in a tool](news.md) that you use.
+- [What people ask for](requests.md) on GitHub, or in Linear, Jira or Slack.
 - [A teammate's request](team.md#turn-a-request-into-a-change) that you approve.

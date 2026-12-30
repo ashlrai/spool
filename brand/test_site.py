@@ -376,7 +376,7 @@ class Site(unittest.TestCase):
                     self.assertTrue(not part or part in ids, f"{twin}: {link}")
         self.assertLess(len(lists), 50_000)
         self.assertRegex(lists, r"^# Spool\n\n> ")
-        self.assertIn(f"{round(len(full) / 1000)} KB", lists)
+        self.assertIn(f"{round(len(full.encode()) / 1000)} KB", lists)
         for link in re.findall(r"https://[^\s)>\"'`]+", lists):
             self.leads_somewhere(link.rstrip(".,"), HOME)
 

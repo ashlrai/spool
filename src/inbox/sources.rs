@@ -3,8 +3,8 @@
 use super::*;
 use crate::{
     access, contribute::receive, engine, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
-    rehearsal, report::countdown, service, show::usd, sign_ins, store::Ledger, team, teammates,
-    topology, trace::long, upkeep,
+    rehearsal, report::countdown, requests, service, show::usd, sign_ins, store::Ledger, team,
+    teammates, topology, trace::long, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -40,6 +40,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
     [
         See::ended,
         See::questions,
+        See::requests,
         See::decisions,
         See::steps,
         See::queue,
@@ -73,6 +74,14 @@ const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
 pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or_default()
+}
+
+/// Its beginning, in at most so many characters.
+fn excerpt(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.into(),
+    }
 }
 
 /// This computer needs no name.
@@ -360,6 +369,44 @@ impl<'a> See<'a> {
             case,
             ..Entry::new(QUESTION, "", &*q.text, why)
         })
+    }
+
+    /// What people asked for where they work, until it is a job.
+    fn requests(&self) -> Vec<Entry> {
+        let entry = |draft: requests::Draft| {
+            let whole = draft
+                .request
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let title = excerpt(&whole, 100);
+            let mut why = match &*draft.by {
+                "" => format!("It is {} and has the label that you chose.", draft.place),
+                by => format!("{by} asked for it in {}.", draft.place),
+            };
+            if title != whole {
+                write!(why, " All of it: “{}”", excerpt(&whole, 1000)).expect("a string");
+            }
+            let mission = draft.mission.to_str()?;
+            let add = ["queue", "add", mission, "--id", &draft.id];
+            let mut answers = vec![Answer::new("yes", "", &add), Answer::go("")];
+            if draft.link.starts_with("https://") {
+                answers.push(Answer::open("", &draft.link, &[]));
+            }
+            Some(Entry {
+                since: draft.at,
+                from: Some(draft.by).filter(|by| !by.is_empty()),
+                answers,
+                ..Entry::new(
+                    "request",
+                    &draft.id,
+                    format!("Give “{title}” to an agent?"),
+                    why,
+                )
+            })
+        };
+        let drafts = requests::waiting(self.state).into_iter();
+        drafts.filter_map(entry).collect()
     }
 
     /// What the leader wants to do and may not decide.
