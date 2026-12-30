@@ -670,8 +670,8 @@ class Email:
             raise
 
     def parse(self, raw):
-        m = email.message_from_bytes(raw, policy=email.policy.default)
         try:
+            m = email.message_from_bytes(raw, policy=email.policy.default)
             to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
             # The provider writes the first one. Later ones came with the mail.
@@ -689,7 +689,7 @@ class Email:
                 part = m.get_body(("html",))
                 text = html_text(part.get_content()) if part is not None else ""
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
-        except STRANGE + (LookupError, OverflowError):
+        except STRANGE + (LookupError, OverflowError, RuntimeError, AssertionError):
             return None
         if key:
             self.subjects[key] = subject

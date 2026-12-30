@@ -1647,6 +1647,17 @@ class ChatTests(unittest.TestCase):
         ))
         self.assertLess(fed, len(raw) // 10)
 
+    def test_mail_that_breaks_the_parser_does_not_hold_back_later_mail(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        deep = "".join(f"Content-Type: multipart/mixed; boundary=b{n}\n\n--b{n}\n"
+                       for n in range(3000)).encode()
+        mail = self.mailbox(8, 8, {5: deep, 6: self.html(box, "<p>x</p>"), 7: self.letter(box)})
+        with patch.object(box, "inbox", return_value=mail), \
+             patch.object(chat, "html_text", side_effect=AssertionError("unknown status keyword")):
+            rows = list(box.read())
+        self.assertEqual([(m.get("text"), m["cursor"]) for m in rows],
+                         [(None, "8:5"), (None, "8:6"), ("status", "8:7")])
+
     def test_mail_leave_closes_the_socket_when_logout_fails(self):
         class FakeIMAP:
             closed = 0
