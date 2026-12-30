@@ -425,6 +425,9 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
         };
         report["sessions"] = sessions.into_iter().map(row).collect();
     }
+    if let Some(slow) = crate::meter::slow_sources(pool) {
+        report["slow_sources"] = json!(slow);
+    }
     report["checks"] = json!({
         "sandboxed":pool.check_inside.is_some(),
         "blocked":crate::sandbox::prove(pool).err().map(|e| e.to_string()),
