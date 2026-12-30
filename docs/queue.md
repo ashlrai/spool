@@ -156,8 +156,11 @@ the command. The same name again replaces what it stood for.
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
 two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
 the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
-goes on with the new versions. A command that fails at once is tried again after 10 seconds,
-and then waits twice as long each time, up to ten minutes. `status` says why it failed.
+goes on with the new versions. If the program is replaced during a round, each kept command
+finishes the step it began and starts again on the new version. A job that already runs stays
+with its worker. `status` names an older process that a command still waits on. A command that
+fails at once is tried again after 10 seconds, and then waits twice as long each time, up to
+ten minutes. `status` says why it failed.
 
 ```sh
 spool service stop improve
