@@ -1525,6 +1525,7 @@ fn consume(
                 let handle = &active[i].handle;
                 if handle.is_finished() || ready.contains(&handle.thread().id()) {
                     let slot = active.swap_remove(i);
+                    record.changed();
                     queue.agents().forget(&slot.entry.run);
                     let receipt = slot
                         .handle
@@ -2137,7 +2138,10 @@ fn consume(
                     }
                 }
             }
-            if record.due() || started {
+            if started {
+                record.changed();
+            }
+            if record.due() {
                 // A look that fails now must not end the shift.
                 let over = match pause {
                     true => Some(places::NEW_VERSION),

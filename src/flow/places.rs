@@ -1,6 +1,6 @@
 //! What the places of the agents did in each hour: at work, or idle and why. A
-//! shift looks every two seconds and only keeps the sums, because afterwards
-//! nobody can tell why a free place got no job.
+//! shift looks every two seconds, more often after a job began or ended, and only
+//! keeps the sums, because afterwards nobody can tell why a free place got no job.
 use super::DAY;
 use crate::{
     health,
@@ -19,6 +19,8 @@ use std::{
 
 const FILE: &str = "queue/places.json";
 const LOOK: Duration = Duration::from_secs(2);
+/// After something began or ended, the next look comes so soon.
+const SOON: Duration = Duration::from_millis(125);
 const SAVE: Duration = Duration::from_secs(60);
 const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
@@ -117,6 +119,8 @@ pub(crate) struct Places {
     /// Since the last look: account, what, and how many places.
     now: Vec<(String, &'static str, u64)>,
     looked: Instant,
+    /// Until the next look.
+    wait: Duration,
     saved: Instant,
 }
 
@@ -129,12 +133,19 @@ impl Places {
             path,
             now: vec![],
             looked: Instant::now(),
+            wait: LOOK,
             saved: Instant::now(),
         }
     }
 
+    /// A job began or ended. A place then goes from one thing to the next within a
+    /// moment, and with short calls the time between two looks would go to the wrong one.
+    pub(crate) fn changed(&mut self) {
+        self.wait = Duration::ZERO;
+    }
+
     pub(crate) fn due(&self) -> bool {
-        self.now.is_empty() || self.looked.elapsed() >= LOOK
+        self.now.is_empty() || self.looked.elapsed() >= self.wait
     }
 
     /// Count the time since the last look, and go on with what they do now.
@@ -143,6 +154,7 @@ impl Places {
         let looked = Instant::now();
         let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
         self.looked = looked;
+        self.wait = (self.wait * 2).clamp(SOON, LOOK);
         self.turn_at(now_ms, elapsed_ms);
         self.now = now_do;
         if self.saved.elapsed() >= SAVE {
