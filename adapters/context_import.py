@@ -134,7 +134,7 @@ def safe_text(text):
 def resolve_exact(path, reason):
     try:
         require(path.is_absolute() and path.resolve(strict=True) == path, reason)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         raise Refused(reason)
 
 

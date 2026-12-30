@@ -1339,6 +1339,16 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
 
+    def test_symlink_loops_report_the_affected_path(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        # Python 3.9 raises RuntimeError for a symlink loop in Path.resolve.
+        with mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop")):
+            with self.assertRaisesRegex(converter.Refused, "source_path"):
+                self.convert(*args)
+            with self.assertRaisesRegex(converter.Refused, "output_path"):
+                self.convert(*args, "--expect", key, "--out", str(self.output))
+
     def test_nul_byte_in_source_or_output_path_is_refused(self):
         with self.assertRaisesRegex(converter.Refused, "source_path"):
             self.convert(*self.args("markdown", str(self.root / "bad\x00.md")))
