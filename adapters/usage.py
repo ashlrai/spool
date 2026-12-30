@@ -505,14 +505,18 @@ def agy_models(binary, cwd, env, timeout=10):
             else:
                 os.killpg(child.pid, signal.SIGKILL)
 
+    deadline = time.monotonic() + timeout
     timer = Timer(timeout, expire)
     timer.start()
     try:
-        said = child.stdout.read(MAX_BYTES + 1)
-        require(len(said) <= MAX_BYTES and child.wait() == 0)
+        try:
+            said = child.stdout.read(MAX_BYTES + 1)
+        finally:
+            timer.cancel()
+            timer.join()
+        require(len(said) <= MAX_BYTES)
+        require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0)
     finally:
-        timer.cancel()
-        timer.join()
         stop(child)
     models = {}
     place = 0

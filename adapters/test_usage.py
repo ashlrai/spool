@@ -1676,6 +1676,23 @@ print(json.dumps(%r))
             usage.agy_models("agy", ".", {})
         self.assertEqual(events, ["cancel", "join", "stop"])
 
+    def test_agy_models_joins_timer_before_waiting_for_child(self):
+        events = []
+        child = Mock(
+            pid=1234,
+            stdout=Mock(read=Mock(return_value=b"gemini-4-neon-low\tGemini Neon (Low)\n")),
+            wait=Mock(side_effect=lambda *args, **kwargs: (events.append("wait"), 0)[1]),
+        )
+        timer = Mock()
+        timer.cancel.side_effect = lambda: events.append("cancel")
+        timer.join.side_effect = lambda: events.append("join")
+        stop = Mock(side_effect=lambda _: events.append("stop"))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=stop, Timer=Mock(return_value=timer)
+        ):
+            usage.agy_models("agy", ".", {})
+        self.assertEqual(events, ["cancel", "join", "wait", "stop"])
+
     def test_read_codex_stops_at_rows_that_cannot_fit_the_wire(self):
         rows = [
             {
