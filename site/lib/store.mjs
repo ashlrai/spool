@@ -277,11 +277,17 @@ function neon(databaseUrl, fetcher) {
   }
 }
 
+/** Each request opens the store. All of one process get the same, so it looks for its tables once. */
+const opened = new WeakMap()
+
 export function openStore({ env = process.env, fetcher = fetch, store } = {}) {
   if (store) return store
   if (env.SPOOL_TEST_STORE === 'memory') return memory()
-  if (typeof env.DATABASE_URL === 'string' && /^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return neon(env.DATABASE_URL, fetcher)
-  return null
+  if (typeof env.DATABASE_URL !== 'string' || !/^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return null
+  const known = opened.get(fetcher) ?? new Map()
+  opened.set(fetcher, known)
+  if (!known.has(env.DATABASE_URL)) known.set(env.DATABASE_URL, neon(env.DATABASE_URL, fetcher))
+  return known.get(env.DATABASE_URL)
 }
 
 export { memory as memoryStore }

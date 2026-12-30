@@ -24,7 +24,8 @@ function database(down = []) {
     const about = /^(?:alter table|create policy \w+ on) (\w+)/i.exec(query)?.[1]
     return about && !tables.has(about) ? new Response('', { status: 400 }) : Response.json({ rows: [] })
   }
-  return { tables, asked, open: () => openStore({ env, fetcher }) }
+  // With a function of its own to ask, each is a process of its own.
+  return { tables, asked, fetcher, open: () => openStore({ env, fetcher: (...args) => fetcher(...args) }) }
 }
 
 /** The files that a function has on Vercel: its modules and what they name for reading. */
@@ -67,9 +68,8 @@ test('a second process finds the tables of the first one', async () => {
   await db.open().ready()
   assert.ok(['users', 'leases', 'webhook_events', 'checkpoints'].every(name => db.tables.has(name)), [...db.tables].join())
   db.asked.length = 0
-  const second = db.open()
-  await second.ready()
-  await second.ready()
+  // And its requests look for them once, all together.
+  for (let i = 0; i < 3; i++) await openStore({ env, fetcher: db.fetcher }).ready()
   assert.equal(db.asked.length, 1, db.asked.join('\n'))
   // Tables that came later are added, and nothing else is touched.
   db.tables.delete('checkpoints')
