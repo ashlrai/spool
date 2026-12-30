@@ -364,6 +364,9 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
         observed = limits["observedAtMs"] // 1000
+        # The clock of a computer is often a few seconds off.
+        if abs(observed - now) <= 30:
+            observed = now
         require(0 < observed <= now)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]

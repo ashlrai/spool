@@ -290,10 +290,13 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
             .iter()
             .filter(|call| workers(action).any(|id| *id == call.worker));
         // It counts for the model that really answered, as the call's own event says.
+        // Some tools do not say which one. Then its effort is a part of its name all the same.
         let names = workers(action).map(|id| {
-            let mut calls = rec.events.iter().rev().map(|e| &e["detail"]);
-            let call = calls.find(|d| d["worker"] == **id && !d["model"].is_null());
-            name::way(id, call.unwrap_or(&Value::Null))
+            let calls = rec.events.iter().rev().map(|e| &e["detail"]);
+            let mut calls = calls.filter(|d| d["worker"] == **id);
+            let any = |d: &&Value| !d["effort"].is_null() || !d["fast"].is_null();
+            let call = calls.clone().find(|d| !d["model"].is_null());
+            name::way(id, call.or_else(|| calls.find(any)).unwrap_or(&Value::Null))
         });
         Some(Line::Try(Try {
             job: job.into(),
@@ -1079,6 +1082,36 @@ mod tests {
         assert_eq!(seen(&pool), (2, 2, 18_000));
         fs::write(&path, format!("{next}\n"))?;
         assert_eq!(seen(&pool), (1, 1, 9000), "another file starts again");
+        Ok(())
+    }
+
+    #[test]
+    fn an_agent_whose_model_nobody_knows_is_found_by_its_effort() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::create_dir(temp.path().join("queue"))?;
+        let mut pool = accounts();
+        let fast = pool.resources.get_mut("fast").unwrap();
+        fast.command.extend(["--effort".into(), "high".into()]);
+        let mut said = json!({"worker":"fast"});
+        name::note(&mut said, fast, &[], &Ledger::default());
+        assert_eq!(
+            (&said["model"], &said["effort"]),
+            (&json!(null), &json!("high"))
+        );
+        let events = json!([
+            event("dispatch", 1, json!({"step":1})),
+            event("reply", 1, said),
+            event("joined", 1, json!({"elapsed_ms":1000})),
+            event("check", 1, json!({"passed":false})),
+        ]);
+        deciding_in(temp.path(), &pool, |engine| {
+            keep(engine, "one", &run("fast", events))
+        })?;
+        let mut history = History::default();
+        history.refresh(temp.path())?;
+        let way = &ways(&pool, &Ledger::default())["fast"];
+        assert_eq!(way, "fast high");
+        assert_eq!(history.recent(FAMILY, way, now()).jobs, 1);
         Ok(())
     }
 
