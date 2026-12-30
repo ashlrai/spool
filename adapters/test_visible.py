@@ -815,6 +815,8 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+for (const selector of ["progress", '[role="progressbar"]'])
+    if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
 const link = rel => (_,r,c) => {
     c.tagName = "A";
     c.getAttribute = name => name === "rel" ? rel : null;

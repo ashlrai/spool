@@ -167,7 +167,7 @@ _TABLE = r"""
     if (tables.length !== 1) return '';
     const table = tables[0];
     if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies);
     const count = bodies.reduce((n, body) => n + body.rows.length, 0);
     if (count > 32) return '';
