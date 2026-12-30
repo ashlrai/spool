@@ -255,6 +255,22 @@ fn a_refusal_without_a_time_does_not_put_a_credit_aside_until_it_ends() {
 }
 
 #[test]
+fn the_pace_counts_the_calls_that_a_credit_covers() {
+    let f = Fixture::new();
+    let most = (8192 + 16_384) * 4 + 4096 * 20;
+    for (left, calls) in [("0.50", 500_000 / most), ("0.10", 0)] {
+        // An hour and a half, so that most of it is for the next one.
+        f.enter(left, now() + 5400, &[]);
+        let (_, usage) = f.cli(&["usage", "--pace"]);
+        let worker = &usage["pace"]["workers"]["api"];
+        assert_eq!(worker["funded"], calls, "{worker}");
+        let next = usage["pace"]["mix"]["calls"]["api"].as_u64().unwrap_or(0);
+        assert!(next <= calls, "{next}");
+        assert_eq!(next > 0, calls > 0);
+    }
+}
+
+#[test]
 fn nothing_goes_beyond_a_credit() {
     let f = Fixture::new();
     let later = now() + 20 * DAY;

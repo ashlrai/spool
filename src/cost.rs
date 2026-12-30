@@ -40,7 +40,8 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
         let limit = whole.max_by_key(|id| holdings::length(pool, id));
         let took = limit.and_then(|id| {
             let times: Vec<_> = jobs.iter().map(|job| job.worked()).collect();
-            let (bps, seen) = leftover::took(levels.get(id)?, since, &times);
+            let (bps, seen) =
+                leftover::took(levels.get(id)?, holdings::length(pool, id), since, &times);
             (seen >= ENOUGH).then(|| (bps / seen / 100.0, seen.round() as u64))
         });
         let share = took.map(|(share, _)| share).filter(|share| *share > 0.0);
