@@ -243,30 +243,46 @@ fn status() -> Result<Value> {
     Ok(clean)
 }
 
-/// Post one lease action to the Cloudflare Worker when SPOOL_LEASE_URL is set.
-/// The device token is not used here. The lease token stays in the environment.
+/// Post one lease action. A signed-in computer uses the cloud site, so a release
+/// needs only `spool cloud login`. SPOOL_LEASE_URL still talks to the Worker directly.
 pub fn post_lease(action: Value) -> Result<Option<Value>> {
-    let Ok(base) = env::var("SPOOL_LEASE_URL") else {
+    if let Ok(base) = env::var("SPOOL_LEASE_URL")
+        && !base.is_empty()
+    {
+        let token = env::var("SPOOL_LEASE_TOKEN")
+            .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
+        let mut saved = load()?;
+        let id = factory_id(&mut saved)?;
+        keep(&saved)?;
+        let url = format!("{}/lease/{id}", base.trim_end_matches('/'));
+        return answer(&url, &token, &action);
+    }
+    let Ok(mut saved) = load() else {
         return Ok(None);
     };
-    if base.is_empty() {
+    if saved.token.is_empty() {
         return Ok(None);
     }
-    let token = env::var("SPOOL_LEASE_TOKEN")
-        .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
-    let mut saved = load()?;
     let id = factory_id(&mut saved)?;
     keep(&saved)?;
-    let url = format!("{}/lease/{id}", base.trim_end_matches('/'));
+    let mut body = action;
+    if let Some(map) = body.as_object_mut() {
+        map.insert("factory_id".into(), json!(id));
+    }
+    let url = format!("{}/api/cloud/writer", origin().trim_end_matches('/'));
+    answer(&url, &saved.token, &body)
+}
+
+fn answer(url: &str, token: &str, action: &Value) -> Result<Option<Value>> {
     let raw = if url.starts_with("https://") {
-        lease_https(&url, &token, &action)?
+        lease_https(url, token, action)?
     } else {
-        http("POST", &url, Some(&token), Some(&action))?
+        http("POST", url, Some(token), Some(action))?
     };
     let value: Value =
         serde_json::from_str(&raw).context("the cloud lease did not answer with JSON")?;
     ensure!(
-        !raw.contains(&token),
+        !raw.contains(token),
         "the cloud lease reply must not print the lease token"
     );
     if let Some(error) = value.get("error").and_then(Value::as_str) {

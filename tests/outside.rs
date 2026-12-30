@@ -85,6 +85,8 @@ elif what == "issue" and verb == "view":
     here = [i for i in issues if i["number"] == int(argv[2]) and not (root / "shut").exists()]
     print(json.dumps(dict(state="OPEN", labels=here[0]["labels"]["nodes"]) if here else dict(state="CLOSED", labels=[])))
 elif what == "issue" and verb == "close":
+    if int(argv[2]) == load("refuse", None):
+        sys.exit(1)
     close(int(argv[2]), after("--reason"), after("--comment") if "--comment" in argv else None)
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
@@ -540,6 +542,52 @@ fn a_job_that_nobody_takes_goes_back_to_the_loop_and_is_never_offered_again() {
     assert_eq!(f.read("closed"), closed);
     assert_eq!(done["open"][0]["angle"], "defect");
     assert_eq!(f.read("issues"), json!([]));
+}
+
+#[test]
+fn one_refused_offer_close_does_not_keep_other_stale_offers_open() {
+    // Leave too little budget for the loop to spend the ideas when they come back.
+    let mut program = json!({"offer":2,"budget":1,"areas":[
+        area("mean", "code_.py", "check.py"), area("top", "top.py", "check_top.py")]});
+    let f = Outside::new(program.clone());
+    let name = ".spool/improve/main/progress.json";
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    let track = |text: &str| {
+        json!({"source":"","next":0,"tried":0,"asked_at":0,
+            "ideas":[{"text":text,"judge":true,"urgent":false}]})
+    };
+    let mean = track("Handle an empty list.");
+    let top = track("Check for ties.");
+    f.write(
+        name,
+        &json!({"serial":0,"granted":0,"log":[],"areas":{"mean":mean,"top":top}}),
+    );
+    f.pass();
+    f.later(6 * DAY);
+    f.pass();
+    assert_eq!(f.read("issues").as_array().unwrap().len(), 2);
+
+    // The first is a week old. While it stays open the second exceeds the new limit.
+    f.later(2 * DAY);
+    program["offer"] = json!(1);
+    f.program(program);
+    f.write("refuse", &json!(41));
+    let done = f.pass();
+    assert_eq!(f.read("closed")[0]["number"], 42);
+    assert_eq!(f.read("issues")[0]["number"], 41);
+    assert_eq!(done["issues"]["why"], "`gh issue` failed");
+    let areas = &f.read(name)["areas"];
+    assert_eq!(areas["mean"]["ideas"], json!([]));
+    assert_eq!(areas["top"]["ideas"], top["ideas"]);
+
+    fs::remove_file(f.root().join("refuse")).unwrap();
+    let done = f.pass();
+    assert_eq!(f.read("closed")[1]["number"], 41);
+    assert_eq!(f.read("issues"), json!([]));
+    assert_eq!(done["issues"]["why"], Value::Null);
+    let areas = &f.read(name)["areas"];
+    assert_eq!(areas["mean"]["ideas"], mean["ideas"]);
+    assert_eq!(areas["top"]["ideas"], top["ideas"]);
 }
 
 #[test]
