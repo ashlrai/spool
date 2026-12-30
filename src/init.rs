@@ -42,12 +42,12 @@ pub struct Options {
     #[arg(long, requires = "limits")]
     all_in: bool,
     /// Your own limit for an account whose sign-in shows none, such as claude=12/5h for 12 calls in any five hours. Takes the place of its --track.
-    #[arg(long, requires = "connect", value_delimiter = ',', value_name = "ACCOUNT=CALLS/TIME", value_parser = own_limit)]
+    #[arg(long, requires = "all_in", value_delimiter = ',', value_name = "ACCOUNT=CALLS/TIME", value_parser = own_limit)]
     limit: Vec<(String, Window)>,
     /// Enable agents by name. Some need --all-in with --track or --limit, all others --project. Verify the account, credit scope and spending controls first.
     #[arg(long, value_delimiter = ',', value_parser = agents::names())]
     connect: Vec<String>,
-    /// Git repository that connected agents without --track work in, in a copy of it.
+    /// Git repository that connected agents without --track or --limit work in, in a copy of it.
     #[arg(long, requires = "connect", value_name = "PATH")]
     project: Option<PathBuf>,
     /// Let agents work that may cost money, where Spool cannot see who pays. Without it, a terminal asks.
@@ -132,6 +132,14 @@ fn own_limit(text: &str) -> Result<(String, Window), String> {
     let limit = limit.map_err(|_| "use ACCOUNT=CALLS/TIME, such as claude=12/5h")?;
     let seconds = map::seconds(time)?;
     Ok((id.into(), Window::Rolling { limit, seconds }))
+}
+
+/// Whose plan a worker draws from.
+fn account(worker: &str) -> &str {
+    match worker {
+        "opus" | "fable" => "claude",
+        own => own,
+    }
 }
 
 struct Peer<'a> {
@@ -1000,6 +1008,10 @@ pub fn init(options: Options) -> Result<Value> {
         let group = group.with_context(|| {
             format!("--limit is for the account of a plan, such as claude or codex, not for {id}")
         })?;
+        ensure!(
+            connect.iter().any(|worker| account(worker) == id),
+            "--limit {id} needs --connect {id}"
+        );
         // With both it would still wait for the reading.
         ensure!(
             group.windows.is_empty(),
@@ -1062,7 +1074,7 @@ pub fn init(options: Options) -> Result<Value> {
     if let Some(project) = &project {
         ensure!(
             !described.is_empty(),
-            "--project is for agents without --track"
+            "--project is for agents without --track or --limit"
         );
         told = agents::connect(
             &mut pool,
@@ -1077,13 +1089,14 @@ pub fn init(options: Options) -> Result<Value> {
         .filter(|id| *id != CONSOLE && !described.iter().any(|agent| agent.id == **id))
         .collect();
     for &id in &own {
-        let (account, need) = match id.as_str() {
-            "opus" => ("claude", "claude-cli or claude-cli-dual"),
-            "fable" => ("claude", "claude-cli or claude-cli-dual with fable"),
-            "devin" => ("devin", "devin-pro, devin-max or devin-max-cli"),
-            "grok" => ("grok", "grok or grok-cli"),
-            id => (id, id),
+        let need = match id.as_str() {
+            "opus" => "claude-cli or claude-cli-dual",
+            "fable" => "claude-cli or claude-cli-dual with fable",
+            "devin" => "devin-pro, devin-max or devin-max-cli",
+            "grok" => "grok or grok-cli",
+            _ => id.as_str(),
         };
+        let account = account(id);
         let group = &pool.groups[account];
         let ready = all_in && !group.windows.is_empty();
         let r = pool.resources.get_mut(id).filter(|_| ready);

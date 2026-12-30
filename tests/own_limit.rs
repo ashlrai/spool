@@ -101,6 +101,11 @@ fn a_sign_in_without_limits_works_for_as_many_calls_as_a_person_says() {
     let kit = home.init("--connect claude --limit claude=2/5h");
     assert_eq!(kit["enabled"], json!(["claude"]));
     assert_eq!(kit["contacted"], false);
+    let pool = home.pool();
+    let window = json!({"kind":"rolling","limit":2,"seconds":5 * 3600});
+    assert_eq!(pool["windows"], json!({"claude-your-limit": window}));
+    // Only that ends its work, not the five calls in all of an account without a limit.
+    assert!(pool["groups"]["claude"]["limit"].is_null());
     for id in ["first", "second"] {
         let (done, said) = home.job(id, "--all-in");
         assert!(done && said.contains(r#""status":"verified""#), "{said}");
@@ -127,14 +132,32 @@ fn all_workers_of_an_account_share_its_limit() {
 }
 
 #[test]
+fn what_spool_reads_still_counts_beside_it() {
+    let home = Home::new();
+    home.init("--connect claude,codex,fable --track codex,fable --limit claude=2/5h");
+    let pool = home.pool();
+    let (groups, fable) = (&pool["groups"], &pool["resources"]["fable"]);
+    assert_eq!(groups["claude"]["windows"], json!(["claude-your-limit"]));
+    assert_eq!(groups["codex"]["windows"], json!(["codex-primary"]));
+    assert_eq!(fable["windows"], json!(["fable"]));
+}
+
+#[test]
 fn a_limit_is_one_choice_for_the_account_of_a_plan() {
     let home = Home::new();
     let offer =
         "If its sign-in shows no limits, name --limit claude=CALLS/TIME in place of --track.";
     let one = "choose one --track or one --limit for claude";
+    let nobody = "--limit claude needs --connect claude";
+    let console = "--connect claude-console --anthropic-model claude-sonnet-5-6";
+    let console = format!("--all-in {console} --limit claude=2/5h");
     for (words, why) in [
         ("--connect claude", offer),
-        ("--connect opus --limit claude=2/5h", offer),
+        ("--connect opus", offer),
+        (
+            "--connect claude --limit claude=2/5h",
+            "not provided: --all-in",
+        ),
         ("--all-in --connect fable --track claude-cli", offer),
         (
             "--all-in --connect claude --track claude-cli --limit claude=2/5h",
@@ -158,7 +181,12 @@ fn a_limit_is_one_choice_for_the_account_of_a_plan() {
             "--all-in --connect claude --limit claude=0/5h",
             "invalid limit",
         ),
-        ("--all-in --limit claude=2/5h", "--connect <CONNECT>"),
+        ("--all-in --limit claude=2/5h", nobody),
+        (
+            "--all-in --connect codex --track codex --limit claude=2/5h",
+            nobody,
+        ),
+        (&console, nobody),
     ] {
         let (done, said) = home.spool(".", &format!("init kit {words}"));
         assert!(!done && said.contains(why), "{words}: {said}");

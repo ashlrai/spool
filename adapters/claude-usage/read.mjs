@@ -21,7 +21,8 @@ const NO_PLAN =
   "Claude Code names no limits of a plan. Sign in to your plan with claude auth login. Spool " +
   "passes it no token or key from your terminal. If you are signed in, run claude update. If that " +
   `does not help, choose a limit of your own. ${AGAIN} with --limit claude=CALLS/TIME in place of ` +
-  "its --track: https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
+  "its --track, or change pool.json: " +
+  "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
 const RETRY =
   "Run spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.";
 
