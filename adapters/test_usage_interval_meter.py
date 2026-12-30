@@ -16,13 +16,14 @@ PERIODS = [
 
 
 def run(data):
+    if not isinstance(data, (bytes, str)):
+        data = json.dumps(data)
     with tempfile.TemporaryDirectory() as folder:
         return subprocess.run(
             [sys.executable, "-I", "-S", "-B", str(SCRIPT)],
             cwd=folder,
-            input=data if isinstance(data, str) else json.dumps(data),
+            input=data.encode("utf-8") if isinstance(data, str) else data,
             capture_output=True,
-            encoding="utf-8",
         )
 
 
@@ -53,7 +54,7 @@ class UsageIntervalMeterTests(unittest.TestCase):
     def totals(self, records, periods=PERIODS):
         result = run({"periods": periods, "records": records})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stderr, b"")
         return json.loads(result.stdout)["totals"]
 
     def test_split_worker_and_factory_time_at_the_boundary(self):
@@ -131,28 +132,46 @@ class UsageIntervalMeterTests(unittest.TestCase):
         self.assertEqual(self.totals(parts), expected)
         self.assertEqual(self.totals(whole), expected)
 
+    def test_parallel_workers_each_contribute_their_seconds(self):
+        records = [event(key, "worker", "spool", 0, 10) for key in ("a", "b")]
+        self.assertEqual(self.totals(records), [
+            total("first", minutes="0.3333333333333333333333333333"),
+        ])
+
     def assert_invalid(self, data, reason):
         result = run(data)
         self.assertEqual(result.returncode, 2)
-        self.assertEqual(result.stdout, "")
-        self.assertIn(reason, result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(reason, result.stderr.decode("utf-8"))
+        self.assertNotIn(b"Traceback", result.stderr)
 
     def test_conflicting_duplicate_rejects_the_entire_batch(self):
         worker = event("w", "worker", "spool", 0, 60)
         changed = dict(worker, source="customer_owned")
         self.assert_invalid({"periods": PERIODS, "records": [worker, changed]}, "conflict")
 
+    def test_repeated_source_cannot_turn_owned_time_into_paid_time(self):
+        self.assert_invalid(
+            '{"periods":[{"id":"p","start":0,"end":60}], "records":['
+            '{"event_id":"e","user_id":"u1","kind":"worker","start":0,"end":60,'
+            '"source":"customer_owned","source":"spool"}]}',
+            "duplicate",
+        )
+
     def test_malformed_input_exits_two_without_output(self):
         worker = event("w", "worker", "spool", 0, 60)
         for data, reason in (
             ("{", "JSON"),
+            (b'{"periods":[],"records":[],"extra":"\xff"}', "JSON"),
+            ('{"periods":[],"records":[],"extra":NaN}', "JSON"),
             ([], "object"),
             ({}, "periods"),
             ({"periods": PERIODS, "records": {}}, "records"),
             ({"periods": PERIODS, "records": [worker, {}]}, "event_id"),
             ({"periods": PERIODS, "records": [dict(worker, start=False)]}, "start"),
             ({"periods": PERIODS, "records": [dict(worker, end=-1)]}, "end"),
+            ({"periods": PERIODS, "records": [dict(worker, start=75)]}, "end"),
+            ({"periods": PERIODS, "records": [dict(worker, end=0)]}, "end"),
             ({"periods": PERIODS, "records": [dict(worker, user_id="")]}, "user_id"),
             ({"periods": PERIODS, "records": [dict(worker, source="unknown")]}, "source"),
             ({"periods": [PERIODS[0], dict(PERIODS[1], start=3599)], "records": []}, "overlap"),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn execution records on stdin into usage per user and billing period.
 
-Input is one JSON object such as
+Input is one UTF-8 JSON object with unique field names, such as
 
     {"periods": [{"id": "p1", "start": 0, "end": 3600}],
      "records": [{"event_id": "e1", "user_id": "u1", "kind": "worker",
@@ -24,7 +24,8 @@ Each kind identifies what the source means.
 
 Stdout contains one JSON object, ordered by user_id then period start.
 Each period touched by a worker, factory or attempt start has all three
-meters as decimal strings. Seconds are summed before division.
+meters as decimal strings. Seconds are summed before division, which
+uses Decimal's default precision of 28 significant digits.
 
     {"totals": [{"user_id": "u1", "period": "p1",
                  "meters": {"hosted_factory_hour": "0", "agent_run": "0",
@@ -152,9 +153,26 @@ def meter(data):
     }
 
 
+def unique_fields(pairs):
+    # Taking the last source could turn an owned worker into a paid one.
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return obj
+
+
+def invalid_number(value):
+    raise ValueError("invalid JSON number")
+
+
 def main():
     try:
-        result = meter(json.load(sys.stdin))
+        data = json.loads(
+            sys.stdin.buffer.read().decode("utf-8"),
+            object_pairs_hook=unique_fields,
+            parse_constant=invalid_number,
+        )
+        result = meter(data)
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         print("input is not valid JSON", file=sys.stderr)
         return 2
