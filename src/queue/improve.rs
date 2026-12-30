@@ -569,9 +569,12 @@ struct Track {
     /// The test command fails without a change, so no writer is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failing: Option<String>,
-    /// Source whose tests were last run without a change.
+    /// The source and the test command that were last run without a change.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     checked: String,
+    /// The commit they last failed on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    failed_on: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -594,6 +597,15 @@ struct Idea {
     /// The part of the way that it is to make shorter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     part: Option<String>,
+}
+
+impl Idea {
+    /// Whether it can be about tests that fail without any change: something urgent, or
+    /// what a person says about one of them.
+    fn mends(&self, area: &Area) -> bool {
+        let named = |test: &String| tree::mentions(&self.text, test);
+        self.urgent || !self.judge && area.tests.iter().any(named)
+    }
 }
 
 /// One request about to be made: an idea, or an angle on an area.
@@ -880,20 +892,33 @@ impl Round<'_> {
         hash(&files).map(Ok)
     }
 
-    /// Run the area's tests on the base before a writer is asked. Kept until the source changes.
-    fn base_ok(&mut self, id: &str, command: &[String], source: &str) -> Result<bool> {
-        let track = self.progress.areas.entry(id.to_owned()).or_default();
-        if track.checked == source {
-            return Ok(track.failing.is_none());
+    /// Whether the area's tests pass on the base. Without that no change can prove itself.
+    /// What passed counts until its files or its command change. What failed can be
+    /// repaired in any file, so a new commit is a reason to look again. `look` is taken
+    /// back once such a look was in vain, so that a red project does not hold up a round
+    /// for as long as all its areas take.
+    fn base_ok(&mut self, area: &Area, source: &str, look: &mut bool) -> Result<bool> {
+        let own = hash(&(source, &area.test))?;
+        let track = self.progress.areas.entry(area.id.clone()).or_default();
+        let known = track.checked == own;
+        if known && track.failing.is_none() {
+            return Ok(true);
         }
-        let ok = crate::prove::on_base(command, &self.tree.dir, self.program.timeout_ms)?;
-        let track = self.progress.areas.entry(id.to_owned()).or_default();
+        let head = self.tree.head()?;
+        if known && (track.failed_on == head || !*look) {
+            return Ok(false);
+        }
+        let most = self.program.timeout_ms;
+        let ok = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
+        *look &= ok || !known;
         let failing = (!ok).then(|| "The test command fails without a change.".to_owned());
         if failing.is_some() && track.failing != failing {
+            let id = &area.id;
             eprintln!("area {id} waits: its tests fail without a change");
         }
         track.failing = failing;
-        track.checked = source.to_owned();
+        track.checked = own;
+        track.failed_on = if ok { String::new() } else { head };
         Ok(ok)
     }
 
@@ -1061,6 +1086,7 @@ impl Round<'_> {
         let others = away.is_some();
         let busy = self.busy(away.unwrap_or_default());
         let mut best: Option<(u8, u64, usize)> = None;
+        let mut look = true;
         for index in 0..self.program.areas.len() {
             let area = self.program.areas[index].clone();
             if area
@@ -1082,11 +1108,16 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
-            let (id, command) = (area.id.clone(), area.test.clone());
-            if !self.base_ok(&id, &command, &source)? {
-                continue;
-            }
+            let ok = self.base_ok(&area, &source, &mut look)?;
             let track = self.progress.areas.entry(area.id.clone()).or_default();
+            if !ok {
+                // Only what can repair that goes on, and before all that waits.
+                let Some(at) = track.ideas.iter().position(|idea| idea.mends(&area)) else {
+                    continue;
+                };
+                let idea = track.ideas.remove(at);
+                track.ideas.insert(0, idea);
+            }
             if track.source != source {
                 track.source = source;
                 track.tried = 0;
@@ -1160,6 +1191,10 @@ impl Round<'_> {
             )),
             Some(i) => goal.push_str(&i.text),
             None => goal.push_str(next.text),
+        }
+        let track = self.progress.areas.get(&area.id);
+        if track.is_some_and(|track| track.failing.is_some()) {
+            goal.push_str("\n\nThe tests of this part fail as the project is now, without any change. They have to pass with yours.");
         }
         let tests = area.tests.join(" or ");
         goal.push_str("\n\nWrite in the style of the file and with the helpers it already has. No new dependencies, options, renames or reformatting. ");
@@ -2295,10 +2330,13 @@ fn load(dir: &Path) -> Result<Progress> {
 pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let folders = fs::read_dir(state.join("improve"));
     let row = |folder: fs::DirEntry| {
-        let (name, p) = (folder.file_name(), load(&folder.path()).ok()?);
-        Some(
-            json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "longest":p.longest.needs()}),
-        )
+        let (name, dir) = (folder.file_name(), folder.path());
+        let p = load(&dir).ok()?;
+        Some(json!({
+            "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery,
+            "repeats":p.delivery.repeats(&dir.join("tree")),
+            "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
+        }))
     };
     let folders = folders.into_iter().flatten().flatten();
     folders.filter_map(row).collect()

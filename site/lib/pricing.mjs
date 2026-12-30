@@ -15,7 +15,9 @@ function parse(text) {
   const plans = []
   for (const plan of value.plans) {
     if (!plan || typeof plan.id !== 'string' || !plan.id || typeof plan.name !== 'string' || !plan.name) return null
-    const quotas = plan.quotas && typeof plan.quotas === 'object' && !Array.isArray(plan.quotas) ? plan.quotas : {}
+    const quotas = plan.quotas && typeof plan.quotas === 'object' && !Array.isArray(plan.quotas)
+      ? plan.quotas
+      : Number.isInteger(plan.included?.linked_repos) ? { factories: plan.included.linked_repos } : {}
     for (const amount of Object.values(quotas)) {
       if (!Number.isInteger(amount) || amount < 0) return null
     }

@@ -264,6 +264,7 @@
     "tests/queue.rs",
     "tests/queued_plans.rs",
     "tests/repair.rs",
+    "tests/revise_pull.rs",
     "tests/routing.rs",
     "tests/runtime.rs",
     "tests/sandbox.rs",
