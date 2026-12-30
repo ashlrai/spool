@@ -596,8 +596,7 @@ def main(args):
         )
         return 2
     try:
-        print(json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True))
-        return 0
+        result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
     except Exception:
         hint = (
             "Retry without --refresh to check local SDKs only."
@@ -605,6 +604,16 @@ def main(args):
             else "Check local environment and retry."
         )
         print("Integration inventory unavailable. " + hint, file=sys.stderr)
+        return 1
+    try:
+        print(result, flush=True)
+        return 0
+    except Exception:
+        print(
+            "Could not write the integration inventory. "
+            "Redirect stdout to a writable file and retry.",
+            file=sys.stderr,
+        )
         return 1
 
 
