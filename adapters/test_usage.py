@@ -1063,6 +1063,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         healthy = {"limitId": "codex", "primary": primary}
         for change in (
             {"ordinaryUsageAllowed": False},
+            {"error": PRIVATE},
+            {"primary": dict(primary, error=PRIVATE)},
             {"primary": dict(primary, spendControlReached=True)},
             {"primary": dict(primary, resetsAt=0)},
             {"primary": dict(primary, resetsAt=RESET * 1000)},

@@ -133,7 +133,7 @@ def reset_seconds(text):
 
 def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
-    require(isinstance(record, dict))
+    require(isinstance(record, dict) and "error" not in record)
     for flag in ("spendControlReached", "disabled", "permissionDenied"):
         require(record.get(flag) is None or record[flag] is False)
     for flag in ("hasPermission", "enabled"):
@@ -156,7 +156,6 @@ def require_codex_reason(data, views, readings):
 def codex_limits(data, limit_id):
     require("error" not in data)
     result = data.get("result", data)
-    require(isinstance(result, dict) and "error" not in result)
     require_codex_access(result)
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
