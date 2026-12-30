@@ -54,7 +54,7 @@ pub(crate) const CLOSE: u64 = 300;
 /// A reading that says more is left than there can be, or that the limit ends at another
 /// time. One can be wrong. If the next one says the same, the limit has started over
 /// early or gave something back.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Doubt {
     at: u64,
     reset_at: u64,

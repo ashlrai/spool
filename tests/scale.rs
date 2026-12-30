@@ -804,3 +804,149 @@ fn a_non_directory_index_is_rejected_without_losing_jobs() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("invalid active queue directory"));
     assert_eq!(factory.run(&["status", "queued"])["status"], "queued");
 }
+
+impl Factory {
+    fn share_window(&self, total: usize, window: Value) -> usize {
+        let path = self.root().join("fleet.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        pool["windows"] = json!({"shared": window});
+        pool["groups"]["local"]["windows"] = json!(["shared"]);
+        pool["groups"]["local"]["slots"] = json!(total);
+        pool["groups"]["local"]["limit"] = json!(100_000);
+        for n in 1..total {
+            let id = format!("a{n:04}");
+            pool["resources"][&id] = pool["resources"]["a"].clone();
+            pool["actions"][&id] = json!({"writer": id});
+        }
+        let text = pool.to_string();
+        fs::write(path, &text).unwrap();
+        text.len()
+    }
+
+    fn ledger(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.root().join(".spool/capacity.json")).unwrap())
+            .unwrap()
+    }
+}
+
+#[test]
+fn usage_of_a_shared_window_stays_flat_as_agents_grow() {
+    let mut baseline = None;
+    for total in [100, 1_000, 2_000] {
+        let factory = Factory::new();
+        let size = factory.share_window(
+            total,
+            json!({"kind":"rolling","limit":100_000,"seconds":3600}),
+        );
+        factory.add("seed");
+        factory.run(&["work", "--live", "--jobs", "1"]);
+        let (usage, counts) = factory.measured(&["usage", "--pace"]);
+        println!("{total} agents ({size} bytes, usage): {counts}");
+        assert_eq!(usage["windows"]["shared"]["used"], 1, "{usage}");
+        assert_eq!(counts["files_written"], 0, "{counts}");
+        assert_eq!(counts["locks_taken"], 0, "{counts}");
+        let files = counts["files_read"].as_u64().unwrap();
+        let bytes = counts["bytes_read"].as_u64().unwrap();
+        let (small_size, small_files, small_bytes) = *baseline.get_or_insert((size, files, bytes));
+        assert_eq!(files, small_files, "{counts}");
+        if size > small_size {
+            let added = (size - small_size) as u64;
+            // The pool is read once. What grew is that file, not another look at it.
+            assert!(
+                bytes.saturating_sub(small_bytes) < 2 * added,
+                "{counts}; pool grew by {added} bytes"
+            );
+        }
+    }
+}
+
+#[test]
+fn many_agents_cannot_overdraw_a_shared_window_and_a_restart_keeps_it() {
+    for total in [100, 1_000] {
+        let factory = Factory::new();
+        factory.share_window(total, json!({"kind":"periodic","limit":5,"seconds":3600}));
+        for n in 0..12 {
+            factory.add(&format!("job-{n:02}"));
+        }
+        let work = factory.run(&["work", "--live", "--jobs", "4"]);
+        assert_eq!(work["counts"]["verified"], 5, "{work}");
+        assert_eq!(work["counts"]["blocked"], 7, "{work}");
+        let ledger = factory.ledger();
+        assert_eq!(ledger["usage"]["shared"]["used"], 5, "{ledger}");
+        assert_eq!(ledger["pending"], json!({}));
+
+        // A new process reads the same ledger and still refuses another unit.
+        let usage = factory.run(&["usage"]);
+        assert_eq!(usage["windows"]["shared"]["remaining"], 0, "{usage}");
+        factory.add("after-restart");
+        let again = factory.run(&["work", "--live", "--jobs", "1"]);
+        assert_eq!(again["counts"]["verified"], 5, "{again}");
+        assert_eq!(again["counts"]["blocked"], 8, "{again}");
+        assert_eq!(factory.ledger()["usage"]["shared"]["used"], 5);
+    }
+}
+
+#[test]
+fn concurrent_runs_cannot_overdraw_a_shared_window() {
+    let factory = Factory::new();
+    factory.share_window(
+        40,
+        json!({"kind":"expires","limit":4,"expires_at": u64::MAX}),
+    );
+    fs::write(
+        factory.root().join("worker.py"),
+        r#"
+import json, sys
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+else:
+    request = json.load(sys.stdin)
+    name, body = next(iter(request["files"].items()))
+    assert body == "unfinished\n"
+    print(json.dumps(dict(brief="done", edits={name: "finished\n"})))
+"#,
+    )
+    .unwrap();
+    let pool: Value =
+        serde_json::from_slice(&fs::read(factory.root().join("fleet.json")).unwrap()).unwrap();
+    let mut pool = pool;
+    pool["groups"]["local"]["slots"] = json!(40);
+    fs::write(factory.root().join("fleet.json"), pool.to_string()).unwrap();
+
+    let mut children = Vec::new();
+    for n in 0..16 {
+        let code = format!("code-{n}");
+        fs::write(factory.root().join(&code), "unfinished\n").unwrap();
+        let mission = json!({"version":1,"family":"repair","goal":"Finish the job.",
+            "root":".","files":[code.clone()],"writable":[code.clone()],"budget":1,"timeout_ms":20000,
+            "verify":["sh","-c", format!("test \"$(< {code})\" = finished || grep -qx finished {code}")]});
+        let name = format!("mission-{n}.json");
+        fs::write(factory.root().join(&name), mission.to_string()).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(factory.root())
+            .env("TMPDIR", factory.root())
+            .args([
+                "--pool",
+                "fleet.json",
+                "run",
+                &name,
+                "--id",
+                &format!("run-{n}"),
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        children.push(cmd.spawn().unwrap());
+    }
+    let mut ok = 0;
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        if out.status.success() {
+            ok += 1;
+        }
+    }
+    assert_eq!(ok, 4);
+    let ledger = factory.ledger();
+    assert_eq!(ledger["usage"]["shared"]["used"], 4, "{ledger}");
+    assert_eq!(ledger["spent"]["local"], 4, "{ledger}");
+    assert_eq!(ledger["pending"], json!({}));
+}

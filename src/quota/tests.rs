@@ -505,3 +505,53 @@ fn an_estimate_cannot_return_units_without_current_evidence() -> Result<()> {
     assert_eq!(json!(u), before);
     Ok(())
 }
+
+#[test]
+fn a_shared_window_is_read_once_until_it_is_charged() -> Result<()> {
+    let mut p = pool(json!({"kind":"rolling","limit":10_000,"seconds":3600}));
+    for n in 0..200 {
+        p.resources
+            .insert(format!("w{n}"), p.resources["b"].clone());
+    }
+    let mut usage = Usage::default();
+    for at in 0..50 {
+        usage.charge(&p, "a", at)?;
+    }
+    BALANCE_WALKS.set(0);
+    for n in 0..200 {
+        let key = if n == 0 { "a".into() } else { format!("w{n}") };
+        assert_eq!(usage.remaining(&p, "cap", 50)?, 10_000 - 100);
+        let _ = usage.priority(&p, &key, 50);
+        let _ = usage.window_deadline(&p, "cap", 50, 0);
+    }
+    assert_eq!(BALANCE_WALKS.get(), 1);
+    usage.charge(&p, "b", 50)?;
+    assert_eq!(usage.remaining(&p, "cap", 50)?, 10_000 - 101);
+    assert_eq!(BALANCE_WALKS.get(), 2);
+    Ok(())
+}
+
+#[test]
+fn many_charges_cannot_pass_a_shared_limit() -> Result<()> {
+    let mut p = pool(json!({"kind":"periodic","limit":7,"seconds":100}));
+    p.resources.get_mut("a").unwrap().units = 1;
+    p.resources.get_mut("b").unwrap().units = 1;
+    let mut usage = Usage::default();
+    let mut taken = 0;
+    for n in 0..40 {
+        let key = if n % 2 == 0 { "a" } else { "b" };
+        if usage.charge(&p, key, 1).is_ok() {
+            taken += 1;
+        }
+    }
+    assert_eq!(taken, 7);
+    assert_eq!(usage.remaining(&p, "cap", 1)?, 0);
+    let saved = serde_json::to_vec(&usage)?;
+    let mut restarted: Usage = serde_json::from_slice(&saved)?;
+    assert_eq!(restarted.remaining(&p, "cap", 1)?, 0);
+    assert!(restarted.charge(&p, "a", 1).is_err());
+    assert_eq!(restarted.remaining(&p, "cap", 100)?, 7);
+    restarted.charge(&p, "a", 100)?;
+    assert_eq!(restarted.remaining(&p, "cap", 100)?, 6);
+    Ok(())
+}

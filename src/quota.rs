@@ -8,7 +8,10 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, VecDeque};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+};
 
 const WEEK: u64 = 7 * 86_400;
 
@@ -219,7 +222,7 @@ struct Counter {
     credit: Option<Credit>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Observation {
     observed_at: u64,
     reset_at: u64,
@@ -251,6 +254,7 @@ impl Usage {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 struct Balance {
     used: u64,
     remaining: u64,
@@ -259,11 +263,60 @@ struct Balance {
     prune: usize,
 }
 
+/// What a cached balance depends on, besides the instant and the pool window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stamp {
+    window: Window,
+    last_at: u64,
+    used: u64,
+    events: u64,
+    observation: Option<Observation>,
+    credit: Option<(u16, Option<u64>, Option<u64>)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    at: u64,
+    window: Window,
+    stamp: Stamp,
+    balance: Balance,
+}
+
+thread_local! {
+    /// Last balance of each window of the Usage that asked, on this thread.
+    static SEEN: RefCell<BTreeMap<(usize, String), Seen>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static BALANCE_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn rolling_bucket(time: u64, seconds: u64) -> u64 {
     time / (seconds / 10_000).max(1)
 }
 
 impl Counter {
+    fn stamp(&self) -> Stamp {
+        Stamp {
+            window: self.window,
+            last_at: self.last_at,
+            used: self.used,
+            events: self
+                .events
+                .iter()
+                .fold(self.events.len() as u64, |n, &(time, units)| {
+                    n.wrapping_mul(16777619) ^ time ^ units.rotate_left(17)
+                }),
+            observation: self.observation,
+            credit: self
+                .credit
+                .as_ref()
+                .map(|credit| (credit.share(), credit.ends_at, credit.blocked_until(0))),
+        }
+    }
+
     fn released(&self, at: u64) -> bool {
         let Window::Rolling { seconds, .. } = self.window else {
             return false;
@@ -401,6 +454,44 @@ impl Usage {
     }
 
     fn balance(&self, id: &str, window: Window, at: u64) -> Result<Balance> {
+        let who = self as *const Self as usize;
+        if let Some(counter) = self.0.get(id) {
+            let stamp = counter.stamp();
+            let hit = SEEN.with(|seen| {
+                seen.borrow()
+                    .get(&(who, id.to_owned()))
+                    .copied()
+                    .filter(|seen| seen.at == at && seen.window == window && seen.stamp == stamp)
+            });
+            if let Some(seen) = hit {
+                return Ok(seen.balance);
+            }
+        }
+        let balance = self.compute_balance(id, window, at)?;
+        if let Some(counter) = self.0.get(id) {
+            SEEN.with(|seen| {
+                let mut seen = seen.borrow_mut();
+                // A shift clones the ledger often. Keep only recent readings.
+                if seen.len() >= 1024 {
+                    seen.clear();
+                }
+                seen.insert(
+                    (who, id.to_owned()),
+                    Seen {
+                        at,
+                        window,
+                        stamp: counter.stamp(),
+                        balance,
+                    },
+                );
+            });
+        }
+        Ok(balance)
+    }
+
+    fn compute_balance(&self, id: &str, window: Window, at: u64) -> Result<Balance> {
+        #[cfg(test)]
+        BALANCE_WALKS.set(BALANCE_WALKS.get() + 1);
         let prior = self.prior(id, self.schedule(id, window, at), at)?;
         let mut used = prior.map_or(0, |c| c.used);
         let mut prune = 0;
@@ -513,6 +604,14 @@ impl Usage {
     pub(crate) fn remaining(&self, pool: &Pool, id: &str, at: u64) -> Result<u64> {
         let window = *pool.windows.get(id).context("unknown quota window")?;
         Ok(self.balance(id, window, at)?.remaining)
+    }
+
+    /// Remaining units and the next deadline, from one balance of this window.
+    pub(crate) fn left_and_end(&self, pool: &Pool, id: &str, at: u64) -> (u64, Option<u64>) {
+        let Ok(left) = self.remaining(pool, id, at) else {
+            return (0, None);
+        };
+        (left, self.window_deadline(pool, id, at, 0))
     }
 
     // A spent rolling history stays stored until its own window is charged.

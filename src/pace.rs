@@ -111,13 +111,10 @@ impl Source<'_> {
                 let (left, kept) = (row["remaining"].as_u64(), row["kept"].as_u64());
                 (left.unwrap_or(0).saturating_sub(kept.unwrap_or(0)), end)
             }
-            Self::Live(l, _) if !l.unavailable.contains(id) => (
-                l.usage
-                    .remaining(pool, id, at)
-                    .unwrap_or(0)
-                    .saturating_sub(l.kept(pool, id, at)),
-                l.usage.window_deadline(pool, id, at, 0),
-            ),
+            Self::Live(l, _) if !l.unavailable.contains(id) => {
+                let (left, end) = l.usage.left_and_end(pool, id, at);
+                (left.saturating_sub(l.kept(pool, id, at)), end)
+            }
             _ => (0, None),
         }
     }
