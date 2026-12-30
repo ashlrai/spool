@@ -1,31 +1,31 @@
 {
-  "version": "0.1.58",
+  "version": "0.1.59",
   "date": "2026-12-30",
   "notarized": false,
   "apps": {
     "aarch64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.58/Spool-v0.1.58-aarch64-apple-darwin.dmg",
-      "size": 16088213
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.59/Spool-v0.1.59-aarch64-apple-darwin.dmg",
+      "size": 16426316
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.58/Spool-v0.1.58-x86_64-apple-darwin.dmg",
-      "size": 17494866
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.59/Spool-v0.1.59-x86_64-apple-darwin.dmg",
+      "size": 17861492
     },
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.58/Spool-v0.1.58-x86_64-unknown-linux-gnu.deb",
-      "size": 14922112
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.59/Spool-v0.1.59-x86_64-unknown-linux-gnu.deb",
+      "size": 15298350
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.58/Spool-v0.1.58-aarch64-unknown-linux-gnu.deb",
-      "size": 14314670
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.59/Spool-v0.1.59-aarch64-unknown-linux-gnu.deb",
+      "size": 14677340
     },
     "x86_64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.58/Spool-v0.1.58-x86_64-pc-windows-msvc-setup.exe",
-      "size": 10190869
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.59/Spool-v0.1.59-x86_64-pc-windows-msvc-setup.exe",
+      "size": 10488032
     },
     "aarch64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.58/Spool-v0.1.58-aarch64-pc-windows-msvc-setup.exe",
-      "size": 8988229
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.59/Spool-v0.1.59-aarch64-pc-windows-msvc-setup.exe",
+      "size": 9270859
     }
   }
 }
