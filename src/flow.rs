@@ -170,6 +170,7 @@ pub(crate) fn arrived(state: &Path, way: &Way) -> Result<()> {
 #[cfg(test)]
 thread_local! {
     static ARRIVAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static UNDO_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn load(state: &Path, since: u64) -> Vec<Arrival> {
@@ -308,6 +309,8 @@ pub(crate) fn week(history: impl Into<Fortnight>) -> Value {
         .iter()
         .filter(|a| {
             all.iter().any(|b| {
+                #[cfg(test)]
+                UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
                 b.undoes.iter().any(|job| job == &a.job) && b.at >= a.at && b.at - a.at <= WEEK
             })
         })
@@ -328,6 +331,8 @@ pub(crate) fn verified(state: &Path, window: u64) -> usize {
     let all = unique(&arrivals);
     let stayed = |a: &Arrival| {
         !all.iter().any(|b| {
+            #[cfg(test)]
+            UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
             take_back(&b.job) && b.undoes.contains(&a.job) && b.at >= a.at && b.at - a.at <= window
         })
     };
@@ -590,5 +595,48 @@ mod tests {
         assert_eq!(said["undone"], 2, "{said}");
         assert_eq!(said["landed"], 5, "{said}");
         assert_eq!(said["share_bps"], 4_000, "{said}");
+    }
+
+    #[test]
+    fn many_reversals_are_counted_with_one_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir(state.join("queue")).unwrap();
+        let at = now() - 60;
+        let mut lines = vec![];
+        for i in 0..2_000 {
+            lines.push(
+                json!({"job":format!("job-{i}"), "area":"code", "to":"main", "at":at,
+                    "took":{}, "request":format!("request-{i}"), "passed":true})
+                .to_string(),
+            );
+        }
+        let undo = |i: usize, at: u64, jobs: Value| {
+            json!({"job":format!("undo-{i}"), "area":"code", "to":"main", "at":at,
+                "took":{}, "undoes":jobs})
+            .to_string()
+        };
+        // Both ends of the verification window count, and a repeated line counts once.
+        lines.push(undo(0, at, json!(["job-0"])));
+        for i in 1..1_000 {
+            lines.push(undo(i, at + 60, json!([format!("job-{i}")])));
+        }
+        lines.push(undo(0, at, json!(["job-0"])));
+        lines.push(undo(1_000, at - 1, json!(["job-0", "job-1000"])));
+        std::fs::write(state.join(FILE), lines.join("\n")).unwrap();
+
+        UNDO_CHECKS.set(0);
+        let said = report(state);
+        assert_eq!(said["week"]["landed"], 2_000);
+        assert_eq!(said["week"]["undone"], 1_000);
+        let weekly_checks = UNDO_CHECKS.get();
+        assert_eq!(verified(state, 60), 1_000);
+        let checks = UNDO_CHECKS.get();
+        assert!(weekly_checks > 0 && checks > weekly_checks);
+        let undo_entries = 1_003;
+        assert!(
+            checks <= 20 * (lines.len() + undo_entries),
+            "{checks} undo checks"
+        );
     }
 }
