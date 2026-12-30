@@ -91,11 +91,13 @@ impl Counter {
             (a.observed_at, a.reset_at, a.remaining_bps)
                 == (b.observed_at, b.reset_at, b.remaining_bps)
         };
+        let period = |a: &Observation, b: &Observation| a.reset_at.abs_diff(b.reset_at) <= CLOSE;
         let local = |o: &Observation| o.local_units.unwrap_or(0);
         let limit = self.window.limit();
         if same(&own, &new) {
             let before = before.and_then(|c| c.observation);
-            let known = before.filter(|o| same(o, &new)).map_or(0, |o| local(&o));
+            // What was charged here since the plan started over, also before this reading.
+            let known = before.filter(|o| period(o, &new)).map_or(0, |o| local(&o));
             let more = local(&new).saturating_sub(known);
             self.used = (self.used + more).min(limit);
             self.last_at = self.last_at.max(theirs.last_at);
@@ -115,10 +117,9 @@ impl Counter {
         } else {
             theirs
         };
-        let last = older.observation.map_or(0, |o| o.reset_at);
         if let Some(o) = &mut self.observation {
             o.revision = own.revision.max(new.revision).saturating_add(1);
-            if o.reset_at.abs_diff(last) <= CLOSE {
+            if period(&own, &new) {
                 // Nothing comes back before that.
                 self.used = self.used.max(older.used).min(limit);
                 o.full_since_reset &= older.observation.is_some_and(|o| o.full_since_reset);
@@ -245,6 +246,15 @@ mod tests {
         let mut here = charged(&read_then, &p, &[140]);
         here.join(&charged(&read_then, &p, &[141]), &before, 200);
         assert_eq!(left(&here), 70 - 2);
+        // When it has started over since then, none of that counts any more.
+        let over = |usage: &Usage| {
+            let mut usage = usage.clone();
+            usage.observe(&p, "cap", 9000, 20_000, 9100, 9100).unwrap();
+            charged(&usage, &p, &[9101])
+        };
+        let mut late = over(&before);
+        late.join(&over(&before), &before, 9200);
+        assert_eq!(late.remaining(&p, "cap", 9200).unwrap(), 90 - 2);
         // A plan gives nothing back before it starts over, whatever a reading says.
         let more = charged(&before, &p, &[140; 15]);
         let mut here = more.clone();
