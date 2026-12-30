@@ -250,7 +250,15 @@ def archive_member(stream, name, limit):
                 "unsupported_member")
         require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
         with archive.open(item) as stream:
-            data = stream.read(limit + 1)
+            chunks = []
+            remaining = limit + 1
+            while remaining:
+                chunk = stream.read(remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            data = b"".join(chunks)
         require(len(data) == item.file_size, "source_size")
         return data
 

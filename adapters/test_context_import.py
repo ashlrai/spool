@@ -300,6 +300,18 @@ class Import(unittest.TestCase):
         self.assertEqual(before, [min(bundle.stat().st_size, 65535 + 22)])
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
 
+    def test_archive_member_read_recovers_from_short_reads(self):
+        class Short(io.BytesIO):
+            def read(self, size=-1):
+                return super().read(min(size, 3))
+
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", ANS)]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with mock.patch.object(converter.zipfile.ZipFile, "open", return_value=Short(ANS.encode())):
+            result = self.convert(*args)
+        self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
+
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("note.md", ANS)]))
