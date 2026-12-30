@@ -107,12 +107,10 @@ def remaining_bps(value, *, fraction=False):
     # Avoid binary floats and rounded subtraction near a basis-point boundary.
     require(type(value) in (int, Decimal))
     require(0 <= value <= (1 if fraction else 100))
-    if type(value) is int:
-        exact = value
-    else:
+    if type(value) is Decimal:
         require(abs(value.as_tuple().exponent) <= 128)
-        exact = Fraction(value)
-    return int(exact * 10000 if fraction else 10000 - exact * 100)
+        value = Fraction(value)
+    return int(value * 10000 if fraction else 10000 - value * 100)
 
 
 _STAMP = re.compile(
