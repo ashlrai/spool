@@ -240,7 +240,8 @@ signed in to it. Then another account is asked.
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
 count. `given_up` counts those that nobody will judge any more. `faults` says how many
-were found, repaired or taken back, and are still open.
+were found, repaired or taken back, and are still open. `open_faults` lists these with their
+area and when a judge found them, the oldest first.
 
 Where one fault would cost more than a slower start, have each change judged before it
 may land:
