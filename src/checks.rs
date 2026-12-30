@@ -453,6 +453,17 @@ fn objects(repo: &Path) -> Result<PathBuf> {
     Ok(dir.canonicalize()?.join("objects"))
 }
 
+/// This text, with `\xe9` for a byte that is no letter in UTF-8. No check takes a file with
+/// a backslash in its name, so such a name stands in the way only of those that need it.
+fn legible(raw: &[u8]) -> String {
+    let mut text = String::new();
+    for part in raw.utf8_chunks() {
+        text.push_str(part.valid());
+        text.extend(part.invalid().iter().map(|byte| format!("\\x{byte:02x}")));
+    }
+    text
+}
+
 /// The file with what this person ignores in every project. Only this one of their own
 /// settings has a say here: what they keep out of a commit can be a secret.
 fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
@@ -592,11 +603,7 @@ impl Source<'_> {
         )?;
         let (mut files, mut modules) = (Files::new(), Files::new());
         for row in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-            let row = std::str::from_utf8(row).with_context(|| {
-                let name = String::from_utf8_lossy(row);
-                let name = name.split('\t').next_back().unwrap_or_default();
-                format!("the name of the file {name} is not UTF-8")
-            })?;
+            let row = legible(row);
             let (about, path) = row.split_once('\t').context("unexpected Git output")?;
             let mut about = about.split(' ');
             let (mode, kind, id) = (about.next(), about.next(), about.next());

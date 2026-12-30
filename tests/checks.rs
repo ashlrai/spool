@@ -335,13 +335,14 @@ fn what_git_cannot_take_is_named() {
         "{said}"
     );
     fs::remove_dir_all(repo.root().join("scratch")).unwrap();
-    // A Mac has no such names.
+    // A Mac has no such names. None of these checks gets this one.
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::OsStr::from_bytes(b"caf\xe9.zip");
         fs::write(repo.root().join(name), "").unwrap();
-        assert!(refused(&[]).contains("the name of the file caf\u{fffd}.zip is not UTF-8"));
+        let (ok, said) = repo.check(&[]);
+        assert!(ok, "{said}");
     }
 }
 
@@ -2803,6 +2804,31 @@ fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
     let (ok, said) = repo.check(&["--write", "--list"]);
     assert!(ok && ids(&said) == ["make-test"], "{said}");
     assert!(left(&said, "package.json").contains("not a JSON object"));
+}
+
+/// Old projects have such names, and only Linux keeps them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf_8_stops_only_a_check_that_needs_it() {
+    use std::os::unix::ffi::OsStrExt;
+    let group = |id: &str, needs: &str| json!({"id":id,"run":["true"],"needs":[needs]});
+    let repo = Repo::new(
+        json!([group("some", "*.py"), group("all", "**")]),
+        &[("a.py", "")],
+    );
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    fs::write(repo.root().join(odd), "").unwrap();
+    for committed in [false, true] {
+        if committed {
+            repo.git(&["add", "-A"]);
+            repo.git(&["commit", "-qm", "Add it"]);
+        }
+        let (ok, said) = repo.check(&["--all"]);
+        assert!(!ok && said["ran"] == 2, "{said}");
+        let failed = said["failed"].as_array().unwrap();
+        assert_eq!((failed.len(), &failed[0]["id"]), (1, &json!("all")));
+        assert_eq!(failed[0]["error"], r"unsupported file name: caf\xe9.txt");
+    }
 }
 
 #[test]

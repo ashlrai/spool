@@ -566,7 +566,10 @@ fn files(clone: &Path) -> Result<Result<Vec<String>, &'static str>> {
         &["ls-files", "--stage", "-z"],
         "could not list the project's files",
     )?;
-    let listed = std::str::from_utf8(&listed)?.split_terminator('\0');
+    let Ok(listed) = std::str::from_utf8(&listed) else {
+        return Ok(Err(ODD_NAME));
+    };
+    let listed = listed.split_terminator('\0');
     let mut names = vec![];
     for entry in listed {
         let (mode, name) = entry.split_once('\t').context("odd entry in Git's index")?;

@@ -1551,6 +1551,24 @@ fn a_new_file_that_the_project_ignores_or_has_as_a_folder_is_tried_once() {
     }
 }
 
+/// Only Linux keeps such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_with_a_name_that_is_not_utf_8_is_left_alone() {
+    use std::os::unix::ffi::OsStrExt;
+    let lab = Lab::new();
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    fs::write(lab.dir().join("source").join(odd), "").unwrap();
+    lab.commit("Odd");
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("has a file name"),
+        "{out:?}"
+    );
+    lab.off();
+}
+
 #[test]
 fn a_project_with_a_symlink_is_left_alone() {
     let lab = Lab::new();
