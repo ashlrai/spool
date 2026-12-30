@@ -136,7 +136,8 @@ anything.
 
 - A page that looks different from what Spool expects gives no reading, and its limits
   give no work until the next good one. Check the account text, the time zone, and that
-  the page is in English with US dollars.
+  the page is in English with US dollars. If only a card of Claude Duet is gone, only its
+  limit gives no work.
 - An exclamation mark on the extension means that a source failed. Its tooltip says which.
   If you use one of its tabs yourself, it lets go of that page until you switch it off and
   on or start Chrome again.

@@ -417,6 +417,21 @@ test("timeout, malformed result and injection errors withdraw readings and clean
   }
 });
 
+test("a card that comes later than the others is waited for, and one that is gone is not", async () => {
+  const day = ["24-hour limit", "$3 / $12 USD used", "Resets at 3:20 PM"];
+  const both = { ...profile, labels: ["This week", "24-hour limit"] };
+  const late = worker({ profiles: [both], read: ({ result, n }) => {
+    result.result = n < 5 ? rows : [...rows, day];
+  } });
+  await late.click();
+  assert.deepEqual(late.sent[0].payload.rows, [...rows, day]);
+  assert.equal(late.reads.length, 6);
+  const gone = worker({ profiles: [both] });
+  await gone.click();
+  assert.deepEqual(gone.sent[0].payload.rows, rows);
+  assert.equal(gone.reads.length, 7);
+});
+
 test("a limit that nobody has used yet reaches the host without an end", async () => {
   const unused = [...rows, ["24-hour limit", "$0 / $12 USD used", ""]];
   const w = worker({ read: ({ result }) => { result.result = unused; } });
