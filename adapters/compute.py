@@ -350,7 +350,7 @@ def proc(name):
     def lines():
         read = 0
         with file:
-            while line := file.readline(1024 * 1024 + 1 - read):
+            while line := optional(file.readline, 1024 * 1024 + 1 - read):
                 read += len(line)
                 if read > 1024 * 1024:
                     raise ValueError
