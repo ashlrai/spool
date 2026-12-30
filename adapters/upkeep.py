@@ -546,6 +546,7 @@ def feed_release(install):
 
 # Seconds without a key or a pointer before a quiet restart. The same wait as Quit uses.
 REST = 300
+PROCESS_AGE_MINUTES = 15
 # What Quit in the menu of an app does. macOS asks nobody for a permission, and an app
 # with something that is not saved can stay open. A person may have come back meanwhile.
 QUIT = """ObjC.import('AppKit'); ObjC.import('CoreGraphics')
@@ -640,7 +641,7 @@ def quiet(install, cwd, now):
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
         # Days are before a dash.
         hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
-        young = "-" not in age and not hours and minutes < 15
+        young = "-" not in age and not hours and minutes < PROCESS_AGE_MINUTES
         own = seen.get(image)
         if own is None:
             norm = path_key(image)
@@ -2030,6 +2031,8 @@ def parse(argv):
             "without keyboard or pointer input. "
             "For app_in_front, switch to another app and leave the Mac idle "
             f"for {REST // 60} minutes before retrying. "
+            "For busy_inside, the app or one of its subprocesses started recently. "
+            f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),
