@@ -72,3 +72,32 @@ test('an ended subscription tells the writer to checkpoint and stop', async () =
   await store.saveEntitlement({user_id, plan: 'pro', status: 'active'})
   assert.deepEqual(await respond({factory_id, epoch: 2}), [200, {ok: true, factory_id}])
 })
+
+test('a past-due factory keeps beating inside grace and is told to stop after it', async t => {
+  const store = await linked()
+  await store.takeLease({user_id, factory_id, holder: user_id, epoch: 2})
+  const now = 1_800_000_000
+  t.mock.method(Date, 'now', () => now * 1000)
+  const previous = process.env.SPOOL_PAST_DUE_GRACE_SECONDS
+  t.after(() => {
+    if (previous === undefined) delete process.env.SPOOL_PAST_DUE_GRACE_SECONDS
+    else process.env.SPOOL_PAST_DUE_GRACE_SECONDS = previous
+  })
+  const stopped = {ok: true, factory_id, control: {action: 'checkpoint_and_stop', reason: 'past_due'}}
+  const kept = {ok: true, factory_id}
+
+  delete process.env.SPOOL_PAST_DUE_GRACE_SECONDS
+  await store.saveEntitlement({user_id, plan: 'pro', status: 'past_due', until_at: now - 259199})
+  assert.deepEqual(await respond({factory_id, epoch: 2}), [200, kept])
+  await store.saveEntitlement({user_id, plan: 'pro', status: 'past_due', until_at: now - 259200})
+  assert.deepEqual(await respond({factory_id, epoch: 2}), [200, stopped])
+
+  process.env.SPOOL_PAST_DUE_GRACE_SECONDS = '60'
+  await store.saveEntitlement({user_id, plan: 'pro', status: 'past_due', until_at: now - 59})
+  assert.deepEqual(await respond({factory_id, epoch: 2}), [200, kept])
+  await store.saveEntitlement({user_id, plan: 'pro', status: 'past_due', until_at: now - 60})
+  assert.deepEqual(await respond({factory_id, epoch: 2}), [200, stopped])
+
+  await store.saveEntitlement({user_id, plan: 'pro', status: 'past_due', until_at: 0})
+  assert.deepEqual(await respond({factory_id, epoch: 2}), [200, stopped])
+})

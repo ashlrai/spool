@@ -1361,27 +1361,7 @@ impl Server {
     }
 
     fn answer(&self, id: &str, message: &str, earlier: &Value) -> Result<()> {
-        // The last few checked answers give a follow-up its meaning.
-        let mut history = Vec::new();
-        let mut size = 0;
-        for turn in earlier.as_array().into_iter().flatten() {
-            let (Some(asked), Some(answer)) = (turn["message"].as_str(), turn["answer"].as_str())
-            else {
-                continue;
-            };
-            // A focused answer may quote a message meant only for that turn.
-            if turn["status"] != "verified" || !turn["focus"].is_null() {
-                continue;
-            }
-            size += asked.len() + answer.len();
-            if history.len() == 8 || size > 40_000 {
-                break;
-            }
-            history.push(json!({"role":"assistant", "text":answer}));
-            history.push(json!({"role":"user", "text":asked}));
-        }
-        history.reverse();
-        let input = json!({"version":1, "message":message, "history":history}).to_string();
+        let input = json!({"version":1, "message":message, "history":follows(earlier)}).to_string();
         let workers = self.options.leader.join(",");
         let mut command = self.spool(&["lead", "--id", id, "--resource", &workers])?;
         self.permit(&mut command);
@@ -1390,6 +1370,32 @@ impl Server {
         ensure!(out.success, "The leader could not answer");
         Ok(())
     }
+}
+
+/// The last few checked answers, which give a follow-up its meaning.
+fn follows(earlier: &Value) -> Vec<Value> {
+    let mut history = Vec::new();
+    let mut size = 0;
+    for turn in earlier.as_array().into_iter().flatten() {
+        let (Some(asked), Some(answer)) = (turn["message"].as_str(), turn["answer"].as_str())
+        else {
+            continue;
+        };
+        // A focused answer may quote a message meant only for that turn. And nobody asked
+        // for what the leader said by itself.
+        if turn["status"] != "verified" || !turn["focus"].is_null() || asked.is_empty() {
+            continue;
+        }
+        size += asked.len() + answer.len();
+        if history.len() == 8 || size > 40_000 {
+            break;
+        }
+        // What was made from the words of others is no reason for a step, later neither.
+        history.push(json!({"role":"assistant", "text":answer, "quoted":turn["quoted"] == true}));
+        history.push(json!({"role":"user", "text":asked}));
+    }
+    history.reverse();
+    history
 }
 
 /// How long a finished job stays on the companion, in seconds.
@@ -1587,5 +1593,37 @@ mod view {
             serde_json::json!([job("job", "verified", 1_005)]),
         ));
         assert_eq!(gone["threads"], serde_json::json!([]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_follow_up_from_away_knows_only_what_somebody_asked_and_who_wrote_it() {
+        let turn = |message: &str, answer: &str, quoted: bool| {
+            let mut turn =
+                json!({"message":message,"answer":answer,"status":"verified","focus":null});
+            if quoted {
+                turn["quoted"] = json!(true);
+            }
+            turn
+        };
+        // The newest comes first. The leader said one of them by itself.
+        let earlier = json!([
+            turn("", "The loop ended.", false),
+            turn("What is new?", "A changelog says so.", true),
+            turn("What is next?", "Two jobs.", false),
+        ]);
+        assert_eq!(
+            json!(follows(&earlier)),
+            json!([
+                {"role":"user","text":"What is next?"},
+                {"role":"assistant","text":"Two jobs.","quoted":false},
+                {"role":"user","text":"What is new?"},
+                {"role":"assistant","text":"A changelog says so.","quoted":true},
+            ])
+        );
     }
 }
