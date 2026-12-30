@@ -833,6 +833,9 @@ fn a_rollback_stays_until_the_next_version() {
     assert_eq!(kept["status"], "disabled");
     assert_eq!(kept["spool"]["status"], "complete", "{kept}");
     assert_eq!(version(&tool), OLD);
+    // The button Check for updates does this.
+    computer.json(&tool, &["upkeep", "self", "update", "--unasked"]);
+    assert_eq!(version(&tool), OLD);
     let status = computer.json(&tool, &["--pool", "pool.json", "upkeep", "status"]);
     let answer = status["spool"]["answer"].as_str().unwrap();
     assert!(answer.contains("You went back"), "{answer}");

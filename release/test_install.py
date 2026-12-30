@@ -1477,6 +1477,22 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, "network_error"):
                 self.download("https://github.com/example", updater.MIB)
 
+    def test_a_file_that_cannot_be_written_is_no_network_error(self):
+        class Reply(io.BytesIO):
+            status = 200
+
+        class Full(io.BytesIO):
+            def write(self, data):
+                raise OSError(self.number, "no")
+
+        for number, reason in ((errno.ENOSPC, "disk_full"), (errno.EDQUOT, "disk_full"), (errno.EFBIG, "disk_full"),
+                               (errno.ECONNRESET, "network_error")):
+            Full.number = number
+            with patch.object(updater, "build_opener") as opener:
+                opener.return_value.open.return_value = Reply(b"a part")
+                with self.assertRaisesRegex(updater.Stop, reason):
+                    self.download("https://github.com/example", updater.MIB, Full())
+
     def test_a_cut_off_api_answer_is_a_network_error(self):
         class Socket:
             def __init__(self, body):

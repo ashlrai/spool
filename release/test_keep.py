@@ -1,5 +1,6 @@
 """How Spool keeps itself at the newest release. No network, no account, no real installation."""
 
+import errno
 import io
 import json
 import os
@@ -897,9 +898,37 @@ class KeepTests(unittest.TestCase):
         self.assertEqual(self.row(said, tool), held)
         row = self.row(self.keep("due"), tool)
         self.assertEqual({key: row[key] for key in held}, held)
+        # Somebody presses Check for updates, perhaps for another program.
+        row = self.row(self.keep("check"), tool)
+        self.assertEqual({key: row[key] for key in held}, held)
+        # Only their own word brings it back.
+        self.assertEqual(self.row(self.keep("now"), tool)["version"], "1.1.0")
+        self.assertEqual(place.run("rollback", None)["status"], "rolled_back")
         self.github.publish("v1.2.0")
         self.now += 7 * 3600
         self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
+
+    def test_an_app_that_did_not_open_is_tried_again_when_somebody_asks(self):
+        app = self.bundle()
+        self.github.publish("v1.1.0")
+        self.keep()
+        engine = app / "Contents/MacOS/spool"
+        self.assertEqual(self.main("rollback", "--kind", "desktop", "--running-cli", engine, "--failed")["status"], "rolled_back")
+        # The button says Try again then.
+        self.assertEqual(self.row(self.keep("due"), app)["reason"], "did_not_open")
+        self.assertEqual(self.row(self.keep("check"), app)["version"], "1.1.0")
+
+    @unittest.skipIf(os.name == "nt", "Windows has other rights")
+    def test_whoever_could_start_the_old_one_can_start_the_new_one(self):
+        tool = self.tool()
+        modes = (0o700, 0o700), (0o750, 0o750), (0o711, 0o711), (0o755, 0o755), (0o777, 0o755), (0o4775, 0o755)
+        for number, (before, after) in enumerate(modes, 1):
+            tool.chmod(before)
+            self.github.publish(f"v1.{number}.0")
+            self.assertEqual(self.row(self.keep(), tool)["version"], f"1.{number}.0")
+            self.assertEqual(oct(stat.S_IMODE(tool.stat().st_mode)), oct(after))
+            self.assertEqual(self.main("rollback", "--kind", "cli", "--running-cli", tool)["status"], "rolled_back")
+            self.assertEqual(oct(stat.S_IMODE(tool.stat().st_mode)), oct(after))
 
     def test_going_back_is_about_the_program_that_asks(self):
         tool, app = self.tool(), self.bundle()
@@ -1012,6 +1041,18 @@ class KeepTests(unittest.TestCase):
             row = self.row(self.keep(), tool)
         self.assertEqual((row["state"], row["reason"]), ("waiting", "disk_full"))
         self.assertFalse([c for c in self.github.calls if "download" in c])
+
+    def test_a_full_quota_is_no_lost_network(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        # The disk has room, but not for this person or not for a file of this size.
+        for number in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG):
+            with patch.object(updater, "fetch", side_effect=OSError(number, "no")):
+                report = self.keep()
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"]), ("waiting", "disk_full"))
+            # Everything would be fetched again after a quarter of an hour otherwise.
+            self.assertEqual(report["next_at"], self.now + 6 * 3600)
 
     def test_somebody_elses_folder_needs_a_person(self):
         tool = self.tool()
