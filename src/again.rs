@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::{
     env,
     fs::{self, File},
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::{
@@ -35,6 +35,17 @@ const PAUSE: u64 = 900;
 const MOMENT: u64 = 60;
 /// Minutes before each try. A repair that lands meanwhile waits no longer than that.
 const PAUSES: [u64; 6] = [0, 1, 2, 4, 8, 10];
+/// Each restart that nobody asked for, one in a line.
+const RESTARTS: &str = "restarts.jsonl";
+const DAY: u64 = 86_400;
+
+/// One restart that nobody asked for.
+#[derive(Serialize, Deserialize)]
+struct Restart {
+    at: u64,
+    /// `shift` or `loop`.
+    which: String,
+}
 
 /// The note of this process.
 static OWN: OnceLock<PathBuf> = OnceLock::new();
@@ -293,6 +304,7 @@ pub(crate) fn look(state: &Path) {
             let state = state.to_owned();
             // It takes a moment, and this one has work to do.
             thread::spawn(move || {
+                keep(&state, &name);
                 again(&state, &name, run)?
                     .wait()
                     .map_err(anyhow::Error::from)
@@ -321,6 +333,35 @@ fn again(state: &Path, name: &str, mut run: Run) -> Result<Child> {
         save(&note(state, name), &run)?;
     }
     started
+}
+
+/// Keep a restart that nobody asked for, with its time and which of the two ended.
+fn keep(state: &Path, name: &str) {
+    let which = if name == SHIFT { "shift" } else { "loop" };
+    let Ok(line) = serde_json::to_string(&Restart {
+        at: now(),
+        which: which.into(),
+    }) else {
+        return;
+    };
+    let path = folder(state).join(RESTARTS);
+    let kept = fs::create_dir_all(folder(state)).and_then(|()| {
+        let mut file = File::options().create(true).append(true).open(&path)?;
+        writeln!(file, "{line}")
+    });
+    let _ = kept;
+}
+
+/// How often the shift or the loop had to be started again today.
+pub(crate) fn today(state: &Path) -> u64 {
+    let start = now() / DAY * DAY;
+    let raw = fs::read(folder(state).join(RESTARTS)).unwrap_or_default();
+    let today = raw.split(|byte| *byte == b'\n').filter(|line| {
+        serde_json::from_slice::<Restart>(line).is_ok_and(|restart| {
+            restart.at >= start && ["shift", "loop"].contains(&restart.which.as_str())
+        })
+    });
+    today.count() as u64
 }
 
 /// Start all of it now, because somebody asked for that.
