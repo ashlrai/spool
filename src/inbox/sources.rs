@@ -69,6 +69,7 @@ const DAY: u64 = 24 * HOUR;
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
 /// How a person gives work to an agent with a computer of its own.
+const SANDBOX: &str = "https://spoolsf.com/docs/sandbox#what-spool-tries-first";
 const DUET: &str = "https://spoolsf.com/docs/persistent-agents";
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
@@ -124,6 +125,13 @@ impl<'a> See<'a> {
         q["consumer_active"] == true || q["kept"].is_object()
     }
 
+    /// Its checks did not even begin, since the sandbox of the pool does not start.
+    fn unfenced(&self, job: &str) -> bool {
+        let path = self.state.join("queue/jobs").join(job).join("receipt.json");
+        let receipt: Option<Value> = read(&path).ok();
+        receipt.is_some_and(|receipt| said(&receipt, "why").starts_with(crate::sandbox::BROKEN))
+    }
+
     fn mission(&self, job: &str) -> Option<Mission> {
         let path = self.state.join("queue/jobs").join(job);
         read(&path.join("mission.json")).ok()
@@ -177,6 +185,10 @@ impl<'a> See<'a> {
                 ("held", "input_changed") => entry("changed", vec![retry, cancel]),
                 // Its question is an entry of its own.
                 ("held", "asked") if self.asks(id) => continue,
+                ("held", _) if self.unfenced(id) => Entry {
+                    case: "held.sandbox",
+                    ..entry(HELD, vec![retry, cancel, Answer::open("", SANDBOX, &[])])
+                },
                 ("held", _) => entry(HELD, vec![retry, cancel]),
                 ("paused", "requires_original_mode") => entry(
                     "mode",

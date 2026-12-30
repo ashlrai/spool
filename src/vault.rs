@@ -830,6 +830,19 @@ fn dotenv(line: &str) -> Option<(&str, &str)> {
     Some((name.trim(), value))
 }
 
+/// Whether the value stands somewhere else, as with `${KEY}`, `$KEY` or `op://vault/key`. A
+/// password can have a `$` as well, and in single quotes it never means more than itself.
+fn refers(line: &str, value: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let rest = line.split_once('=').map_or("", |(_, rest)| rest.trim());
+    let name = value.strip_prefix('$');
+    value.contains("://")
+        || !rest.starts_with('\'')
+            && (value.contains("${")
+                || value.contains("$(")
+                || name.is_some_and(|name| name.chars().all(plain)))
+}
+
 /// Put the new text in place in one step, so that a write cut short loses
 /// nothing. A link stays a link, and the file keeps its permissions.
 fn rewrite(file: &Path, text: &str) -> Result<()> {
@@ -845,17 +858,26 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
         || fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()));
     let contents = text()?;
     let (mut different, mut unknown, mut found) = (Vec::new(), Vec::new(), Vec::new());
-    for (name, value) in contents.lines().filter_map(dotenv) {
-        if value.is_empty() || value == CLEANED {
+    for line in contents.lines() {
+        let Some((name, value)) = dotenv(line) else {
+            continue;
+        };
+        if value.is_empty() || value == CLEANED || refers(line, value) {
             continue;
         }
-        let reference = value.contains('$') || value.contains("://");
-        match KNOWN.iter().find(|k| k.0 == name) {
-            // No known key has these. They are in a reference such as ${KEY} or
-            // op://vault/key, and in the first line of a longer value.
-            Some(_) if value.contains(['$', ':', '"', '\'']) => {}
-            Some((_, host, _)) if usable(value, false).is_ok() => found.push((name, value, *host)),
-            None if secretive(name) && !reference && !unknown.contains(&name) => unknown.push(name),
+        let known = KNOWN.iter().find(|k| k.0 == name);
+        // No known key has these. They are in the first line of a longer value.
+        let odd = value.contains(['$', ':', '"', '\'']);
+        match known {
+            Some((_, host, _)) if !odd && usable(value, false).is_ok() => {
+                found.push((name, value, *host));
+            }
+            // What stays in the file is listed.
+            _ if (known.is_some() && odd || known.is_none() && secretive(name))
+                && !unknown.contains(&name) =>
+            {
+                unknown.push(name);
+            }
             _ => {}
         }
     }

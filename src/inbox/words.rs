@@ -101,6 +101,16 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because the change may be good already.",
         nothing: "If you do nothing, the work waits." },
+    Words { of: "held.sandbox", several: "jobs",
+        ask: "The sandbox for checks does not start. Try {work} again?",
+        why: "No check runs without it, so nothing was checked. Repair it first. `spool doctor` says what is wrong with it.",
+        answers: &[
+            way("retry", "I repaired it", "The next agent with room goes on with {it}.", "{work} {is} in line again."),
+            CANCEL,
+            way("open", "See what Spool tries", "The small program that has to run in it.", ""),
+        ],
+        best: "It comes first because no job can pass before that.",
+        nothing: "If you do nothing, the work waits." },
     Words { of: "request", several: "",
         ask: "", why: "",
         answers: &[
