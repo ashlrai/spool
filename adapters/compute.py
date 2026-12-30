@@ -176,7 +176,7 @@ def strongest(*levels):
 PRIVATE = re.compile(
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
-    r"\S+@(?:[\w-]+\.)+[a-z]{2,}|"
+    r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
     r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
     r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
@@ -383,8 +383,7 @@ def linux_cpu(raw, selected=None):
         numbers = list(map(int, parts[1:9]))
         if len(numbers) < 4 or min(numbers) < 0:
             return None
-        wait = numbers[4] if len(numbers) > 4 else 0
-        idle += numbers[3] + wait
+        idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
         wanted.remove(parts[0])
         if not wanted:
@@ -762,9 +761,13 @@ def sample(machine):
         # Nor may it count as part of the gap, or the rates would be too low.
         start = time.monotonic()
         time.sleep(SAMPLE_SECONDS)
-        end = time.monotonic()
-        after = machine.snapshot()
-        elapsed = end - start
+        elapsed = time.monotonic() - start
+        # A sleep/wake boundary can make a short sample stale. Keep current
+        # memory, discard rates outside the observation window. A saturated
+        # machine wakes this process late, so leave room to still report it.
+        timely = 0.2 <= elapsed <= 2
+        # The Mac also gets current memory counts from the second snapshot.
+        after = machine.snapshot() if timely or machine.platform == "macos" else None
     memory = machine.memory()
     total = memory.get("ram_total_bytes") or optional(
         lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
@@ -783,10 +786,6 @@ def sample(machine):
     load = optional(lambda: os.getloadavg()[0]) if machine.platform != "windows" else None
     if load is not None and (not math.isfinite(load) or load < 0):
         load = None
-    # A sleep/wake boundary can make a short sample stale. Keep current
-    # memory, discard rates outside the observation window. A saturated
-    # machine wakes this process late, so leave room to still report it.
-    timely = 0.2 <= elapsed <= 2
     cpu = busy(before[0], after[0]) if timely else None
     disk = disk_fields(machine)
     storage = disk["disk_pressure"]
@@ -879,7 +878,8 @@ def main(argv=()):
         sys.stdout.flush()
     except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
-            reason = "the reader closed the pipe"
+            reason = ("the reader closed the pipe. "
+                      "Redirect stdout to a writable file and try again")
         elif getattr(error, "errno", None) == errno.ENOSPC:
             reason = ("the output device is full. "
                       "Redirect stdout to a volume with free space and try again")

@@ -124,6 +124,8 @@ def executable(name):
     shims = (name + ".cmd", name + ".bat") if WINDOWS else ()
     for parent in SEARCH:
         listed = entries(parent) if entries else None
+        if listed is not None and not listed:
+            continue
         if listed is None or program in listed:
             candidate = parent / program
             # Path.is_file can raise on an unreadable PATH entry and end the search.
@@ -354,8 +356,11 @@ def advertised(text, usage, name):
         heading += "|setup:"
     if agy_root:
         heading += "|available subcommands:"
+    # Two spaces introduce a command description, which can also end in a colon.
+    next_heading = r"[ \t]+\S+(?: \S+)*:[ \t]*$"
     return bool(re.search(
-        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        rf"(?im)^(?:{heading})(?:\n(?!{next_heading})(?:[^\S\n].*)?)*\n"
+        rf"[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
     ))
 
@@ -450,6 +455,10 @@ if __name__ == "__main__":
             if sys.argv[invalid] in help_flags:
                 print(f"No programs were checked because argument {invalid} is a help flag. "
                       "Use -h or --help alone, or remove the flag to check programs.", file=sys.stderr)
+            elif re.search(r"[\\/]", sys.argv[invalid]):
+                print(f"No programs were checked because argument {invalid} looks like a path. "
+                      "Add the program's folder to PATH using an absolute path. "
+                      "Pass only the program name, such as codex.", file=sys.stderr)
             else:
                 print(f"No programs were checked because argument {invalid} is not a valid program name. "
                       "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",

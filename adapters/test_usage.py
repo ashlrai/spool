@@ -428,6 +428,16 @@ print(json.dumps(%r))
             with tempfile.TemporaryDirectory() as cwd, self.assertRaises(ValueError):
                 usage.agy_models(str(home / "agy"), cwd, {"HOME": str(home), "PATH": str(home)})
 
+    def test_agy_models_rejects_a_timeout_even_when_the_cli_exits_cleanly(self):
+        child = Mock(pid=1234, wait=Mock(return_value=0))
+        child.stdout.read.return_value = b"gemini-4-neon-low\tGemini Neon (Low)\n"
+        with _DIRECT, patch.multiple(
+            usage, WINDOWS=False, os=Mock(), signal=Mock(),
+            spawn=Mock(return_value=child), stop=Mock(),
+            Timer=lambda seconds, expire: Mock(start=expire),
+        ), self.assertRaises(ValueError):
+            usage.agy_models("agy", ".", {})
+
     def test_agy_models_ends_a_descendant_holding_stdout_open(self):
         # The descendant inherits stdout, so ending only the CLI leaves the read open.
         home = self.fake_cli(
@@ -1910,6 +1920,22 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models, {})
         self.assertLessEqual(checked, 800)
+
+    def test_read_codex_keeps_limits_when_the_model_list_reports_an_error(self):
+        limits = {"rateLimits": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
+        for listing in ({"data": [valid], "error": PRIVATE}, {"data": [valid, failed]}):
+            ask = Mock(side_effect=[{}, limits, listing])
+            with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+                usage, "rpc_client", return_value=(Mock(), ask)
+            ):
+                self.assertEqual(usage.read_codex(Mock()), (limits, {}))
 
     def test_read_codex_rejects_more_than_one_default_model(self):
         valid = {

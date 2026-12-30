@@ -254,6 +254,16 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_fetch_closes_an_unread_response_on_refusal(self):
+        stream = io.BytesIO(b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\nbusy")
+        self.connection.sock.makefile.return_value = stream
+        response = glm_usage.http.client.HTTPResponse(self.connection.sock)
+        response.begin()
+        self.connection.getresponse.return_value = response
+        self.invoke(b"", "--fetch", reason="rate limited")
+        self.assertTrue(stream.closed)
+        self.connection.close.assert_called_once_with()
+
     def test_fetch_names_the_host_when_dns_lookup_fails(self):
         self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
         self.invoke(envelope(SHORT), "--fetch", reason="Could not resolve api.z.ai. Check DNS")
@@ -941,6 +951,15 @@ class GlmTests(unittest.TestCase):
             reason="unrecognized",
         )
 
+    def test_missing_or_mistyped_model_period_fields(self):
+        for field, value in (("unit", "3"), ("number", 5.0)):
+            with self.subTest(field=field):
+                row = dict(SHORT)
+                del row[field]
+                self.invoke(envelope(row), "--summary", reason="unrecognized model quota")
+                row[field] = value
+                self.invoke(envelope(row, WEEK), "--fetch", *MAPS, reason="unrecognized")
+
     def test_unrecognized_model_period_count_reports_unrecognized_quota(self):
         for row in (dict(SHORT, number=1), dict(WEEK, number=2)):
             self.invoke(envelope(row), reason="unrecognized")
@@ -1021,6 +1040,18 @@ class GlmTests(unittest.TestCase):
             short = {"remaining_bps": 10000 - used * 100, "reset_at": NOW + 600}
             self.invoke(data, *MAPS, expected={"short": short, "week": week})
         self.assertEqual(names.fullmatch.call_count, 2)
+
+    def test_missing_or_malformed_limits_list_names_the_field(self):
+        for data in (
+            {"code": 200},
+            {"success": True, "data": None},
+            {"code": 200, "data": {}},
+            {"code": 200, "data": {"limits": PRIVATE}},
+            envelope(*([MCP] * 32), WEEK),
+        ):
+            with self.subTest(data=data):
+                self.invoke(data, reason="data.limits list with at most 32 entries")
+                self.invoke(data, "--fetch", *MAPS, reason="data.limits list with at most 32 entries")
 
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):

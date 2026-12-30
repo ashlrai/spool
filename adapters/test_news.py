@@ -1328,6 +1328,37 @@ class NpmRepairTests(unittest.TestCase):
         self.assertIn('"funding"', result["patch"])
 
 
+class RepairOrderTests(unittest.TestCase):
+    def test_every_registry_has_its_own_order(self):
+        for ecosystem, rising in {
+            "npm": ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1",
+                    "1.0.0", "1.9.0", "1.10.0", "9.3.4", "10.0.1"],
+            "Go": ["0.9.0", "v0.10.0-rc.1", "0.10.0", "v0.10.1"],
+            "PyPI": ["1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0b2", "1.0c1", "1.0rc2", "1.0", "1.0.post1.dev1", "1.0-1",
+                     "1.0.post2", "1.0.1", "1.2", "1.10", "1!0.5"],
+            "RubyGems": ["1.0.a", "1.0.b1", "1.0.b10", "1.0-rc.1", "1.0", "1.0.0.1", "1.2", "1.10"],
+        }.items():
+            keys = [news.version_order(version, ecosystem) for version in rising]
+            for version, below, above in zip(rising[1:], keys, keys[1:]):
+                with self.subTest(ecosystem, version=version):
+                    self.assertLess(below, above)
+        for ecosystem, one, two in [("npm", "1.0.0+a", "1.0.0"), ("PyPI", "1.0", "v1.0.0+local"), ("RubyGems", "1", "1.0")]:
+            self.assertEqual(*(news.version_order(version, ecosystem) for version in (one, two)))
+
+    def test_a_repair_never_goes_back_to_an_older_version(self):
+        def repaired(version, *fixed):
+            finding = {"package": "next", "version": version, "fixes": [{"status": "reported", "versions": list(fixed)}]}
+            tried = []
+            def test(clone, relative, name, fixed):
+                tried.append(fixed)
+                return {"status": "tested" if len(tried) == 2 else "tests_failed"}
+            with patch.object(news, "osv_matches", lambda *_: [[]]), patch.object(news, "repair_checkout") as checkout:
+                checkout.return_value.__enter__.return_value = "clone", "."
+                return news.repair_cause("app", finding, "npm", test)["status"], tried
+        self.assertEqual(repaired("9.1.0", "8.4.0", "10.0.1", "9.3.4"), ("tested", ["9.3.4", "10.0.1"]))
+        self.assertEqual(repaired("15.1.2", "12.3.5", "14.2.25"), ("no_fixed_version_listed", []))
+
+
 class DeepWikiTests(unittest.TestCase):
     """The answers of a server that speaks like DeepWiki. Nothing here connects to it."""
 
@@ -2049,7 +2080,7 @@ class NewsTests(unittest.TestCase):
         self.assertIn("update SOURCES in adapters/news.py. Otherwise try again later.", moved)
         self.assertIn("Could not read codex: OSError. Open " + news.SOURCES["codex"], failed)
         self.assertNotIn("private", failed)
-        with patch.object(news, "start", lambda _: news.Future()), patch.object(news, "TIMEOUT", 0), \
+        with patch.object(news, "start", lambda *_: news.Future()), patch.object(news, "TIMEOUT", 0), \
                 patch("builtins.print") as shown:
             self.assertEqual(news.main(["codex"]), 0)
         self.assertIn("Could not read codex: no reply within 0 s.", shown.call_args_list[0][0][0])
@@ -2084,7 +2115,18 @@ class NewsTests(unittest.TestCase):
             else:
                 self.assertRegex(got["day"], r"^20\d\d-\d\d-\d\d$")
                 self.assertTrue(got["text"].startswith("Up to $1,000 a month, or US$20. Ultra plan more"))
-                self.assertEqual(len(got["text"]), news.PAGE)
+                self.assertEqual(len(got["text"]) // 10, news.PAGE // 10 - 1)
+
+    def test_an_agent_reads_the_amounts_far_down_a_long_page(self):
+        far = "word " * 3000 + "You get $120 each month, up to $500. " + "word " * 3000 + "Until then 15% more. "
+        got = news.excerpt(far)
+        self.assertLessEqual(len(got), news.PAGE)
+        self.assertTrue(got.startswith("word word"))
+        self.assertIn("You get $120 each month, up to $500. word", got)
+        self.assertIn("Until then 15% more.", got)
+        # No amount is cut, however many there are.
+        many = news.excerpt("$1,234,567 " * 3000)
+        self.assertEqual((len(many) <= news.PAGE, set(many.split())), (True, {"$1,234,567"}))
 
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),
@@ -2103,6 +2145,22 @@ class NewsTests(unittest.TestCase):
         titles = [e["title"] for e in self.read("claude-api", page)["entries"]]
         self.assertIn("December 9, 2026", titles)
         self.assertNotIn("December 1, 2026", titles)
+
+    def test_a_long_time_without_a_look_loses_nothing(self):
+        page = json.dumps([{"name": f"v1.{n}.0", "body": "x", "published_at":
+                            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - n * 86400))} for n in range(40)])
+        with patch.object(news, "fetch", lambda _: page), patch("builtins.print") as shown:
+            for name, count in ("ollama", 15), (f"ollama@{int(NOW - 30 * 86400)}", 31), (f"ollama@{int(NOW)}", 15):
+                with self.subTest(name):
+                    self.assertEqual(news.main([name]), 0)
+                    found = json.loads(shown.call_args[0][0])["sources"]["ollama"]["entries"]
+                    self.assertEqual(len(found), count, [e["title"] for e in found])
+
+    def test_a_release_that_github_marks_as_a_preview_is_not_news(self):
+        row = {"name": "v0.20.0", "published_at": "2026-12-20T00:00:00Z", "body": "x", "prerelease": True}
+        self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
+        row["prerelease"] = False
+        self.assertEqual(len(self.read("ollama", json.dumps([row]))["entries"]), 1)
 
     def test_a_page_without_dates_gives_its_newest_64_and_none_of_them_twice(self):
         versions = [99, *range(99, 0, -1)]

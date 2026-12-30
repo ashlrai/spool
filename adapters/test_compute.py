@@ -600,6 +600,19 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["pressure"], "unknown")
         self.assertEqual(row["memory_pressure"], "normal")
 
+    def test_stale_samples_only_repeat_the_snapshot_for_mac_memory(self):
+        for platform, count in (("linux", 1), ("windows", 1), ("macos", 2)):
+            host = Fixture()
+            host.platform = platform
+            with patch.object(host, "snapshot", wraps=host.snapshot) as snapshot, \
+                    patch.object(m, "disk_fields", return_value={"disk_pressure": "normal"}):
+                row = sample(host, 2.5)
+            self.assertEqual(snapshot.call_count, count, platform)
+            self.assertIsNone(row["cpu_busy_bps"])
+            self.assertIsNone(row["swap_in_bytes_per_sec"])
+            self.assertIsNone(row["swap_out_bytes_per_sec"])
+            self.assertEqual(row["ram_available_bytes"], 4 * m.GIB)
+
     def test_a_late_wake_up_on_a_saturated_machine_still_reports_pressure(self):
         def read(seconds):
             host = Fixture()
@@ -1417,7 +1430,17 @@ class ComputeTests(unittest.TestCase):
                 patch.object(m, "collect", return_value={"version": 1}):
             self.assertEqual(m.main(), 1)
         self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
-                                         "because the reader closed the pipe.\n")
+                                         "because the reader closed the pipe. "
+                                         "Redirect stdout to a writable file and try again.\n")
+
+    def test_a_broken_pipe_on_flush_explains_how_to_retry(self):
+        out, err = Mock(closed=False), io.StringIO()
+        out.flush.side_effect = BrokenPipeError("private path")
+        with patch.object(m, "collect", return_value={"disk_pressure": "normal"}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(m.main(["--disk-only"]), 1)
+        self.assertIn("Redirect stdout to a writable file and try again.", err.getvalue())
+        self.assertNotIn("private", err.getvalue())
 
     def test_a_full_output_device_is_explained_instead_of_crashing(self):
         class Full:
@@ -1718,6 +1741,11 @@ class ComputeTests(unittest.TestCase):
         for text in ("alex@example.org", "Model X (Alex+work@lab.example.COM)"):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("Example CPU@3.20GHz"), "Example CPU@3.20GHz")
+
+    def test_label_drops_home_directory_paths(self):
+        for path in ("/home/alex", "/Users/alex", r"C:\Users\alex", "C:/users/alex"):
+            self.assertIsNone(m.label(f"Model X ({path})"), path)
+        self.assertEqual(m.label("Model X Home/Pro"), "Model X Home/Pro")
 
     def test_label_drops_login_and_logon_names(self):
         for text in ("login-of-alex", "Model X (Login: alex)", "Model X (Logon: alex)"):
