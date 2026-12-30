@@ -385,6 +385,13 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
         self.assertFalse(self.output.exists())
 
+    def test_nonbreaking_space_does_not_close_a_fence(self):
+        for mark in ("```", "~~~"):
+            chosen = ["# Summary", mark, mark + "\u00a0", mark + " \t", ANS]
+            lines = chosen + ["# Other", "PRIVATE_OTHER"]
+            with self.subTest(mark=mark):
+                self.assertEqual(converter.section(lines, "Summary"), chosen)
+
     def test_inline_code_line_does_not_extend_selected_section(self):
         chosen = "# Summary\n```sh\n# Other\n```\n```spool status``` shows it.\n" + ANS
         self.note.write_text(chosen + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
