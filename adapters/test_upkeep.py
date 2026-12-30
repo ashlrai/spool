@@ -2198,6 +2198,12 @@ time.sleep(60)"""
         self.assertEqual(images, ["/usr/bin/node", "/nowhere/gemini.js"])
         self.assertEqual(args.tell(), 8192)
 
+    def test_node_loader_options_do_not_hide_the_script(self):
+        loader = str(self.root / "loader.mjs")
+        script = str(self.bin / "gemini")
+        for flag in ("--loader", "--experimental-loader"):
+            self.assertEqual(u.node_script([flag, loader, script]), [script], flag)
+
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):
             self.assertEqual(u.node_script([flag, "/PRIVATE/"]), [], flag)
