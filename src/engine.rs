@@ -35,22 +35,22 @@ use std::{
 /// What a worker says when it has no answer, and where it got stuck.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt {
+pub(crate) struct Receipt {
     version: u8,
     status: String,
     #[serde(default)]
-    stage: Option<String>,
+    pub(crate) stage: Option<String>,
     /// When the limit that stopped it starts over.
     #[serde(default)]
-    resets_at: Option<u64>,
+    pub(crate) resets_at: Option<u64>,
     /// Whether only its model is at that limit, and not its account.
     #[serde(default)]
-    of: Option<Of>,
+    pub(crate) of: Option<Of>,
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Of {
+pub(crate) enum Of {
     Model,
 }
 
@@ -272,7 +272,7 @@ impl Outcome {
     }
 }
 
-fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> Option<Receipt> {
+pub(crate) fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> Option<Receipt> {
     receipt(raw, "quota_paused").filter(|_| code == Some(75))
 }
 
@@ -290,7 +290,7 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
             .all(|flag| worker.command.iter().any(|arg| arg == flag))
 }
 
-fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
+pub(crate) fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
     let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
     let known = said.stage.as_deref().is_none_or(valid_stage);
     let paused = status == "quota_paused";

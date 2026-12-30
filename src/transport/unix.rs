@@ -16,6 +16,8 @@ static GROUPS: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
 static STARTING: AtomicUsize = AtomicUsize::new(0);
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 static WATCHING: AtomicBool = AtomicBool::new(false);
+/// Whether something has to be taken back before a signal ends Spool.
+static LINGERS: AtomicBool = AtomicBool::new(false);
 /// Ctrl-C, a request to end, and a terminal that closes. Then what each did before.
 const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 static BEFORE: [AtomicUsize; SIGNALS.len()] = [const { AtomicUsize::new(0) }; SIGNALS.len()];
@@ -43,6 +45,9 @@ impl Starting {
 impl Drop for Starting {
     fn drop(&mut self) {
         STARTING.fetch_sub(1, Ordering::SeqCst);
+        if interrupted() {
+            stop_running();
+        }
         leave_if_interrupted();
     }
 }
@@ -82,10 +87,15 @@ pub(super) fn interrupted() -> bool {
     SIGNAL.load(Ordering::SeqCst) != 0
 }
 
+/// Whether a signal came and what runs now still takes something back.
+pub(super) fn lingers() -> bool {
+    interrupted() && LINGERS.load(Ordering::SeqCst)
+}
+
 /// `spool check` leaves with the code that a shell expects, everything else by the signal.
 pub(super) fn leave_if_interrupted() {
     let signal = SIGNAL.load(Ordering::SeqCst);
-    if signal == 0 {
+    if signal == 0 || lingers() {
         return;
     }
     while STARTING.load(Ordering::SeqCst) > 0 {
@@ -124,6 +134,12 @@ extern "C" fn on_signal(signal: libc::c_int) {
     if again {
         // SAFETY: async-signal-safe, as everything here.
         unsafe { libc::_exit(128 + signal) };
+    }
+    if LINGERS.load(Ordering::SeqCst) {
+        // Long enough for an agent to end and for GitHub to hear of it.
+        // SAFETY: async-signal-safe, and no other alarm is set.
+        unsafe { libc::alarm(60) };
+        return;
     }
     if starting || WATCHING.load(Ordering::SeqCst) {
         // Another thread leaves in a moment. If that one hangs, this ends Spool.
@@ -169,6 +185,15 @@ pub(super) fn ends_with_spool<T>(run: impl FnOnce() -> T) -> T {
     let before = CHECKS.replace(true);
     let out = run();
     CHECKS.set(before);
+    out
+}
+
+pub(super) fn takes_back<T>(run: impl FnOnce() -> T) -> T {
+    LINGERS.store(true, Ordering::SeqCst);
+    listen();
+    let out = run();
+    LINGERS.store(false, Ordering::SeqCst);
+    leave_if_interrupted();
     out
 }
 
