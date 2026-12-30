@@ -33,6 +33,7 @@ if not globals().get("READY"):
 
 LIMIT = 16 * 1024 * 1024
 MAX_ITEMS = 128
+MAX_LABEL_LENGTH = 128
 MAX_ROWS = 1024
 MAX_PAGES = 16
 LIVE_TIMEOUT = 72
@@ -133,7 +134,7 @@ def decode(raw):
 
 
 def label(name):
-    if not isinstance(name, str) or not name.isascii() or len(name) > 128:
+    if not isinstance(name, str) or not name.isascii() or len(name) > MAX_LABEL_LENGTH:
         return None
     return ALIASES.get(name) or ALIASES.get(name.lower().translate(NORMALIZE))
 
@@ -222,8 +223,11 @@ def plugin(name, row):
 
 def claude_plugins(raw):
     def project(row):
-        require(isinstance(row["id"], str))
-        return plugin(row["id"].partition("@")[0], row)
+        name = row["id"]
+        require(isinstance(name, str))
+        # A longer prefix cannot match a public label.
+        end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
+        return plugin(name[:end] if end >= 0 else name, row)
 
     return collect(decode(raw), project)
 
