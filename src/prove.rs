@@ -142,9 +142,23 @@ pub(crate) fn size<T: AsRef<[u8]>>(files: &BTreeMap<String, T>) -> (usize, usize
 
 /// Written afresh rather than copied. A copy can keep an older modification
 /// time, and a build tool would then test what it built a moment ago. It would
-/// also replace the mode of a script the project marks as executable.
+/// also replace the mode of a script the project marks as executable. Only a file
+/// that was not there yet takes that mark with it.
 fn place(from: &Path, to: &Path) -> Result<()> {
-    Ok(fs::write(to, fs::read(from)?)?)
+    let new = !to.exists();
+    fs::write(to, fs::read(from)?)?;
+    #[cfg(unix)]
+    if new {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path| fs::metadata(path).map(|m| m.permissions().mode());
+        let runs = mode(from)? & 0o111;
+        if runs != 0 {
+            fs::set_permissions(to, fs::Permissions::from_mode(mode(to)? | runs))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = new;
+    Ok(())
 }
 
 fn copy(from: &Path, to: &Path) -> Result<()> {

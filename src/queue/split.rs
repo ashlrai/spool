@@ -7,7 +7,7 @@ use crate::{
     engine::Engine,
     health, patch,
     spec::InputSizes,
-    store::{Record, lock_run, tree_hash},
+    store::{Record, keep_candidate, lock_run},
 };
 const PLAN: &str = "split.json";
 
@@ -124,21 +124,68 @@ pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>
     Ok(told)
 }
 
-/// What became of the smaller jobs of a split one, and what each has used.
-pub(super) fn parts(queue: &Queue, id: &str) -> Result<Option<Map<Value>>> {
+/// The smaller jobs that there are now of a split one.
+pub(super) fn known(queue: &Queue, id: &str) -> Result<Vec<String>> {
     let path = queue.path(id).join(PLAN);
     if !path.is_file() {
-        return Ok(None);
+        return Ok(vec![]);
     }
     let plan: Plan = read(&path)?;
-    let mut rows = Map::new();
-    for part in plan.children.into_iter().chain([plan.join]) {
-        if queue.has_job(&part)? {
-            let now = queue.get(&part)?;
-            rows.insert(part, json!({"status":now.status,"units":now.units}));
+    let all = plan.children.into_iter().chain([plan.join]);
+    all.filter_map(|part| match queue.has_job(&part) {
+        Ok(true) => Some(Ok(part)),
+        Ok(false) => None,
+        Err(why) => Some(Err(why)),
+    })
+    .collect()
+}
+
+/// The split job that this name belongs to, also while its last job is still to come.
+pub(super) fn owner<'a>(queue: &Queue, id: &'a str) -> Option<&'a str> {
+    let mut jobs = id.match_indices('-').map(|(at, _)| &id[..at]);
+    jobs.find(|job| {
+        let plan = read::<Plan>(&queue.path(job).join(PLAN));
+        plan.is_ok_and(|plan| {
+            plan.children
+                .iter()
+                .chain([&plan.join])
+                .any(|part| part == id)
+        })
+    })
+}
+
+/// What a person said about a job holds for its smaller ones too: its place in line and the
+/// notes for its agents. Somebody has to hold the edit lock.
+pub(super) fn pass_on(queue: &Queue, id: &str) -> Result<()> {
+    let parts = known(queue, id)?;
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let first = queue.get(id)?.first;
+    let notes = queue.notes(id)?;
+    for part in parts {
+        let old = queue.get(&part)?;
+        if old.first != first && old.waits() {
+            let mut next = old.clone();
+            next.first = first;
+            queue.save_receipt(&old, &next)?;
+        }
+        for note in &notes {
+            // One that has ended needs none, and one that has too many keeps those.
+            let _ = queue.put_note(&part, note.text.clone());
         }
     }
-    Ok(Some(rows))
+    Ok(())
+}
+
+/// What became of the smaller jobs of a split one, and what each has used.
+pub(super) fn parts(queue: &Queue, id: &str) -> Result<Option<Map<Value>>> {
+    let mut rows = Map::new();
+    for part in known(queue, id)? {
+        let now = queue.get(&part)?;
+        rows.insert(part, json!({"status":now.status,"units":now.units}));
+    }
+    Ok((!rows.is_empty()).then_some(rows))
 }
 
 /// Keep a split parent off the dispatch path. Finish it when the last job has
@@ -260,6 +307,7 @@ pub(super) fn begin(
                     "{why}\nSplit into smaller jobs with the same checks."
                 ));
                 queue.replace(entry, &next, None, None)?;
+                told_before(queue, &next)?;
             }
             queue.note_split(&entry.id);
             return Ok(true);
@@ -302,7 +350,18 @@ pub(super) fn begin(
     ));
     queue.replace(entry, &next, None, None)?;
     queue.note_split(&entry.id);
+    told_before(queue, &next)?;
     Ok(true)
+}
+
+/// Tells the smaller jobs what a person said before there were any.
+fn told_before(queue: &Queue, entry: &Entry) -> Result<()> {
+    let told = {
+        let _lock = queue.edit()?;
+        pass_on(queue, &entry.id)
+    };
+    // It concerns only this job. The others go on.
+    told.or_else(|error| hold(queue, entry, &error))
 }
 
 fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
@@ -420,14 +479,7 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
                 tokens: None,
             },
         );
-        let staged = tempfile::tempdir_in(&dir)?;
-        snapshot.mission.place(staged.path(), &after)?;
-        let dest = dir.join("candidate");
-        if dest.try_exists()? {
-            ensure!(tree_hash(&dest)? == sha, "candidate drift");
-        } else {
-            rename(staged.path(), &dest)?;
-        }
+        keep_candidate(&dir, &snapshot.mission, &after)?;
         rec.event(
             &dir,
             "check",
@@ -538,7 +590,8 @@ fn publish_join(queue: &Queue, pool: &Pool, parent: &Entry, plan: &Plan) -> Resu
     frozen.root = snapshot.root;
     be_piece(queue, &mut frozen, parent, true)?;
     queue.publish(plan.join.clone(), parent.priority, frozen)?;
-    Ok(())
+    let _lock = queue.edit()?;
+    pass_on(queue, &parent.id)
 }
 
 /// Says of what it is a piece, and what its agent should do differently than an earlier job.

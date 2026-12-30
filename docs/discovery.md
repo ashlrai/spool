@@ -89,6 +89,8 @@ change the profile, a mission or a check. While all of these and the files stay
 the same, a failure is handed in once. `--feed NAME=PROFILE` adds another profile with a
 budget of its own. One shift takes up to eight.
 
+Take the results one after the other, also where one changes a file that another one reads.
+
 You may edit the pool meanwhile, also while a shift runs. A campaign goes on with the budget it
 has left, as long as the pool leaves it what it began with and allows no more: the same workers,
 actions, check settings and accounts, and no higher `limit`. More or fewer `slots`, a lower

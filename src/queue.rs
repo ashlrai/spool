@@ -333,6 +333,11 @@ impl Entry {
         )
     }
 
+    /// Whether it has a place in line.
+    fn waits(&self) -> bool {
+        self.resumable() && !matches!(self.status, Status::Running | Status::Uncertain)
+    }
+
     /// Whether it was approved for one version of the pool: a step of a plan, a find or
     /// a message of a team. Any other job outlives an edit of the pool.
     fn pinned(&self) -> bool {
@@ -1149,6 +1154,9 @@ impl Queue<'_> {
         let id = submission.id.as_deref().context("missing ID")?;
         validate_id(id)?;
         ensure!(!discover::reserved(id), "reserved discovery ID");
+        if let Some(job) = split::owner(self, id) {
+            bail!("a part of {job} has this name. Use a new ID");
+        }
         let mission = submission.mission.as_ref().context("missing mission")?;
         let snapshot = Snapshot::capture(mission, pool)?;
         let identity = &snapshot.identity;
@@ -1416,23 +1424,8 @@ impl Queue<'_> {
         let stage = tempfile::tempdir_in(&self.dir)?;
         let root = stage.path().join("source");
         snapshot.mission.place(&root, &snapshot.files)?;
-        // Flush the frozen inputs before publishing the receipt, each folder
-        // once and the drive itself once.
-        let mut folders = std::collections::BTreeSet::new();
-        for file in snapshot.files.keys() {
-            let path = root.join(file);
-            sync_file(&File::options().write(true).open(&path)?)?;
-            folders.extend(
-                path.ancestors()
-                    .skip(1)
-                    .take_while(|p| p.starts_with(&root))
-                    .map(Path::to_owned),
-            );
-        }
-        #[cfg(unix)]
-        for dir in &folders {
-            sync_file(&File::open(dir)?)?;
-        }
+        // Flush the frozen inputs before publishing the receipt, and the drive itself once.
+        sync_tree(&root, &snapshot.files, sync_file)?;
         sync_directory(&root)?;
         save(&stage.path().join("root.json"), &snapshot.root)?;
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
@@ -1587,7 +1580,7 @@ impl Queue<'_> {
         let _lock = self.edit()?;
         let old = self.get(id)?;
         ensure!(
-            old.resumable() && !matches!(old.status, Status::Running | Status::Uncertain),
+            old.waits(),
             "only a job that waits has a place in line. A held one gets it back with spool \
              queue retry"
         );
@@ -1600,6 +1593,7 @@ impl Queue<'_> {
             e.first = Some(since.as_nanos().try_into()?);
         }
         self.save_receipt(&old, &e)?;
+        split::pass_on(self, id)?;
         Ok(serde_json::to_value(e)?)
     }
 
@@ -1955,6 +1949,12 @@ pub(crate) fn activity(
 pub(crate) fn can_return(state: &Path, id: &str) -> bool {
     let began = run_dir(state, &format!("q-{id}")).is_ok_and(|dir| dir.exists());
     !began && improve::origin(&improve::loops(state), id).is_none()
+}
+
+/// Whether somebody has put this job before all others.
+pub(crate) fn is_first(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.first.is_some())
 }
 
 /// A job that was queued for an answer waits for the person again.

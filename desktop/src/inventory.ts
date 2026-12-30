@@ -98,6 +98,7 @@ const reasons:[RegExp,string,string?][]=[
   [/model_missing/,'Its model was not found','Load it, or name another one in the pool file.'],
   [/settings_missing/,'Its settings are missing'],
   [/workspace_invalid/,'Its folder cannot be used'],
+  [/project_invalid/,'Its project cannot be used','It has to be the top folder of a Git repository with a commit.'],
   [/placeholder/,'It is not set up yet','Fill in its command in the pool file.'],
   [/worker_unavailable/,'It did not answer'],
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],

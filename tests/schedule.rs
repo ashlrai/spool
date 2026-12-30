@@ -123,9 +123,7 @@ fn an_approved_mission_that_is_due_gets_into_the_queue_once() {
     );
 }
 
-#[test]
-fn an_approved_schedule_edit_wakes_the_waiting_command() {
-    let example = Example::new("");
+fn approve_while_waiting(example: &Example, before_approval: impl FnOnce()) -> String {
     let file = example.root().join("nightly.json");
     let mut approved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     let out = example.run(&["schedule", "nightly.json"]);
@@ -133,10 +131,15 @@ fn an_approved_schedule_edit_wakes_the_waiting_command() {
     approved["schedules"].as_array_mut().unwrap().pop();
 
     thread::scope(|scope| {
-        let waiting =
-            scope.spawn(|| example.run(&["schedule", "nightly.json", "--for-seconds", "20"]));
+        let waiting = scope.spawn(|| {
+            example
+                .command(&["schedule", "nightly.json", "--for-seconds", "20"])
+                .output()
+                .unwrap()
+        });
         thread::sleep(Duration::from_secs(2));
         assert_eq!(example.jobs(), 0);
+        before_approval();
         let replacement = file.with_extension("tmp");
         fs::write(&replacement, approved.to_string()).unwrap();
         fs::rename(replacement, file).unwrap();
@@ -148,15 +151,49 @@ fn an_approved_schedule_edit_wakes_the_waiting_command() {
             jobs = example.jobs();
         }
         example.run(&["stop"]);
-        let result = waiting.join().unwrap();
+        let output = waiting.join().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{error}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(jobs, 1, "no job within ten seconds: {result}");
+        let job = result["added"][0].as_str().unwrap();
+        assert_eq!(result["added"], json!([job]));
+        assert_eq!(example.run(&["status", job])["status"], "queued");
         assert_eq!(
             result["schedules"],
-            json!({
-                "tidy": {"state":"queued", "job":result["added"][0]}
-            })
+            json!({"tidy": {"state":"queued", "job":job}})
         );
+        error
+    })
+}
+
+#[test]
+fn an_approved_schedule_edit_wakes_the_waiting_command() {
+    approve_while_waiting(&Example::new(""), || {});
+}
+
+#[test]
+fn a_waiting_schedule_recovers_after_an_invalid_edit() {
+    let example = Example::new("");
+    let file = example.root().join("nightly.json");
+    let error = approve_while_waiting(&example, || {
+        fs::write(&file, "{").unwrap();
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(example.jobs(), 0);
     });
+    // A watcher that overlooked the broken file could also have queued the job.
+    assert_eq!(error.matches("invalid").count(), 1, "{error}");
+
+    fs::write(file, "{").unwrap();
+    let start = Instant::now();
+    let out = example
+        .command(&["schedule", "nightly.json", "--for-seconds", "20"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("invalid"), "{error}");
 }
 
 #[test]
