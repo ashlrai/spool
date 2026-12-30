@@ -9,6 +9,7 @@ use std::{
 };
 
 mod first;
+pub(super) use first::Line;
 
 #[derive(Clone)]
 pub(super) struct Tree {
@@ -22,12 +23,6 @@ pub(super) struct Tree {
     pub(super) elsewhere: bool,
     /// Other computers of this person that may run some of the checks.
     pub(super) hosts: Vec<String>,
-}
-
-/// One fixed history entry and its extracted binary patch.
-pub(super) struct ReplayInput {
-    id: String,
-    change: (Vec<u8>, String),
 }
 
 /// Nothing can be put on commits that fail by themselves.
@@ -499,45 +494,6 @@ impl Tree {
 
     /// Prepare the immutable inputs once for a search. Reordering borrows the
     /// same binary patches, including when a dependency invalidates a hint.
-    pub(super) fn step_patches(&self, own: &[(String, String)]) -> Result<Vec<ReplayInput>> {
-        own.iter()
-            .map(|(id, text)| {
-                Ok(ReplayInput {
-                    id: id.clone(),
-                    change: (self.patch(id, false)?, text.clone()),
-                })
-            })
-            .collect()
-    }
-
-    /// What makes `head` out of `base`, change by change: a commit without any
-    /// of them, with the first one, with the first two and so on, and those in
-    /// `last` on top. None if the end is not the same as `head`, because then
-    /// they say nothing about it.
-    pub(super) fn replay_steps(
-        &self,
-        base: &str,
-        head: &str,
-        patches: &[ReplayInput],
-        last: &[String],
-    ) -> Result<Option<Vec<String>>> {
-        let mut order: Vec<_> = patches.iter().collect();
-        order.sort_by_key(|input| last.contains(&input.id));
-        let files = |commit: &str| self.text(&["rev-parse", &format!("{commit}^{{tree}}")]);
-        let none = ["commit-tree", &files(base)?, "-p", base, "-m", "No change"];
-        let mut steps = vec![self.text(&none)?];
-        let made = self.stack_iter(
-            &steps[0],
-            order.into_iter().map(|input| &input.change),
-            false,
-        );
-        self.text(&["reset", "--hard", "HEAD"])?;
-        steps.extend(made?.into_iter().flatten());
-        let same =
-            steps.len() == patches.len() + 1 && files(&steps[patches.len()])? == files(head)?;
-        Ok(same.then_some(steps))
-    }
-
     /// What `git diff-tree` says about each of these commits, or only about some files of them.
     /// One call is for many, because Git takes longer to start than to answer.
     fn tell(
@@ -1386,50 +1342,8 @@ pub(super) enum Landing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-
-    #[test]
-    fn replay_inputs_survive_a_failed_dependency_order() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let tree = Tree {
-            dir: dir.path().into(),
-            branch: "fixture".into(),
-            strict: true,
-            elsewhere: false,
-            hosts: vec![],
-        };
-        tree.text(&["init", "-q"])?;
-        let file = dir.path().join("example.txt");
-        std::fs::write(&file, "base\n")?;
-        tree.text(&["add", "example.txt"])?;
-        tree.text(&["commit", "-qm", "base"])?;
-        let base = tree.head()?;
-        std::fs::write(&file, "dependency\n")?;
-        tree.text(&["commit", "-qam", "first"])?;
-        let first = tree.head()?;
-        std::fs::write(&file, "dependent change\n")?;
-        tree.text(&["commit", "-qam", "second"])?;
-        let head = tree.head()?;
-        let own = tree.every(&format!("{base}..{head}"))?;
-        let inputs = tree.step_patches(&own)?;
-        assert_eq!(inputs.len(), 2);
-        assert!(
-            tree.replay_steps(&base, &head, &inputs, std::slice::from_ref(&first))?
-                .is_none()
-        );
-        assert_eq!(tree.head()?, head);
-        let steps = tree
-            .replay_steps(&base, &head, &inputs, &[])?
-            .context("valid replay")?;
-        assert_eq!(steps.len(), 3);
-        let files = |id: &str| tree.text(&["rev-parse", &format!("{id}^{{tree}}")]);
-        assert_eq!(files(&steps[1])?, files(&first)?);
-        assert_eq!(files(&steps[2])?, files(&head)?);
-        assert_eq!(tree.head()?, head);
-        assert_eq!(std::fs::read_to_string(file)?, "dependent change\n");
-        Ok(())
-    }
 
     #[test]
     fn oversized_history_keeps_the_order_and_complete_messages() -> Result<()> {
@@ -1592,13 +1506,13 @@ mod tests {
     }
 
     /// A branch with many changes to files of their own, beside a project that moved on.
-    struct Long {
+    pub(in crate::queue) struct Long {
         _dir: tempfile::TempDir,
-        tree: Tree,
+        pub(in crate::queue) tree: Tree,
     }
 
     impl Long {
-        fn new() -> Result<Self> {
+        pub(in crate::queue) fn new() -> Result<Self> {
             let dir = tempfile::tempdir()?;
             // Others can stand beside it.
             let tree = Tree {
@@ -1619,7 +1533,11 @@ mod tests {
         }
 
         /// Commit files that are written anew, and those that get other words in one line.
-        fn change(&self, title: &str, files: &[(&str, &str)]) -> Result<String> {
+        pub(in crate::queue) fn change(
+            &self,
+            title: &str,
+            files: &[(&str, &str)],
+        ) -> Result<String> {
             for (name, text) in files {
                 let path = self.tree.dir.join(name);
                 let text = match text.split_once(" => ") {
@@ -1633,7 +1551,7 @@ mod tests {
             self.tree.head()
         }
 
-        fn many(&self, name: &str) -> Result<()> {
+        pub(in crate::queue) fn many(&self, name: &str) -> Result<()> {
             (0..40).try_for_each(|n| {
                 let file = format!("{name}{n}");
                 self.change(&format!("Add {file}"), &[(&file, "x\n")])
@@ -1641,7 +1559,7 @@ mod tests {
             })
         }
 
-        fn upstream(&self, files: &[(&str, &str)]) -> Result<String> {
+        pub(in crate::queue) fn upstream(&self, files: &[(&str, &str)]) -> Result<String> {
             self.tree.text(&["switch", "-q", "main"])?;
             let base = self.change("Move on", files)?;
             self.tree.text(&["switch", "-q", "own"])?;
@@ -1652,7 +1570,7 @@ mod tests {
             fs::read_to_string(self.tree.dir.join(name)).unwrap_or_default()
         }
 
-        fn objects(&self) -> Result<usize> {
+        pub(in crate::queue) fn objects(&self) -> Result<usize> {
             let count = self.tree.text(&["count-objects"])?;
             Ok(count.split(' ').next().context("a count")?.parse()?)
         }
