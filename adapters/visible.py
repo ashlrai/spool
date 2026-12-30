@@ -404,10 +404,11 @@ def _read(browser, script, url, limit, *extra):
             reader.join()
             if errors:
                 raise errors[0]
-            if status != 0:
-                raise _ReadFailed()
     except OSError:
-        raise _ReadFailed() from None
+        # A failed kill can retain the original timeout and its command.
+        status = None
+    if status != 0:
+        raise _ReadFailed()
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
     try:
         result = data[:-1].decode("utf-8")
