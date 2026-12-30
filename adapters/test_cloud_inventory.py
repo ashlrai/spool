@@ -590,6 +590,13 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
 
+    def test_closed_stdout_stream_reports_the_interrupted_write(self):
+        stdout = open(os.devnull, "w")
+        stdout.close()
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+
     def test_closed_stdout_pipe_reports_the_interrupted_write(self):
         read_end, write_end = os.pipe()
         os.close(read_end)
