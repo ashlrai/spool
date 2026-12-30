@@ -1309,7 +1309,7 @@ fn look(
     queue: &Queue,
     pool: &Pool,
     opts: &Options,
-    (active, full): (&[Slot], bool),
+    (active, full, over): (&[Slot], bool, Option<&'static str>),
     cache: &Checks,
     disks: &Keeper,
     issues: usize,
@@ -1363,6 +1363,7 @@ fn look(
         waiting: waiting.collect(),
         issues,
         paused: queue.paused()?,
+        over,
         full,
     }))
 }
@@ -1582,6 +1583,9 @@ fn consume(
             let new =
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
+            // Every place waits for the last job, so each stops after the call that runs.
+            // The next version goes on with it.
+            queue.changing.store(pause, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
                 stopping = true;
@@ -2097,7 +2101,12 @@ fn consume(
             }
             if record.due() || started {
                 // A look that fails now must not end the shift.
-                let jobs = (&active[..], room(&active) == 0);
+                let over = match pause {
+                    true => Some(places::NEW_VERSION),
+                    false if stopping || timed && Instant::now() >= end => Some(places::SHIFT_ENDS),
+                    false => None,
+                };
+                let jobs = (&active[..], room(&active) == 0, over);
                 let (disks, issues) = (&beside.disks, looker.issues());
                 let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
                 record.turn(seen.unwrap_or_default());
