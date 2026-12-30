@@ -405,7 +405,10 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "b"}), reply)
 
     def test_only_a_second_attempt_hears_that_one_was_not_accepted(self):
-        for stage, more, first in ("baseline", {}, True), ("retry", {}, False), ("baseline", dict(proposal_rejections=["It was cut off."]), False):
+        for stage, more, first in (
+            ("baseline", {}, True), ("baseline", dict(proposal_rejections=[]), True),
+            ("retry", {}, False), ("baseline", dict(proposal_rejections=["It was cut off."]), False),
+        ):
             with self.subTest(stage, more=more):
                 self.work("pass", feedback=json.dumps(dict(version=1, stage=stage, hints=["The sum is wrong."], **more)))
                 self.assertIn("The sum is wrong.", self.seen["said"])

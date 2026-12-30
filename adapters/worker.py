@@ -2208,7 +2208,7 @@ def hands_prompt(request, args, apps):
         parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
     if request["feedback"]:
         said = model_feedback(request)
-        first = isinstance(said, dict) and said["stage"] == "baseline" and "proposal_rejections" not in said
+        first = isinstance(said, dict) and said["stage"] == "baseline" and not said.get("proposal_rejections")
         what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
         parts.append(f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()
