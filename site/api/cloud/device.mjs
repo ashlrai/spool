@@ -2,6 +2,9 @@ import {createHash, randomBytes} from 'node:crypto'
 import {currentSession} from '../../lib/account.mjs'
 import {sha256} from '../../lib/cloud.mjs'
 import {memoryStore, openStore} from '../../lib/store.mjs'
+import {resetState, standIn, useStore} from './state.mjs'
+
+export {standIn, useStore}
 
 const store = {
   logins: new Map(),
@@ -22,10 +25,18 @@ export function reset() {
   store.beats.clear()
   store.checkpoints.clear()
   accounts = memoryStore()
+  resetState()
 }
 
 export function memory() {
   return store
+}
+
+export function forget() {
+  store.factories.clear()
+  store.leases.clear()
+  store.beats.clear()
+  store.checkpoints.clear()
 }
 
 export function accountStore() {
