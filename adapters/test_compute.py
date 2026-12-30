@@ -1765,6 +1765,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(f"Model X ({path})"), path)
         self.assertEqual(m.label("Model X Home/Pro"), "Model X Home/Pro")
 
+    def test_label_drops_explicit_user_and_owner_fields(self):
+        for text in ("User: alex", "Model X (USER = alex)", "Owner=Alex", "Model X (owner : Alex)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Multi-User Workstation"), "Multi-User Workstation")
+
     def test_label_drops_login_and_logon_names(self):
         for text in ("login-of-alex", "Model X (Login: alex)", "Model X (Logon: alex)"):
             self.assertIsNone(m.label(text), text)
