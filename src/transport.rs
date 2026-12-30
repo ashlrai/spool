@@ -182,6 +182,24 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
     serde_json::from_slice(raw).ok()
 }
 
+/// What another computer printed, from its answer on. A shell there can greet at every
+/// login, as in the images of a company. A line that begins with `{` is no greeting.
+pub(crate) fn after_greeting(mut said: Vec<u8>) -> Vec<u8> {
+    if !said.trim_ascii_start().starts_with(b"{")
+        && let Some(end) = said.windows(2).position(|two| two == b"\n{")
+    {
+        said.drain(..=end);
+    }
+    said
+}
+
+/// What else can hide the answer of another computer, for a person.
+pub(crate) fn hidden(host: &str) -> String {
+    format!(
+        "Text that {host} prints at login, from its ~/.bashrc or ~/.zshenv, can hide the answer."
+    )
+}
+
 pub struct Output {
     pub success: bool,
     pub code: Option<i32>,
@@ -327,9 +345,15 @@ pub fn worker(
         command.env("SPOOL_APPS", hands);
     }
     let here = r.computer() == Some(crate::fleet::LOCAL);
+    let answer = |mut out: Output| {
+        if r.host.is_some() {
+            out.stdout = after_greeting(out.stdout);
+        }
+        out
+    };
     let Some(mut ear) = ear else {
         let end = End { wish: None, here };
-        return watch(command, input, timeout_ms, limit, None, Some(end), None);
+        return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -368,7 +392,7 @@ pub fn worker(
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
-    out
+    out.map(answer)
 }
 
 pub fn invoke(

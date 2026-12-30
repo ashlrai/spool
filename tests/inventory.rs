@@ -252,6 +252,14 @@ mod transport {
 
     pub const PYTHON: &str = "python3";
 
+    pub fn after_greeting(said: Vec<u8>) -> Vec<u8> {
+        said
+    }
+
+    pub fn hidden(host: &str) -> String {
+        host.to_owned()
+    }
+
     pub struct Output {
         pub success: bool,
         pub stdout: Vec<u8>,
@@ -780,6 +788,28 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
     assert_eq!(report["machines"][PEER]["fresh"], true);
     assert!(report.get("history_error").is_none());
     assert!(path.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_computer_prints_at_login_hides_no_reading() {
+    let p = Pool::new();
+    p.stub("ssh", &sample(p.now));
+    let ssh = p.root().join("bin/ssh");
+    let quiet = fs::read_to_string(&ssh).unwrap();
+    let greets = |text: &str| {
+        let greeting = format!("\nprintf '{text}'\n");
+        write(&ssh, quiet.replacen('\n', &greeting, 1));
+        private(&ssh, 0o700);
+        p.ok(&["compute", "--host", PEER, "--refresh"])["machines"][PEER].clone()
+    };
+    assert_eq!(greets(r"Welcome\n\n* Ask us first.\n")["fresh"], true);
+    // In one line with its answer, nobody can tell where that begins.
+    let peer = greets("Welcome ");
+    assert_eq!(peer["scan_failed"], true);
+    let error = peer["scan_error"].as_str().unwrap();
+    let expected = format!("Text that {PEER} prints at login");
+    assert!(error.contains(&expected), "{error}");
 }
 
 #[cfg(unix)]

@@ -61,7 +61,8 @@ class Reading(unittest.TestCase):
             (self.home / tool).write_text(TOOL, encoding="utf-8")
             (self.home / tool).chmod(0o700)
         # Another computer is this one, and ssh hands the order to a shell.
-        (self.home / "ssh").write_text('#!/bin/sh\necho "$@" > "$HOME/asked"\nfor order; do :; done\nexec /bin/sh -c "$order"\n')
+        (self.home / "ssh").write_text(
+            '#!/bin/sh\necho "$@" > "$HOME/asked"\necho Welcome\nfor order; do :; done\nexec /bin/sh -c "$order"\n')
         (self.home / "ssh").chmod(0o700)
         (self.home / "spool-home/devin").mkdir(parents=True)
         # There the reader finds a tool where people have their own.

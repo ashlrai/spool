@@ -190,6 +190,7 @@ impl Observation {
                 ". See whether `ssh {host} true` works without a question, and with \
                  `spool peer --host {host} --check` whether its worker is there."
             ),
+            (Some(host), "invalid_probe") => format!(". {}", transport::hidden(host)),
             _ => String::new(),
         };
         ensure!(
