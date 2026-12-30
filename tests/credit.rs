@@ -543,6 +543,18 @@ fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
     );
     assert_eq!(credit["ends_at"], ended + 30 * DAY);
     assert_eq!(f.ended().0, json!([[0, 0]]), "others used up the last one");
+    // Nobody said anything for three months. It came each month, and the last one is there.
+    let mut ledger = ledger;
+    let ended = now() - 95 * DAY;
+    ledger["usage"]["anthropic-grant"]["credit"]["ends_at"] = json!(ended);
+    fs::write(&path, ledger.to_string()).unwrap();
+    let id = entry().unwrap()["id"].as_str().unwrap().to_owned();
+    let (fine, said) = f.cli(&["inbox", "answer", &id, "came"]);
+    assert!(fine, "{said}");
+    assert_eq!(entry(), None);
+    let ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let credit = &ledger["usage"]["anthropic-grant"]["credit"];
+    assert_eq!(credit["ends_at"], ended + 120 * DAY);
     // There is something left, so nothing came in its place.
     let (fine, said) = f.cli(&came);
     assert!(!fine);
