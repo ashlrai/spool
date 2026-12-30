@@ -1076,26 +1076,119 @@ fn a_worktree_on_another_branch_says_how_to_go_on() {
     follow("is on spool/improve, not on `spool/next`", "spool/next");
 }
 
+/// What a Git says that is not Spool's.
+fn git_says(dir: &Path, args: &[&str]) -> std::process::Output {
+    let mut git = Command::new("git");
+    git.current_dir(dir).args(args).output().unwrap()
+}
+
 #[test]
-fn unreadable_worktree_branch_is_not_reported_as_detached() {
+fn a_worktree_that_leads_nowhere_works_again() {
     let f = Factory::new();
     assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
     let tree = f.root().join(".spool/improve/main/tree");
-    let git_file = tree.join(".git");
-    let pointer = "gitdir: ../not-a-repository-fixture\n";
-    fs::write(&git_file, pointer).unwrap();
+    fs::write(tree.join(".git"), "gitdir: ../not-a-repository-fixture\n").unwrap();
+    assert_eq!(f.pass()["landed"], 1);
+    let dir = tree.to_str().unwrap();
+    let on = f.git(&["-C", dir, "symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(on, "spool/improve");
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[test]
+fn a_project_that_was_moved_goes_on_with_all_that_landed() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let (app, moved) = (f.root().join("app"), f.root().join("moved"));
+    fs::rename(&app, &moved).unwrap();
+    f.program(json!({"repo":"moved"}));
     let out = f.run(&["improve", "run", "improve.json"]);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{err}");
-    assert!(
-        err.contains("cannot read Spool's own worktree branch"),
-        "{err}"
-    );
-    assert!(
-        !err.contains("no branch") && !err.contains("delete that folder"),
-        "{err}"
-    );
-    assert_eq!(fs::read_to_string(&git_file).unwrap(), pointer);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("`git worktree repair`"), "{err}");
+    let known = git_says(&moved, &["worktree", "list", "--porcelain"]).stdout;
+    let known = String::from_utf8(known).unwrap();
+    assert!(!known.contains("prunable"), "{known}");
+    let tree = f.root().join(".spool/improve/main/tree");
+    let head = git_says(&tree, &["rev-parse", "HEAD"]).stdout;
+    assert_eq!(String::from_utf8(head).unwrap().trim(), landed);
+    // Once is enough.
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("repair"));
+}
+
+/// Where Git keeps what it knows about a worktree of the loop.
+fn notes_of(f: &Factory, name: &str) -> std::path::PathBuf {
+    let tree = f.root().join(".spool/improve/main").join(name);
+    let said = git_says(&tree, &["rev-parse", "--absolute-git-dir"]).stdout;
+    String::from_utf8(said).unwrap().trim().into()
+}
+
+#[test]
+fn every_lock_that_a_killed_git_left_in_spools_own_places_goes_and_no_other() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let git = f.root().join("app/.git");
+    let own = [
+        notes_of(&f, "tree").join("HEAD.lock"),
+        notes_of(&f, "tree").join("ORIG_HEAD.lock"),
+        notes_of(&f, "landing").join("HEAD.lock"),
+        git.join("refs/heads/spool/improve.lock"),
+    ];
+    let others = [git.join("index.lock"), git.join("refs/heads/main.lock")];
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    for lock in own.iter().chain(&others) {
+        let file = fs::File::create(lock).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    f.another();
+    f.turns(2);
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(f.json(&["improve", "status"])["landed"], 2);
+    assert!(own.iter().all(|lock| !lock.exists()));
+    assert!(others.iter().all(|lock| lock.exists()));
+}
+
+#[test]
+fn a_worktree_that_git_had_only_half_made_is_made_again() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    for name in ["tree", "landing"] {
+        let notes = notes_of(&f, name);
+        fs::write(notes.join("locked"), "initializing").unwrap();
+        fs::write(notes.join("commondir"), "").unwrap();
+    }
+    // Not even the person can work then.
+    let app = f.root().join("app");
+    assert!(!git_says(&app, &["worktree", "list"]).status.success());
+    f.another();
+    f.turns(2);
+    assert_eq!(f.pass()["landed"], 2);
+    assert!(git_says(&app, &["worktree", "list"]).status.success());
+    f.git(&["merge-base", "--is-ancestor", &landed, "spool/improve"]);
+}
+
+#[test]
+fn a_folder_that_is_no_worktree_any_more_is_kept_once_and_not_in_the_way() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let main = f.root().join(".spool/improve/main");
+    for n in 1..=2 {
+        fs::remove_file(main.join("tree/.git")).unwrap();
+        fs::write(main.join("tree/mine.txt"), format!("{n}")).unwrap();
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(err.contains(&format!("tree.broken-{n} now")), "{err}");
+        let kept = main.join(format!("tree.broken-{n}/mine.txt"));
+        assert_eq!(fs::read_to_string(kept).unwrap(), format!("{n}"));
+        assert!(main.join("tree/.git").exists() && !main.join("tree/mine.txt").exists());
+    }
+    assert!(!main.join("tree.broken-1").exists());
 }
 
 #[test]
