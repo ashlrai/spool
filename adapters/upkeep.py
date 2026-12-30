@@ -1559,12 +1559,18 @@ def validate_zip(archive, expected):
     # target first and reject an archive that writes through one of its links.
     links = set()
     names = set()
+    folder_key = cache(macos_key)
     total = 0
     with zipfile.ZipFile(archive) as z:
         for item in z.infolist():
             name = item.filename.rstrip("/")
             # macOS volumes usually ignore case and Unicode composition in names.
-            key = macos_key(name)
+            if name.isascii():
+                key = macos_key(name)
+            else:
+                # Unicode normalization cannot cross a slash.
+                folder, slash, leaf = name.rpartition("/")
+                key = folder_key(folder) + slash + macos_key(leaf)
             parts = name.split("/")
             total += item.file_size
             require(

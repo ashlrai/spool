@@ -2794,6 +2794,26 @@ time.sleep(60)"""
             u.validate_zip(archive, "Claude.app")
         self.assertEqual(normalize.call_count, 0)
 
+    def test_validate_zip_normalizes_a_shared_unicode_folder_once(self):
+        import unicodedata
+        import zipfile
+
+        archive = self.root / "payload"
+        with zipfile.ZipFile(archive, "w") as z:
+            for i in range(50):
+                file = zipfile.ZipInfo(f"Claude.app/Contents/Caf\u00e9/File-{i}")
+                file.external_attr = 0o100644 << 16
+                z.writestr(file, b"data")
+        with patch.object(unicodedata, "normalize", wraps=unicodedata.normalize) as normalize:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(normalize.call_count, 1)
+        with zipfile.ZipFile(archive, "a") as z:
+            file = zipfile.ZipInfo("Claude.app/Contents/Cafe\u0301/file-0")
+            file.external_attr = 0o100644 << 16
+            z.writestr(file, b"data")
+        with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
+            u.validate_zip(archive, "Claude.app")
+
     def test_validate_zip_checks_each_ancestor_directory_once(self):
         import zipfile
 
