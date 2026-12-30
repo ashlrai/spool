@@ -432,11 +432,13 @@ impl Forecast<'_> {
 }
 
 /// None after too short a time. `length` is how long the limit runs, if that is known,
-/// and `held` how much another one lets through at most.
+/// `held` how much another one lets through at most, and `opens` until when that lets
+/// nothing through.
 fn forecast<'a>(
     levels: &[Level],
     length: Option<u64>,
     held: Option<(f64, &'a str)>,
+    opens: Option<u64>,
 ) -> Option<Forecast<'a>> {
     let (first, now) = (levels.first()?, levels.last()?);
     let left = now.left_bps as f64;
@@ -466,7 +468,9 @@ fn forecast<'a>(
     }
     let hours = (span / 8.0 / AN_HOUR).round().max(1.0);
     let most = held.map_or(left, |(most, _)| most.min(left));
-    let at_end = |(much, time): (f64, f64)| left - (much / time * ahead).min(most);
+    let begins = opens.map_or(now.at, |at| at.clamp(now.at, now.ends_at));
+    let open = (now.ends_at - begins) as f64;
+    let at_end = |(much, time): (f64, f64)| left - (much / time * open).min(most);
     let pace = much / time;
     let end = at_end((much, time));
     let lately = used(levels, length, hours * AN_HOUR);
@@ -476,10 +480,10 @@ fn forecast<'a>(
         left: end,
         lately: seen.then(|| at_end(lately)),
         hours: hours as u64,
-        used_up_at: (end <= 0.0).then(|| now.at + (left / pace) as u64),
+        used_up_at: (end <= 0.0).then(|| begins + (left / pace) as u64),
         per_hour: pace * AN_HOUR,
         through: held
-            .filter(|_| most < left.min(pace * ahead))
+            .filter(|_| most < left.min(pace * open))
             .map(|(_, by)| by),
     })
 }
@@ -745,7 +749,15 @@ impl<'a> View<'a> {
             Some((most((levels, length), (other, self.length(by)))?, by))
         });
         let held = held.min_by(|a, b| a.0.total_cmp(&b.0));
-        forecast(levels, length, held)
+        // While another one that all this work needs is used up, nobody can use this one.
+        // The pauses of one that runs for hours are in the pace of the last day already.
+        let gone = |by: &&str| {
+            let last = self.all[*by].last().filter(|l| l.left_bps < LITTLE);
+            last.filter(|_| *by != id && self.now.contains(*by) && self.length(by) > DAY)
+        };
+        let needs = self.needs(id);
+        let opens = needs.iter().filter_map(gone).map(|l| l.ends_at).max();
+        forecast(levels, length, held, opens)
     }
 
     fn early(&self) -> BTreeSet<String> {
