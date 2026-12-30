@@ -401,8 +401,9 @@ uses, and the folder with the models:
 ```
 
 When nothing answers on that port, the worker starts Ollama there, with room for 65,536
-tokens in each request. It ends about eight minutes after the last answer. Between jobs
-the model then takes space on the disk only. A server that somebody else started is used
+tokens in each request. It ends about eight minutes after the last answer, also when the
+job that started it ran out of time. Between jobs the model then takes space on the disk
+only. A server that somebody else started is used
 and never ended. On Windows the server ends with each call, so every job loads the model
 again.
 
@@ -435,6 +436,8 @@ agent changed other files too, its summary names them.
   your `config.toml` for the same reason, so name its model with `--model`.
 - Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
   so an agent on a plan stays on the plan.
+- What the agent started and forgot, such as a server, ends with its call. On a Mac, one that
+  it set apart from itself can go on.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
 - `--replace` and `--quota-events` do not go with it.
 
@@ -511,6 +514,9 @@ In a factory that is already there:
 ```sh
 spool pool --connect opencode --project /absolute/path/to/repository
 ```
+
+The project has to be a Git repository with a commit, because each job begins with a copy
+of the last one. A folder inside of it stands for all of it.
 
 The app lists them too, under **Resources**, **Connections**, **Agents**, and copies the
 command for each.
@@ -699,7 +705,7 @@ begins, or the job fails if that was its last one. These go into the worker's `c
 | `--quota-events` | Claude Code, Z.ai | Checks every line that the tool writes before its answer counts. When the plan refuses a call, the account rests, and with `--all-in` the job passes on. Claude Code tells that without this too. `spool init --all-in` adds it |
 | `--timeout 300` | all | Gives an answer at most 300 seconds, also when the job allows more |
 | `--replace` | all | Asks for exact replacements instead of whole files. Saves output on long files |
-| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it |
+| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it. An answer that is cut off there is a used attempt |
 
 Every worker that leaves the computer needs `--allow-remote`. After an edit of the
 pool, start a running `spool queue work` again. It skips jobs that you added before

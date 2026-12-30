@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronRight, Copy } from 'lucide-react'
 import { NeedAccess } from './Benefit'
-import { useLasting } from './lasting'
+import { useDraft, useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { Brand } from './brands'
 import { count, elapsed, formatNum, ownName, pretty, workerName } from './model'
@@ -189,7 +189,7 @@ export function Improve({app}:{app:App}){
   const report=useReport<Loop>(app,trusted?{op:'improve'}:null,4000)
   const [fresh,setFresh]=useState<Loop|null>(null)
   const [area,setArea]=useLasting('improve.area','')
-  const [text,setText]=useLasting('improve.text','')
+  const [text,setText]=useDraft(app.session?.file,'improve.text')
   const [note,setNote]=useState('')
   const [formError,setFormError]=useState('')
   const [acting,setActing]=useState(false)
@@ -254,7 +254,7 @@ export function Improve({app}:{app:App}){
           :<input value={area} maxLength={32} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="The id of an area in improve.json" onChange={event=>setArea(event.target.value)}/>}
       </label>
       <label className="imField"><span>Idea</span>
-        <textarea value={text} maxLength={2000} onChange={event=>setText(event.target.value)}/>
+        <textarea value={text} maxLength={2000} onChange={event=>setText(()=>event.target.value)}/>
       </label>
       <div><button className="btn primary" disabled={!ready||acting}>Put this idea first</button></div>
       {note&&<p className="imNoted" role="status">{note}</p>}

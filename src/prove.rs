@@ -171,9 +171,23 @@ pub(crate) fn size<T: AsRef<[u8]>>(files: &BTreeMap<String, T>) -> (usize, usize
 
 /// Written afresh rather than copied. A copy can keep an older modification
 /// time, and a build tool would then test what it built a moment ago. It would
-/// also replace the mode of a script the project marks as executable.
+/// also replace the mode of a script the project marks as executable. Only a file
+/// that was not there yet takes that mark with it.
 fn place(from: &Path, to: &Path) -> Result<()> {
-    Ok(fs::write(to, fs::read(from)?)?)
+    let new = !to.exists();
+    fs::write(to, fs::read(from)?)?;
+    #[cfg(unix)]
+    if new {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path| fs::metadata(path).map(|m| m.permissions().mode());
+        let runs = mode(from)? & 0o111;
+        if runs != 0 {
+            fs::set_permissions(to, fs::Permissions::from_mode(mode(to)? | runs))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = new;
+    Ok(())
 }
 
 fn copy(from: &Path, to: &Path) -> Result<()> {
@@ -392,6 +406,10 @@ pub(crate) struct Proof {
     keep: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packages: Option<checks::ProofPackages>,
+    /// Commands that say which versions the project uses. Another computer is asked for
+    /// them before it gets the rest.
+    #[serde(skip)]
+    pub(crate) tools: Vec<Vec<String>>,
     pub(crate) seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) parallel: bool,
@@ -413,6 +431,9 @@ impl Proof {
             keep: plan
                 .as_ref()
                 .map_or_else(Vec::new, checks::Plan::proof_keep),
+            tools: plan
+                .as_ref()
+                .map_or_else(Vec::new, |plan| plan.tools.clone()),
             packages: plan.and_then(|plan| plan.proof_packages(&opts.command)),
             seconds: opts.seconds,
             parallel: opts.parallel,

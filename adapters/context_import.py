@@ -42,13 +42,13 @@ SENSITIVE = re.compile(
     r"|(?:authorization|set.cookie|cookie|password|passwd|passphrase|credentials?|private[ _-]?key|"
     r"api[ _-]?key|access[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
     r"signing[ _-]?key|client[ _-]?secret|recovery[ _-]?codes?|seed[ _-]?phrase)"
-    r"""[\s"'*\x60]*(?:[:=]|\bis\b)"""
+    r"""[\s"'*_\x60]*(?:[:=]|\bis\b)"""
     r"|(?:^|\s)ssh-(?:rsa|ed25519)\s+[a-z0-9+/]+"
     r"|\b[0-9a-f]{32,}\b",
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^[ \t]*(?:#{1,6}[ \t]+|[*_]{1,2})?"
+    r"^[ \t]*(?:#{1,6}[ \t]+)?[*_]{0,2}"
     r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
     r"(?:[*_]{1,2})?(?:[ \t]*:|[ \t]*$)", re.IGNORECASE | re.MULTILINE,
@@ -106,14 +106,12 @@ def safe_text(text):
     if ascii_only:
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
-        categories = {}
+        seen = set()
         for c in text:
             if c not in "\t\n\r" and not " " <= c <= "~":
-                category = categories.get(c)
-                if category is None:
-                    category = unicodedata.category(c)
-                    categories[c] = category
-                require(category not in ("Cc", "Cf", "Cs"), "control_characters")
+                if c not in seen:
+                    require(unicodedata.category(c) not in ("Cc", "Cf", "Cs"), "control_characters")
+                    seen.add(c)
                 size += 1 if ord(c) < 2048 else 2 if ord(c) < 65536 else 3
     require(text.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
@@ -186,7 +184,9 @@ def archive_entries(stream):
             offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
             comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
             if pos + 22 + comment == len(tail) and offset + directory == base + pos:
+                disk_entries = int.from_bytes(tail[pos + 8:pos + 10], "little")
                 entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
+                require(disk_entries == entries)
                 if offset >= base:
                     require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
                     return entries
@@ -254,8 +254,8 @@ def read_source(args):
         return source_file(path, limit)
     try:
         return source_file(path, limit, args.member)
-    # zipfile raises ValueError, not BadZipFile, for a member name it cannot decode.
-    except (zipfile.BadZipFile, zlib.error, ValueError):
+    # zipfile raises ValueError for undecodable names and NotImplementedError for newer ZIP versions.
+    except (zipfile.BadZipFile, zlib.error, ValueError, NotImplementedError):
         raise Refused("unsupported_format")
 
 
@@ -296,7 +296,8 @@ def chatgpt(raw, args):
             and all(data.get(flag, False) is False for data in (selected, meta)
                     for flag in ("is_visually_hidden_from_conversation", "is_hidden", "is_redacted",
                                  "is_user_system_message"))
-            and not meta.get("attachments") and not meta.get("tool_calls"), "visible_text_only")
+            and all(not data.get(field) for data in (selected, meta)
+                    for field in ("attachments", "tool_calls")), "visible_text_only")
     content = selected.get("content")
     pieces = content.get("parts") if isinstance(content, dict) else None
     require(isinstance(content, dict) and content.get("content_type") == "text" and isinstance(pieces, list)
@@ -327,12 +328,14 @@ def section(lines, title):
             match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
-                label = re.sub(r"(?:^|[ \t])#+$", "", (match[2] or "").strip()).rstrip()
+                label = (match[2] or "").strip()
+                if label.endswith("#"):
+                    label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip()
                 headings.append((i, len(match[1]), label or None))
-        elif i and stripped.startswith(("=", "-")):
+        elif i and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
-            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|`{3}|~{3})[^ \t]"
+            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3}|~{3})[^ \t]"
             if underline and re.match(text, lines[i - 1]):
                 first = i - 1
                 while first and re.match(text, lines[first - 1]):
@@ -430,9 +433,11 @@ def convert(args):
         safe_text(args.author)
     if args.out is not None:
         require(args.expect is not None, "review_required_preview_without_out")
-        check_output(Path(args.out))
+        require(re.fullmatch(r"[a-f0-9]{64}", args.expect), "invalid_expect_use_preview_sha256")
+        out = Path(args.out)
+        check_output(out)
         # An existing packet can never be replaced, so do not read the source again.
-        require(not os.path.lexists(args.out), "output_exists_choose_new_path")
+        require(not os.path.lexists(out), "output_exists_choose_new_path")
     else:
         require(args.expect is None, "expect_requires_out")
     check_selection(args)
@@ -457,7 +462,7 @@ def convert(args):
                                  sha256=digest(encoded))])
     if args.expect is not None:
         require(args.expect == checksum, "changed_since_preview_review_again")
-        write_packet(Path(args.out), packet)
+        write_packet(out, packet)
         result["status"] = "written"
     return result
 

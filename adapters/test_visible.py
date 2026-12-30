@@ -183,6 +183,8 @@ if (capture({color:"rgba(255, 255, 255, 0)"}) !== "[]") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "[]") process.exit(3);
 if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(4);
 if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
+if (capture({color:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
+if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
 """
         self.node(harness, body)
 
@@ -629,6 +631,7 @@ const row = '{"rows":[["Grant"]],"accounts":[]}';
 if (capture({}) !== row) process.exit(1);
 if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
+if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "") process.exit(4);
 """
         self.node(harness, body)
 
@@ -785,8 +788,10 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
 const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
 const row = () => ({cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
     getAttribute:()=>null, querySelector:()=>null});
+let checks;
 function project(change) {
-    const visible = item => !item.hidden;
+    checks = 0;
+    const visible = item => { checks++; return !item.hidden; };
     const text = item => item.value;
     const rows=[], accounts=[], first=row(), second=row();
     const grantTable={
@@ -811,6 +816,10 @@ for (const bad of [
   (_,r,c)=>{ c.value="Next page"; c.closest=s=>s.includes("form"); },
   (_,r,c)=>{ c.value=""; c.getAttribute=()=>" Next\n  page "; },
 ]) if (project(bad)!=="") process.exit(2);
+const more = count => t => t.tBodies.push({rows:Array.from({length:count}, row)});
+if (project(more(30)).length !== 32) process.exit(3);
+// Only the four headers and the table itself need visibility checks.
+if (project(more(31)) !== "" || checks !== 5) process.exit(4);
 """
         self.node(harness, body)
 
@@ -936,10 +945,13 @@ const node = (text, ...kids) => {
 };
 const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
 const card = (name, reset) => node("", node(name), meter(), node(reset));
-let panel, loading = false;
+let panel, loading = false, scans;
 function project(...cards) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
-    panel = node("", node("", ...cards));
+    const group = node("", ...cards), scan = group.querySelectorAll;
+    scans = 0;
+    group.querySelectorAll = () => { scans++; return scan(); };
+    panel = node("", group);
     node("", panel).busy = loading;
     const meters = panel.querySelectorAll;
     panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
@@ -951,6 +963,9 @@ const week = () => card("This week", "Resets Monday 3:30 PM");
 const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
 if (project(week(), card("Extra usage", "")) !== read) process.exit(1);
 if (project(card("Extra usage", ""), week()) !== read) process.exit(2);
+const incomplete = Array.from({length:20}, () => card("Extra usage", ""));
+if (project(...incomplete, week()) !== read) process.exit(6);
+if (scans !== 1) process.exit(7);
 // A reset beside another meter says nothing about a card that is still loading.
 if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "[]") process.exit(3);
 // A page that says it is loading can show 0% before the real number.
@@ -1054,20 +1069,29 @@ if (checks !== 4) process.exit(2);
 const all = e => [e, ...e.kids.flatMap(all)];
 const node = (text, ...kids) => {
     const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
-        closest:s => s.includes("busy") ? null : panel,
+        closest(s) {
+            for (let e = self; e; e = e.parentElement) {
+                if (e.tag && s.split(",").includes(e.tag)) return e;
+                if (e === panel && s.includes('[role="dialog"]')) return e;
+            }
+            return null;
+        },
         querySelector:s => all(self).find(e => e.tag && s.split(",").includes(e.tag)) || null,
         get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
     for (const kid of kids) kid.parentElement = self;
     return self;
 };
 const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+const form = child => Object.assign(node("", child), {tag:"form"});
 let panel;
-function project(extra) {
+function project(extra, wrap) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
     const card = node("", node("This week"), meter(), node("Resets Monday 3:30 PM"), ...(extra ? [extra] : []));
-    panel = node("", card);
+    const heading = node("Usage");
+    panel = node("", heading, wrap === "card" ? form(card) : card);
+    if (wrap === "dialog") form(panel);
     const meters = panel.querySelectorAll;
-    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    panel.querySelectorAll = s => s.startsWith("h1") ? [heading] : meters();
     const document = {querySelectorAll:() => [panel]};
     BODY
     return JSON.stringify(rows);
@@ -1076,6 +1100,8 @@ if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.
 for (const tag of ["form", "iframe"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }
+if (project(null, "card") !== "[]") process.exit(3);
+if (project(null, "dialog") !== "") process.exit(4);
 """
         self.node(harness, visible._METERS)
 
@@ -1315,11 +1341,16 @@ class VisibleTests(unittest.TestCase):
         self.observe(error="Reading the browser directly is only supported on macOS.\n")
         self.spawn.assert_not_called()
 
+    def test_balance_above_limit_says_to_check_the_grant(self):
+        self.read.return_value = b"$500.01\n"
+        self.observe(error=("The visible balance exceeds --limit-cents. Check the account and "
+                            "label, verify the original grant amount in cents, and retry.\n"))
+
     def test_ambiguous_missing_private_or_invalid_output(self):
         # The automation returns empty for missing focus, changed URL,
         # mismatched labels and multiple visible matches.
         for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
-                       b"$500.01\n", b"$1,2.0\n", b"-$12\n", b"$1.999\n",
+                       b"$1,2.0\n", b"-$12\n", b"$1.999\n",
                        b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
@@ -1337,6 +1368,13 @@ class VisibleTests(unittest.TestCase):
         self.child.wait.return_value = 0
         self.clock.side_effect = [NOW, RESET]
         self.observe(error=EXPIRED_RESET)
+
+    def test_clock_order_within_one_second(self):
+        self.clock.side_effect = [NOW + 0.25, NOW + 0.75]
+        self.observe(expected=246)
+        self.clock.side_effect = [NOW + 0.75, NOW + 0.25]
+        self.observe(error=("The system clock moved backward during the browser read. "
+                            "Check the system clock and retry.\n"))
 
     def test_backward_clock_during_a_read_says_to_check_the_clock(self):
         self.clock.side_effect = [NOW, NOW - 1]
@@ -1436,6 +1474,8 @@ class VisibleTests(unittest.TestCase):
              "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
             ("chrome", "claude", "Sample",
              "^Account matching is not supported for claude\\. Omit account and retry\\.$"),
+            ("chrome", "openai", "Sample Org\n" + PRIVATE,
+             "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"),
             ("chrome", "openai", "  ",
              "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"),
             ("chrome", "anthropic", "x" * 129,

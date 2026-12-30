@@ -289,9 +289,28 @@ class GlmTests(unittest.TestCase):
         full = {"remaining_bps": 10000, "reset_at": None}
         self.invoke(envelope(row), expected={"5h": full})
         self.invoke(envelope(dict(row, nextResetTime=None)), expected={"5h": full})
-        self.invoke(envelope(row), "--map", "5h=short", reason="future reset")
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
+
+    def test_a_plan_that_rested_gets_work_again(self):
+        """Do not turn this around, as was done once. Refusing here is a deadlock.
+
+        After five hours without a call Z.ai names no reset until the next one. A plan
+        without a reading gets no job, so that next call, and with it a reading, never
+        comes. The week goes with it, because one source gives all its windows or none.
+        """
+        rested = dict(SHORT, percentage=0)
+        del rested["nextResetTime"]
+        week = dict(WEEK, percentage=12)
+        soon = {"remaining_bps": 10000, "reset_at": NOW + 300}
+        left = {"remaining_bps": 8800, "reset_at": NOW + 4 * 86400}
+        for row in (rested, dict(rested, nextResetTime=None)):
+            self.invoke(envelope(row, week), *MAPS, expected={"short": soon, "week": left})
+        # Without --map nobody goes by it, so it shows only what Z.ai said.
+        self.invoke(envelope(rested), expected={"5h": dict(soon, reset_at=None)})
+        # What was used in part has started, and its reset is only missing.
+        for percent in (0.001, 1, 100):
+            self.invoke(envelope(dict(rested, percentage=percent), week), *MAPS, reason="future reset")
 
     def test_reset_beyond_period_by_part_of_a_second_is_not_admitted(self):
         row = dict(SHORT, nextResetTime=(NOW + 5 * 3600) * 1000 + 1)
@@ -330,7 +349,7 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), *MAPS)
 
     def test_non_json_input_is_named_instead_of_checked(self):
-        for bad in (b"{", b"\xff"):
+        for bad in (b"{", b"\xff", b"NaN", b"Infinity", b"-Infinity"):
             with self.subTest(bad=bad):
                 self.invoke(bad, reason="not valid JSON")
                 self.invoke(bad, "--summary", reason="not valid JSON")
@@ -369,9 +388,14 @@ class GlmTests(unittest.TestCase):
             b"[" * 5000,
             b" " * glm_usage.MAX_BYTES + raw,
             raw.replace(b"12.345", b"1e-99999999999"),
-            raw.replace(b'"percentage":', b'"percentage":0,"percentage":'),
         ):
             self.invoke(malformed)
+
+    def test_duplicate_percentage_reports_duplicate_json_keys(self):
+        raw = json.dumps(envelope(SHORT, WEEK)).encode()
+        bad = raw.replace(b'"percentage":', b'"percentage":0,"percentage":', 1)
+        self.invoke(bad, reason="duplicate JSON keys")
+        self.invoke(bad, "--fetch", *MAPS, reason="duplicate JSON keys")
 
     def test_fetch_reuses_the_tls_context_across_calls(self):
         expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
@@ -551,6 +575,13 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
 
+    def test_integer_percentages_do_not_build_fractions(self):
+        fraction = self.mock("glm_usage.Fraction", wraps=glm_usage.Fraction)
+        for used in range(101):
+            windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
+            self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
+        self.assertEqual(fraction.call_count, 0)
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):
@@ -626,6 +657,17 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_closed_text_streams_do_not_raise(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        out, err = io.StringIO(), io.StringIO()
+        out.close()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertIn("standard output", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+            err.close()
+            self.assertEqual(glm_usage.main([]), 1)
+
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
             def result(self, timeout):
@@ -636,6 +678,16 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--summary", reason="arrived on stdin")
             self.invoke(envelope(SHORT), *MAPS, reason="arrived on stdin")
         self.stdin.buffer.read.assert_not_called()
+
+    def test_delayed_read_does_not_consume_the_next_jobs_stdin(self):
+        start = self.mock("glm_usage.background")
+        start.return_value.result.side_effect = glm_usage.FutureTimeout(PRIVATE)
+        self.invoke(envelope(SHORT), reason="arrived on stdin")
+        read = start.call_args.args[0]
+        with patch.object(glm_usage.sys, "stdin") as other:
+            read()
+            other.buffer.read.assert_not_called()
+        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
 
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
@@ -765,6 +817,10 @@ class GlmTests(unittest.TestCase):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
                 self.invoke(envelope(), *args, reason="No model quota")
+
+    def test_summary_points_to_zai_when_the_only_model_quota_is_disabled(self):
+        data = envelope(MCP, dict(SHORT, disabled=True))
+        self.invoke(data, "--fetch", "--summary", reason="disabled. Check Plan Overview in Z.ai")
 
     def test_only_disabled_rows_report_disabled_not_missing(self):
         for args in ((), ("--summary",), MAPS):

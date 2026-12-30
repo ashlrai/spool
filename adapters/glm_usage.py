@@ -6,7 +6,8 @@ to make a single GET using ZAI_CODING_PLAN_KEY. No model call is made.
 By default show reported windows with null for unverified reset times.
 Use --summary to diagnose both periods without creating an observation.
 Use --map 5h=glm-short --map weekly=glm-week for spool observe. Each
-selected window must have a future reset. Never replay saved responses.
+selected window must have a future reset, or be unused and name none: its
+time starts with the first use. Never replay saved responses.
 
 Provider contracts in https://github.com/zai-org/ZCode/blob/main/
   docs/bigmodel-coding-plan-usage-quota.md
@@ -42,6 +43,7 @@ DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
+INVALID_JSON = "The quota response is not valid JSON."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -131,7 +133,7 @@ def fetch(connections=None):
 def unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError()
+        raise QuotaError("The quota response contains duplicate JSON keys.")
     return obj
 
 
@@ -149,7 +151,7 @@ class Real:
 
 
 def constant(_):
-    raise ValueError()
+    raise QuotaError(INVALID_JSON)
 
 
 def number(text):
@@ -211,7 +213,7 @@ def summary_state(row, used, reset, now, period):
     return "reset_invalid"
 
 
-def readings(rows, now, *, summary=False):
+def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
         require(isinstance(row, dict))
@@ -241,15 +243,25 @@ def readings(rows, now, *, summary=False):
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        remaining = int((100 - Fraction(used)) * 100)
+        if type(used) is int:
+            remaining = (100 - used) * 100
+        else:
+            remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
+        if mapped and used == 0 and row.get("nextResetTime") is None:
+            # Keep this. Z.ai names a reset only after the first use. Without a reading Spool
+            # gives the plan no job, so nothing uses it, and no reading would ever come.
+            # It claims no reset. It stands in until the next reading.
+            reset = now + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(row, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
-        raise QuotaError("A quota period is disabled. " + LOOK)
+        raise QuotaError(
+            "All reported model quotas are disabled. Check Plan Overview in Z.ai before retrying."
+        )
     if summary:
         return {period: windows.get(period, {"state": "missing"}) for period in DURATIONS}
     return windows
@@ -322,17 +334,18 @@ def observe(argv):
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:
-            if sys.stdin.isatty():
+            stdin = sys.stdin
+            if stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
             else:
-                mode = os.fstat(sys.stdin.fileno()).st_mode
+                mode = os.fstat(stdin.fileno()).st_mode
                 if stat.S_ISREG(mode):
                     problem = "Standard input is a saved file, not a fresh quota response."
                 elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
                     raise ValueError()
                 else:
                     try:
-                        raw = background(lambda: sys.stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
+                        raw = background(lambda: stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
                     except FutureTimeout:
                         # An idle pipe must not hold the one-shot process open, as with --fetch.
                         raw = b""
@@ -342,7 +355,7 @@ def observe(argv):
         if problem:
             raise QuotaError(problem + suffix)
     now = int(time.time())
-    windows = readings(limits(raw), now, summary=args.summary)
+    windows = readings(limits(raw), now, summary=args.summary, mapped=bool(mappings))
     sample = {"version": 1, "observed_at": now}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.
@@ -364,10 +377,10 @@ def observe(argv):
 def show(line):
     try:
         print(line, flush=True)
-    except OSError:
+    except (OSError, ValueError):
         try:
             print("Could not write the quota result to standard output.", file=sys.stderr)
-        except OSError:
+        except (OSError, ValueError):
             pass
         return False
     return True
@@ -383,7 +396,7 @@ def main(argv):
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
-        reason = "The quota response is not valid JSON."
+        reason = INVALID_JSON
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     else:

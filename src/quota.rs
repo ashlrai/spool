@@ -783,6 +783,13 @@ impl Usage {
         }
     }
 
+    /// Whether somebody read this limit since it last started over. Work can go on without
+    /// that if it is estimated.
+    pub(crate) fn read_since_reset(&self, pool: &Pool, id: &str, at: u64) -> bool {
+        let last = self.0.get(id).and_then(|counter| counter.observation);
+        !estimates(pool, id) || last.is_some_and(|last| at < last.reset_at)
+    }
+
     pub fn priority(&self, pool: &Pool, key: &str, at: u64) -> Option<u64> {
         let r = pool.resources.get(key)?;
         let mut nearest = pool.groups.get(&r.group)?.expires_at;

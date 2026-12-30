@@ -116,6 +116,8 @@ const CLAUDE_USAGE: [(&str, &str); 2] = [
         include_str!("../adapters/claude-usage/package-lock.json"),
     ),
 ];
+/// Calls of an account whose limits nobody reads, until a person changes that.
+const FEW: u64 = 5;
 const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"import os
@@ -598,9 +600,10 @@ fn console_worker(
     let group = pool
         .groups
         .entry("anthropic".into())
-        .or_insert_with(|| group("credit", 5));
+        .or_insert_with(|| group("credit", FEW));
     ensure!(group.billing == "credit", "anthropic needs credit billing");
-    if all_in {
+    // What is left of the credit bounds it then. A limit of the person's own stays.
+    if all_in && group.limit == FEW {
         group.limit = crate::spec::unlimited();
     }
     if group.windows.is_empty() {
@@ -674,12 +677,15 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             _ => None,
         })
         .context("the pool has no worker.py of this computer")?;
+    // As in a new factory. There a plan has no limit but its own.
+    let mut groups = pool.groups.values();
+    let all_in = groups.any(|g| !g.windows.is_empty() && g.limit == crate::spec::unlimited());
     console_worker(
         &mut pool,
         [&python, &script],
         &state.join(CONSOLE),
         model,
-        false,
+        all_in,
     )?;
     pool.validate()?;
     let mut original: Value = crate::spec::read(path)?;
@@ -694,10 +700,15 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             && let Some(value) = configured[part].get(id)
         {
             original[part][id] = value.clone();
-        } else if part == "groups"
-            && original[part][id]["windows"] != configured[part][id]["windows"]
-        {
-            original[part][id]["windows"] = configured[part][id]["windows"].clone();
+        } else if part == "groups" {
+            let group = original[part][id].as_object_mut().context("no group")?;
+            for key in ["windows", "limit"] {
+                // The file names no limit where there is none.
+                match configured[part][id].get(key) {
+                    Some(value) => group.insert(key.into(), value.clone()),
+                    None => group.remove(key),
+                };
+            }
         }
     }
     let folder = console_folder(state)?;
@@ -705,8 +716,17 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
         let _ = fs::remove_dir(folder);
         return Err(error);
     }
-    Ok(json!({"connected":[CONSOLE],"pool":path,"contacted":false,
-        "summary":"Run `spool access --sign-in claude-console`, then enter the credit. Restart any running shift."}))
+    let mut summary =
+        "Run `spool access --sign-in claude-console`, then enter the credit. Restart \
+        any running shift."
+            .to_owned();
+    let limit = pool.groups["anthropic"].limit;
+    if limit < crate::spec::unlimited() {
+        summary += &format!(
+            " It stops after {limit} calls. To change that, edit the `limit` of `anthropic` in the pool."
+        );
+    }
+    Ok(json!({"connected":[CONSOLE],"pool":path,"contacted":false,"summary":summary}))
 }
 
 struct KitCleanup {

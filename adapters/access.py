@@ -174,6 +174,7 @@ def run(exe, tool, args, folder, deadline):
         require(profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
         argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
+    require(until > time.monotonic())
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
@@ -200,8 +201,7 @@ def run(exe, tool, args, folder, deadline):
                 pieces, received, delay = [], 0, 0.1
                 while received <= limit:
                     remaining = until - time.monotonic()
-                    if remaining <= 0:
-                        break
+                    require(remaining > 0)
                     if selector.select(min(delay, remaining)):
                         piece = stream.read1(limit + 1 - received)
                         if not piece:
@@ -324,7 +324,7 @@ def advertised(text, usage, name):
     if agy_root:
         heading += "|available subcommands:"
     return bool(re.search(
-        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}{re.escape(name)}(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
     ))
 

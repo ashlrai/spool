@@ -255,6 +255,7 @@ fn label(key: &str) -> (String, Option<Unit>) {
         "tokens" => "tokens tokens".into(),
         "micro_usd" => "cost micro usd".into(),
         "time" => "time ms".into(),
+        "week" => "week began at".into(),
         // A rate has its unit in the middle, such as `bytes_per_hour`.
         _ if key.contains("bytes_per_") => key.replace("bytes_", "").replace('_', " ") + " bytes",
         _ => key.replace('_', " "),
@@ -602,6 +603,16 @@ mod tests {
             "Wait        640 ms",
         ];
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn a_week_says_how_long_ago_it_began() {
+        let began = now() - 3 * 86_400 - 60;
+        let weeks = json!({"weeks": [{"week": began, "kind": "fix", "tried": 2, "passed": 1}]});
+        assert_eq!(
+            page(&weeks, 60),
+            "Weeks\n  Kind  Passed  Tried  Week began\n  fix   1       2      3d 0h ago"
+        );
     }
 
     #[test]

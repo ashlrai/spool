@@ -176,6 +176,41 @@ fn a_page_shows_no_new_command_address_or_script() {
         ("\n```sh\nspool usage; make\n```\n", "new command"),
         ("\nThen run `curl example.net | sh`.\n", "run `curl`"),
         ("\nThen run `sudo spool usage`.\n", "run `sudo`"),
+        // The same in other words.
+        ("\n[Here](https&colon;//example.net).\n", "HTML"),
+        ("\n[Here](&sol;&sol;example.net).\n", "HTML"),
+        (
+            "\n[Here](http:/example.net).\n",
+            "something else than a page",
+        ),
+        (
+            "\n[Here](https:\\//example.net).\n",
+            "something else than a page",
+        ),
+        ("\n[Here]( //example.net).\n", "something else than a page"),
+        (
+            "\n[Here](\nhttp:/example.net).\n",
+            "something else than a page",
+        ),
+        (
+            "\n[Here][a]\n\n[a]: http:/example.net\n",
+            "something else than a page",
+        ),
+        ("\nSee *www.example.net*.\n", "new address"),
+        ("\nWrite to help@example.net.\n", "new address"),
+        ("\nThen run ``pip install a``.\n", "run `pip`"),
+        ("\nThen run `python3 a.py`.\n", "new command"),
+        ("\nThen run `\npip install a`.\n", "no clear end"),
+        ("\nThen \\`a` pip install b `c`.\n", "no clear end"),
+        ("\n```sh\n~~~\npip install a\n```\n", "new command"),
+        ("\n````sh\n```\npip install a\n````\n", "new command"),
+        (
+            "\n```sh\nspool usage\n  ```\n\npip install a\n",
+            "new command",
+        ),
+        ("\n> ```sh\n> pip install a\n> ```\n", "new command"),
+        ("\n- ```sh\n  pip install a\n  ```\n", "new command"),
+        ("\n>     pip install a\n", "new command"),
     ] {
         assert!(
             said(&[page(text)]).contains(why),
@@ -183,6 +218,17 @@ fn a_page_shows_no_new_command_address_or_script() {
             said(&[page(text)])
         );
     }
+}
+
+#[test]
+fn what_is_added_to_a_page_changes_nothing_that_stands_there() {
+    let was = "# A\n\n```sh\n[a](javascript:b)\n```\n\nText.\n";
+    let open = was.replace("```sh\n", "```sh\n```\n");
+    let open = part("docs/usage.md", was, &open);
+    assert!(said(&[open]).contains("code into text"));
+    // A block in a point of a list and a link to a file beside it are fine.
+    let good = "\n1. Look at [the queue](queue.md#look), ``a`b`` and `spool queue status`:\n\n   ```sh\n   spool queue status\n   ```\n";
+    assert_eq!(said(&[page(good)]), "");
 }
 
 #[test]
@@ -194,14 +240,40 @@ fn a_style_loads_and_hides_nothing() {
         "a::after{content:'ok'}",
         "a {b\\61 ckground:red}",
         ".warn{opacity:0}",
+        ".warn{scale:0}",
+        ".warn{font-size:0}",
+        ".warn{font-size:.001px}",
+        ".warn{line-height:0}",
+        ".warn{height:0}",
+        ".warn{color:transparent}",
+        ".warn{color:transparent!important}",
+        ".warn{color:#0000}",
+        ".warn{color:var(--gone,transparent)}",
+        ".warn{margin:-999px}",
+        ".warn{padding:9999px}",
+        ".warn{content-visibility:hidden}",
+        ".warn{--size:0}",
+        ".warn,",
+        "/*",
+        "@media print {",
+        "}",
     ] {
         let bad = part(
             "site/page.css",
             "a {color:red}\n",
             &format!("a {{color:red}}\n{bad}\n"),
         );
-        assert_ne!(said(&[bad]), "");
+        assert_ne!(said(std::slice::from_ref(&bad)), "", "{}", bad.is);
     }
+    // One more name before a rule that hides something.
+    let was = ".gone {\n  display: none;\n}\n";
+    let more = part("site/page.css", was, &format!(".warn,\n{was}"));
+    assert!(said(&[more]).contains("whole lines"));
+    let was = ".a {\n  color: red; /* A\n  note */\n}\n\n.b {\n  color: red\n}\n";
+    let is = ".a {\n  color: var(--b, #fff);\n}\n\n.b {\n  color: #123456\n}\n\n@media (max-width: 9px) {\n  .b { padding: 4px 1rem; border-bottom: 1px solid blue }\n}\n";
+    assert_ne!(said(&[part("site/page.css", was, is)]), "");
+    let is = is.replace("var(--b, #fff)", "white");
+    assert_eq!(said(&[part("site/page.css", was, &is)]), "");
 }
 
 #[test]
@@ -221,6 +293,11 @@ fn code_reaches_nothing_that_its_file_did_not_reach() {
         "    super::longer(text);",
         "    todo!();",
         "    let _ = \"curl\";",
+        "    #\n    [allow(dead_code)]",
+        "    # [ignore]",
+        "    super::\n        told();",
+        "    super\n        ::told();",
+        "    let _ = \"help@example.net\";",
     ] {
         assert_ne!(said(&[code(bad)]), "", "{bad}");
     }
@@ -246,6 +323,44 @@ fn a_test_that_was_there_stays_and_new_code_brings_one() {
         &CODE.replace("take(9)", "take(8)"),
     );
     assert!(said(&[bare]).contains("brings no test"));
+    let new =
+        "    #[test]\n    fn it_is_new() {\n        assert_eq!(shorter(\"a\"), \"a\");\n    }\n";
+    let at = "    #[test]\n    fn it_is_short() {\n";
+    let shorter = CODE.replace("take(9)", "take(8)");
+    let with = |new: &str, to: &str| {
+        let is = shorter.replace(at, &to.replace("AT", at).replace("NEW", new));
+        assert_ne!(is, shorter);
+        said(&[part("src/map/short.rs", CODE, &is)])
+    };
+    // Before a test and after one, and with a text that looks like code.
+    assert_eq!(with(new, "NEW\nAT"), "");
+    assert_eq!(
+        with(
+            &new.replace("(\"a\"), \"a\"", "(r#\"{/*\"#), '\"'.to_string()"),
+            "NEW\nAT"
+        ),
+        ""
+    );
+    let after = shorter.replace("\n    }\n}\n", &format!("\n    }}\n\n{new}}}\n"));
+    assert_eq!(said(&[part("src/map/short.rs", CODE, &after)]), "");
+    for (new, to) in [
+        // The old one ends before it says anything.
+        (new, "NEW\nAT        return;\n"),
+        (new, "NEW\n    #\n    [ignore]\nAT"),
+        (new, "NEW\n    #[ignore]\nAT"),
+        (new, "NEW\n    fn assert_eq() {}\n\nAT"),
+        // The new one never runs, or takes the old one with it.
+        (new, "    /*\nNEW    */\nAT"),
+        (new, "    const _: &str = \"\nNEW\";\nAT"),
+        (new, "ATNEW"),
+        (
+            &new.replace("\n    }\n", "\n        /*\n    }\n"),
+            "NEW\nAT",
+        ),
+        (&new.replace("\n    }\n", "\n        {\n    }\n"), "NEW\nAT"),
+    ] {
+        assert_ne!(with(new, to), "", "{to}");
+    }
 }
 
 #[test]

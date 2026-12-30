@@ -50,6 +50,14 @@ fn count(queue: &Value, key: &str) -> u64 {
     queue["counts"][key].as_u64().unwrap_or(0)
 }
 
+/// Of the jobs that are held, those that a person has to settle, and those that go on
+/// by themselves or that somebody else takes care of.
+fn held(queue: &Value) -> (u64, u64) {
+    let all = count(queue, "held");
+    let yours = queue["to_settle"].as_u64().unwrap_or(all).min(all);
+    (yours, all - yours)
+}
+
 // Keep actions advisory. No bulk retry or settlement can be inferred from
 // aggregate counts, and a supervisor never starts from the status command.
 fn guidance(
@@ -60,8 +68,10 @@ fn guidance(
     checked: bool,
 ) -> (&'static str, &'static str) {
     // These go on by themselves, after a broken-off call once its agent has ended.
-    let waits = count(q, "paused") + count(q, "uncertain") + count(q, "interrupted");
-    if q["unreadable"] != 0 || count(q, "held") > 0 {
+    let waits = ["paused", "uncertain", "interrupted"].map(|state| count(q, state));
+    let (yours, others) = held(q);
+    let waits = waits.iter().sum::<u64>() + others;
+    if q["unreadable"] != 0 || yours > 0 {
         (
             "review",
             "Something waits for you. See what with spool inbox.",
@@ -363,13 +373,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     if let Some(windows) = usage["windows"].as_object_mut() {
         windows.retain(|_, row| row["absent"] != true);
     }
-    let (next, message) = guidance(
-        &queue,
-        actions.len(),
-        ledger.pending.len(),
-        usage["status"] == "blocked",
-        p.all_in && opts.refresh,
-    );
+    let routes = actions.len();
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
@@ -377,7 +381,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "windows":usage["windows"],"groups":usage["groups"],
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
-        "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
+        "actions":pool.actions,"eligible_actions":actions,"mix":mix,
         "updates":upkeep::tools::waiting(state, pool),"teammates":team,
         "again":again::today(state),
         "idle":idle(state),
@@ -400,6 +404,24 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let large = jobs.iter().filter(|job| too_large(state, job)).count();
     snapshot["queue"]["too_large"] = json!(large);
     snapshot["inbox"] = inbox::list(pool, state, &snapshot);
+    let queue = &snapshot["queue"];
+    let entries = snapshot["inbox"]["entries"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let asks: Vec<_> = entries.map(|entry| &entry["job"]).collect();
+    let jobs = queue["jobs"].as_array().into_iter().flatten();
+    let held = jobs.filter(|job| job["status"] == "held" && asks.contains(&&job["id"]));
+    snapshot["queue"]["to_settle"] = json!(held.count());
+    let (next, message) = guidance(
+        &snapshot["queue"],
+        routes,
+        ledger.pending.len(),
+        usage["status"] == "blocked",
+        p.all_in && opts.refresh,
+    );
+    snapshot["next"] = json!(next);
+    snapshot["message"] = json!(message);
     let jobs = &mut snapshot["queue"]["jobs"];
     if opts.jobs {
         if !opts.asking {
@@ -415,14 +437,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
 /// How many jobs are in which state, in words for people.
 pub fn jobs(q: &Value) -> [(u64, &'static str); 6] {
     let waits = ["blocked", "paused", "uncertain", "interrupted"].map(|state| count(q, state));
+    let (yours, others) = held(q);
     [
         (count(q, "running"), "running"),
         (count(q, "queued"), "queued"),
-        (waits.iter().sum(), "waiting"),
-        (
-            count(q, "held") + q["unreadable"].as_u64().unwrap_or(0),
-            "to inspect",
-        ),
+        (waits.iter().sum::<u64>() + others, "waiting"),
+        (yours + q["unreadable"].as_u64().unwrap_or(0), "to inspect"),
         (count(q, "verified"), "verified"),
         (count(q, "failed"), "failed"),
     ]

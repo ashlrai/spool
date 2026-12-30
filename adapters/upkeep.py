@@ -15,6 +15,7 @@ import argparse
 from concurrent.futures import TimeoutError as FutureTimeout, wait
 from contextlib import closing, suppress
 from dataclasses import dataclass
+from functools import cache
 import hashlib
 import http.client
 import json
@@ -297,7 +298,9 @@ def brew_version(tool, raw):
 
 def bundle_info(path, tool):
     try:
-        info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+        contents = path / "Contents"
+        require(not contents.is_symlink())
+        info = plistlib.loads(bounded(contents / "Info.plist"))
     except Exception as exc:
         raise Refusal("invalid_metadata") from exc
     require(isinstance(info, dict), "invalid_metadata")
@@ -322,10 +325,11 @@ def cask_receipt(tool, markers, current):
         labels.append(label)
         if label == current:
             matching.append(marker.name)
-    require(len(matching) <= 1, "manager_version_mismatch")
+    require(labels and len(matching) <= 1, "manager_version_mismatch")
     if matching:
         return matching[0]
-    require(labels and all(number(current) > number(label) for label in labels), "manager_version_mismatch")
+    installed = number(current)
+    require(all(installed > number(label) for label in labels), "manager_version_mismatch")
     return None
 
 
@@ -390,15 +394,19 @@ def downloaded(install):
 
 
 def https_feed(url):
-    if not isinstance(url, str) or len(url) > 512:
+    if not isinstance(url, str) or len(url) > 512 or re.search(r"[\x00-\x20\x7f]", url):
         return None
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
     if (
         parts.scheme != "https"
         or not parts.hostname
         or parts.username
         or parts.password
-        or parts.port not in (None, 443)
+        or port not in (None, 443)
         or parts.fragment
     ):
         return None
@@ -476,6 +484,10 @@ def feed_version(tool, raw):
         except ElementTree.ParseError as exc:
             raise Refusal("invalid_metadata") from exc
         sparkle = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+        root = tree.tag.rsplit("}", 1)[-1]
+        require(root.lower() != "html", "invalid_metadata")
+        if root == "rss":
+            tree.attrib.pop("version", None)  # The RSS version describes the feed format.
         for node in tree.iter():
             found.append(node.attrib.get(sparkle + "shortVersionString") or node.attrib.get("shortVersionString"))
             found.append(node.attrib.get(sparkle + "version") or node.attrib.get("version"))
@@ -484,16 +496,14 @@ def feed_version(tool, raw):
     else:
         fields = yml_fields(raw)
         found.extend(fields.get(key) for key in ("productVersion", "version"))
-    newest = None
-    for value in found:
-        if not isinstance(value, str):
-            continue
-        try:
-            parsed = version(tool, value.strip())
-        except Refusal:
-            continue
-        if newest is None or number(parsed) > number(newest):
-            newest = parsed
+
+    def versions():
+        labels = (value.strip() for value in found if isinstance(value, str))
+        for value in dict.fromkeys(labels):
+            with suppress(Refusal):
+                yield version(tool, value)
+
+    newest = max(versions(), key=number, default=None)
     require(newest, "invalid_metadata")
     return newest
 
@@ -790,8 +800,7 @@ def discover(tool, cwd):
         require(real.name == "cursor-agent")
         return Install(tool, version(tool, real.parent.name), "native", exe)
     elif PLATFORM == "macos" and tool in {"agy", "devin", "lms"} and real == exe:
-        signed(exe, *SIGNED[tool], cwd)
-        return Install(tool, probed(tool, exe, cwd), "native", exe)
+        current = None  # The path contains no version to check against the probe.
     else:
         raise Refusal("unrecognized_path")
     if PLATFORM == "macos":
@@ -936,15 +945,17 @@ def windows_images():
                 kernel.CloseHandle(handle)
 
 
-def node_script(words):
+def node_script(words, resolve=os.path.realpath):
     """The program that Node.js runs, from the words after `node`. Only that one is kept."""
     words = iter(words)
     for word in words:
         if word in {"-r", "--require", "--import", "--loader"}:
             next(words, None)
+        elif word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
+            # Inline code and its arguments can look like paths.
+            return []
         elif not word.startswith("-"):
-            # What follows `-e` is no path.
-            return [os.path.realpath(word)] if os.path.isabs(word) else []
+            return [resolve(word)] if os.path.isabs(word) else []
     return []
 
 
@@ -953,6 +964,8 @@ def process_images(cwd):
     # the same image. Both can contain private input.
     if PLATFORM == "windows":
         return list(windows_images())
+    # A launcher may point elsewhere on the next scan.
+    resolve = cache(os.path.realpath)
     if PLATFORM == "linux" and Path("/proc/self/exe").exists():
         images = []
         for path in Path("/proc").glob("[0-9]*/exe"):
@@ -960,7 +973,7 @@ def process_images(cwd):
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
                 if os.path.basename(images[-1]) == "node":
                     words = path.with_name("cmdline").read_bytes().split(b"\0")
-                    images.extend(node_script(map(os.fsdecode, words[1:])))
+                    images.extend(node_script(map(os.fsdecode, words[1:]), resolve))
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
         return images
@@ -974,7 +987,7 @@ def process_images(cwd):
         with suppress(Refusal):
             raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
             for line in raw.decode("utf-8", "replace").splitlines():
-                images.extend(node_script(line.split()[1:]))
+                images.extend(node_script(line.split()[1:], resolve))
     return images
 
 
@@ -1789,6 +1802,9 @@ def inspect(tool, args, scan):
                 detail = "update_lms_with_lm_studio" if tool == "lms" else "version_not_reported"
                 return install, report("manual", detail, install)
             ready = downloaded(install) if install.app and install.manager == "app" else None
+            if (ready or args.check or args.apply) and native_package(install):
+                stage = install.path.parent / (".spool-recovery-" + install.tool)
+                require(not os.path.lexists(stage), "recovery_required")
             if ready:
                 try:
                     ensure_stopped(install, cwd, scan)
@@ -1799,9 +1815,6 @@ def inspect(tool, args, scan):
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
-            if native_package(install):
-                stage = install.path.parent / (".spool-recovery-" + install.tool)
-                require(not os.path.lexists(stage), "recovery_required")
             target = release(install, args.claude_channel, cwd)
             if not target:
                 return install, report("manual", "use_app_updater", install)
@@ -1871,6 +1884,9 @@ def apply(install, target):
                 and observed.path == install.path
                 and observed.prefix == install.prefix
             )
+            if observed.app:
+                # Homebrew can replace the app before updating its receipt.
+                validate_pair(observed, target)
             verify(observed, cwd)
             if observed.tool == "grok":
                 require(release(observed, "stable", cwd) == target)
@@ -1944,7 +1960,7 @@ def parse(argv):
             2, "Nothing was updated. Use --now together with --apply and one --tool.\n"
         )
     if args.expect_current is not None or args.expect_available is not None:
-        if not (args.apply and args.expect_current and args.expect_available):
+        if not args.apply or args.expect_current is None or args.expect_available is None:
             parser.exit(
                 2,
                 "Nothing was updated. Use --expect-current and --expect-available together with --apply. "

@@ -289,6 +289,29 @@ fn committed_checks_need_no_filter_lookup_but_staging_does() {
 }
 
 #[test]
+fn a_file_that_goes_away_while_git_looks_stops_no_check() {
+    let repo = Repo::new(each(), FILES);
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(git.stdout).unwrap();
+    let seen = repo.0.path().join("seen");
+    // Git ends like this when what it just listed is not there any more.
+    repo.program(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *' add '*) test -e '{0}' || {{ echo 'fatal: unable to stat' >&2; touch '{0}'; exit 128; }} ;; esac\nexec '{1}' \"$@\"\n",
+            seen.display(),
+            git.trim()
+        ),
+    );
+    let (ok, list) = repo.check(&["--list"]);
+    assert!(ok && seen.exists(), "{list}");
+    assert_eq!(list["run"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn agents_in_several_worktrees_can_begin_at_the_same_moment() {
     let repo = Repo::new(each(), FILES);
     let other = repo.0.path().join("other");
@@ -2608,4 +2631,44 @@ fn after_ctrl_c_the_next_check_starts_and_what_passed_still_counts() {
     assert!(ok, "{said}");
     assert!(began.elapsed() < Duration::from_secs(10), "{said}");
     assert_eq!((&said["known"], &said["ran"]), (&json!(1), &json!(1)));
+}
+
+/// Whoever trusts the folder of somebody else still starts no program from its settings.
+#[test]
+fn a_trusted_repository_of_somebody_else_is_checked_and_its_filter_does_not_run() {
+    let repo = Repo::new(
+        json!([{"id":"one","run":["true"],"needs":["*.txt"]}]),
+        &[("a.txt", "1\n"), (".gitattributes", "*.txt filter=own\n")],
+    );
+    let ran = repo.0.path().join("ran");
+    let filter = format!("touch '{}'; cat", ran.display());
+    repo.git(&["config", "filter.own.clean", &filter]);
+    // Behind a link it can belong to somebody else, whoever owns the link.
+    fs::rename(repo.root().join(".git"), repo.0.path().join("data")).unwrap();
+    std::os::unix::fs::symlink("../data", repo.root().join(".git")).unwrap();
+    let real = Command::new("sh").args(["-c", "command -v git"]).output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    // Git's own tests say with this that a folder belongs to somebody else.
+    let other = "#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec";
+    repo.program("git", &format!("{other} {} \"$@\"\n", real.trim()));
+    repo.write("a.txt", "2\n");
+    let home = repo.0.path();
+    let check = |trusts: &str| {
+        fs::write(home.join(".gitconfig"), trusts).unwrap();
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.arg("check").current_dir(repo.root());
+        spool.env("HOME", home).env("PATH", repo.path());
+        spool.env("XDG_CACHE_HOME", home.join("cache"));
+        // Those of the computer that runs this test say nothing here.
+        spool.env("GIT_CONFIG_NOSYSTEM", "1");
+        spool.env_remove("GIT_CONFIG_GLOBAL");
+        spool.env_remove("XDG_CONFIG_HOME");
+        let out = spool.output().unwrap();
+        String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let said = check("");
+    assert!(said.contains("not inside a Git repository"), "{said}");
+    let said = check("[safe]\n\tdirectory = *\n");
+    assert!(said.contains(r#""status":"passed""#), "{said}");
+    assert!(!ran.exists());
 }
