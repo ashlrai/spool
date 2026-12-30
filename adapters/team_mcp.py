@@ -424,7 +424,11 @@ class Server:
 
     def write(self, packet):
         try:
-            self.stream.write(encode(packet) + b"\n")
+            raw = memoryview(encode(packet) + b"\n")
+            while raw:
+                n = self.stream.write(raw)
+                require(number(n, 1, len(raw)))
+                raw = raw[n:]
             self.stream.flush()
         except (OSError, ValueError):
             self.disconnected = True

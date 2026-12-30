@@ -426,6 +426,27 @@ print(json.dumps(packet))
                          "Local team queue is full. No call started. Try again when a pending call finishes.")
         self.native.call.assert_not_called()
 
+    def test_short_writes_preserve_the_whole_reply(self):
+        class Short(io.BytesIO):
+            def write(self, data):
+                return super().write(data[:7])
+
+        stream = Short()
+        server = m.Server(self.native, stream)
+        reply = server.handle(request(1, "ping"))
+        server.write(reply)
+        self.assertEqual(stream.getvalue(), frames(reply))
+
+    def test_writes_without_progress_cancel_pending_calls(self):
+        for count in (0, None):
+            stream = Mock()
+            stream.write.side_effect = [count]
+            server = m.Server(self.native, stream)
+            server.handle(call(1, "inbox"))
+            server.write(server.handle(request(2, "ping")))
+            self.assertTrue(server.disconnected)
+            self.assertTrue(server.pending[1].is_set())
+
     def test_closed_output_stream_is_a_clean_disconnect(self):
         stream = io.BytesIO()
         stream.close()
