@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { currentSession } from '../../lib/account.mjs'
+import { currentSession, seatsOf } from '../../lib/account.mjs'
 import { equal, fail, hostOk, json, readJson, secretOk, sha256 } from '../../lib/cloud.mjs'
 import { planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
@@ -76,8 +76,9 @@ function csv(period, usage) {
   } })
 }
 
-function summary(pricing, plan, interval, totals, now, month, format) {
-  const seats = plan.per_seat ? plan.min_seats : 1
+function summary(pricing, plan, entitlement, totals, now, month, format) {
+  const interval = entitlement?.interval === 'year' ? 'year' : 'month'
+  const { seats, known } = seatsOf(plan, entitlement)
   if (!count(seats) || !seats) return unavailable()
   const price = plan.contact ? null : interval === 'year' ? plan.annual_usd : plan.monthly_usd
   if (price !== null && !amount(price)) return unavailable()
@@ -121,7 +122,7 @@ function summary(pricing, plan, interval, totals, now, month, format) {
     projection = { is_projection: true, overage_cents: projected, total_cents: total(projected) }
   }
   return json({
-    ...month, plan: plan.id, seats, seats_estimated: plan.per_seat === true,
+    ...month, plan: plan.id, seats, seats_estimated: plan.per_seat === true && !known,
     meters: usage, overage_cents: overageCents, alerts,
     invoice_preview: { interval, annual, outcome, lines, total_cents: total(overageCents) },
     projection,
@@ -150,12 +151,11 @@ async function report(request, options) {
   if (!ctx.pricing) return unavailable()
   const userId = current.user.user_id
   const entitlement = await ctx.store.entitlement(userId)
-  const interval = entitlement?.interval === 'year' ? 'year' : 'month'
   const pricing = options.pricing ?? JSON.parse(source)
   const plan = planById(pricing, entitlement?.plan || ctx.pricing.defaultPlan)
   if (!plan) return unavailable()
   const totals = await ctx.store.meterTotals(userId, month.period)
-  return summary(pricing, plan, interval, totals, date, month, formats[0])
+  return summary(pricing, plan, entitlement, totals, date, month, formats[0])
 }
 
 export function handler(options = {}) {
