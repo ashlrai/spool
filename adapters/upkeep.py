@@ -596,11 +596,7 @@ def path_key(value, platform_name=None):
 
 def over_ssh():
     """Whether this process reached the computer through SSH."""
-    return bool(
-        os.environ.get("SSH_CONNECTION")
-        or os.environ.get("SSH_CLIENT")
-        or os.environ.get("SSH_TTY")
-    )
+    return any(os.environ.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
 
 
 def hid_idle(cwd):
