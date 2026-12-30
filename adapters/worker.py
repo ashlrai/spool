@@ -1241,12 +1241,16 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     ]
     reading.stage = "event_shape"
     require(all(isinstance(line, dict) for line in lines))
-    events = [line for line in lines if not shows_only(line)]
+    # Before the first event nothing was asked yet, and a status says only that it is now.
+    events, shown = [], False
+    for line in lines:
+        if not shows_only(line):
+            events.append(line)
+        elif events and line.get("subtype") != "status":
+            shown = True
     reading.stage = "stream_decode"
     require(2 <= len(events) <= 256)
     init, result = events[0], events[-1]
-    # Before the first event nothing was asked yet, and a status says only that it is now.
-    shown = [line for line in lines[lines.index(init):] if shows_only(line) and line.get("subtype") != "status"]
     reading.stage = "session"
     session = init["session_id"]
     require(

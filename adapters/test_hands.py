@@ -14,7 +14,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, Steps, filled
+from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -464,6 +464,22 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
         self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
         used = [step["used"] for step in map(json.loads, done.stderr.splitlines()[:-1]) if "used" in step]
         self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
+
+    def test_claude_classifies_each_line_once_when_checking_a_rate_limit(self):
+        init = dict(type="system", subtype="init", session_id="s", tools=[], mcp_servers=[])
+        redraw = dict(type="system", subtype="redraw")
+        statuses = [dict(type="system", subtype="status")] * 100
+        usage = dict(input_tokens=0, output_tokens=0)
+        message = dict(content=[dict(type="text", text="Busy")], stop_reason=None, usage=usage)
+        assistant = dict(type="assistant", session_id="s", parent_tool_use_id=None, error="rate_limit", message=message)
+        result = dict(type="result", session_id="s", subtype="success", is_error=True, num_turns=0, result="Busy",
+                      api_error_status=429, stop_reason=None, total_cost_usd=0, modelUsage={}, usage=usage)
+        for first, second, expected in (redraw, init, QuotaPaused), (init, redraw, Refusal):
+            lines = [first, second, *statuses, assistant, result]
+            with patch("worker.shows_only", wraps=shows_only) as checks, self.assertRaises(Refusal) as stopped:
+                claude_result("\n".join(map(json.dumps, lines)), 1)
+            self.assertIs(type(stopped.exception), expected)
+            self.assertEqual(checks.call_count, len(lines))
 
     def test_a_claude_rate_limit_needs_no_result_text(self):
         do = """
