@@ -333,6 +333,9 @@ class _ReadFailed(ValueError):
 def _problem(error, target, fallback):
     if isinstance(error, _Problem):
         return str(error)
+    # An empty dashboard reply means no visible match.
+    if isinstance(error, json.JSONDecodeError) and error.doc:
+        return f"The browser returned invalid JSON. Reload the {target} and retry."
     if isinstance(error, _ReadFailed):
         return (f"The browser read failed. Open the {target} in the front tab, allow "
                 "Automation and JavaScript from Apple Events, and retry.")
@@ -454,7 +457,8 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         message = _problem(error, "usage dashboard",
                            "No matching visible usage dashboard. Open the usage dashboard in the "
                            "front tab, check the account, wait for it to finish loading, and retry.")
-        raise ValueError(message) from None
+    # Raise outside the handler to keep JSONDecodeError.doc out of the exception chain.
+    raise ValueError(message)
 
 
 def remaining(value, args):

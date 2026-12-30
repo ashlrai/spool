@@ -1575,6 +1575,14 @@ class VisibleTests(unittest.TestCase):
                 visible.capture_dashboard(browser, source, account)
         self.spawn.assert_not_called()
 
+    def test_truncated_dashboard_json_keeps_the_reply_private(self):
+        self.read.return_value = f'[["{PRIVATE}"\n'.encode()
+        with self.assertRaises(ValueError) as caught:
+            visible.capture_dashboard("safari", "claude")
+        self.assertEqual(str(caught.exception),
+                         "The browser returned invalid JSON. Reload the usage dashboard and retry.")
+        self.assertIsNone(caught.exception.__context__)
+
     def test_dashboard_missing_or_malformed_data_is_private(self):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',
                     b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',
