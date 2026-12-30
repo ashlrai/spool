@@ -402,6 +402,17 @@ print(json.dumps(packet))
                 "--expect-pool", SCOPE, "--actor", "alice", "--proposal", "repair", "--contribute", "--structured"]
         self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2, 32767)
 
+    def test_legacy_errors_name_the_missing_message(self):
+        initialized = dict(jsonrpc="2.0", method="notifications/initialized")
+        first, hello, pending, ready = self.exchange(
+            initialized, request(1, "tools/list", False),
+            request(2, "initialize", False, protocolVersion=m.LEGACY[0], clientInfo=CLIENT, capabilities={}),
+            request(3, "tools/list", False), initialized, request(4, "tools/list", False))
+        self.assertEqual(first, m.error(1, -32002, "Send initialize to continue."))
+        self.assertIn("result", hello)
+        self.assertEqual(pending, m.error(3, -32002, "Send notifications/initialized to continue."))
+        self.assertIn("tools", ready["result"])
+
     def test_legacy_requires_completed_initialization(self):
         for version in m.LEGACY:
             commands = [

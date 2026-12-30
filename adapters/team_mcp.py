@@ -417,7 +417,8 @@ class Server:
         self.info = dict(SERVER, name="spool-proposal") if self.proposal is not None else SERVER
         self.catalog = tools(native.contribute, self.proposal)
         self.listing = list(self.catalog.values())
-        self.legacy = None
+        # The next method a legacy client must send, or None when ready.
+        self.legacy = "initialize"
         self.lock = threading.Lock()
         self.pending = {}
         self.jobs = queue.Queue(maxsize=8)
@@ -470,8 +471,8 @@ class Server:
                     self.write(self.result(request_id, value, modern))
 
     def notify(self, method, params):
-        if method == "notifications/initialized" and self.legacy == "starting":
-            self.legacy = "ready"
+        if method == self.legacy == "notifications/initialized":
+            self.legacy = None
         elif method == "notifications/cancelled":
             key = params.get("requestId")
             if valid_id(key) and key in self.pending:
@@ -514,16 +515,16 @@ class Server:
                 return invalid
         elif method == "initialize":
             selected = params.get("protocolVersion")
-            if (self.legacy is not None or not isinstance(selected, str)
+            if (self.legacy != method or not isinstance(selected, str)
                     or not isinstance(params.get("capabilities"), dict)
                     or not isinstance(params.get("clientInfo"), dict)):
                 return invalid
-            self.legacy = "starting"
+            self.legacy = "notifications/initialized"
             hello = dict(protocolVersion=selected if selected in LEGACY else LEGACY[0],
                          serverInfo=self.info, capabilities=CAPABILITIES)
             return self.result(idx, hello, False)
-        elif method != "ping" and self.legacy != "ready":
-            return error(idx, -32002, "Protocol initialization required")
+        elif method != "ping" and self.legacy:
+            return error(idx, -32002, f"Send {self.legacy} to continue.")
         cache = dict(ttlMs=0, cacheScope="private") if modern else {}
         views = {"ping": {}, "tools/list": dict(tools=self.listing, **cache)}
         if modern:
