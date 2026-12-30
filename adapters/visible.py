@@ -172,7 +172,12 @@ _TABLE = r"""
         const index = el.getAttribute('aria-colindex');
         return index === null || index === String(column);
     };
-    const plain = (c, i) => c.colSpan === 1 && c.rowSpan === 1 && inColumn(c, i + 1) && visible(c);
+    const positioned = (el, row, column) => {
+        const index = el.getAttribute('aria-rowindex');
+        return (index === null || index === String(row)) && inColumn(el, column);
+    };
+    const plain = row => (c, i) => c.colSpan === 1 && c.rowSpan === 1 &&
+        positioned(c, row, i + 1) && visible(c);
     const matches = table => {
         const head = table.tHead, headerRows = head && head.rows;
         if (!headerRows || headerRows.length !== 1) return false;
@@ -180,7 +185,7 @@ _TABLE = r"""
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
-            inColumn(headerRows[0], 1) && visible(table) && headers.every(plain);
+            positioned(headerRows[0], 1, 1) && visible(table) && headers.every(plain(1));
     };
     let table;
     for (const candidate of document.querySelectorAll('table')) {
@@ -205,11 +210,10 @@ _TABLE = r"""
     for (const body of bodies) {
         for (const tr of Array.from(body)) {
             // A partial table cannot prove which grant is first or depleted.
-            const index = tr.getAttribute('aria-rowindex');
-            if ((index !== null && index !== String(rows.length + 2)) ||
-                !inColumn(tr, 1) || !visible(tr)) return '';
+            const row = rows.length + 2;
+            if (!positioned(tr, row, 1) || !visible(tr)) return '';
             const cells = Array.from(tr.cells);
-            if (cells.length !== expected.length || !cells.every(plain)) return '';
+            if (cells.length !== expected.length || !cells.every(plain(row))) return '';
             rows.push(cells.map(text));
         }
     }

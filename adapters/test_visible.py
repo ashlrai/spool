@@ -919,14 +919,18 @@ if (project(withColumns("4")).length !== 2) process.exit(10);
 for (const value of ["3", "5", "-1"])
     if (project(withColumns(value)) !== "") process.exit(11);
 for (const header of [false, true]) {
-    const withIndex = (start, balance) => (t, r) => {
+    const withIndex = (start, balance, attribute = "aria-colindex") => (t, r) => {
         const row = header ? t.tHead.rows[0] : r;
-        row.getAttribute = name => name === "aria-colindex" ? start : null;
-        row.cells[2].getAttribute = name => name === "aria-colindex" ? balance : null;
+        row.getAttribute = name => name === attribute ? start : null;
+        row.cells[2].getAttribute = name => name === attribute ? balance : null;
     };
     if (project(withIndex("1", "3")).length !== 2) process.exit(14);
     if (project(withIndex("2", null)) !== "") process.exit(15);
     if (project(withIndex(null, "4")) !== "") process.exit(16);
+    const index = header ? "1" : "3";
+    if (project(withIndex(index, index, "aria-rowindex")).length !== 2) process.exit(17);
+    if (project(withIndex("2", null, "aria-rowindex")) !== "") process.exit(18);
+    if (project(withIndex(index, "2", "aria-rowindex")) !== "") process.exit(19);
 }
 for (const selector of ["progress", '[role="progressbar"]'])
     if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
