@@ -202,6 +202,37 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.c, "CDLL", return_value=CoreFoundation()):
             self.assertIsNone(m.mac_available("/Users/example"))
 
+    def test_mac_available_releases_corefoundation_objects_on_error(self):
+        released = []
+
+        class Ref(c.c_void_p):
+            @staticmethod
+            def in_dll(_lib, _name):
+                return 33
+
+        class CoreFoundation:
+            @staticmethod
+            def CFURLCreateFromFileSystemRepresentation(*_args):
+                return 11
+
+            @staticmethod
+            def CFURLCopyResourcePropertyForKey(_url, _key, number, _error):
+                number._obj.value = 22
+                return True
+
+            @staticmethod
+            def CFNumberGetValue(*_args):
+                raise OSError("conversion failed")
+
+            @staticmethod
+            def CFRelease(reference):
+                released.append(reference.value if isinstance(reference, c.c_void_p) else reference)
+
+        with patch.object(m, "core_foundation", return_value=(CoreFoundation(), Ref)):
+            with self.assertRaises(OSError):
+                m.mac_available("/Users/example")
+        self.assertEqual(released, [22, 11])
+
     @unittest.skipUnless(sys.platform == "darwin", "CoreFoundation")
     def test_the_real_reading_of_a_mac_is_at_least_what_is_free(self):
         together.outside(self, "The Mac's own answer")
