@@ -1789,6 +1789,9 @@ def inspect(tool, args, scan):
                 detail = "update_lms_with_lm_studio" if tool == "lms" else "version_not_reported"
                 return install, report("manual", detail, install)
             ready = downloaded(install) if install.app and install.manager == "app" else None
+            if (ready or args.check or args.apply) and native_package(install):
+                stage = install.path.parent / (".spool-recovery-" + install.tool)
+                require(not os.path.lexists(stage), "recovery_required")
             if ready:
                 try:
                     ensure_stopped(install, cwd, scan)
@@ -1799,9 +1802,6 @@ def inspect(tool, args, scan):
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
-            if native_package(install):
-                stage = install.path.parent / (".spool-recovery-" + install.tool)
-                require(not os.path.lexists(stage), "recovery_required")
             target = release(install, args.claude_channel, cwd)
             if not target:
                 return install, report("manual", "use_app_updater", install)
