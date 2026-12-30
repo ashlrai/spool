@@ -10,9 +10,9 @@ Read one UTF-8 JSON object from standard input.
 
 Times are nonnegative Unix seconds. Omit drain_deadline or use null for no
 deadline. IDs are nonblank strings. Repeated rows with the same ID must agree.
-maintenance_requested is a boolean. Queued jobs have a null started_at and
-may have a null worker_id if unassigned. Running and completed jobs require
-a listed worker and a started_at no later than now.
+maintenance_requested is a boolean. Job status is queued, running or completed.
+Queued jobs have a null started_at and may have a null worker_id if unassigned.
+All other jobs require a listed worker and a started_at no later than now.
 
 Write one JSON object to standard output, sorted by worker ID and then job ID.
 
@@ -21,9 +21,10 @@ Write one JSON object to standard output, sorted by worker ID and then job ID.
                   "reassignable_jobs": ["y"], "checkpoint_jobs": ["x"]}]}
 
 Only requested workers pause new starts and offer queued jobs for reassignment.
-After the deadline their running jobs need checkpoints and continue running.
-They are ready once the last running job finishes. Malformed input writes an
-error to standard error, exits 2 and produces no standard output.
+When now exceeds drain_deadline their running jobs need checkpoints and
+continue running. A requested worker is ready once its last running job
+finishes. Malformed input writes an error to standard error, exits 2 and
+produces no standard output.
 """
 
 from collections import defaultdict
@@ -95,7 +96,7 @@ def plan(data):
 
     running = defaultdict(list)
     reassignable = defaultdict(list)
-    for job_id, job in sorted(jobs.items()):
+    for job_id, job in jobs.items():
         worker = job["worker_id"]
         if job["status"] == "running":
             running[worker].append(job_id)
@@ -104,10 +105,10 @@ def plan(data):
 
     result = []
     for worker, requested in sorted(workers.items()):
-        active = running[worker]
+        active = sorted(running[worker])
         result.append(dict(id=worker, accepts_new_jobs=not requested,
                            ready_for_maintenance=requested and not active,
-                           running_jobs=active, reassignable_jobs=reassignable[worker],
+                           running_jobs=active, reassignable_jobs=sorted(reassignable[worker]),
                            checkpoint_jobs=active if requested and overdue else []))
     return {"workers": result}
 

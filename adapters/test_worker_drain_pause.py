@@ -63,19 +63,22 @@ class WorkerDrainPauseTests(unittest.TestCase):
                          [(False, True), (True, False)])
 
     def test_past_deadline_only_adds_checkpoint_requests_for_draining_jobs(self):
-        workers = [worker("a"), worker("b", False)]
+        workers = [worker("a"), worker("b", False), worker("c")]
         jobs = [job("z", "a"), job("x", "a"), job("other", "b"),
-                job("next", "a", "queued", None), job("done", "a", "completed")]
-        expected = self.plan(workers, jobs)
+                job("next", "a", "queued", None), job("done", "c", "completed")]
+        expected = {"workers": [
+            dict(id="a", accepts_new_jobs=False, ready_for_maintenance=False,
+                 running_jobs=["x", "z"], reassignable_jobs=["next"], checkpoint_jobs=[]),
+            dict(id="b", accepts_new_jobs=True, ready_for_maintenance=False,
+                 running_jobs=["other"], reassignable_jobs=[], checkpoint_jobs=[]),
+            dict(id="c", accepts_new_jobs=False, ready_for_maintenance=True,
+                 running_jobs=[], reassignable_jobs=[], checkpoint_jobs=[]),
+        ]}
         for deadline in (None, 101, 100):
             self.assertEqual(self.plan(workers, jobs, drain_deadline=deadline), expected)
-        draining, ordinary = expected["workers"]
-        self.assertEqual(draining["running_jobs"], ["x", "z"])
-        self.assertFalse(draining["ready_for_maintenance"])
-        self.assertEqual(draining["checkpoint_jobs"], [])
-        self.assertEqual(ordinary["checkpoint_jobs"], [])
-        draining["checkpoint_jobs"] = ["x", "z"]
-        self.assertEqual(self.plan(workers, jobs, drain_deadline=99.5), expected)
+        expected["workers"][0]["checkpoint_jobs"] = ["x", "z"]
+        for deadline in (99.5, 0):
+            self.assertEqual(self.plan(workers, jobs, drain_deadline=deadline), expected)
 
     def test_repeated_observations_count_once(self):
         workers = [worker("a")]
@@ -89,11 +92,14 @@ class WorkerDrainPauseTests(unittest.TestCase):
             b"{", b"\xff", b'{"now":0,"now":1,"workers":[],"jobs":[]}', [], {},
             dict(data, now=True), dict(data, now=-1), dict(data, drain_deadline=float("nan")),
             dict(data, workers={}), dict(data, workers=[worker(" ")]),
-            dict(data, workers=[worker("a", 1)]), dict(data, workers=[worker("a"), worker("a", False)]),
-            dict(data, jobs={}), dict(data, jobs=[row, {}]), dict(data, jobs=[row, job("x", "a", "completed")]),
+            dict(data, workers=[worker("a", 1)]),
+            dict(data, workers=[worker("a"), worker("a", False)]),
+            dict(data, jobs={}), dict(data, jobs=[row, {}]),
+            dict(data, jobs=[row, job("x", "a", "completed")]),
             dict(data, jobs=[job("x", "missing")]), dict(data, jobs=[job("x", None)]),
             dict(data, jobs=[job("x", "a", "unknown")]), dict(data, jobs=[job("x", "a", "queued")]),
-            dict(data, jobs=[dict(row, started_at=None)]), dict(data, jobs=[dict(row, started_at=101)]),
+            dict(data, jobs=[dict(row, started_at=None)]),
+            dict(data, jobs=[dict(row, started_at=101)]),
         ):
             with self.subTest(data=invalid):
                 result = run(invalid)
