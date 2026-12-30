@@ -42,7 +42,7 @@ async function world({ signedIn = true, broken = false, plans = pricing } = {}) 
 }
 
 /** The page as its script sees it. It has the elements of its file, and no others. */
-async function open(path, call) {
+async function open(path, call, search = '') {
   const html = readFileSync(new URL(`..${path.replace(/\/(?=[^/]+$)/, (slash, at) => at ? '-' : slash)}.html`, import.meta.url), 'utf8')
   const element = (tag = '') => ({
     hidden: / hidden\b/.test(tag), textContent: '', value: '', href: '', kids: [], on: {},
@@ -52,7 +52,7 @@ async function open(path, call) {
   const nodes = new Map([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(([tag, id]) => [id, element(tag)]))
   const document = { getElementById: id => nodes.get(id) ?? null, createElement: () => element() }
   let went = null
-  await script(document, { origin, pathname: path, search: '', assign: to => { went = to } }, call)
+  await script(document, { origin, pathname: path, search, assign: to => { went = to } }, call)
   // The script starts its first question and does not wait for it.
   await new Promise(done => setTimeout(done, 20))
   return {
@@ -83,6 +83,15 @@ for (const [path, begin, codes] of [
     assert.equal(await page.press(` ${login.user_code} `), 'The command line can finish signing in.')
     assert.equal((await store.deviceByHash(sha256(login.device_code), Date.now())).status, 'approved')
     if (codes) assert.ok((await post(codes, { device_code: login.device_code })).device_token)
+  })
+
+  test(`the code on ${path} is typed, and the page says first whose computer gets what`, async () => {
+    const { post, call } = await world()
+    const page = await open(path, call, '?user_code=' + (await post(begin)).user_code)
+    assert.equal(page.$('device-form').hidden, false)
+    assert.equal(page.$('device-code').value, '')
+    const said = readFileSync(new URL(`..${path.replace(/\/(?=device$)/, '-')}.html`, import.meta.url), 'utf8').split('<button')[0]
+    assert.match(said, /<p>[^<]*the computer that shows this code[^<]*only if you have just started the sign-in there yourself\.<\/p>/)
   })
 
   test(`whoever is not signed in can do so on ${path} and comes back`, async () => {

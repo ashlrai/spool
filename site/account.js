@@ -205,8 +205,7 @@ async function approve(csrf) {
 if (location.origin === 'https://spoolsf.com') {
   if ($('account-page')) loadAccount()
   if ($('device-page')) {
-    const code = params.get('user_code')
-    if (code) $('device-code').value = code
+    // The command line shows the code, and a person types it from there.
     loadAccount().then(({ account, signedOut }) => {
       if (signedOut) {
         $('device-signin').hidden = false
