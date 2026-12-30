@@ -615,7 +615,10 @@ class ServiceTests(unittest.TestCase):
         class Line:
             def __init__(self, host, **options):
                 test.assertEqual(options["context"].verify_mode, hosted.ssl.CERT_REQUIRED)
-                self.host = host
+                self.host, self.sock, self.wait = host, self, options["timeout"]
+
+            def settimeout(self, seconds):
+                self.wait = seconds
 
             def connect(self):
                 if not test.replies:
@@ -627,8 +630,8 @@ class ServiceTests(unittest.TestCase):
                 test.headers = headers
 
             def getresponse(self):
-                self.status, self.body = test.replies.pop(0)
-                if self.status is None:
+                self.status, self.body, *slow = test.replies.pop(0)
+                if self.status is None or slow and slow[0] > self.wait:
                     raise TimeoutError
                 return self
 
@@ -795,6 +798,32 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(said["url"], link)
         self.assertEqual(self.asked[1], ("GET", "api.cursor.com/v1/agents/" + said["id"], None))
         self.replies = [(409, {})]
+        self.assertEqual(self.say("grok", "start")["state"], "unclear")
+
+    def test_a_start_that_is_answered_late_is_no_lost_session(self):
+        # Rust waits 300 seconds, because some answer only once the session runs.
+        grok = dict(agent=dict(id="bc-1", url="https://cursor.com/agents/bc-1"))
+        for args, made in ((("grok",), grok), (self.DEVIN, dict(session_id="devin-1")),
+                           (("claude", "--routine", ROUTINE), dict(claude_code_session_id="session_1"))):
+            with self.subTest(args[0]):
+                self.replies = [(200, made, 240)]
+                self.assertEqual(self.say(*args, "start")["state"], "started")
+                self.replies = [(200, made, 300)]
+                self.assertEqual(self.say(*args, "start")["state"], "unclear")
+        # A look has no reason to take that long.
+        self.replies = [(200, dict(status="running"), 60)]
+        self.assertEqual(self.say(*self.DEVIN, "look")["state"], "unknown")
+
+    def test_a_grok_session_whose_start_lost_its_answer_is_found_by_its_name(self):
+        link = "https://cursor.com/agents/bc-synthetic"
+        for lost in ((None, {}), (502, {}), (200, b"<html>"), (200, {})):
+            with self.subTest(lost):
+                self.asked, self.replies = [], [lost, (200, dict(url=link))]
+                said = self.say("grok", "start")
+                self.assertEqual(said, dict(version=1, state="started", id=self.asked[0][2]["agentId"], url=link))
+                self.assertEqual(self.asked[1][:2], ("GET", "api.cursor.com/v1/agents/" + said["id"]))
+        # Nobody knows whether one begins that is not there yet.
+        self.replies = [(None, {}), (404, {})]
         self.assertEqual(self.say("grok", "start")["state"], "unclear")
 
     def test_only_an_answer_or_no_connection_is_a_clear_no(self):
