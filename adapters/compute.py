@@ -315,6 +315,7 @@ def running():
     # Every command line of the computer can be long. Never hold them all.
     timer = None
     previous, seconds = None, 0
+    last_command = match = None
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
@@ -325,7 +326,9 @@ def running():
                     continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
-                if not SERVER.match(command):
+                if command != last_command:
+                    last_command, match = command, SERVER.match(command)
+                if not match:
                     continue
                 try:
                     memory_bytes = int(memory) * 1024
