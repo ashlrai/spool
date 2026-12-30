@@ -199,4 +199,19 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn conflicts_check_the_first_job_here_before_the_one_there() -> Result<()> {
+        let jobs: Vec<Job> = serde_json::from_value(json!([
+            {"id": "same", "files": {}},
+            {"id": "same", "files": {"receipt.json": "invalid"}}
+        ]))?;
+        let ours = by_id(&jobs);
+        let theirs = by_id(&jobs[1..]);
+        let error = |id, here, there| further(id, here, there).unwrap_err().to_string();
+        assert_eq!(error("same", &ours, &theirs), "missing receipt");
+        assert_eq!(error("same", &theirs, &ours), "invalid receipt");
+        assert_eq!(error("absent", &ours, &theirs), "missing job");
+        Ok(())
+    }
 }
