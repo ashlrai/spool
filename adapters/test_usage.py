@@ -310,6 +310,12 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         self.reject({"error": PRIVATE, "usage": muse}, "muse", "--map", "window=short")
         self.reject({"usage": dict(muse, error=PRIVATE)}, "muse", "--map", "window=short")
 
+    def test_errors_beside_mapped_windows_never_authorize_work(self):
+        five_hour = {"used_percentage": 0, "resets_at": RESET}
+        self.reject({"rate_limits": {"error": PRIVATE, "five_hour": five_hour}}, *CLAUDE)
+        bucket = {"remaining_fraction": 1, "reset_time": STAMP}
+        self.reject({"quota": {"error": PRIVATE, "bucket": bucket}}, *GOOGLE)
+
     def test_errors_in_mapped_windows_never_authorize_work(self):
         five_hour = {"used_percentage": 0, "resets_at": RESET, "error": PRIVATE}
         self.reject({"rate_limits": {"five_hour": five_hour}}, *CLAUDE)
