@@ -354,7 +354,7 @@ impl Usage {
         self.0.iter().filter_map(|(id, c)| {
             if let Some(credit) = &c.credit {
                 let level = Level::new(c.last_at, credit.unspent().into(), credit.ends_at?);
-                return Some((id.clone(), level));
+                return Some((id.clone(), level.of(credit.of)));
             }
             let (_, end) = c.window.period(c.last_at).ok()?;
             let limit = c.window.limit().max(1);
