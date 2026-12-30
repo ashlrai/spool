@@ -74,7 +74,7 @@
     {
       "id": "adapters-with-engine",
       "run": ["sh", "-c", "cd adapters && grep -l SPOOL_BIN test_*.py | SPOOL_BIN=$PWD/../target/debug/spool xargs -n 1 -P 4 python3 -B -m unittest"],
-      "needs": ["adapters/**", "bench/tasks/**", "examples/**"],
+      "needs": ["adapters/**", "bench/tasks/**", "cloudflare/**", "examples/**"],
       "from": "engine",
       "cores": 3
     },
