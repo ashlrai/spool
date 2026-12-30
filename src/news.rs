@@ -8,7 +8,7 @@ use crate::{
     lead, meter, offers,
     queue::Queue,
     spec::{Map, Mission, Pool, digest, hash},
-    store::{Ledger, lock, now, run_dir, save},
+    store::{self, Ledger, lock, now, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -217,6 +217,18 @@ struct Feed {
     failing: bool,
 }
 
+impl Feed {
+    /// An entry from before then is not new. A first look goes back two weeks.
+    fn since(&self, at: u64) -> u64 {
+        match self.read_at {
+            0 => at.saturating_sub(14 * DAY),
+            // Many pages name only the day. That begins at 0:00 UTC here, and ends where the
+            // maker sits up to 36 hours later.
+            last => last.saturating_sub(2 * DAY),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -330,11 +342,7 @@ impl News {
             }
             let site = fixed_host(&id);
             feed.url = safe_link(page.url, site.as_deref());
-            // Many pages name only the day, so the last reading's own day counts too.
-            let since = match feed.read_at {
-                0 => at.saturating_sub(14 * DAY),
-                last => last.saturating_sub(DAY),
-            };
+            let since = feed.since(at);
             feed.read_at = at;
             let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
             // Without dates, only what stands above a known entry is new. When none
@@ -539,8 +547,13 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     let script = transport::with_runtime(SCRIPT);
     let mut child =
         transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child.args(&ids);
-    let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
+    // Where the last look was long ago, the reader has to go back further than usual.
+    let before = News::load(state)?;
+    child.args(ids.iter().map(|id| match before.sources.get(id) {
+        Some(feed) if feed.read_at > 0 => format!("{id}@{}", feed.since(now())),
+        _ => id.clone(),
+    }));
+    let out = transport::run(child, b"", 40_000, 16 * 1024 * 1024)?;
     ensure!(out.success, "the changelogs could not be read");
     let mut fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
@@ -553,7 +566,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         });
     }
     fs::create_dir_all(state)?;
-    let _guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
+    let guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
     let mut news = News::load(state)?;
     let failed = fetched.sources.iter().filter(|(_, page)| !page.ok);
     let failed: Vec<_> = failed
@@ -573,6 +586,8 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         .collect();
     news.merge(fetched);
     save(&state.join("news.json"), &news)?;
+    // The pages of the offers take longer, and have a file of their own.
+    drop(guard);
     let mut view = news.view(pool);
     view["status"] = json!("checked");
     if !failed.is_empty() {
@@ -863,7 +878,8 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let picked = picks(&raw, ids.len()).context("invalid verified reading")?;
     let by = record.route().0.context("missing reader")?.to_owned();
 
-    let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
+    // It is paid for, so it waits for whoever has the file now.
+    let _guard = store::wait(&state.join("news.lock"))?;
     let mut news = News::load(state)?;
     let at = now();
     let found = picked.len();
