@@ -289,9 +289,12 @@ fn a_job_that_is_stuck_stays_on_the_phone_behind_any_number_of_newer_ones() {
     assert_eq!(jobs[0], ("stuck".into(), "blocked".into()), "{jobs:?}");
     let count = |state: &str| jobs.iter().filter(|(_, is)| is == state).count();
     assert_eq!((count("queued"), count("verified")), (39, 20), "{jobs:?}");
-    // The latest of each.
+    // The latest results, and those that begin next, in their order.
     let has = |id: &str| jobs.iter().any(|(job, _)| job == id);
-    assert!(has("waits-44") && has("over-44") && has("over-25") && !has("over-24"));
+    assert!(has("over-44") && has("over-25") && !has("over-24"));
+    let waits = jobs[1..40].iter().map(|(job, _)| job.clone());
+    let next = (0..39).map(|n| format!("waits-{n}"));
+    assert_eq!(Vec::from_iter(waits), Vec::from_iter(next));
 }
 
 #[test]
