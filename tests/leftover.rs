@@ -364,6 +364,42 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
     assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
 }
 
+/// Two hours from now the clocks go forward, or back, in a place that is made up.
+#[cfg(unix)]
+#[test]
+fn a_time_of_day_is_right_in_the_night_when_the_clocks_change() {
+    let plan = two_plans(LASTS, None);
+    let now = now();
+    // The day of the year, from 0 on, and the time.
+    let moment = |at: u64| {
+        let (time, mut there) = (at as libc::time_t, unsafe {
+            std::mem::zeroed::<libc::tm>()
+        });
+        assert!(unsafe { !libc::gmtime_r(&time, &mut there).is_null() });
+        format!(
+            "{}/{}:{}:{}",
+            there.tm_yday, there.tm_hour, there.tm_min, there.tm_sec
+        )
+    };
+    let (soon, other) = (now + 2 * HOUR, now + 100 * 24 * HOUR);
+    let forward = format!("AAA0BBB-1,{},{}", moment(soon), moment(other));
+    let back = format!("AAA0BBB-1,{},{}", moment(other), moment(soon + HOUR));
+    // What the clock shows five hours from now.
+    for (zone, ahead) in [("UTC0", 0), (&forward, HOUR), (&back, 0)] {
+        let there = now + 5 * HOUR + ahead;
+        let clock = format!("{:02}:{:02}", there / HOUR % 24, there / 60 % 60);
+        plan.text(
+            &["pool", "--use", "leftover", "--until", &clock],
+            zone,
+            true,
+        );
+        let ledger = fs::read(plan.0.path().join(".spool/capacity.json")).unwrap();
+        let ledger: Value = serde_json::from_slice(&ledger).unwrap();
+        let until = ledger["uses"][""]["until"].as_u64().unwrap();
+        assert_eq!(until, (now + 5 * HOUR) / 60 * 60, "{clock} in {zone}");
+    }
+}
+
 #[test]
 fn a_person_says_how_much_of_each_plan_is_used() {
     // Opus would keep a quarter of its week, and grok is used up early.
