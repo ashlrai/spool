@@ -236,13 +236,52 @@ fn a_worker_gets_the_key_its_pool_names_and_that_is_a_use() {
     let pool = json!({"version": 1, "default": "a", "resources": {"a": worker},
         "groups": {"a": {"billing": "local", "slots": 1, "limit": 9}}, "actions": {"a": {"writer": "a"}}});
     fs::write(home.join("pool.json"), pool.to_string()).unwrap();
-    let mut status = spool(home, &["status", "--refresh", "--live"]);
-    status.env("XDG_CACHE_HOME", home.join("cache"));
-    let seen = good(status.output().unwrap());
-    let seen = &seen["workers"]["a"]["observation"]["state"];
-    assert_eq!(seen, "available");
+    let state = |given: Option<&str>| {
+        let mut status = spool(home, &["status", "--refresh", "--live"]);
+        status.env("XDG_CACHE_HOME", home.join("cache"));
+        status.envs(given.map(|value| ("MY_KEY", value)));
+        good(status.output().unwrap())["workers"]["a"]["observation"]["state"].clone()
+    };
+    assert_eq!(state(None), "available");
     let list = good(spool(home, &["vault", "list"]).output().unwrap());
     assert!(list["keys"][0]["used_at"].is_u64(), "{list}");
+    // What a shell has from a cleaned .env file is no key, and neither is nothing.
+    assert_eq!(state(Some("kept-in-spool-vault")), "available");
+    assert_eq!(state(Some("")), "available");
+    assert_ne!(state(Some("another-key-of-this-shell")), "available");
+}
+
+#[test]
+fn a_key_that_a_cleaned_file_stands_in_front_of_stays_out_of_the_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
+    let say = "import json, os, sys; key = os.environ.get('MY_KEY', 'not set')\n\
+        print(json.dumps(dict(n=1, kind='command', at=0, end=1, target='curl ' + key)), file=sys.stderr)\n\
+        print(json.dumps(dict(brief='Done.', edits={'code': 'new' if key == sys.argv[1] else key})))";
+    let run = |id: &str, name: &str, given: &str, wants: &str| {
+        let worker = json!({"group": "a", "units": 1, "context_bytes": 8192,
+            "env": [name], "command": ["python3", "-c", say.replace("MY_KEY", name), wants]});
+        let pool = json!({"version": 1, "default": "a", "resources": {"a": worker},
+            "groups": {"a": {"billing": "local", "slots": 1, "limit": 9}}, "actions": {"a": {"writer": "a"}}});
+        fs::write(home.join("pool.json"), pool.to_string()).unwrap();
+        fs::write(home.join("code"), "old").unwrap();
+        let mission = json!({"version": 1, "family": "repair", "goal": "Fix it.", "root": ".", "files": ["code"],
+            "writable": ["code"], "verify": ["grep", "-q", "new", "code"], "budget": 1, "attempts": 1,
+            "timeout_ms": 20000});
+        fs::write(home.join("m.json"), mission.to_string()).unwrap();
+        let mut command = spool(home, &["run", "m.json", "--id", id]);
+        good(command.env(name, given).output().unwrap());
+        text(spool(home, &["trace", id]).output().unwrap())
+    };
+    for (id, given) in [("cleaned", "kept-in-spool-vault"), ("empty", "")] {
+        let trace = run(id, "MY_KEY", given, KEY);
+        assert!(trace.contains("curl [MY_KEY]"), "{trace}");
+        assert_eq!(holding(&home.join(".spool"), KEY), Vec::<String>::new());
+    }
+    // The vault has no such key. A provider would only turn those words down.
+    let trace = run("gone", "OTHER_KEY", "kept-in-spool-vault", "not set");
+    assert!(trace.contains("curl not set"), "{trace}");
 }
 
 #[test]

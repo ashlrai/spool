@@ -66,9 +66,9 @@ there. It has no way to show you a value.
 ## One vault for everything
 
 Keys are per person, not per project. A worker in your pool that lists
-`OPENAI_API_KEY` under `env` finds it in the vault when it isn't set. It gets
-the key itself, not a stand-in. To put a key into the vault of another of your
-computers that has Spool:
+`OPENAI_API_KEY` under `env` finds it in the vault when it isn't set. An empty value and
+the `kept-in-spool-vault` of a cleaned file count as not set. It gets the key itself, not
+a stand-in. To put a key into the vault of another of your computers that has Spool:
 
 ```sh
 spool vault send OPENAI_API_KEY --to studio

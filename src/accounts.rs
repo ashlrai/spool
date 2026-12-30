@@ -619,6 +619,7 @@ mod tests {
             "OPENAI_API_KEY",
             "KUBECONFIG",
             "DB_PASSWORD",
+            "PGPASSWORD",
             "npm_config_userconfig",
             "npm_config_//registry.npmjs.org/:_authToken",
         ] {

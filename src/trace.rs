@@ -239,7 +239,10 @@ pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
         .filter_map(|name| {
             Some((
                 name.clone(),
-                std::env::var(name).ok().or_else(|| vault::variable(name))?,
+                std::env::var(name)
+                    .ok()
+                    .filter(|value| vault::real(value.as_ref()))
+                    .or_else(|| vault::variable(name))?,
             ))
         })
         .filter(|(_, value)| value.len() >= 6)
