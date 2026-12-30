@@ -281,6 +281,8 @@ const idleSays={
   full_disk:'The disk where it works is full',
   too_many_jobs:'As many jobs ran as the queue may run at once',
   waits_for_quicker:'The job waited for a quicker agent',
+  new_version:'The shift let its calls end for a new version of Spool',
+  shift_ends:'The shift was over and only finished its jobs',
   paused:'The queue was paused',
   other:'For no reason that Spool knows',
   // A shift writes the phrases above. These are true while there is none, or it ends.

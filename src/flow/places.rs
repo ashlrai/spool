@@ -349,6 +349,13 @@ pub(crate) fn told(
         waiting: waiting.collect(),
         issues: crate::queue::improve::still::waiting_issues(state),
         paused: queue.paused().unwrap_or(false),
+        over: if queue.hold().ok().flatten().is_some() {
+            Some(NEW_VERSION)
+        } else if queue.stopping().unwrap_or(false) {
+            Some(SHIFT_ENDS)
+        } else {
+            None
+        },
         full,
     });
     let mut why = Map::new();
