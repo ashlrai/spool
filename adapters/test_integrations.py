@@ -1183,6 +1183,26 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 1)
         self.assertEqual(cli.call_args[0][2]["HOME"], home)
 
+    def test_windows_refresh_requires_a_fully_qualified_home(self):
+        from pathlib import PureWindowsPath
+
+        profile = r"C:\Users\me"
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.Path", PureWindowsPath),
+            patch("integrations.os.path.isabs", return_value=True),
+            patch.dict(os.environ, HOME=r"\home", USERPROFILE=profile, SYSTEMROOT=r"C:\Windows"),
+            patch("integrations.run_cli", return_value=b"") as cli,
+        ):
+            scan.scan("codex", "/binary", ["codex_apps"], 1, r"C:\tools")
+            env = cli.call_args[0][2]
+            self.assertEqual(env["HOME"], profile)
+            self.assertEqual(env["USERPROFILE"], profile)
+            os.environ["USERPROFILE"] = r"\profile"
+            result = scan.scan("codex", "/binary", ["codex_apps"], 1, r"C:\tools")
+        self.assertEqual(result["codex_apps"], scan.source("failed"))
+        self.assertEqual(cli.call_count, 1)
+
     def test_refresh_without_path_uses_the_system_default(self):
         with (
             patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)}),
