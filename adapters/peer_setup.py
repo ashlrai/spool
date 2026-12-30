@@ -170,9 +170,10 @@ def works():
             return name in subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
                                           capture_output=True, env={}, timeout=20, check=True).stdout
         # A small Linux has no ps.
+        uid = os.geteuid()
         for number in filter(str.isdecimal, os.listdir("/proc")):
             with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
-                if os.fstat(called.fileno()).st_uid == os.geteuid() and name in called.read():
+                if os.fstat(called.fileno()).st_uid == uid and name in called.read():
                     return True
     except FileNotFoundError:
         raise ValueError()

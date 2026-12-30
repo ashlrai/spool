@@ -1040,3 +1040,27 @@ class PeerSetupTests(unittest.TestCase):
         with patch.object(os, "fstat", count):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(stats, [home_id, folder_id])
+
+    def test_linux_process_scan_checks_effective_uid_once(self):
+        class Cmdline:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def fileno(self):
+                return 0
+
+            def read(self):
+                return b""
+
+        uid = os.geteuid()
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=[str(step) for step in range(1, 21)]), \
+                patch.object(os, "fstat", return_value=info), \
+                patch("builtins.open", return_value=Cmdline()), \
+                patch.object(os, "geteuid", return_value=uid) as geteuid:
+            self.assertFalse(self.works())
+        self.assertEqual(geteuid.call_count, 1)
