@@ -928,6 +928,13 @@ fn only_what_counts_now_has_a_forecast() {
 }
 
 #[test]
+fn the_first_and_the_last_time_there_is_have_a_clock_too() {
+    for at in [0, u64::MAX] {
+        assert!(wall(at).abs_diff(at) <= DAY, "{at}");
+    }
+}
+
+#[test]
 fn times_read_the_way_people_say_them() {
     let sunday = NOW - 10 * HOUR;
     for (then, text) in [

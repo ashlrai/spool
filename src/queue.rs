@@ -11,6 +11,8 @@ mod land;
 mod receipt;
 mod split;
 mod tree;
+#[path = "queue/improve/widen.rs"]
+mod widen;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
@@ -1380,6 +1382,15 @@ impl Queue<'_> {
 
     fn control(&self, id: &str, retry: bool) -> Result<Value> {
         let _lock = self.edit()?;
+        let mut told = self.control_one(id, retry)?;
+        let parts = split::control(self, id, retry)?;
+        if !parts.is_empty() {
+            told["parts"] = json!(parts);
+        }
+        Ok(told)
+    }
+
+    fn control_one(&self, id: &str, retry: bool) -> Result<Value> {
         let mut e = self.get(id)?;
         if retry {
             let back = e.status == Status::Cancelled && can_return(self.state, id);
@@ -1792,6 +1803,9 @@ pub(crate) fn activity(
     let away = improve::away(state).into_iter();
     let away = away.filter(|a| a.status == "running" || a.at() > day);
     report["away"] = away.map(|a| a.view()).collect();
+    let running = counts.get("running").copied().unwrap_or(0);
+    report["widen"] = widen::report(running, units.max(1), running.saturating_add(1), 0, 1);
+    let _ = widen::batches(&[]);
     if since.is_some() && older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
