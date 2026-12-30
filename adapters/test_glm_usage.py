@@ -772,6 +772,9 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
+        with redirect_stdout(ShortWrite()) as out, redirect_stderr(None):
+            self.assertEqual(glm_usage.main([]), 1)
+        self.assertEqual(out.getvalue(), "{")
 
     def test_missing_stdout_does_not_report_success(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()

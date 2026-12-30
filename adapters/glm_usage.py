@@ -394,7 +394,9 @@ def show(line):
         out.flush()
     except (OSError, ValueError):
         try:
-            print("Could not write the quota result to standard output.", file=sys.stderr)
+            err = sys.stderr
+            if err is not None:  # print(file=None) would write to stdout.
+                print("Could not write the quota result to standard output.", file=err)
         except (OSError, ValueError):
             pass
         return False
