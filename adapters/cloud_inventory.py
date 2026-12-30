@@ -452,7 +452,7 @@ def write_report(data):
             message = ("cloud inventory could not write its report because stdout would block. "
                        "Let the reader catch up or redirect stdout to a file and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
-        elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+        elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)

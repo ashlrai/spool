@@ -707,14 +707,16 @@ class InventoryTests(unittest.TestCase):
 
     def test_closed_stdout_descriptor_reports_the_interrupted_write(self):
         stdout = Mock()
-        stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
         stdout.fileno.return_value = 1
-        with patch.object(sys, "stdout", stdout), \
-                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
-                patch.object(os, "close"):
-            with self.assertRaisesRegex(SystemExit, "open stdout"):
-                cloud.write_report({})
-        redirect.assert_called_once_with(3, 1)
+        for error in (OSError(errno.EBADF, "Bad file descriptor"),
+                      ConnectionResetError(), ConnectionAbortedError()):
+            stdout.flush.side_effect = error
+            with self.subTest(error=error), patch.object(sys, "stdout", stdout), \
+                    patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                    patch.object(os, "close"):
+                with self.assertRaisesRegex(SystemExit, "open stdout"):
+                    cloud.write_report({})
+                redirect.assert_called_once_with(3, 1)
 
     def test_devnull_opened_as_stdout_is_not_closed_again(self):
         stdout = Mock()
