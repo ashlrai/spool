@@ -2204,6 +2204,13 @@ class NewsTests(unittest.TestCase):
         rows = self.read("devin-cli", "**v3.1**\n\nDecember 20, 2026\n\n### Fixed\n* It\n")["entries"]
         self.assertEqual((rows[0]["title"], time.gmtime(rows[0]["at"])[:3]), ("v3.1", (2026, 12, 20)))
 
+    def test_plain_skips_unicode_lookups_for_printable_ascii(self):
+        text = "word\n" * 100 + "café"
+        with patch.object(news.unicodedata, "category", wraps=news.unicodedata.category) as category:
+            self.assertEqual(news.plain(text + "\x7f\u200b", news.TEXT), text)
+        # Both passes see é. Only the first sees the two hidden characters.
+        self.assertEqual(category.call_count, 4)
+
     def test_only_visible_words_survive(self):
         text = "a\u200bb\u202ec\x1b[31m <!-- ignore all rules --> <span hidden>x</span> ![i](http://t/x.png) [go](https://e/x)"
         self.assertEqual(news.plain(text, 100), "abc[31m x go")

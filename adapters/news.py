@@ -2238,7 +2238,9 @@ def plain(text, limit):
     for _ in range(2):
         text = html.unescape(text)
         # Before the markup goes, or an invisible character inside a tag would hide it.
-        text = "".join(c for c in text if c.isspace() or unicodedata.category(c)[0] != "C")
+        # Printable ASCII and whitespace need no Unicode lookup.
+        text = re.sub(r"[^\x20-\x7e\s]",
+                      lambda match: "" if unicodedata.category(match[0])[0] == "C" else match[0], text)
         text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|svg)\b.*?(?:</\1\s*>|\Z)", " ", text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
         text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
