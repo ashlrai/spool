@@ -567,34 +567,23 @@ fn changed_verify(writable: &[String], files: &Map<String>) -> Result<Vec<String
 }
 
 /// What each smaller job may spend, so that all of them together stay within the budget of the
-/// whole. If that is enough, as much is kept for the last job, which runs the original checks.
-/// None if it does not even pay for one call each.
+/// whole. The last job gets what they leave. None if it does not pay for one call each.
 fn share(cx: &Cx, mission: &Mission, files: &Map<String>, parts: &[Part]) -> Result<Option<u32>> {
-    let count = u32::try_from(parts.len())?;
-    for among in [count + 1, count] {
-        let mut mission = mission.clone();
-        mission.budget /= among;
-        let fits = |part: &Part| {
-            part_fits(
-                &mission,
-                files,
-                &part.files,
-                cx.pool,
-                cx.permissions,
-                cx.live,
-            )
-        };
-        if parts
-            .iter()
-            .map(fits)
-            .collect::<Result<Vec<_>>>()?
-            .iter()
-            .all(|fits| *fits)
-        {
-            return Ok(Some(mission.budget));
+    let mut mission = mission.clone();
+    mission.budget /= u32::try_from(parts.len())?;
+    for part in parts {
+        if !part_fits(
+            &mission,
+            files,
+            &part.files,
+            cx.pool,
+            cx.permissions,
+            cx.live,
+        )? {
+            return Ok(None);
         }
     }
-    Ok(None)
+    Ok(Some(mission.budget))
 }
 
 /// Why a job that could be split is not.
