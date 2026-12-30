@@ -116,7 +116,7 @@ each check that could read them runs again with a new one.
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list
 starts from every file, `**`, and only takes away. What is new counts by itself. Where
-`needs` fits no file at all, `spool check` stops and names the group.
+`needs` fits no file at all, the check fails and says so. The others run.
 Take away more where you are sure. If a check then fails and names a file of the
 project that it does not get, the last line of what it said tells you.
 

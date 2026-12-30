@@ -1,6 +1,9 @@
 //! A project that improves itself may only gain changes that prove themselves
 //! and that break nothing. A worker on another account reads them, once they
 //! have landed or before. The operator's own checkout stays as it is throughout.
+#[cfg(unix)]
+#[path = "support/mod.rs"]
+mod support;
 #[path = "support/worker.rs"]
 mod worker;
 
@@ -152,6 +155,57 @@ fn the_loop_goes_on_as_soon_as_a_job_ends() {
         ended
     });
     assert!(landed && stopped == [true, true], "{landed} {stopped:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_loop_whose_program_was_replaced_goes_on_with_the_new_one() {
+    let f = Factory::new();
+    let bin = f.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let install = || {
+        support::install_cli(&bin.join("next"));
+        fs::rename(bin.join("next"), bin.join("spool")).unwrap();
+    };
+    install();
+    // It asks for nothing before that.
+    f.json(&["improve", "pause"]);
+    let args = ["improve", "run", "improve.json", "--interval-seconds", "1"];
+    let this = f.spool(&[&args[..], &["--for-seconds", "60"]].concat());
+    let mut looping = Command::new(bin.join("spool"));
+    looping.args(this.get_args()).current_dir(f.root());
+    for (name, value) in this.get_envs() {
+        match value {
+            Some(value) => looping.env(name, value),
+            None => looping.env_remove(name),
+        };
+    }
+    let mut looping = looping.stdout(Stdio::null()).spawn().unwrap();
+    let soon = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            sleep(Duration::from_millis(50));
+        }
+    };
+    let status = || f.json(&["improve", "status"]);
+    soon("it runs", &|| status()["running"] == true);
+    install();
+    f.json(&["improve", "continue"]);
+    soon("it asks", &|| status()["open"][0].is_object());
+    let job = status()["open"][0]["job"].as_str().unwrap().to_owned();
+    let mission = f.root().join(".spool/queue/jobs").join(&job);
+    // The loop notes what it wants before it is in the queue.
+    let mission = mission.join("mission.json");
+    soon("the queue has it", &|| mission.is_file());
+    let mission = fs::read(mission).unwrap();
+    let mission: Value = serde_json::from_slice(&mission).unwrap();
+    let program = bin.canonicalize().unwrap().join("spool");
+    assert_eq!(mission["verify"][0], json!(program));
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "verified");
+    let _ = looping.kill();
+    let _ = looping.wait();
 }
 
 #[cfg(unix)]

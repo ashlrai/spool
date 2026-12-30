@@ -1090,7 +1090,7 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
 
 /// This program again, just as a person would start it.
 pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
-    let mut command = Command::new(crate::upkeep::program()?);
+    let mut command = Command::new(crate::upkeep::spool()?);
     command
         .current_dir(path.parent().context("pool folder")?)
         .arg("--pool")

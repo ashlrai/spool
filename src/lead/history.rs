@@ -121,7 +121,7 @@ fn project(
         return Ok(Some((reply.at, modified, reply.row(id, include_text))));
     }
     let path = dir.join("record.json");
-    let s: Snapshot = checkpoint(&dir.join("lead.json"))?;
+    let s = Snapshot::saved(&dir.join("lead.json"))?;
     if s.pool_sha256.as_ref().is_some_and(|h| h != pool_hash) {
         return Ok(None);
     }
@@ -192,8 +192,8 @@ fn project(
         return Ok(None);
     }
     let files = s.files()?;
-    // The verifier includes this executable's path. A different installation
-    // may read a turn without being able to continue its exact mission.
+    // The verifier includes the path of the program, which is saved beside a turn. Without
+    // that, another installation may read it and cannot go on with its exact mission.
     let resume = if !s.spoke
         && matches!(state, "paused" | "interrupted" | "held")
         && s.grants.is_empty()
