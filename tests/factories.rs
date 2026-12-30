@@ -578,3 +578,84 @@ fn a_factory_record_with_the_wrong_pool_is_repaired_when_seen_again() {
     assert_eq!(row["name"], "repair");
     assert_eq!(row["pool"], json!(dir.join("pool.json")));
 }
+
+/// The computers of a pool have a list each, and `ssh` here is a script that goes to the
+/// home folder of the other one.
+#[cfg(unix)]
+#[test]
+fn the_factories_of_other_computers_are_in_the_list_when_somebody_asks_for_them() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (here, mini) = (Computer::new(), Computer::new());
+    let factory = |computer: &Computer, name: &str| {
+        let dir = computer.factory(name);
+        computer.run(&dir, &["queue", "add", "job.json", "--id", "one"]);
+        computer.run(&dir, &["queue", "work"]);
+        dir
+    };
+    let (ours, theirs) = (factory(&here, "ours"), factory(&mini, "theirs"));
+    // There it is where the installer puts it, which `ssh` alone does not look into.
+    fs::create_dir_all(mini.path(".local/bin")).unwrap();
+    symlink(env!("CARGO_BIN_EXE_spool"), mini.path(".local/bin/spool")).unwrap();
+    let bin = here.path("bin");
+    fs::create_dir(&bin).unwrap();
+    let ssh = format!(
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\ncase $2 in\n\
+         mini) HOME='{0}' XDG_CONFIG_HOME='{0}/config' exec sh -c \"$3\";;\n\
+         new) echo '{{\"version\":1,\"factories\":[]}}';;\n\
+         odd) echo '{{\"factories\":[{{\"name\":\"a\\u001b[2J\",\"state\":\"working\"}},{{\"name\":\"x\",\"state\":\"on fire\"}}]}}';;\n\
+         *) exit 255;;\nesac\n",
+        mini.path("").display()
+    );
+    fs::write(bin.join("ssh"), ssh).unwrap();
+    fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+    let pool = ours.join("pool.json");
+    let mut there: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    for host in ["mini", "new", "odd", "away"] {
+        let worker =
+            json!({"group":"here","units":1,"context_bytes":32768,"command":["true"],"host":host});
+        there["resources"][host] = worker;
+    }
+    fs::write(&pool, there.to_string()).unwrap();
+
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let ask = |args: &[&str]| {
+        let mut run = here.spool(&ours, args);
+        answer(run.env("PATH", &path).output().unwrap())["factories"].clone()
+    };
+    let all = ask(&["factories", "--everywhere"]);
+    let rows = all.as_array().unwrap();
+    let of = |host: &str| {
+        rows.iter()
+            .filter(|row| row["host"] == host)
+            .collect::<Vec<_>>()
+    };
+    let [local] = of("local")[..] else {
+        panic!("{all}")
+    };
+    assert_eq!(
+        (&local["name"], &local["pool"]),
+        (&json!("ours"), &json!(pool))
+    );
+    let [other] = of("mini")[..] else {
+        panic!("{all}")
+    };
+    assert_eq!(
+        *other,
+        json!({"host":"mini","name":"theirs","pool":theirs.join("pool.json"),"state":"resting",
+            "running":0,"waiting":0,"finished_at":other["finished_at"]})
+    );
+    assert!(other["finished_at"].is_u64());
+    // Nobody takes a computer without a factory for one that does not answer, and what another
+    // version says in another way is not passed on.
+    assert_eq!(of("new")[0]["state"], "none");
+    assert_eq!(of("odd")[0]["state"], "none");
+    let away = of("away")[0];
+    assert_eq!(away["state"], "unknown");
+    assert!(away["why"].as_str().unwrap().contains("no answer over SSH"));
+    assert_eq!(rows.len(), 5);
+    // Without that word nobody else is asked, and the rows are what they were.
+    fs::remove_file(bin.join("ssh")).unwrap();
+    let plain = ask(&["factories"]);
+    assert_eq!(plain.as_array().unwrap().len(), 1);
+    assert_eq!(plain[0].get("host"), None);
+}

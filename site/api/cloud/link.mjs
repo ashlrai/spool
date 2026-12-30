@@ -21,3 +21,5 @@ export async function handler(request) {
   })
   return json({linked: true, factory_id: body.factory_id})
 }
+
+export const POST = handler

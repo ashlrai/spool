@@ -1,5 +1,6 @@
 """Any agent works in a copy inside Spool's own fence: one that speaks the Agent
 Client Protocol, and one that only takes a task."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -314,7 +315,9 @@ update("token_usage", model="model-3", usage="much")
         os.killpg(worker.pid, signal.SIGKILL)  # As the engine does when its time is up.
         with self.assertRaises(ConnectionRefusedError):
             while time.monotonic() < until:
-                socket.create_connection(("127.0.0.1", int((self.kept / "port").read_text())), 5).close()
+                # A connection that comes while it ends is reset. Only the next one is refused.
+                with contextlib.suppress(ConnectionResetError):
+                    socket.create_connection(("127.0.0.1", int((self.kept / "port").read_text())), 5).close()
                 time.sleep(0.05)
 
     def test_a_probe_starts_no_agent(self):
