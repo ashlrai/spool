@@ -295,6 +295,42 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_disk_status_save_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let watch = watch(dir.path());
+        let saved = dir.path().join("old.json");
+        let status = || fs::read_to_string(&watch.file).unwrap();
+        let judge = |free, pressure| {
+            let disk = Disk {
+                total: 1000 * GIB,
+                free,
+                available: free,
+                pressure,
+            };
+            watch.judge(Some(&disk), None)
+        };
+        assert!(judge(GIB, Pressure::Critical));
+        let holds: serde_json::Value = serde_json::from_str(&status()).unwrap();
+        assert_eq!(holds[&watch.host]["status"], "cleaning");
+
+        // A nonempty directory cannot be replaced by the new status file.
+        fs::rename(&watch.file, &saved).unwrap();
+        fs::create_dir(&watch.file).unwrap();
+        fs::write(watch.file.join("block"), "").unwrap();
+        assert!(!judge(11 * GIB, Pressure::Normal));
+        assert!(watch.holds.lock().unwrap().is_empty());
+
+        fs::remove_dir_all(&watch.file).unwrap();
+        fs::rename(&saved, &watch.file).unwrap();
+        assert!(!watch.judge(None, None));
+        assert_eq!(status(), "{}");
+
+        fs::write(&watch.file, "marker").unwrap();
+        assert!(!judge(11 * GIB, Pressure::Normal));
+        assert_eq!(status(), "marker");
+    }
+
+    #[test]
     fn a_full_disk_lets_go_when_there_is_room_to_spare_and_not_for_want_of_a_reading() {
         let dir = tempfile::tempdir().unwrap();
         let watch = watch(dir.path());
