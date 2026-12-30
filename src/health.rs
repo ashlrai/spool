@@ -361,6 +361,13 @@ pub fn require<'a>(
     Ok(())
 }
 
+/// Whether one of those that could not be used before is seen ready now.
+pub(crate) fn back(away: &BTreeSet<String>, reports: &Map<Observation>) -> bool {
+    away.iter()
+        .filter_map(|id| Some((id, reports.get(id)?)))
+        .any(|(id, seen)| seen.require(id).is_ok())
+}
+
 pub(crate) fn require_recovery<'a>(
     reports: &Map<Observation>,
     ledger: &Ledger,
