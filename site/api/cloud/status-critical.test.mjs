@@ -54,3 +54,65 @@ test('ready=1 ranks jobs by downstream work and names failed dependencies throug
   assert.deepEqual(rest.progress.cycles, ['loop-1', 'loop-2'])
   assert.deepEqual(rest.progress.blocked, [{id: 'y', failed: ['x']}])
 })
+
+test('only the first valid job counts and every dependency must be known and finished', async () => {
+  await save([
+    null,
+    {id: 'root', status: 'failed', depends_on: [null]},
+    {id: 'root', status: 'queued', depends_on: [1, '1']},
+    {id: 'root', status: 'failed'},
+    {id: 1, status: 'verified'},
+    {id: '1', status: 'done'},
+    {id: 'unknown', status: 'queued', depends_on: ['missing']},
+    {id: 'left', status: 'running', depends_on: ['root']},
+    {id: 'right', status: 'queued', depends_on: ['root', 'root']},
+    {id: 'both', status: 'queued', depends_on: ['left', 'right']},
+    {id: 'complete', status: 'done', depends_on: ['root']},
+  ])
+  const report = await call(status, 'status?ready=1')
+  assert.equal(report.progress.ignored, 3)
+  assert.deepEqual(report.ready, [{id: 'root', unlocks: 3}])
+  assert.deepEqual(report.failed_dependencies, [])
+})
+
+test('failed and canceled ancestors appear once per queued job, even through a cycle', async () => {
+  await save([
+    {id: 'z', status: 'queued', depends_on: [3, 'bad']},
+    {id: 3, status: 'queued', depends_on: ['z', 'middle']},
+    {id: 'middle', status: 'waiting', depends_on: ['bad', 2, 2]},
+    {id: 'bad', status: 'failed'},
+    {id: 2, status: 'canceled'},
+  ])
+  const report = await call(status, 'status?ready=1')
+  assert.deepEqual(report.ready, [])
+  assert.deepEqual(report.failed_dependencies, [
+    {id: 3, failed: [2, 'bad']},
+    {id: 'z', failed: [2, 'bad']},
+  ])
+})
+
+test('ready breaks ties by id and keeps the first 20 after ranking', async () => {
+  const jobs = Array.from({length: 20}, (_, i) => ({id: 20 - i, status: 'queued'}))
+  await save([
+    ...jobs,
+    {id: 'first', status: 'queued'},
+    {id: 'last', status: 'queued', depends_on: ['first']},
+    {id: '1', status: 'queued'},
+  ])
+  const report = await call(status, 'status?ready=1')
+  assert.deepEqual(report.ready, [
+    {id: 'first', unlocks: 1},
+    ...Array.from({length: 19}, (_, i) => ({id: i + 1, unlocks: 0})),
+  ])
+})
+
+test('ready=1 returns empty lists without a checkpoint or jobs array', async () => {
+  async function checkEmpty() {
+    const report = await call(status, 'status?ready=1')
+    assert.deepEqual(report.ready, [])
+    assert.deepEqual(report.failed_dependencies, [])
+  }
+  await checkEmpty()
+  await save({})
+  await checkEmpty()
+})
