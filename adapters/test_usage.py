@@ -225,9 +225,10 @@ if asked:
         self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
-        # Unsafe model or effort names are dropped without leaking earlier rows.
+        # Unsafe names or duplicate models invalidate the list without losing the limits.
         valid = row("gpt-6.3-astra", True)
         for bad in (
+            dict(valid, isDefault=False, defaultServiceTier=None),
             dict(valid, model="--config=" + PRIVATE),
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
@@ -631,6 +632,17 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
                 usage.stop(child)
             child.stdout.close.assert_called_once_with()
             child.wait.assert_called_once_with(timeout=0.5)
+
+    def test_stop_on_posix_bounds_the_wait_after_sigkill(self):
+        child = Mock(pid=1234)
+        child.wait.side_effect = subprocess.TimeoutExpired("cli", 1)
+        killpg = Mock()
+        # Both grace periods pass with the group still present.
+        clock = Mock(monotonic=Mock(side_effect=range(4)))
+        with _DIRECT, patch.multiple(usage, WINDOWS=False, os=Mock(killpg=killpg), time=clock):
+            usage.stop(child)
+        killpg.assert_any_call(child.pid, usage.signal.SIGKILL)
+        child.wait.assert_called_with(timeout=1)
 
     def test_stop_on_windows_tolerates_exited_kill_and_stuck_wait(self):
         child = Mock(pid=1234)

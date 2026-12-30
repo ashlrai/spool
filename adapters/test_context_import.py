@@ -628,6 +628,13 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen["memories"][0]["source"], "instinct")
         self.assertNotIn("PRIVATE", str(chosen))
 
+    def test_bold_speaker_headings_require_a_single_selected_answer(self):
+        self.note.write_text("### **User**\nPRIVATE_QUESTION\n### **Assistant**\n" + ANS, encoding="utf-8")
+        args = self.args("markdown", self.note)
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        self.assertEqual(self.write([*args, "--lines", "4-4"])["text"], ANS)
+
     def test_underscored_transcript_requires_a_single_selected_answer(self):
         self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)
         args = self.args("markdown", self.note)

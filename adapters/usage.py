@@ -480,6 +480,7 @@ def read_codex(child, *, want_models=True):
                             require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
+                require(model not in found)
                 found[model] = uses
                 if row.get("isDefault") is True:
                     require("default" not in found)
@@ -593,7 +594,9 @@ def stop(child):
                 return
             time.sleep(min(delay, remaining))
             delay *= 4
-    child.wait()
+    # A child stuck in kernel I/O may not exit promptly after SIGKILL.
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=1)
 
 
 def fetch(provider, timeout, *, want_models=True):
