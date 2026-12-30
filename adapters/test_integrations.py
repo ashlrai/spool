@@ -1188,6 +1188,22 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertEqual(cli.call_args[0][2]["PATH"], fixed)
 
+    def test_windows_search_path_skips_entries_relative_to_the_current_drive(self):
+        from pathlib import PureWindowsPath
+
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.Path", PureWindowsPath),
+            patch("integrations.os.pathsep", ";"),
+            # Older Windows versions of Python consider all these paths absolute.
+            patch("integrations.os.path.isabs", return_value=True),
+            patch.dict(os.environ, {"PATH": r"\bin;C:\tools"}),
+            patch("integrations.os.defpath", r"/bin;\\server\share\tools"),
+        ):
+            self.assertEqual(scan.search_path(), r"C:\tools")
+            os.environ.pop("PATH")
+            self.assertEqual(scan.search_path(), r"\\server\share\tools")
+
     def test_duplicate_path_entries_are_not_resolved_repeatedly(self):
         fixed = os.path.abspath(os.sep)
         repeated = os.pathsep.join([fixed] * 10)

@@ -326,8 +326,13 @@ def python_sdks():
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(filter(os.path.isabs, entries))
-    return filtered or os.pathsep.join(filter(os.path.isabs, os.defpath.split(os.pathsep)))
+
+    def absolute(entry):
+        # Before Python 3.13, Windows isabs accepted \bin on the current drive.
+        return os.path.isabs(entry) and (not WINDOWS or Path(entry).is_absolute())
+
+    filtered = os.pathsep.join(filter(absolute, entries))
+    return filtered or os.pathsep.join(filter(absolute, os.defpath.split(os.pathsep)))
 
 
 def executable(name, path=None):
