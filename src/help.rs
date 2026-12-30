@@ -388,6 +388,7 @@ spool init factory --all-in --track claude-cli,codex --connect claude,codex
 spool init factory --all-in --connect claude --limit claude=12/5h
 spool init factory --model qwen3:4b
 spool init factory --connect opencode --project /absolute/path/to/repository
+spool init factory --pack ../pack
 spool docs
 spool docs queue
 spool docs --find "use two accounts"
