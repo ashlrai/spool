@@ -287,6 +287,14 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, reason=reason)
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
 
+    def test_invalid_success_flag_names_the_field(self):
+        reason = "success field in the quota response must be true or false without quotes"
+        for flag in (None, 0, 1, "true", PRIVATE):
+            with self.subTest(flag=flag):
+                data = dict(envelope(SHORT, WEEK), success=flag)
+                self.invoke(data, reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
         for code, reason in ((401, "Plan Overview"), (403, "Plan Overview"), (429, "rate limited")):
             with self.subTest(code=code):

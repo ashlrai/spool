@@ -214,7 +214,10 @@ def limits(raw):
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    require(success is True)
+    if success is not True:
+        raise QuotaError(
+            "The success field in the quota response must be true or false without quotes."
+        )
     payload = data.get("data")
     rows = payload.get("limits") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or len(rows) > 32:
