@@ -4822,6 +4822,55 @@ fn a_check_that_fails_on_github_goes_to_the_area_its_log_names() {
 
 #[cfg(unix)]
 #[test]
+fn github_is_asked_with_the_account_of_the_owner_or_not_at_all() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = with_issues(&[]);
+    let (root, there) = (f.root(), "https://github.com/acme/app.git");
+    f.git(&["remote", "set-url", "origin", there]);
+    fs::create_dir_all(root.join("config/git")).unwrap();
+    let hub = root.join("hub.git");
+    let instead = format!("[url {hub:?}]\n\tinsteadOf = {there}\n");
+    fs::write(root.join("config/git/config"), instead).unwrap();
+    fs::rename(root.join("bin/gh"), root.join("bin/gh-real")).unwrap();
+    let who = format!(
+        "#!/bin/sh\necho \"${{GH_CONFIG_DIR:-anybody}}\" >> {:?}\nexec \"$0-real\" \"$@\"\n",
+        root.join("who")
+    );
+    fs::write(root.join("bin/gh"), who).unwrap();
+    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let asked = || {
+        let why = f.pass()["issues"]["why"].to_string();
+        let who = fs::read_to_string(root.join("who")).unwrap_or_default();
+        _ = fs::remove_file(root.join("who"));
+        let who: std::collections::BTreeSet<_> = who.lines().map(str::to_owned).collect();
+        (who.into_iter().collect::<Vec<_>>(), why)
+    };
+    let add = |name: &str, owner: &str| {
+        f.json(&["account", "add", name, "--owner", owner]);
+        asked()
+    };
+    assert_eq!(add("other", "else").0, ["anybody"]);
+    let (who, why) = add("work", "acme");
+    assert!(
+        who.len() == 1 && who[0].ends_with("/accounts/work/gh"),
+        "{who:?} {why}"
+    );
+    // Two could be meant, or nobody knows how many are.
+    let (who, why) = add("more", "acme");
+    assert!(
+        who.is_empty() && why.contains("2 accounts are for acme: more, work"),
+        "{who:?} {why}"
+    );
+    fs::write(root.join("config/spool/accounts.json"), "{\"version\":1").unwrap();
+    let (who, why) = asked();
+    assert!(
+        who.is_empty() && why.contains("accounts.json"),
+        "{who:?} {why}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn the_loop_goes_on_when_gh_fails_or_says_something_else() {
     let f = with_issues(&[]);
     let why = |done: &Value| done["issues"]["why"].as_str().unwrap().to_owned();

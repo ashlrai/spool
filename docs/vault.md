@@ -100,6 +100,11 @@ in to a tool, such as `GITHUB_TOKEN`. Variables of the surrounding shell that ar
 like a key or belong to one of these tools are left behind, and so are Git settings from
 `GIT_CONFIG_COUNT`. Others come along, even with a password inside: `DATABASE_URL`.
 
+[The loop](improve.md#give-it-full-authority) and what Spool asks about your
+[teammates](persistent-agents.md) choose the account by themselves. Only where none is for
+that owner do they act as whoever signed in last. Where two are, or the list cannot be
+read, they leave GitHub alone and say why.
+
 `spool account list` shows which tools have a sign-in in the files of an account. It
 does not ask the services, so one that has ended since is still listed. To change an
 account, add it again. Its email address and SSH key stay as they are unless you give

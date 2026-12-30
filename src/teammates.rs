@@ -5,6 +5,7 @@ mod talk;
 pub(crate) use talk::{TAKEN_BACK, claims, stops};
 
 use crate::{
+    accounts::Whose,
     agents,
     queue::{
         improve::{Hub, line},
@@ -282,7 +283,7 @@ fn nodes(of: &Value) -> impl Iterator<Item = &Value> {
     of["nodes"].as_array().into_iter().flatten()
 }
 
-fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
+fn ask(project: &str, branches: &[&String]) -> Result<Value> {
     let (owner, name) = project.split_once('/').context("project")?;
     let refs = branches.iter().enumerate().map(|(n, branch)| {
         format!("b{n}: refs(refPrefix: \"refs/heads/{branch}/\", first: 100) {{ nodes {{ name target {{ ... on Commit {{ committedDate }} }} }} }}\n")
@@ -301,7 +302,7 @@ fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
     ];
     let mut argv = vec!["gh", "api", "graphql"];
     argv.extend(fields.iter().flat_map(|field| ["-f", field]));
-    let out = Hub::gh(dir, &argv, FAILED)?;
+    let out = Hub::gh(Whose::Project(project), &argv, FAILED)?;
     let mut said: Value = serde_json::from_slice(&out.stdout).context(FAILED)?;
     ensure!(
         said["errors"][0]["type"] != "NOT_FOUND",
@@ -593,7 +594,7 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
     for (project, names) in projects {
         let own = names.iter().flat_map(|n| pool.teammates[*n].branches(n));
         let branches: Vec<_> = own.collect();
-        let mut found = ask(state, &project, &branches);
+        let mut found = ask(&project, &branches);
         if let Ok(found) = &mut found {
             for (n, branch) in branches.iter().enumerate() {
                 found["branches"][branch.as_str()] = found[format!("b{n}")].take();

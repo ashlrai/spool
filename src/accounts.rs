@@ -310,7 +310,7 @@ fn at(dir: &Path) -> Result<Option<(String, String)>> {
         many => {
             ensure!(
                 many.contains(&"origin"),
-                "this repository has several Git remotes and none is called origin, so it is not clear whose it is"
+                "this repository has several Git remotes and none is called origin, so it is not clear whose it is. Say so with: git remote rename NAME origin"
             );
             "origin"
         }
@@ -321,12 +321,49 @@ fn at(dir: &Path) -> Result<Option<(String, String)>> {
     ))
 }
 
-/// Whether an account was added for the owner of this repository.
-pub(crate) fn covers(dir: &Path) -> bool {
-    load().is_ok_and(|a| {
-        !a.accounts.is_empty()
-            && at(dir).is_ok_and(|owner| choose(&a, None, owner.as_ref()).is_ok())
-    })
+/// Whose account a program of Spool acts with: that of the repository in this folder, where
+/// it runs, or that of a project on GitHub, which can be in no folder here.
+#[derive(Clone, Copy)]
+pub enum Whose<'a> {
+    Folder(&'a Path),
+    Project(&'a str),
+}
+impl<'a> From<&'a Path> for Whose<'a> {
+    fn from(dir: &'a Path) -> Self {
+        Self::Folder(dir)
+    }
+}
+impl<'a> From<&'a PathBuf> for Whose<'a> {
+    fn from(dir: &'a PathBuf) -> Self {
+        Self::Folder(dir)
+    }
+}
+impl<'a> Whose<'a> {
+    /// Where it runs. A project needs a place that belongs to no other repository.
+    pub fn dir(self) -> &'a Path {
+        match self {
+            Self::Folder(dir) => dir,
+            Self::Project(_) => Path::new("/"),
+        }
+    }
+
+    /// The account that was added for the owner. None only if none was. Whatever is unclear
+    /// is an error, because the program would act as whoever signed in last.
+    pub fn account(self) -> Result<Option<String>> {
+        let all = load()?;
+        if all.accounts.is_empty() {
+            return Ok(None);
+        }
+        let owner = match self {
+            Self::Folder(dir) => at(dir)?,
+            Self::Project(name) => owner(&format!("https://github.com/{name}")),
+        };
+        let covered = |a: &Account| owner.as_ref().is_some_and(|owner| a.covers(owner));
+        if !all.accounts.values().any(covered) {
+            return Ok(None);
+        }
+        choose(&all, None, owner.as_ref()).map(|name| Some(name.into()))
+    }
 }
 
 /// The account to use. Anything unclear is refused, never guessed.
@@ -369,7 +406,7 @@ fn choose<'a>(
             repo.1
         ),
         (many, Some(repo)) => bail!(
-            "{} accounts are for {}. Name one: {}",
+            "{} accounts are for {}: {}. Name one, or say whose the others are with: spool account add NAME --owner OWNER",
             many.len(),
             repo.1,
             many.join(", ")

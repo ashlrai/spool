@@ -8,6 +8,7 @@ use super::{
     solo,
 };
 use crate::{
+    accounts::Whose,
     show,
     spec::{Map, digest, read},
     store::{Record, now},
@@ -394,7 +395,11 @@ pub fn unlinked(text: &str) -> String {
 /// Ask GitHub, as the operator. `-f` takes a value as it is, whatever it starts
 /// with, and `gh` puts the names of this project in the braces.
 fn ask(dir: &Path, label: &str) -> Result<BTreeMap<u64, Found>> {
-    let raw = asked(dir, ["-F", "owner={owner}", "-F", "name={repo}"], label)?;
+    let raw = asked(
+        dir.into(),
+        ["-F", "owner={owner}", "-F", "name={repo}"],
+        label,
+    )?;
     listed(&raw, label).context(ODD)
 }
 
@@ -434,18 +439,19 @@ fn available(found: &Found, tracked: Option<&Issue>) -> bool {
 
 /// The issues of any project that somebody can begin with now. Repair main
 /// comes first, then the oldest.
-pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
-    Ok(ready_issues(dir, project, label)?
+pub fn ready(project: &str, label: &str) -> Result<Vec<u64>> {
+    Ok(ready_issues(project, label)?
         .into_iter()
         .map(|(number, _)| number)
         .collect())
 }
 
 /// The same issues, each with the text that names its files.
-pub fn ready_issues(dir: &Path, project: &str, label: &str) -> Result<Vec<(u64, String)>> {
+pub fn ready_issues(project: &str, label: &str) -> Result<Vec<(u64, String)>> {
     let (owner, name) = project.split_once('/').context("project")?;
     let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
-    let raw = asked(dir, ["-f", &owner, "-f", &name], label)?;
+    let whose = Whose::Project(project);
+    let raw = asked(whose, ["-f", &owner, "-f", &name], label)?;
     let mut found = listed(&raw, label).context(ODD)?;
     found.retain(|_, f| available(f, None));
     // Not every agent may comment. A branch says the same.
@@ -467,14 +473,14 @@ pub fn ready_issues(dir: &Path, project: &str, label: &str) -> Result<Vec<(u64, 
         .collect())
 }
 
-fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
+fn asked(whose: Whose, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
     let (with, query) = (format!("label={label}"), format!("query={QUERY}"));
     let argv = [
         &["gh", "api", "graphql", "--paginate"][..],
         &project,
         &["-f", &with, "-f", &query],
     ];
-    let out = Hub::gh(dir, &argv.concat(), FAILED)?;
+    let out = Hub::gh(whose, &argv.concat(), FAILED)?;
     ensure!(out.success, FAILED);
     Ok(out.stdout)
 }

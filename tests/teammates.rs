@@ -190,6 +190,42 @@ fn each_is_what_it_left_on_github() {
 }
 
 #[test]
+fn its_project_is_asked_about_with_the_account_of_the_owner_or_not_at_all() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
+    let root = place.root();
+    fs::rename(root.join("bin/gh"), root.join("bin/gh-real")).unwrap();
+    let who =
+        "#!/bin/sh\necho \"${GH_CONFIG_DIR:-anybody}\" >> \"$HOME/who\"\nexec \"$0-real\" \"$@\"\n";
+    fs::write(root.join("bin/gh"), who).unwrap();
+    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o700)).unwrap();
+    // The factory lies in a repository of somebody else, which decides nothing here.
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "https://github.com/else/one.git"],
+    ] {
+        let git = Command::new("git").args(args).current_dir(root).status();
+        assert!(git.unwrap().success());
+    }
+    let answer = json!({"pullRequests":{"nodes":[pull(5, "dot/a", "OPEN", MINUTE)]}});
+    let asked = |name: &str, owner: &str| {
+        let add = ["account", "add", name, "--owner", owner];
+        place.run(&add).unwrap();
+        let dot = place.look(&answer)["dot"].take();
+        let who = fs::read_to_string(root.join("who")).unwrap_or_default();
+        _ = fs::remove_file(root.join("who"));
+        (who, dot)
+    };
+    assert_eq!(asked("other", "else").0, "anybody\n");
+    let (who, dot) = asked("work", "acme");
+    assert!(who.ends_with("/accounts/work/gh\n"), "{who}");
+    assert_eq!(dot["state"], "working");
+    let (who, dot) = asked("more", "acme");
+    assert_eq!(who, "", "GitHub was asked as somebody");
+    let why = dot["failed"].as_str().unwrap();
+    assert!(why.contains("2 accounts are for acme: more, work"), "{why}");
+}
+
+#[test]
 fn it_says_what_a_person_can_do_when_github_refuses() {
     let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/ap"}}));
     let why = |place: &Place| {

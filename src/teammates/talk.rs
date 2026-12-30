@@ -2,6 +2,7 @@
 //! address into the pool, says that it is Spool, and never sends the same twice.
 use super::{DAY, Seen, Teammate};
 use crate::{
+    accounts::Whose,
     agents, hands,
     queue::{
         self,
@@ -574,7 +575,7 @@ fn overlaps(files: &BTreeSet<String>, busy: &BTreeSet<String>) -> bool {
 
 /// Files of every open pull request of this project, whoever opened it. None if GitHub
 /// gives no answer.
-fn pull_files(state: &Path, project: &str) -> Option<BTreeSet<String>> {
+fn pull_files(project: &str) -> Option<BTreeSet<String>> {
     let list = ["gh", "pr", "list", "--repo", project, "--state", "open"];
     let what = [
         "--limit",
@@ -584,7 +585,7 @@ fn pull_files(state: &Path, project: &str) -> Option<BTreeSet<String>> {
         "--jq",
         ".[].files[].path",
     ];
-    let out = Hub::call(state, &[&list[..], &what].concat(), &[]).ok()?;
+    let out = Hub::call(Whose::Project(project), &[&list[..], &what].concat(), &[]).ok()?;
     let files = String::from_utf8_lossy(&out.stdout).into_owned();
     let files = files.lines().filter(|name| source_path(name));
     out.success.then(|| files.map(str::to_owned).collect())
@@ -1258,10 +1259,14 @@ fn keep(
         .find(|l| l.by == name)
         .map_or(0, |l| l.at);
     let own = has(lines);
-    let ready = ready_issues(state, project, label)?;
+    let ready = ready_issues(project, label)?;
     let is_open = |issue: u64| {
         let path = format!("repos/{project}/issues/{issue}");
-        let out = Hub::call(state, &["gh", "api", &path, "--jq", ".state"], &[]);
+        let out = Hub::call(
+            Whose::Project(project),
+            &["gh", "api", &path, "--jq", ".state"],
+            &[],
+        );
         !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
     };
     let mut line = None;
@@ -1344,7 +1349,7 @@ fn keep(
         let mut busy = queue::busy_files(state);
         if !ready.is_empty() {
             // Without an answer nobody gets what somebody else may be changing.
-            busy.extend(pull_files(state, project)?);
+            busy.extend(pull_files(project)?);
         }
         busy.extend(leased(pool, state, project, name));
         let had = |n: &u64| {
@@ -1419,10 +1424,14 @@ fn supply(
     let last = lines.last();
     let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
     let own = has(lines);
-    let ready = ready(state, project, label)?;
+    let ready = ready(project, label)?;
     let is_open = |issue: u64| {
         let path = format!("repos/{project}/issues/{issue}");
-        let out = Hub::call(state, &["gh", "api", &path, "--jq", ".state"], &[]);
+        let out = Hub::call(
+            Whose::Project(project),
+            &["gh", "api", &path, "--jq", ".state"],
+            &[],
+        );
         // Without an answer nobody is thanked. One that is gone ends in no sign at all.
         !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
     };

@@ -337,8 +337,9 @@ the loop.
 
 It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 [account](vault.md#the-right-account-for-each-organization) you added for that
-owner. Spool gives the workers no sign-in for GitHub, but one that uses its own
-tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
+owner. If it is not clear which one that is, it does nothing on GitHub and
+`spool improve status` says why. Spool gives the workers no sign-in for GitHub, but one
+that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
 
 ## Run the Spool that this loop improves
 
