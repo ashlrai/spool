@@ -163,6 +163,16 @@ fn what_an_older_spool_kept_tells_what_was_left_at_each_reset() {
         .map(|p| &p["left_bps"])
         .collect();
     assert_eq!(left, [300, 800, 1200], "{past:#}");
+    // The table says the same in a line of its own.
+    let resets = &plan.cli(&["usage"])["windows"]["claude-week"]["at_resets"];
+    assert_eq!(
+        (&resets["last_bps"], &resets["average_bps"]),
+        (&json!(300), &json!(766))
+    );
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = "claude-week Claude's week had 3% left at its last reset. Over four weeks it was 8% on average, which is not under 5%.";
+    assert!(words(&table).ends_with(line), "{table}");
     assert_eq!(plan.history().lines().count(), 4);
 }
 

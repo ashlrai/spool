@@ -38,6 +38,8 @@ const PERIODS: usize = 135;
 /// loses.
 const SHOWN: usize = 5;
 const FOUR_WEEKS: u64 = 28 * DAY;
+/// What a plan should have left at most when it starts over.
+const GOAL: u64 = 500;
 
 /// What was left of a limit at some time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -227,6 +229,42 @@ fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Le
     }
     all.reverse();
     all
+}
+
+/// What a limit had left when it started over, the last time and on average of four weeks.
+fn at_resets(limit: &str, past: &[(u64, Option<&Level>)], at: u64) -> Value {
+    // What was there at one that came early nobody had the time to use.
+    let due = |l: &Level| l.ended_at == Some(l.ends_at);
+    let past = past.iter().filter(|(_, l)| l.is_none_or(due));
+    let past: Vec<_> = past.map(|(end, l)| (*end, l.map(|l| l.left_bps))).collect();
+    let mut says = match past.first() {
+        None => format!("No reset of {limit} was read yet."),
+        Some((_, None)) => format!("Nobody read what {limit} had left at its last reset."),
+        Some((_, Some(left))) => {
+            let left = percent(*left as f64);
+            format!("{limit} had {left} left at its last reset.")
+        }
+    };
+    let lately = past.iter().filter(|(end, _)| end + FOUR_WEEKS >= at);
+    let (read, unread): (Vec<_>, Vec<_>) = lately.map(|(_, left)| *left).partition(Option::is_some);
+    let average = read
+        .iter()
+        .flatten()
+        .sum::<u64>()
+        .checked_div(read.len() as u64);
+    if let Some(average) = average {
+        let not = if average < GOAL { "" } else { "not " };
+        says += &format!(
+            " Over four weeks it was {} on average, which is {not}under 5%.",
+            percent(average as f64)
+        );
+    }
+    if !unread.is_empty() {
+        let all = read.len() + unread.len();
+        says += &format!(" Of {all} resets, {} had no reading.", unread.len());
+    }
+    json!({"last_bps":past.first().and_then(|(_, left)| *left),"average_bps":average,
+        "under_goal":average.map(|left| left < GOAL),"read":read.len(),"unread":unread.len(),"says":says})
 }
 
 /// From each reading to the next, the latest first: since when, for how many seconds
@@ -809,6 +847,9 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         let counts = |n, end| n < SHOWN || decides && end + FOUR_WEEKS >= at;
         let past = past.take_while(|(n, (end, _))| counts(*n, *end));
         let past: Vec<_> = past.map(|(_, period)| period).collect();
+        // A credit ends and does not start over, and a rolling limit never does at once.
+        let starts = !holdings::is_credit(pool, id) && !matches!(window, Window::Rolling { .. });
+        row["at_resets"] = json!((decides && starts).then(|| at_resets(&limit, &past, at)));
         let early = |l: &Level| l.ended_at < Some(l.ends_at);
         let left = |l: Option<&Level>| l.map_or("unknown".into(), |l| percent(l.left_bps as f64));
         // What an early reset found was given back and not lost, so no period ended with it.
