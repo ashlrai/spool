@@ -78,7 +78,7 @@ class Project:
                 {"type": "Anonymous", "name": "Bob", "email": "bob@example.com"}, {"type": "Anonymous", "name": "Spool", "email": "spool@localhost"}],
             f"repos/{REPO}/releases?per_page=100": [release("v2", None), release("v1", "2026-01-02T15:00:00Z")],
             f"repos/{REPO}/issues?state=all&per_page=100": [],
-            "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}],
+            "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}] * 7,
         }
         self.git("tag", "v1", first)
         self.git("clone", "--quiet", str(self.home), str(self.clone), cwd=self.room)
@@ -108,8 +108,10 @@ class Project:
         if words[0] != "gh":
             return REAL(*words, **more)
         self.asked.append(words)
-        if words[2] != "graphql":
+        if words[2] == "--paginate":
             return "".join(json.dumps(row) + "\n" for row in self.answers[words[3]])
+        if words[2] != "graphql":
+            return json.dumps(self.answers[words[2]][0])
         # Two on each page, the last changed first.
         at = int(next((word[6:] for word in words if word.startswith("after=")), 0))
         return json.dumps({"data": {"repository": {"pullRequests": {

@@ -517,7 +517,8 @@ def count(repo, options, agents, now):
         if downloads:
             numbers["downloads"] = downloads
     if options.topic:
-        (found,) = github(f"search/repositories?q=topic:{options.topic}&per_page=1")
+        # Not all pages, since each of them has the total again.
+        found = json.loads(call("gh", "api", f"search/repositories?q=topic:{options.topic}&per_page=1"))
         numbers |= {"topic": options.topic, "projects_with_topic": found["total_count"]}
     return numbers, "\n".join([HEAD, *sorted(rows.values(), key=lambda row: row.split("\t")[2::-1])]) + "\n"
 
