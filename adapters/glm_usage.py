@@ -423,6 +423,8 @@ def main(argv):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except socket.gaierror:
         reason = "Could not resolve api.z.ai. Check DNS settings and try again."
+    except http.client.RemoteDisconnected:
+        reason = "api.z.ai closed the connection before replying. Try again later."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):

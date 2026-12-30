@@ -634,6 +634,11 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--fetch")
         self.assertEqual(self.connection.close.call_count, 8)
 
+    def test_fetch_reports_a_disconnect_before_the_response(self):
+        self.connection.getresponse.side_effect = glm_usage.http.client.RemoteDisconnected(PRIVATE)
+        self.invoke(b"", "--fetch", reason="closed the connection before replying. Try again")
+        self.connection.close.assert_called_once_with()
+
     def test_connection_closed_mid_response_says_it_was_cut_short(self):
         data = envelope(SHORT, WEEK)
         self.response.length = len(json.dumps(data).encode()) + 1
