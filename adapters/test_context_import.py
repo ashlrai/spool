@@ -828,6 +828,18 @@ class Import(unittest.TestCase):
         self.run_adapter([*args, "--expect", new, "--out", str(self.output)], ok=False)
         self.assertEqual(self.output.read_text(), "existing")
 
+    def test_invalid_expect_is_refused_without_reading_source(self):
+        reason = "invalid_expect_use_preview_sha256"
+        with mock.patch.object(converter, "read_source", wraps=converter.read_source) as read:
+            for value in ("a" * 63, "g" * 64):
+                args = self.args("markdown", self.note, "--expect", value, "--out", str(self.output))
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(converter.Refused, reason):
+                        self.convert(*args)
+                    self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        read.assert_not_called()
+        self.assertFalse(self.output.exists())
+
     def test_changed_preview_reason_says_to_review_again(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
