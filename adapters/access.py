@@ -275,7 +275,7 @@ def classify(tool, code, text):
         said, error = [], False
         for found in re.finditer(
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.\r?$"
-                r"|(?i:\b(?:error|failed)\b)", text):
+                r"|(?i:\b(?:error|failed|could not|unable to|timed out)\b)", text):
             if found.group(1):
                 said.append(found.group(1))
             else:

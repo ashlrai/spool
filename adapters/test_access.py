@@ -164,6 +164,9 @@ class Readiness(unittest.TestCase):
             ("grok", 1, "You are logged in with PRIVATE."), ("grok", 0, "Default model: PRIVATE"),
             ("grok", 0, "You are not authenticated.\nYou are logged in with PRIVATE."),
             ("grok", 0, "2026-12-23T02:41:31Z ERROR name=PRIVATE\nYou are not authenticated."),
+            ("grok", 0, "Could not read keychain\nYou are not authenticated."),
+            ("grok", 0, "You are not authenticated.\nUnable to read keychain"),
+            ("grok", 0, "Keychain lookup timed out\nYou are not authenticated."),
         ]:
             with self.assertRaises((access.Unavailable, ValueError)):
                 access.classify(tool, code, text)
