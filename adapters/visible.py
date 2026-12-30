@@ -49,25 +49,25 @@ _PREAMBLE = r"""
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
-    const concealed = new Map(), blank = new Map(), invisible = new Map();
+    const concealed = new Map(), invisible = new Set();
     const hidden = el => {
-        if (invisible.get(el)) return true;
+        if (invisible.has(el)) return true;
         let result = false;
         const path = [];
         for (let p = el; p; p = p.parentElement) {
             if (concealed.has(p)) { result = concealed.get(p); break; }
             path.push(p);
             const style = getComputedStyle(p);
-            if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
-            if (p === el && invisible.get(p)) return true;
+            if (style.visibility !== 'visible') invisible.add(p);
+            if (p === el && invisible.has(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
                 /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
             const fill = style.webkitTextFillColor || style.color;
-            blank.set(p, !!fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
-                fill.endsWith(' / 0)')));
+            if (fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
+                fill.endsWith(' / 0)'))) invisible.add(p);
         }
         for (const p of path) concealed.set(p, result);
-        return invisible.get(el) || result;
+        return result || invisible.has(el);
     };
 """
 
@@ -106,7 +106,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
-        if (hidden(el) || blank.get(el)) continue;
+        if (hidden(el)) continue;
         if (!match) {
             previous = {text:label, el:el, rect:r};
             continue;
@@ -136,8 +136,7 @@ _PROFILES = {
 }
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
-        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-        if (hidden(el) || blank.get(el)) return false;
+        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]') || hidden(el)) return false;
         const r = el.getBoundingClientRect();
         const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
         const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
