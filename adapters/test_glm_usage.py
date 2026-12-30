@@ -934,6 +934,23 @@ class GlmTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.invoke(envelope(dict(SHORT, disabled=True), dict(WEEK, disabled=True)), *args, reason="disabled")
 
+    def test_envelope_success_is_read_once_per_observation(self):
+        class CountingDict(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key == "success":
+                    self.reads += 1
+                return super().get(key, default)
+
+        decoded = CountingDict(json.loads(json.dumps(envelope(SHORT))))
+        self.mock("glm_usage.DECODER.decode", return_value=decoded)
+        self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
+        self.assertEqual(decoded.reads, 1)
+        del decoded["success"]
+        self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
+        self.assertEqual(decoded.reads, 2)
+
     def test_envelope_code_is_read_once_per_observation(self):
         class CountingDict(dict):
             def __getitem__(self, key):

@@ -181,11 +181,12 @@ def limits(raw):
         require(type(code) is int)
         if code not in (0, 200):
             refuse(code)
-    if data.get("success") is False:
+    success = data.get("success", True)
+    if success is False:
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    require(data.get("success", True) is True)
+    require(success is True)
     rows = data["data"]["limits"]
     require(isinstance(rows, list) and len(rows) <= 32)
     return rows
