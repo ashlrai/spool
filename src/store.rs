@@ -1252,6 +1252,29 @@ impl Record {
         open.then_some(last)
     }
 
+    /// The units of the calls that a provider refused because a limit was used up.
+    /// Nobody worked on them.
+    pub(crate) fn refused(&self) -> u64 {
+        let (mut call, mut units) = (None, 0);
+        for e in &self.events {
+            let detail = &e["detail"];
+            match e["event"].as_str() {
+                Some("dispatch") => call = Some(&detail["worker_units"]),
+                Some("quota_paused") => {
+                    let each = call.zip(detail["worker"].as_str());
+                    units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);
+                }
+                _ => {}
+            }
+        }
+        units
+    }
+
+    /// What counts on the budget of its job.
+    pub(crate) fn counted(&self) -> u64 {
+        self.units.saturating_sub(self.refused())
+    }
+
     /// Whether nobody knows how its last call ended.
     pub(crate) fn unclear(&self) -> bool {
         self.open_end().is_some()

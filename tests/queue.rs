@@ -1853,6 +1853,42 @@ fn known_quota_stops_can_handoff_or_pause_without_duplicate_spend() {
     assert_eq!(q.calls(), "quota s\nindependent a\n");
 }
 
+/// Nobody worked on it, and it cost nothing.
+#[test]
+fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"short":{"kind":"rolling","seconds":2,"limit":1}});
+    pool["groups"]["s"]["windows"] = json!(["short"]);
+    fs::write(path, pool.to_string()).unwrap();
+    let add = |id: &str, workers: &[&str]| {
+        q.define(id, workers);
+        let file = q.root().join(id).join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        mission["budget"] = json!(1);
+        fs::write(file, mission.to_string()).unwrap();
+        q.json(&["add", &format!("{id}/m.json"), "--id", id]);
+    };
+    // Somebody else gives the answer, or the same agent once its limit starts over.
+    add("quota-other", &["s", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("quota-other", "verified", 2);
+    add("quota-same", &["s"]);
+    q.shift(&["--all-in"], || q.wait("quota-same.finished"));
+    q.status("quota-same", "verified", 2);
+    assert_eq!(
+        q.calls(),
+        "quota-other s\nquota-other b\nquota-same s\nquota-same s\n"
+    );
+    // A call that broke off may have cost something.
+    fs::write(q.root().join("a.breaks"), "").unwrap();
+    add("breaks-off", &["a", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("breaks-off", "held", 1);
+    assert!(!q.calls().contains("breaks-off b"));
+}
+
 #[test]
 fn timed_consumer_retries_at_the_rolling_reset_without_a_new_submission() {
     let q = Queue::new();

@@ -701,7 +701,8 @@ sys.exit(75)
         p["resources"]["primary"] = json!({"group":"first","command":["python3","-I","-S",primary],"units":1,"context_bytes":32768});
         p["actions"]["primary"] = json!({"writer":"primary"});
     });
-    d.edit("fix/plan.json", |p| p["budget"] = json!(3));
+    // The refused call takes nothing of it, but the plan tells it with the others.
+    d.edit("fix/plan.json", |p| p["budget"] = json!(2));
     d.enqueue("fix", false);
     let work = ["work", "--all-in", "--learn"];
     thread::scope(|scope| {
