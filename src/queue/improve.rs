@@ -2632,6 +2632,11 @@ fn view(
         c.state == State::Landed && (why == Some(NOBODY) || why == Some(UNFINISHED))
     };
     let faulty = look::open(log);
+    // Each was counted when its repair landed, and that was taken back since.
+    let again = log
+        .iter()
+        .filter(|c| c.told && look::faulty(log, c))
+        .count();
     // Only its history is read, whatever its branch is called.
     let tree = Tree {
         dir: dir.join("tree"),
@@ -2675,7 +2680,7 @@ fn view(
         "lines":lines.sum::<i64>(),
         "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min(),
             "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
-        "faults":{"found":progress.faults.0, "repaired":progress.faults.1.saturating_sub(undone), "open":faulty.len()},
+        "faults":{"found":progress.faults.0, "repaired":progress.faults.1.saturating_sub(undone + again), "open":faulty.len()},
         "open_faults":faulty,
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "nothing_because":reasons.iter().map(|(why, changes)| json!({"changes":changes, "why":why})).collect::<Vec<_>>(),
