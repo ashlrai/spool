@@ -314,7 +314,8 @@ spool queue revise empty-mean --id empty-mean-3 --pull 12
 The agent hears which checks failed on its newest commit, what a reviewer who still asks for
 changes says about the whole change, and each review comment that is still open, with the file
 and line. Only comments on files of the job count, and only owners, members and collaborators
-of the project are heard. `pull` in the answer says how many went along and how many did not.
+of the project are heard. A comment on a line that a later commit changed is left out, since it
+may be answered already. `pull` in the answer says how many went along and how many did not.
 Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
@@ -389,6 +390,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `paused` with `requires_original_mode` | It began in a shift that had other permissions | Start `queue work` with those. `spool queue status ID` names them. `--learn` makes no difference |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
+| `unanswered` | No agent gave an answer that could be used to a job of the family `review`, `changelog` or `news`, which Spool adds for itself | Nothing. It asks you nothing and changed no file. `spool trace q-ID` says what came |
 | `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke, and `spool queue describe ID` which file changed. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |

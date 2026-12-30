@@ -347,7 +347,7 @@ impl<'a> Desk<'a> {
             sent.owed.clear();
             return;
         }
-        let body = format!("{text}\n\nThis is an automatic answer from Spool.");
+        let body = format!("{text}\n\n{}", super::AUTOMATIC);
         let args = [
             "pr",
             "comment",

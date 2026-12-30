@@ -351,9 +351,11 @@ pub fn worker(
     let silence = ear
         .silence_ms
         .filter(|ms| here && *ms < timeout_ms)
-        .map(|ms| Silence {
-            after: Duration::from_millis(ms),
-            first: ear.first.clone(),
+        .map(|ms| {
+            Look::Step(Silence {
+                after: Duration::from_millis(ms),
+                first: ear.first.clone(),
+            })
         });
     let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
     let out = watch(
@@ -760,7 +762,7 @@ pub(crate) fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    supervise(command, input, timeout_ms, limit)
+    supervise(command, input, timeout_ms, limit, None)
 }
 
 /// An adapter that comes through its own input, before what belongs there. Windows takes 32 KB
@@ -794,16 +796,32 @@ pub(crate) fn run_logged(
         .stdin(Stdio::piped())
         .stdout(log.try_clone()?)
         .stderr(log);
-    Ok(supervise(command, &[], timeout_ms, 0)?.success)
+    Ok(supervise(command, &[], timeout_ms, 0, None)?.success)
 }
 
-fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+/// One of `spool check`. It has failed when it prints without end, or its log would fill
+/// the disk before its time is up.
+pub(crate) fn run_check(mut command: Command, timeout_ms: u64, log: std::fs::File) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?);
+    Ok(supervise(command, &[], timeout_ms, 0, Some(Look::Log(log)))?.success)
+}
+
+fn supervise(
+    mut command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+    look: Option<Look>,
+) -> Result<Output> {
     // A disk without room for this folder must not stop what could make room.
     let folder = Folder::new().ok();
     if let Some(folder) = &folder {
         folder.lend(&mut command)?;
     }
-    watch(command, input, timeout_ms, limit, None, None, None)
+    watch(command, input, timeout_ms, limit, None, None, look)
 }
 
 #[derive(Debug)]
@@ -816,6 +834,29 @@ impl std::fmt::Display for Silent {
 }
 
 impl std::error::Error for Silent {}
+
+/// What is looked at while a call works.
+enum Look {
+    /// Whether its agent has begun.
+    Step(Silence),
+    /// How long the log of a check is.
+    Log(std::fs::File),
+}
+
+impl Look {
+    const MOST: u64 = 100_000_000;
+
+    fn check(&self, elapsed: Duration, end: Option<&End>) -> Result<()> {
+        match self {
+            Self::Step(silence) => silence.check(elapsed, end),
+            Self::Log(log) => {
+                let long = log.metadata().is_ok_and(|log| log.len() > Self::MOST);
+                ensure!(!long, "it printed more than 100 MB");
+                Ok(())
+            }
+        }
+    }
+}
 
 struct Silence {
     after: Duration,
@@ -865,7 +906,7 @@ fn watch(
     limit: usize,
     note: Option<&Path>,
     end: Option<End>,
-    silence: Option<Silence>,
+    look: Option<Look>,
 ) -> Result<Output> {
     let started = |id: u32| {
         // Without this note, whoever goes on after a crash only waits longer.
@@ -879,11 +920,11 @@ fn watch(
     };
     #[cfg(unix)]
     {
-        unix::run(command, input, timeout_ms, limit, started, end, silence)
+        unix::run(command, input, timeout_ms, limit, started, end, look)
     }
     #[cfg(windows)]
     {
-        windows::run(command, input, timeout_ms, limit, started, end, silence)
+        windows::run(command, input, timeout_ms, limit, started, end, look)
     }
 }
 

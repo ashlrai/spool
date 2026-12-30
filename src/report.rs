@@ -331,6 +331,9 @@ pub fn table(report: &Value) -> String {
         )
         .unwrap();
     }
+    for says in report["slow_sources"].as_array().into_iter().flatten() {
+        write!(text, "\n{}", says.as_str().unwrap_or_default()).unwrap();
+    }
     if !doubted.is_empty() {
         let mut how = Vec::new();
         if doubted_refresh {

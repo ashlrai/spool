@@ -286,7 +286,13 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
 /// When each period ended, the latest first, and its last reading. There is none for one
 /// that went by while nobody looked, which only the `length` of a limit tells. Nor is there
 /// one if much was left long before the end, because somebody may have used it after that.
-fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Level>)> {
+/// Only if it is `whole`, the periods are there that went by between two readings.
+fn ended(
+    levels: &[Level],
+    length: Option<u64>,
+    whole: bool,
+    at: u64,
+) -> Vec<(u64, Option<&Level>)> {
     let mut all = vec![];
     for (n, level) in levels.iter().enumerate() {
         let Some(end) = level.ended_at else {
@@ -299,6 +305,7 @@ fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Le
         };
         all.push((end, length.is_none_or(known).then_some(level)));
         let last = n + 1 == levels.len();
+        let length = length.filter(|_| whole);
         if let (Some(length), Some(next)) = (length, level.next_at.or(last.then_some(at))) {
             let missed = next.saturating_sub(end) / length;
             all.extend((1..=missed).map(|n| (end + n * length, None)));
@@ -474,8 +481,13 @@ fn forecast<'a>(
     let pace = much / time;
     let end = at_end((much, time));
     let lately = used(levels, length, hours * AN_HOUR);
-    // Minutes after a reset that nobody saw say nothing about the hours before it.
-    let seen = (now.at - first.at) as f64 >= hours * AN_HOUR && lately.1 >= hours * AN_HOUR / 2.0;
+    // Minutes after a reset that nobody saw say nothing about the hours before it. The same
+    // holds for a pause that a reset ended, whatever was read before that pause.
+    let reset = levels.iter().rposition(|l| l.ended_at.is_some());
+    let since = reset.and_then(|n| Some((&levels[n], levels.get(n + 1)?)));
+    let since = since.filter(|(last, next)| (next.at - last.at) as f64 > hours * AN_HOUR);
+    let since = since.map_or(first, |(_, next)| next);
+    let seen = (now.at - since.at) as f64 >= hours * AN_HOUR && lately.1 >= hours * AN_HOUR / 2.0;
     Some(Forecast {
         left: end,
         lately: seen.then(|| at_end(lately)),
@@ -506,26 +518,20 @@ fn most((this, long): (&[Level], Option<u64>), (other, length): (&[Level], u64))
     Some(of_this / of_other * (other.left_bps + more * FULL) as f64)
 }
 
-/// A time the way people say it, such as `tomorrow at 9 AM`. Both are times on the
-/// clock on the wall. One that is only `about` right is told to the full hour.
-fn moment(then: u64, now: u64, about: bool) -> String {
-    // The first day of 1970 was a Thursday.
-    const WEEK: [&str; 7] = [
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-    ];
-    let (step, about) = if about {
-        (HOUR, "about ")
-    } else {
-        (MINUTE, "")
-    };
-    let then = (then + step / 2) / step * step;
-    let clock = match (then % DAY / HOUR, then % HOUR / MINUTE) {
+// The first day of 1970 was a Thursday.
+const WEEK: [&str; 7] = [
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+];
+
+/// The hour and minute of a time on the clock on the wall, such as `9:05 AM`.
+fn clock(then: u64) -> String {
+    match (then % DAY / HOUR, then % HOUR / MINUTE) {
         (12, 0) => "noon".into(),
         (hour, minute) => {
             let (hour, half) = ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" });
@@ -534,7 +540,18 @@ fn moment(then: u64, now: u64, about: bool) -> String {
                 _ => format!("{hour}:{minute:02} {half}"),
             }
         }
+    }
+}
+
+/// A time the way people say it, such as `tomorrow at 9 AM`. Both are times on the
+/// clock on the wall. One that is only `about` right is told to the full hour.
+fn moment(then: u64, now: u64, about: bool) -> String {
+    let (step, about) = if about {
+        (HOUR, "about ")
+    } else {
+        (MINUTE, "")
     };
+    let then = (then + step / 2) / step * step;
     let day = match (then / DAY) as i64 - (now / DAY) as i64 {
         0 => "today".into(),
         1 => "tomorrow".into(),
@@ -543,12 +560,58 @@ fn moment(then: u64, now: u64, about: bool) -> String {
         days @ 7.. => return format!("in {days} days"),
         days => return format!("{} days ago", -days),
     };
-    format!("{day} at {about}{clock}")
+    format!("{day} at {about}{}", clock(then))
 }
 
 /// A time the way people say it, by the clock of this computer.
 pub(crate) fn told(then: u64, now: u64) -> String {
     moment(wall(then), wall(now), false)
+}
+
+/// The same for a sentence that is kept. What is tomorrow now is today when somebody reads
+/// it then, so this names the day.
+pub(crate) fn named(then: u64, now: u64) -> String {
+    // A limit that never starts over has an end that no clock counts to.
+    if then >= FAR {
+        return "further notice".into();
+    }
+    on_a_day(wall(then), wall(now))
+}
+
+fn on_a_day(then: u64, now: u64) -> String {
+    let then = (then + MINUTE / 2) / MINUTE * MINUTE;
+    let day = then / DAY;
+    let name = match day.saturating_sub(now / DAY) {
+        ..7 => WEEK[(day % 7) as usize].to_owned(),
+        _ => date(day),
+    };
+    format!("{name} at {}", clock(then))
+}
+
+/// The month and day of so many days after 1970 began, such as `March 31`.
+fn date(day: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+        "January",
+        "February",
+    ];
+    // Years begin in March here, so that a leap day is the last of its year. Every four
+    // hundred of them have as many days.
+    let day = (day + 719_468) % 146_097;
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (year * 365 + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    format!("{} {day}", MONTHS[month as usize])
 }
 
 /// The clock on the wall at that time, in seconds as if it stood in UTC.
@@ -907,9 +970,10 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             let over = if credit { "ends" } else { "starts over" };
             text.push(match f.used_up_at {
                 Some(then) if then == read_at => format!("{limit} is used up. It {over} {ends}."),
+                // To the full hour it could be after that.
                 Some(then) => format!(
                     "At this pace {limit} is used up {}, {} before it {over}.",
-                    say(then, true),
+                    say(then, end - then >= HOUR),
                     span(end - then)
                 ),
                 None => format!("At this pace {} of {limit} is left {ends}.", share(f.left)),
@@ -965,9 +1029,10 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         }
         row["gave_share"] = json!(gave);
         // Spool counts the others itself, so it knows them also where nothing was used.
-        let read = decides && matches!(window, Window::Observed { .. });
-        let length = holdings::length(pool, id).filter(|_| read);
-        let past = ended(levels, length, at).into_iter().enumerate();
+        let observed = matches!(window, Window::Observed { .. });
+        let length = holdings::length(pool, id).filter(|_| observed);
+        let past = ended(levels, length, decides, at).into_iter();
+        let past = past.filter(|(_, l)| decides || l.is_some()).enumerate();
         let counts = |n, end| n < SHOWN || decides && end + FOUR_WEEKS >= at;
         let past = past.take_while(|(n, (end, _))| counts(*n, *end));
         let past: Vec<_> = past.map(|(_, period)| period).collect();

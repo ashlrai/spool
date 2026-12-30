@@ -311,6 +311,120 @@ fn a_file_that_goes_away_while_git_looks_stops_no_check() {
     assert_eq!(list["run"].as_array().unwrap().len(), 2);
 }
 
+/// What is said when nothing could be checked.
+fn refusal(repo: &Repo, args: &[&str]) -> String {
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    spool.arg("check").args(args).current_dir(repo.root());
+    spool.env("XDG_CACHE_HOME", repo.0.path().join("cache"));
+    let out = spool.output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    String::from_utf8(out.stderr).unwrap()
+}
+
+#[test]
+fn what_git_cannot_take_is_named() {
+    let repo = Repo::new(each(), FILES);
+    let refused = |args: &[&str]| refusal(&repo, args);
+    assert!(refused(&["--since", "no-such-branch"]).contains("no-such-branch"));
+    // Somebody began something there and committed nothing.
+    fs::create_dir(repo.root().join("scratch")).unwrap();
+    repo.git(&["-C", "scratch", "init", "-q"]);
+    let said = refused(&[]);
+    assert!(
+        said.contains("git add failed: 'scratch/' does not"),
+        "{said}"
+    );
+    fs::remove_dir_all(repo.root().join("scratch")).unwrap();
+    // A Mac has no such names.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.zip");
+        fs::write(repo.root().join(name), "").unwrap();
+        assert!(refused(&[]).contains("the name of the file caf\u{fffd}.zip is not UTF-8"));
+    }
+}
+
+#[test]
+fn a_new_commit_of_a_submodule_counts_and_its_files_are_said_to_be_missing() {
+    let run = json!(["sh", "-c", "ls *.txt"]);
+    let repo = Repo::new(
+        json!([{"id":"all","run":run,"needs":["**"]},{"id":"own","run":run,"needs":["*.txt"]}]),
+        &[("a.txt", "")],
+    );
+    let lib = Repo::plain(&[("b.txt", "")]);
+    let from = lib.root().display().to_string();
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+    ];
+    repo.git(&[&add[..], &[&from, "deep/lib"]].concat());
+    // A clone that nobody declared is none, and nothing that happens in it counts.
+    repo.git(&["clone", "-q", &from, "clone"]);
+    let runs = || {
+        let (ok, said) = repo.check(&[]);
+        assert!(ok, "{said}");
+        let told = said["told"].as_str().unwrap().to_owned();
+        (said["ran"].as_u64().unwrap(), told)
+    };
+    let (ran, told) = runs();
+    assert!(
+        ran == 2 && told.contains("its commit counts: deep/lib\n"),
+        "{told}"
+    );
+    assert_eq!(runs(), (0, String::new()));
+    let commit = |at: &str| {
+        fs::write(repo.root().join(at).join("b.txt"), "1\n").unwrap();
+        repo.git(&["-C", at, "commit", "-qam", "New"]);
+    };
+    commit("clone");
+    assert_eq!(runs().0, 0);
+    commit("deep/lib");
+    assert_eq!(runs().0, 1);
+    let only = json!({"version":1,"groups":[{"id":"lib","run":run,"needs":["deep/lib/**"]}]});
+    repo.write("checks.json", &only.to_string());
+    let (_, said) = repo.check(&[]);
+    let why = said["failed"][0]["end"].as_str().unwrap();
+    assert!(why.contains("no file matches `needs` in lib"), "{said}");
+}
+
+#[test]
+fn what_git_keeps_in_another_form_is_checked_as_it_lies_in_the_folder() {
+    let repo = Repo::new(
+        json!([{"id":"t","run":["grep","-q","real","a.png"],"needs":["a.png"]}]),
+        &[(".gitattributes", "*.png filter=big\n")],
+    );
+    // As Git LFS does it: Git has a note, and the folder what it stands for.
+    let clean = "filter.big.clean=cat > /dev/null; echo a note";
+    let git = |args: &[&str]| repo.git(&[&["-c", clean], args].concat());
+    repo.write("a.png", "a real picture\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "Picture"]);
+    assert_eq!(git(&["show", "HEAD:a.png"]), "a note\n");
+    // Once Git has looked, it says that nothing changed, and gives its note.
+    thread::sleep(Duration::from_millis(1100));
+    let touch = fs::File::options()
+        .write(true)
+        .open(repo.root().join("a.png"));
+    touch
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(git(&["status", "--short"]), "");
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    assert_eq!(repo.check(&["--since", "HEAD"]).1["same"], 1);
+    assert_eq!(git(&["status", "--short"]), "");
+
+    repo.write("a.png", "another one\n");
+    assert_eq!(repo.check(&["--since", "HEAD", "--list"]).1["same"], 0);
+    assert!(!repo.check(&[]).0);
+}
+
 #[test]
 fn agents_in_several_worktrees_can_begin_at_the_same_moment() {
     let repo = Repo::new(each(), FILES);
@@ -579,27 +693,80 @@ fn a_tool_can_say_its_version_beside_its_output() {
 }
 
 #[test]
-fn a_check_that_would_look_at_nothing_is_named() {
-    for (needs, on, why) in [
+fn a_pass_counts_for_the_version_that_the_check_ran_with() {
+    // As rustup, pyenv and nvm do: the version of the folder or one above it, otherwise
+    // the usual one.
+    let tool = "#!/bin/sh\nat=$PWD; here=$(dirname \"$0\")/..\n\
+        while [ ! -e \"$at/.version\" ] && [ \"$at\" != / ]; do at=$(dirname \"$at\"); done\n\
+        v=$(cat \"$at/.version\" 2>/dev/null || cat \"$here/usual\")\n\
+        [ \"$1\" = --version ] && echo tool $v || test $v != 3\n";
+    let plan = |needs: Value| {
+        json!({"version":1,"tools":[["tool","--version"],["sh","deep/version"]],
+            "groups":[{"id":"t","run":["tool"],"needs":needs}]})
+        .to_string()
+    };
+    let repo = Repo::plain(&[
+        ("checks.json", &*plan(json!(["a"]))),
+        ("a", ""),
+        (".version", "2\n"),
+        ("deep/version", "echo 1\n"),
+    ]);
+    repo.program("tool", tool);
+    let usual = |v: &str| fs::write(repo.0.path().join("usual"), v).unwrap();
+    usual("1");
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    let told = said["told"].as_str().unwrap();
+    assert!(told.contains("`tool --version` says tool 2 in the project and tool 1 where"));
+    assert_eq!(repo.check(&[]).1["known"], 1);
+    usual("3");
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+
+    // Where the check gets the file that chooses the version, both are the same.
+    repo.write("checks.json", &plan(json!(["a", ".version"])));
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    assert!(!said["told"].as_str().unwrap().contains("in the project"));
+    usual("1");
+    assert_eq!(repo.check(&[]).1["known"], 1);
+}
+
+#[test]
+fn a_check_that_would_look_at_nothing_fails_and_the_others_run() {
+    for (key, value, why) in [
         // There are no such braces.
         (
-            "src/*.{py,pyi}",
-            json!([]),
+            "needs",
+            json!(["src/*.{py,pyi}"]),
             "no file matches `needs` in lint",
         ),
-        ("src/*.py", json!(["Linux"]), "`linux`, `macos`, `windows`"),
+        (
+            "each",
+            json!("test/{name}.py"),
+            "no file matches `each` in lint",
+        ),
+        ("on", json!(["plan9"]), "linux, macos and windows, in lint"),
     ] {
-        let group = json!({"id":"lint","run":["true"],"needs":[needs],"on":on});
-        let repo = Repo::new(json!([group]), &[("src/a.py", "")]);
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .arg("check")
-            .current_dir(repo.root())
-            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && said.contains(why), "{said}");
+        let mut group = json!({"id":"lint","run":["true"],"needs":["src/*.py"]});
+        group[key] = value;
+        let other = json!({"id":"other","run":["true"],"needs":["src/*.py"]});
+        let repo = Repo::new(json!([group, other]), &[("src/a.py", "")]);
+        let (ok, said) = repo.check(&[]);
+        assert!(!ok && said["ran"] == 2, "{said}");
+        let failed = said["failed"].as_array().unwrap();
+        assert_eq!((failed.len(), &failed[0]["id"]), (1, &json!("lint")));
+        assert!(failed[0]["end"].as_str().unwrap().contains(why), "{said}");
     }
+}
+
+#[test]
+fn a_system_has_the_names_that_people_give_it() {
+    let group = |on: &str| json!({"id":on,"run":["true"],"needs":["a"],"on":[on]});
+    let groups = json!([group("Linux"), group("darwin"), group("win32")]);
+    let repo = Repo::new(groups, &[("a", "")]);
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["checks"] == 1, "{said}");
 }
 
 #[test]
@@ -672,6 +839,24 @@ fn a_check_whose_time_was_up_gets_twice_as_long_alone() {
     assert_eq!(said["unsteady"][0]["id"], "busy", "{said}");
     assert_eq!(said["failed"][0]["id"], "stuck");
     assert_eq!(said["failed"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_check_that_prints_without_end_is_stopped_and_has_failed() {
+    // Otherwise it goes on until its time is up. This one ends before the disk is full.
+    let run = "yes 'the same line for ever' | head -c 400000000; sleep 60";
+    let repo = Repo::new(
+        json!([{"id":"loop","run":["sh","-c",run],"needs":["*"],"seconds":10}]),
+        &[],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+    let end = said["failed"][0]["end"].as_str().unwrap();
+    assert!(
+        end.ends_with("\nspool: it printed more than 100 MB"),
+        "{end}"
+    );
+    assert!(end.starts_with("the same line for ever\n") && end.len() < 2000);
 }
 
 #[test]
@@ -778,6 +963,51 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
 }
 
 #[test]
+fn what_was_built_from_a_file_that_is_gone_is_gone_too() {
+    // Cargo looks after what lies in its own folder, and `first_needs` says what the rest
+    // is made from.
+    let cases = [
+        (json!({"keep":["out"]}), false),
+        (
+            json!({"keep":["target","out"],"first_needs":["x.test"]}),
+            true,
+        ),
+        (json!({"keep":["target"]}), true),
+    ];
+    for (more, stays) in cases {
+        let at = more["keep"].as_array().unwrap().last().unwrap().clone();
+        let at = at.as_str().unwrap();
+        let build = format!("mkdir -p {at}; echo x >> {at}/runs; cp src/* {at}");
+        let mut group = json!({"id":"b","each":"{name}.test","run":["cat",format!("{at}/old")],
+            "needs":["src/*","*.test"],"first":["sh","-c",build]});
+        let more = more.as_object().unwrap().clone();
+        group.as_object_mut().unwrap().extend(more);
+        let files = [
+            ("src/old", ""),
+            ("src/new", ""),
+            ("x.test", ""),
+            ("y.test", ""),
+        ];
+        let repo = Repo::new(json!([group]), &files);
+        assert!(repo.check(&[]).0);
+        // Only one of the two runs again, and the build goes on from where it was.
+        repo.write("y.test", "1\n");
+        assert_eq!(repo.check(&[]).1["ran"], 1);
+        repo.write("src/new", "1\n");
+        assert!(repo.check(&[]).0);
+        let runs = fs::read_to_string(repo.memory().join(format!("built/b/0/{at}/runs")));
+        let builds = if at == "out" && stays { 1 } else { 3 };
+        assert_eq!(runs.unwrap().lines().count(), builds);
+
+        fs::remove_file(repo.root().join("src/old")).unwrap();
+        for _ in 0..2 {
+            let (ok, said) = repo.check(&[]);
+            assert_eq!(ok, stays, "{said}");
+        }
+    }
+}
+
+#[test]
 fn a_damaged_memory_is_replaced_and_stops_nothing() {
     let repo = Repo::new(
         json!([{"id":"b","run":["cat","a","out/built"],"needs":["a"],"keep":["out"],
@@ -810,6 +1040,113 @@ fn what_a_check_did_to_its_files_is_undone_in_a_kept_folder() {
         assert!(ok && said["ran"] == 1, "{said}");
         assert_eq!(said["unsteady"], json!([]));
     }
+}
+
+#[test]
+fn a_file_of_the_project_inside_of_what_is_kept_is_the_one_of_the_project() {
+    let group = |id: &str, more: Value| {
+        let mut group = json!({"id":id,"needs":["dist/**","*.txt"],"keep":["dist"]});
+        let more = more.as_object().unwrap().clone();
+        group.as_object_mut().unwrap().extend(more);
+        group
+    };
+    let made = "echo good > dist/app.js; echo x >> dist/runs";
+    let first = json!(["sh", "-c", made]);
+    let good = json!(["grep", "-q", "good", "dist/app.js"]);
+    let repo = Repo::new(
+        json!([
+            group("fresh", json!({"run":good})),
+            group("build", json!({"run":first})),
+            group(
+                "made",
+                json!({"run":good,"first":first,"first_needs":["*.txt"]})
+            )
+        ]),
+        &[("dist/app.js", "bad\n"), ("a.txt", "")],
+    );
+    for _ in 0..2 {
+        assert!(!repo.check(&["--only", "fresh"]).0);
+        assert!(repo.check(&["--only", "build", "--all"]).0);
+        assert!(repo.check(&["--only", "made", "--all"]).0);
+    }
+    // What was built in the last run stays, and the build runs after its file was put back.
+    let runs = |id: &str| {
+        let at = repo.memory().join("built").join(id).join("0/dist/runs");
+        fs::read_to_string(at).unwrap().lines().count()
+    };
+    assert_eq!((runs("fresh"), runs("made")), (2, 2));
+}
+
+#[test]
+fn a_folder_that_a_check_shut_stops_nothing() {
+    use std::os::unix::{fs::chown, process::CommandExt};
+    // As Go's packages lie there, and what a test of rights leaves.
+    let shut = "for at in left out/kept; do \
+        mkdir -p $at/shut/in; touch $at/shut/file; chmod 555 $at/shut; done";
+    let group =
+        |id: &str, run: &str| json!({"id":id,"run":["sh","-c",run],"needs":["a"],"keep":["out"]});
+    let repo = Repo::new(json!([group("shut", shut)]), &[("a", "")]);
+    // No right is missing to root, so somebody else has to do this.
+    // SAFETY: it only says who runs this.
+    let root = unsafe { libc::geteuid() } == 0;
+    let spool = repo.0.path().join("spool");
+    fs::copy(env!("CARGO_BIN_EXE_spool"), &spool).unwrap();
+    let check = || {
+        if root {
+            let own = "find \"$0\" -exec chown -h 65534 {} +";
+            let own = Command::new("sh")
+                .args(["-c", own])
+                .arg(repo.0.path())
+                .status();
+            assert!(own.unwrap().success());
+            chown(repo.0.path(), Some(65534), None).unwrap();
+        }
+        let mut run = Command::new(&spool);
+        run.args(["check", "--jobs", "1"]).current_dir(repo.root());
+        run.env("XDG_CACHE_HOME", repo.0.path().join("cache"));
+        if root {
+            run.uid(65534);
+        }
+        let out = run.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{err}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (said["ran"].as_u64().unwrap(), err)
+    };
+    assert_eq!(check().0, 1);
+    repo.write("a", "1\n");
+    let (ran, err) = check();
+    assert!(ran == 1 && !err.contains("cannot"), "{err}");
+
+    // Once nobody needs that build any more, it goes, and stops nobody else.
+    let old = |id: &str| {
+        let list = repo.memory().join("built").join(id).join("0.json");
+        let days = Duration::from_secs(3 * 86400);
+        let list = fs::File::options().write(true).open(list).unwrap();
+        list.set_modified(std::time::SystemTime::now() - days)
+            .unwrap();
+    };
+    let next = |id: &str| {
+        let plan = json!({"version":1,"groups":[group(id, &format!("true {id}"))]});
+        repo.write("checks.json", &plan.to_string());
+    };
+    old("shut");
+    next("other");
+    let (ran, err) = check();
+    assert!(ran == 1 && !err.contains("cannot"), "{err}");
+    assert!(!repo.memory().join("built/shut/0").exists());
+
+    // What cannot be removed at all is said.
+    old("other");
+    next("last");
+    let there = repo.memory().join("built/other");
+    fs::set_permissions(&there, fs::Permissions::from_mode(0o555)).unwrap();
+    let (ran, err) = check();
+    fs::set_permissions(&there, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        ran == 1 && err.contains("other/0 cannot be removed: "),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1036,6 +1373,52 @@ fn since_a_commit_only_what_is_not_the_same_there_runs() {
 }
 
 #[test]
+fn since_a_commit_what_only_passed_with_another_version_of_a_tool_runs_too() {
+    let plan = json!({"version":1,"tools":[["tool","--version"]],"groups":[
+        {"id":"code","run":["tool"],"needs":["code"]},
+        {"id":"red","run":["false"],"needs":["code"]}]});
+    let repo = Repo::plain(&[("checks.json", &*plan.to_string()), ("code", "")]);
+    let at = repo.0.path().join("version");
+    // It works with all versions but the second one.
+    let tool = format!(
+        "#!/bin/sh\nv=$(cat {})\n[ \"$1\" = --version ] && echo $v || test $v != 2\n",
+        at.display()
+    );
+    repo.program("tool", &tool);
+    let version = |n: &str| fs::write(&at, n).unwrap();
+    let since = |more: &[&str]| {
+        let (ok, out) = repo.check(&[&["--list", "--since", "HEAD"], more].concat());
+        assert!(ok, "{out}");
+        let ids = out["run"].as_array().unwrap().iter();
+        ids.map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    version("1");
+    assert!(!repo.check(&[]).0);
+    assert_eq!(since(&[]), [""; 0]);
+
+    // Nothing changed but the version. A check that never passed says nothing about it.
+    version("2");
+    assert_eq!(since(&[]), ["code"]);
+    let fresh = repo.0.path().join("fresh");
+    assert_eq!(since(&["--memory", fresh.to_str().unwrap()]), [""; 0]);
+    let (ok, out) = repo.check(&["--since", "HEAD"]);
+    assert!(!ok && out["failed"][0]["id"] == "code", "{out}");
+    // Now that it is known to be red with this one, it is not the fault of a change.
+    assert_eq!(since(&[]), [""; 0]);
+    version("1");
+    assert_eq!(since(&[]), [""; 0]);
+
+    // An older Spool did not say with which versions a check passed.
+    version("3");
+    assert_eq!(since(&[]), ["code"]);
+    for pass in fs::read_dir(repo.memory().join("passed")).unwrap() {
+        fs::write(pass.unwrap().path(), "code\n").unwrap();
+    }
+    assert_eq!(since(&[]), [""; 0]);
+}
+
+#[test]
 fn a_second_try_uses_the_build_that_is_there() {
     let build = json!(["sh", "-c", "mkdir out && echo yes > out/built"]);
     let repo = Repo::new(
@@ -1056,6 +1439,103 @@ fn a_second_try_uses_the_build_that_is_there() {
     let (ok, said) = repo.check(&[]);
     assert!(ok, "{said}");
     assert_eq!(said["unsteady"], json!([{"id":"b/x","end":"yes"}]));
+}
+
+#[test]
+fn a_check_that_repairs_its_files_and_fails_has_no_second_try_on_them() {
+    // As `pre-commit run` and `eslint --fix` do.
+    let run = json!(["sh", "-c", "grep -q good a || { echo good > a; exit 1; }"]);
+    let group = |id: &str, more: Value| {
+        let mut group = json!({"id":id,"run":run,"needs":["a"]});
+        let more = more.as_object().unwrap().clone();
+        group.as_object_mut().unwrap().extend(more);
+        group
+    };
+    let repo = Repo::new(
+        json!([
+            group("plain", json!({})),
+            group("kept", json!({"keep":["out"]})),
+            group("built", json!({"first":["true"]}))
+        ]),
+        &[("a", "bad\n")],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+    assert_eq!(said["failed"].as_array().unwrap().len(), 3, "{said}");
+    assert_eq!(said["unsteady"], json!([]));
+}
+
+#[test]
+fn a_second_try_finds_what_the_build_made_beside_what_is_kept() {
+    let repo = Repo::new(json!([]), &[("a", "1\n")]);
+    let there = repo.0.path().display().to_string();
+    let build =
+        format!("echo once >> {there}/builds; mkdir -p gen empty; echo 2 > gen/a; echo 2 > a");
+    // The first try leaves something, and the other check also breaks what was built.
+    let check = |id: &str, breaks: &str| {
+        let run = format!(
+            "test ! -e litter && grep -q 2 a && grep -q 2 gen/a && test -d empty || exit 1; \
+             test -e {there}/{id} && exit 0; touch {there}/{id} litter; {breaks}; exit 1"
+        );
+        json!({"id":id,"run":["sh","-c",run],"needs":["a"],"first":["sh","-c",build],"keep":["out"]})
+    };
+    for (id, breaks, builds) in [("leaves", "true", 1), ("breaks", "rm gen/a", 3)] {
+        let plan = json!({"version":1,"groups":[check(id, breaks)]});
+        repo.write("checks.json", &plan.to_string());
+        let (ok, said) = repo.check(&[]);
+        assert!(ok && said["unsteady"][0]["id"] == id, "{said}");
+        let ran = fs::read_to_string(repo.0.path().join("builds")).unwrap();
+        assert_eq!(ran.lines().count(), builds, "{id}");
+    }
+}
+
+#[test]
+fn a_group_never_passes_on_what_another_one_left_in_the_folder_they_share() {
+    let with = |group: Value, build: &str| {
+        let mut group = group;
+        group["needs"] = json!(["*.txt", "*.test"]);
+        group["first"] = json!(["sh", "-c", build]);
+        group["keep"] = json!(["out"]);
+        group
+    };
+    let builds = "mkdir -p out && echo x >> out/built && echo made > beside";
+    let uses = "test $(wc -l < out/built) = 1 && test -f beside";
+    // Each needs what the other one makes, so whoever comes second would pass.
+    let one = |id: &str, makes: &str, wants: &str| {
+        let run =
+            format!("{uses} && echo 2 > a.txt && touch {makes} && sleep 0.3 && test -e {wants}");
+        with(json!({"id":id,"run":["sh","-c",run]}), builds)
+    };
+    let repo = Repo::new(
+        json!([one("a", "a.out", "b.out"), one("b", "b.out", "a.out")]),
+        &[("a.txt", "1\n")],
+    );
+    for jobs in ["1", "4"] {
+        let (ok, said) = repo.check(&["--jobs", jobs]);
+        assert!(
+            !ok && said["failed"].as_array().unwrap().len() == 2,
+            "{said}"
+        );
+        assert_eq!(said["builds"].as_array().unwrap().len(), 1, "{said}");
+        fs::remove_dir_all(repo.0.path().join("cache")).unwrap();
+    }
+
+    // Checks of one group are there at the same time, and wait for each other here.
+    let both = "touch $0; for n in $(seq 100); do test -e x && test -e y && exit 0; sleep 0.1; done; exit 1";
+    let side = with(
+        json!({"id":"side","each":"{name}.test","run":["sh","-c",both,"{name}"]}),
+        builds,
+    );
+    let plan = json!({"version":1,"groups":[side, one("c", "c.out", "c.out")]});
+    repo.write("checks.json", &plan.to_string());
+    for name in ["x.test", "y.test"] {
+        repo.write(name, "");
+    }
+    let (ok, said) = repo.check(&["--jobs", "4"]);
+    assert!(
+        ok && said["ran"] == 3 && said["unsteady"] == json!([]),
+        "{said}"
+    );
 }
 
 #[test]
@@ -1674,6 +2154,118 @@ fn a_first_plan_tries_a_failing_install_once() {
 }
 
 #[test]
+fn what_goes_wrong_with_one_group_stops_no_other() {
+    let group = |id: &str, needs: &str| json!({"id":id,"run":["ls"],"needs":[needs]});
+    let mut built = group("built", "a.txt");
+    built["keep"] = json!(["out"]);
+    let repo = Repo::new(
+        json!([group("links", "**"), built, group("fine", "a.txt")]),
+        &[("a.txt", "")],
+    );
+    // No check can have this one, and where the build should lie is something else.
+    std::os::unix::fs::symlink("/etc/hostname", repo.root().join("host")).unwrap();
+    assert!(repo.check(&["--only", "fine"]).0);
+    fs::write(repo.memory().join("built"), "").unwrap();
+    let (ok, said) = repo.check(&["--all"]);
+    assert!(
+        !ok && said["ran"] == 3 && said["unsteady"] == json!([]),
+        "{said}"
+    );
+    let mut failed = said["failed"].as_array().unwrap().clone();
+    failed.sort_by_key(|row| row["id"].to_string());
+    assert_eq!(
+        (&failed[0]["id"], &failed[1]["id"]),
+        (&json!("built"), &json!("links"))
+    );
+    let end = failed[1]["end"].as_str().unwrap();
+    assert!(
+        end.contains("the link host leads out of the project"),
+        "{end}"
+    );
+    assert!(end.contains(failed[1]["error"].as_str().unwrap()), "{end}");
+    assert!(
+        said["told"].as_str().unwrap().contains("✗ built 0."),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_first_plan_leaves_out_a_link_that_leads_out_of_the_project() {
+    let repo = Repo::plain(&[("Makefile", "test:\n\tcat a.txt\n"), ("a.txt", "")]);
+    std::os::unix::fs::symlink("/etc/hostname", repo.root().join("host")).unwrap();
+    std::os::unix::fs::symlink("a.txt", repo.root().join("own")).unwrap();
+    let said = drafted(&repo).unwrap();
+    assert_eq!(ids(&said), ["make-test"], "{said}");
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    assert!(
+        plan.contains("\"!host\"") && !plan.contains("own"),
+        "{plan}"
+    );
+    assert_eq!(repo.check(&[]).1["known"], 1);
+}
+
+#[test]
+fn a_folder_of_the_project_can_become_a_file_and_the_other_way() {
+    let repo = Repo::new(
+        json!([{"id":"b","run":["ls"],"needs":["conf*","conf/**"],"keep":["out"]}]),
+        &[("conf/deep/a", ""), ("conf/b", "")],
+    );
+    assert!(repo.check(&[]).0);
+    fs::remove_dir_all(repo.root().join("conf")).unwrap();
+    repo.write("conf", "");
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    fs::remove_file(repo.root().join("conf")).unwrap();
+    repo.write("conf/deep/c", "");
+    assert!(repo.check(&[]).0);
+}
+
+#[test]
+fn a_group_finds_what_another_one_built_beside_its_own_files() {
+    let build = "mkdir -p dist/deep && echo new | tee dist/app dist/deep/app";
+    let reads = "test $(cat dist/app dist/deep/app | grep -c new) = 2 && \
+        test -f dist/.gitkeep && test -f dist/deep/own";
+    let repo = Repo::new(
+        json!([
+            {"id":"build","run":["true"],"needs":["src"],"first":["sh","-c",build],"keep":["dist"]},
+            {"id":"test","run":["sh","-c",reads],"needs":["**"],"from":"build"}
+        ]),
+        &[
+            ("src", ""),
+            ("dist/.gitkeep", ""),
+            ("dist/app", "old\n"),
+            ("dist/deep/own", ""),
+        ],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["unsteady"] == json!([]), "{said}");
+}
+
+#[test]
+fn a_pass_that_another_run_puts_down_meanwhile_stops_nothing() {
+    let repo = Repo::new(json!([{"id":"fine","run":["true"],"needs":["*"]}]), &[]);
+    assert!(repo.check(&[]).0);
+    let passed = repo.memory().join("passed");
+    let over = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|scope| {
+        // A new pass first has a name of its own.
+        scope.spawn(|| {
+            while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                for n in 0..300 {
+                    fs::write(passed.join(format!("new-{n}")), "").unwrap();
+                }
+                for n in 0..300 {
+                    fs::remove_file(passed.join(format!("new-{n}"))).unwrap();
+                }
+            }
+        });
+        let done = (0..15).all(|_| repo.start(&[]).wait().unwrap().success());
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(done);
+    });
+}
+
+#[test]
 fn only_a_build_can_be_used_by_another_group() {
     let group = |id| json!({"id":id,"run":["true"],"needs":["*"]});
     for (field, value) in [("keep", json!(["out"])), ("from", json!("gone"))] {
@@ -1768,6 +2360,62 @@ fn a_repair_finds_the_packages_that_its_group_shares() {
 }
 
 #[test]
+fn a_repair_leaves_no_link_in_the_project_however_it_ends() {
+    let group = |fix: Value| {
+        json!({"version":1,"groups":[{"id":"format","run":["grep","-q","good","a"],"fix":fix,
+            "needs":["*"],"keep":["node_modules","tool.lock"],
+            "first":["sh","-c","mkdir -p node_modules && echo 1 > tool.lock"]}]})
+        .to_string()
+    };
+    let repo = Repo::new(
+        json!([]),
+        &[("a", "bad\n"), (".gitignore", "node_modules/\n")],
+    );
+    repo.write("checks.json", &group(json!(["sleep", "10"])));
+    let clean = || repo.git(&["status", "--short"]) == " M checks.json\n";
+    let link = repo.root().join("node_modules");
+    let fixing = |signal: i32| {
+        let mut spool = repo.start(&["--fix"]);
+        let began = Instant::now();
+        while !link.is_symlink() {
+            assert!(began.elapsed() < Duration::from_secs(30));
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop(&mut spool, signal);
+        ended(&mut spool)
+    };
+    // It is stopped, and takes its link along.
+    assert_eq!(fixing(libc::SIGINT), 130);
+    assert!(clean() && !link.is_symlink());
+
+    // Killed, it leaves the link. No later check stumbles over it, also when what it leads
+    // to is gone. A link of somebody else stays.
+    for built in [true, false] {
+        fixing(libc::SIGKILL);
+        assert!(link.is_symlink());
+        if !built {
+            fs::remove_dir_all(repo.memory().join("built/format/0")).unwrap();
+        }
+        assert!(!repo.check(&[]).0);
+        assert!(clean() && !link.is_symlink());
+    }
+    std::os::unix::fs::symlink("elsewhere", &link).unwrap();
+    assert!(repo.check(&["--list"]).0 && link.is_symlink());
+    fs::remove_file(&link).unwrap();
+
+    // What is kept can be a file, and no folder takes its place.
+    let fix = "echo good > a; test ! -e tool.lock";
+    repo.write("checks.json", &group(json!(["sh", "-c", fix])));
+    let (ok, said) = repo.check(&["--fix"]);
+    assert!(ok, "{said}");
+    fs::remove_dir_all(repo.0.path().join("cache")).unwrap();
+    repo.write("a", "bad\n");
+    let (ok, said) = repo.check(&["--fix"]);
+    assert!(ok, "{said}");
+    assert!(!link.is_symlink() && !repo.root().join("tool.lock").exists());
+}
+
+#[test]
 fn a_new_computer_hears_what_is_missing_before_anything_runs() {
     let groups = json!([
         {"id":"made","run":["sh","-c","touch ../../ran"],"needs":["a"]},
@@ -1859,6 +2507,41 @@ fn a_test_also_gets_what_the_command_names_and_what_python_reads_on_the_way() {
     assert_eq!(repo.after("run.py", "# More\n"), ["t/a", "t/b"]);
     assert!(repo.check(&[]).0);
     assert_eq!(repo.after("tests/conftest.py", "# More\n"), ["t/a", "t/b"]);
+}
+
+#[test]
+fn a_test_gets_the_settings_that_only_its_runner_reads() {
+    // The runner takes what it finds, as pytest does with `pyproject.toml`.
+    let run = "import sys; from pathlib import Path; own = Path('pyproject.toml')\n\
+        sys.exit(own.exists() and 'strict' in own.read_text())";
+    let group = json!([{"id":"t","each":"test_{name}.py","run":["python3","-c",run,"test_{name}.py"],
+        "needs":["**/*.py","pyproject.toml","base.toml","other.toml"]}]);
+    let repo = Repo::new(
+        group,
+        &[
+            ("test_a.py", "import a\n"),
+            ("test_b.py", ""),
+            ("a.py", "OTHER = 'other.toml'\n"),
+            ("pyproject.toml", "extend = 'base.toml'\n"),
+            ("base.toml", ""),
+            ("other.toml", ""),
+        ],
+    );
+    let all = ["t/a", "t/b"];
+    assert!(repo.check(&[]).0);
+    // What a file names is found through that one, and belongs only to whoever leads to it.
+    assert_eq!(repo.after("other.toml", "# new\n"), ["t/a"]);
+    assert_eq!(repo.after("test_b.py", "# new\n"), all);
+    assert!(repo.check(&[]).0);
+    // Settings can name others, and these come along.
+    assert_eq!(repo.after("base.toml", "# new\n"), all);
+    assert!(repo.check(&[]).0);
+    assert_eq!(repo.after("pyproject.toml", "strict = true\n"), all);
+    let (ok, said) = repo.check(&[]);
+    assert!(
+        !ok && said["failed"].as_array().unwrap().len() == 2,
+        "{said}"
+    );
 }
 
 #[test]
@@ -2580,6 +3263,50 @@ fn ctrl_c_ends_what_writing_a_plan_started() {
 }
 
 #[test]
+fn a_check_that_is_stopped_can_end_what_it_started_in_a_group_of_its_own() {
+    // As a test runner does with its server and its browser. The second one does not listen,
+    // and is killed a little later.
+    let check = "import os, signal, subprocess, sys, time\n\
+        kind, pids = sys.argv[1:]\n\
+        own = subprocess.Popen(['sleep', '60'], start_new_session=kind == 'ends')\n\
+        def end(*_):\n    time.sleep(0.3); own.kill(); sys.exit(1)\n\
+        signal.signal(signal.SIGTERM, end if kind == 'ends' else signal.SIG_IGN)\n\
+        open(pids, 'a').write(f'{os.getpid()}\\n{own.pid}\\n')\n\
+        time.sleep(60)\n";
+    let repo = Repo::new(json!([]), &[("check.py", check)]);
+    let file = repo.0.path().join("pids");
+    let pids = || {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        text.lines()
+            .filter_map(|n| n.parse().ok())
+            .collect::<Vec<i32>>()
+    };
+    for kind in ["ends", "stays"] {
+        let run = json!(["python3", "check.py", kind, file]);
+        let group = json!({"id":"e2e","run":run,"needs":["*"],"seconds":2});
+        let plan = json!({"version":1,"groups":[group]});
+        repo.write("checks.json", &plan.to_string());
+        if kind == "ends" {
+            // Its time is up, both times.
+            assert!(!repo.check(&[]).0);
+            assert_eq!(pids().len(), 4);
+            pids().chunks(2).for_each(|both| gone(both[0], both[1]));
+        }
+        // Ctrl-C.
+        let _ = fs::remove_file(&file);
+        let mut spool = repo.start(&[]);
+        let began = Instant::now();
+        while pids().len() < 2 {
+            assert!(began.elapsed() < Duration::from_secs(30));
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop(&mut spool, libc::SIGINT);
+        assert_eq!(spool.wait().unwrap().code(), Some(130));
+        pids().chunks(2).for_each(|both| gone(both[0], both[1]));
+    }
+}
+
+#[test]
 fn a_second_ctrl_c_does_not_wait() {
     let repo = Repo::new(
         json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
@@ -2619,7 +3346,12 @@ fn after_ctrl_c_the_next_check_starts_and_what_passed_still_counts() {
     let memory = repo.memory();
     for item in fs::read_dir(memory.join("passed")).unwrap() {
         let text = fs::read_to_string(item.unwrap().path()).unwrap();
-        assert_eq!(text, "quick\n");
+        // Whole, with the versions of the tools on its second line.
+        assert!(
+            text.starts_with("quick\n") && text.lines().count() == 2,
+            "{text}"
+        );
+        assert!(text.ends_with('\n'));
     }
     if memory.join("habits.json").exists() {
         let _: Value =

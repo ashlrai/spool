@@ -14,6 +14,10 @@ if "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
 else:
     request = json.load(sys.stdin)
+    if "answer.json" in request["files"]:
+        heard = json.dumps(dict(answer="Heard.", action="none"))
+        print(json.dumps(dict(brief="Heard.", edits={"answer.json":heard})))
+        sys.exit()
     assert request["files"]["code"] == "unfinished\n"
     root = Path(__file__).parent
     if (root / "capture-goal").is_file():
@@ -79,7 +83,7 @@ impl Factory {
         // The app asks for this one every few seconds.
         match args[0] {
             "snapshot" => cmd.arg("status").args(&args[1..]),
-            "inbox" | "usage" => cmd.args(args),
+            "inbox" | "usage" | "lead" => cmd.args(args),
             _ => cmd.arg("queue").args(args),
         };
         cmd
@@ -116,6 +120,19 @@ impl Factory {
 
     fn add(&self, id: &str) {
         self.run(&["add", "mission.json", "--id", id]);
+    }
+
+    /// One turn of the leader.
+    fn ask(&self, id: &str) {
+        let said = self.root().join("said");
+        fs::write(
+            &said,
+            r#"{"version":1,"message":"What is new?","history":[]}"#,
+        )
+        .unwrap();
+        let args = ["lead", "--id", id, "--resource", "a", "--all-in", "--live"];
+        let mut lead = self.command(&args);
+        Self::report(lead.stdin(fs::File::open(said).unwrap()).output().unwrap());
     }
 
     fn receipt(&self, id: &str) -> PathBuf {
@@ -288,13 +305,15 @@ fn dispatch_with_results_and_pool_at_scale() {
             let files = counts["files_read"].as_u64().unwrap();
             let (small_size, small_bytes, small_files) =
                 *baseline.get_or_insert((size, bytes, files));
-            // Two jobs that end at once save a round, and each round reads nine files.
-            // What grew here is hundreds of entries.
-            assert!(files.abs_diff(small_files) <= 30, "{source}: {counts}");
+            // Two jobs that end at once save a round, one that takes long to start gets a few
+            // more, and each round reads nine files of less than a kilobyte. What grew here
+            // is hundreds of entries.
+            assert!(files.abs_diff(small_files) <= 90, "{source}: {counts}");
             if size > small_size {
                 let added = (size - small_size) as u64;
+                let rounds = 1024 * files.saturating_sub(small_files);
                 assert!(
-                    bytes.saturating_sub(small_bytes) < max_copies * added,
+                    bytes.saturating_sub(small_bytes) < max_copies * added + rounds,
                     "{source}: {counts}; input grew by {added} bytes"
                 );
             }
@@ -643,6 +662,38 @@ fn dispatch_with_finished_run_history() {
         assert_eq!(report["counts"]["verified"], 2, "{report}");
         println!("{total} historical runs: {counts}");
         assert_eq!(counts["run_dir_entries_read"], 0, "{counts}");
+    }
+}
+
+#[test]
+fn a_page_of_the_leader_reads_no_turn_from_before_it() {
+    let mut before = None;
+    for total in [6, 24] {
+        let factory = Factory::new();
+        for n in 0..total {
+            let id = format!("turn-{n:02}");
+            factory.ask(&id);
+            if n < total - 3 {
+                let record = factory.runs().join(id).join("record.json");
+                let record = fs::OpenOptions::new().write(true).open(record).unwrap();
+                let at = SystemTime::now() - Duration::from_secs(86_400 - n);
+                record.set_modified(at).unwrap();
+            }
+        }
+        let page = ["lead", "--history", "--include-text", "--limit", "3"];
+        let (said, counts) = factory.measured(&page);
+        println!("{total} turns: {counts}");
+        let turns = said["turns"].as_array().unwrap().iter();
+        let ids: Vec<_> = turns.map(|turn| turn["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [1, 2, 3].map(|n| format!("turn-{:02}", total - n)));
+        assert_eq!(said["turns"][2]["answer"], "Heard.", "{said}");
+        // What it asked, its record, that this is still what it was, and its answer.
+        let files = counts["files_read"].as_u64().unwrap();
+        assert!((12..20).contains(&files), "{counts}");
+        let bytes = counts["bytes_read"].as_u64().unwrap();
+        let (same, near) = *before.get_or_insert((files, bytes));
+        assert_eq!(files, same, "{counts}");
+        assert!(bytes.abs_diff(near) < 256, "{counts}");
     }
 }
 

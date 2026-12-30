@@ -201,18 +201,20 @@ impl Queue<'_> {
         let draft = said["draft"].take();
         let draft = draft.as_str().unwrap_or_default();
         let count = |what: &str| said[what].as_array().map_or(0, Vec::len);
-        let [strangers, outside, long] = ["strangers", "outside", "left_over"].map(count);
+        let [strangers, outside, changed, long] =
+            ["strangers", "outside", "outdated", "left_over"].map(count);
         ensure!(
             !draft.is_empty(),
             "pull request {number} asks for nothing that this job can do. No check failed, and the \
              people of the project left no open comment on a file of this job and no words in a \
              review that asks for changes. Left out: {strangers} from others, {outside} on other \
-             files, {long} too long"
+             files, {changed} on lines that a later commit changed, {long} too long. What you still \
+             want of those, you can say in words of your own"
         );
         let mut asked = Asked {
             text: format!("{words}{gap}{draft}"),
             told: json!({"number":number, "commit":said["head"], "failed_checks":said["failed"],
-                "comments":count("kept"), "left_out":{"from_others":strangers, "on_other_files":outside, "too_long":long}}),
+                "comments":count("kept"), "left_out":{"from_others":strangers, "on_other_files":outside, "on_changed_lines":changed, "too_long":long}}),
         };
         if let Some(hints) = self
             .check_hints(job, number, &said, &snapshot.mission)

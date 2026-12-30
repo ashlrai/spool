@@ -99,7 +99,7 @@ spool vault set LINEAR_API_KEY --for api.linear.app
 
 Whoever you name can write `@Spool fix the export forgets the last row` in one channel. The first
 word after the mention is the name of a mission in your folder, here `fix.json`. That folder holds
-nothing but such missions.
+nothing but such missions. If none has that name, or no words follow it, Spool says so once.
 
 ```sh
 spool requests slack --workspace T0123456789 --channel C0123456789 --person U0123456789 --missions missions
@@ -110,6 +110,8 @@ vault under that name. The app has to be in the channel and may read its history
 `channels:read` and `channels:history`, or `groups:read` and `groups:history` for a private one.
 Messages of bots, edited messages and channels that you share with another company are left out.
 The first look takes the newest hundred messages, and one after a long pause the newest 4,000.
+Answers count too, in the threads of the newest hundred messages and in up to 64 older ones. If
+Slack asks for a pause, a look waits for up to four minutes and then goes on.
 
 ## Keep it going
 

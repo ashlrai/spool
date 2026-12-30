@@ -346,6 +346,23 @@ fn hours_before_a_reset_that_nobody_saw_belong_to_the_last_day_too() {
     );
     // How the last hours went is not known before most of them were seen.
     assert_eq!(week(8 * HOUR, 0), (Some(240), Some(false)));
+    // One reading a day after the reset says how that day went, and no more. That is so in a
+    // new factory, and also if there are readings from before a pause of four days.
+    let reset = NOW - DAY;
+    let first = |mut levels: Vec<Level>| {
+        note(&mut levels, Level::new(NOW, 9900, reset + 7 * DAY));
+        let data = told(&pool, history(vec![("claude-week", levels)]));
+        let row = &data["windows"]["claude-week"]["forecast"];
+        let expires = data["leftover"]["summary"].as_str().unwrap();
+        assert!(
+            expires.starts_with("At this pace up to 93% of Claude's week could expire "),
+            "{expires}"
+        );
+        (row["left_bps"].as_u64(), row["sure"].as_bool())
+    };
+    assert_eq!(first(vec![]), (Some(9300), Some(false)));
+    let before = until(reset - 3 * DAY, 24, 100, 9000 - 2400, reset);
+    assert_eq!(first(before), (Some(9300), Some(false)));
 }
 
 #[test]
@@ -475,6 +492,14 @@ fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
         let all = history(vec![("google-short", short), ("google-week", week)]);
         told(&pool, all)
     };
+    // To the full hour this would be five o'clock, and it starts over before that.
+    let data = google(
+        steady(3, 2000, 4000 * 104 / 120, NOW + 105 * MINUTE),
+        steady(30, 200, 3000, NOW + 60 * HOUR),
+    );
+    let says = "At this pace Antigravity's five-hour limit is used up today at 11:44 AM, \
+                less than an hour before it starts over.";
+    assert!(summary(&data, "google-short").starts_with(says), "{data:#}");
     // The week is used up tomorrow, so what is left of five hours is no loss.
     let data = google(
         steady(4, 500, 8000, NOW + 4 * HOUR),
@@ -909,6 +934,14 @@ fn a_plan_tells_four_weeks_of_resets_and_which_of_them_nobody_saw() {
     read(&mut levels, Level::new(NOW, 9000, NOW + 4 * HOUR));
     let data = told(&pool, history(vec![("google-short", levels)]));
     assert_eq!(past(&data, "google-short"), [(night, Some(2000))]);
+    // Nor does one long before the end, after which somebody may have used the rest.
+    let mut levels = vec![];
+    read(&mut levels, Level::new(night - 4 * HOUR, 9500, night));
+    read(&mut levels, Level::new(NOW, 9000, NOW + 4 * HOUR));
+    let data = told(&pool, history(vec![("google-short", levels)]));
+    assert_eq!(past(&data, "google-short"), []);
+    let says = summary(&data, "google-short");
+    assert!(!says.contains("last period"), "{says}");
 }
 
 #[test]
@@ -1292,4 +1325,39 @@ fn what_is_left_of_a_credit_stays_known_without_a_call() {
     };
     assert_eq!(forecast(json!({"credit":{}})), Some(200.0));
     assert_eq!(forecast(json!({"credit":null})), None);
+}
+
+#[test]
+fn a_kept_sentence_names_the_day_on_which_something_ends() {
+    // It is Monday, March 22 2027, nine in the morning.
+    let now = crate::prices::day("2027-03-22").unwrap() * DAY + 9 * HOUR;
+    for (then, said) in [
+        (now + 5 * MINUTE, "Monday at 9:05 AM"),
+        // An hour earlier than it is now, tomorrow.
+        (now + 23 * HOUR, "Tuesday at 8 AM"),
+        (now + 47 * HOUR, "Wednesday at 8 AM"),
+        (now + 47 * HOUR - 1, "Wednesday at 8 AM"),
+        (now + 3 * DAY + 3 * HOUR, "Thursday at noon"),
+        (now + 6 * DAY, "Sunday at 9 AM"),
+        // The next Monday is not this one.
+        (now + 7 * DAY, "March 29 at 9 AM"),
+        (now + 10 * DAY + 14 * HOUR, "April 1 at 11 PM"),
+    ] {
+        assert_eq!(on_a_day(then, now), said);
+        // It is the same sentence an hour later.
+        assert_eq!(on_a_day(then, now + HOUR), said);
+    }
+    assert_eq!(named(u64::MAX, now), "further notice");
+    for (text, said) in [
+        ("1970-01-01", "January 1"),
+        ("2027-12-31", "December 31"),
+        ("2028-02-28", "February 28"),
+        ("2028-02-29", "February 29"),
+        ("2028-03-01", "March 1"),
+        ("2100-02-28", "February 28"),
+        ("2100-03-01", "March 1"),
+        ("2400-02-29", "February 29"),
+    ] {
+        assert_eq!(date(crate::prices::day(text).unwrap()), said);
+    }
 }

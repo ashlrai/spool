@@ -1,7 +1,7 @@
 //! Once a day the loop makes the part of the way that takes longest its next job.
 //! A day after that change landed it says whether the part got shorter. What
 //! three changes did not shorten is for a person.
-use super::{Change, Idea, Program, Progress, Round, State};
+use super::{Change, Idea, NO_FAULT, Program, Progress, Round, State};
 use crate::{flow, store::now, trace::long};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -145,7 +145,16 @@ impl Longest {
 
     /// See how the changes went, and what the parts take since.
     fn learn(&mut self, log: &[Change], way: &Value, at: u64) {
-        self.tries.retain(|t| at < t.at + FORGET);
+        // Others were faster, or somebody stopped it. That says nothing about the part.
+        let untried = |c: &Change| match c.state {
+            State::Overtaken => true,
+            State::Nothing => c.why.as_deref().is_some_and(|why| NO_FAULT.contains(&why)),
+            _ => false,
+        };
+        self.tries.retain(|t| {
+            let change = log.iter().find(|c| t.job.as_ref() == Some(&c.job));
+            at < t.at + FORGET && !change.is_some_and(untried)
+        });
         for t in &mut self.tries {
             if let (Some(job), None) = (&t.job, t.over) {
                 match log.iter().find(|c| c.job == *job) {
@@ -439,6 +448,38 @@ mod tests {
         assert_eq!(next.as_deref(), Some("place in queue"));
         // After a month it gets another chance.
         l.learn(&[], &same, 60 * DAY);
+        assert!(l.needs().is_empty());
+    }
+
+    #[test]
+    fn a_change_that_nobody_could_try_says_nothing_about_a_part() {
+        let mut l = Longest::default();
+        let same = way(&[("sending", 40)], 50);
+        let ends = [
+            (State::Overtaken, None),
+            (State::Nothing, Some(super::super::CANCELLED)),
+            (State::Overtaken, None),
+            (State::Nothing, Some("No attempt passed its own test.")),
+        ];
+        for (n, (state, why)) in (0..).zip(ends) {
+            let at = (10 + n) * DAY;
+            let chosen = look(&mut l, &same, at);
+            assert_eq!(chosen.as_deref(), Some("sending in ship"));
+            l.asked("sending", "improve-x-2");
+            let change = Change {
+                job: "improve-x-2".into(),
+                state,
+                why: why.map(Into::into),
+                at,
+                ..Change::default()
+            };
+            l.learn(&[change], &same, at + HOUR);
+            assert_eq!(l.tries.len(), usize::from(n == 3));
+        }
+        assert_eq!(
+            l.does("sending").unwrap(),
+            "A change to ship came to nothing."
+        );
         assert!(l.needs().is_empty());
     }
 

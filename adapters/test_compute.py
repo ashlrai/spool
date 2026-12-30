@@ -302,6 +302,17 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(result, [dict(name="Ollama", memory_bytes=10 * m.GIB, cpu_ms=10000),
                                   dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=2000)])
 
+    def test_running_checks_repeated_commands_once_and_keeps_each_reading(self):
+        text = b"524288 00:00:01 ollama serve\n1048576 00:00:02 ollama serve\n" * 10
+        text += b"1024 00:00:03 grep ollama\n" * 20
+        text += b"1048576 00:00:04 vllm serve\n"
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "SERVER", wraps=m.SERVER) as server:
+            rows = list(m.running())
+        self.assertEqual(server.match.call_count, 3)
+        expected = [(m.GIB // 2, 1.0, "ollama serve"), (m.GIB, 2.0, "ollama serve")] * 10
+        self.assertEqual(rows, expected + [(m.GIB, 4.0, "vllm serve")])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"
@@ -477,6 +488,13 @@ class ComputeTests(unittest.TestCase):
         failed = subprocess.CompletedProcess([], 1, b"Model Name: MacBook Pro\n")
         with patch.object(m.subprocess, "run", return_value=failed):
             self.assertEqual(mac.identity(), {"model": "Mac16,5", "processor": None})
+
+    def test_mac_identity_falls_back_to_sysctl_for_invalid_utf8_in_the_chip_name(self):
+        mac = m.Mac.__new__(m.Mac)
+        mac.sysctl_text = {"machdep.cpu.brand_string": "Apple M5 Max"}.get
+        profile = b"Model Name: MacBook Pro\nChip: Apple M5 Ma\xff\n"
+        with patch.object(m, "ask", return_value=profile):
+            self.assertEqual(mac.identity(), {"model": "MacBook Pro, M5 Max", "processor": "M5 Max"})
 
     def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
         calls = []
@@ -813,6 +831,11 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
         self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
 
+    def test_linux_swap_counters_must_fit_in_64_bits_as_bytes(self):
+        limit = (2**64 - 1) // 4096
+        raw = f"pswpin {limit}\npswpout {limit + 1}\n"
+        self.assertEqual(m.linux_counters(raw, ("pswpin", "pswpout"), [], 4096), [limit * 4096, None])
+
     def test_linux_swap_counters_skip_unrelated_rows_before_splitting(self):
         splits = []
 
@@ -847,6 +870,14 @@ class ComputeTests(unittest.TestCase):
             host.page = 4096
             self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
             self.assertEqual(len(read), 103)
+
+    def test_linux_snapshot_keeps_complete_swap_counters_at_the_proc_read_limit(self):
+        host = m.Linux.__new__(m.Linux)
+        host.selected, host.page = None, 4096
+        # The extra byte past the limit is only the first digit of 12.
+        raw = b"pswpin 4\npswpout ".ljust(1024 * 1024) + b"12\n"
+        with patch.object(m.Path, "open", side_effect=[io.BytesIO(b"cpu 1 2 3 4\n"), io.BytesIO(raw)]):
+            self.assertEqual(host.snapshot(), ((6, 4), 16384, None))
 
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
@@ -1129,6 +1160,7 @@ class ComputeTests(unittest.TestCase):
         paths = {pid: "C:\\Program Files\\Ollama\\ollama.exe" for pid in range(1, 11)}
         paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(11, 111)})
         buffers = []
+        arguments, closed = [], []
         real_buffer = c.create_unicode_buffer
 
         def counted_buffer(size):
@@ -1144,10 +1176,12 @@ class ComputeTests(unittest.TestCase):
 
             @staticmethod
             def OpenProcess(_rights, _inherit, pid):
+                arguments.extend((_rights, pid))
                 return pid.value
 
             @staticmethod
             def QueryFullProcessImageNameW(program, _flags, path, length):
+                arguments.extend((program, _flags))
                 if length._obj.value != 1024:
                     raise AssertionError("buffer length was not reset")
                 path.value = paths[program.value]
@@ -1166,7 +1200,7 @@ class ComputeTests(unittest.TestCase):
 
             @staticmethod
             def CloseHandle(_program):
-                pass
+                closed.append(_program.value)
 
         host = m.Windows.__new__(m.Windows)
         host.kernel = Kernel()
@@ -1175,6 +1209,9 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.model_servers(host.running()), [
                 dict(name="Ollama", memory_bytes=20 * m.GIB, cpu_ms=15000)])
         self.assertEqual(buffers, [1024])
+        self.assertEqual(closed, list(paths))
+        self.assertEqual(len(arguments), 4 * len(paths))
+        self.assertEqual(len({id(arg) for arg in arguments}), 4)  # Rights, PID, handle and flags.
         self.assertEqual(byref.call_count, 7)  # List size, path length, memory and four times.
 
     def test_windows_running_closes_process_handle_on_early_exit_or_error(self):
@@ -1455,6 +1492,18 @@ class ComputeTests(unittest.TestCase):
             out.write.assert_not_called()
             self.assertIn("Redirect stdout to a writable file or pipe and try again.", err.getvalue())
 
+    def test_output_failures_after_sampling_explain_how_to_retry(self):
+        for method, error in (("write", PermissionError("private path")), ("flush", ValueError("closed file"))):
+            out, err = Mock(closed=False), io.StringIO()
+            out.writable.return_value = True
+            getattr(out, method).side_effect = error
+            with patch.object(m, "collect", return_value={"disk_pressure": "normal"}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(["--disk-only"]), 1)
+            self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                             "because the output is not writable. "
+                                             "Redirect stdout to a writable file or pipe and try again.\n")
+
     def test_a_closed_pipe_is_explained_instead_of_crashing(self):
         class Closed:
             def write(self, _text):
@@ -1590,7 +1639,7 @@ class ComputeTests(unittest.TestCase):
             )
 
     def test_linux_uses_the_ram_fallback_when_memtotal_is_too_large(self):
-        for total in ("9" * 400, str(2**64), "9" * 5000):
+        for total in (str(2**64 // 1024), "9" * 400, str(2**64), "9" * 5000):
             host = Fixture()
             host.memory = m.Linux.__new__(m.Linux).memory
             files = {"meminfo": f"MemTotal: {total} kB\nMemAvailable: 0 kB\n", "pressure/memory": ""}
@@ -1791,6 +1840,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
 
+    def test_label_drops_password_assignments(self):
+        for text in ("Password: private", "Model X (PASSWD = private)", "DB_PASSWORD=private"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Password Protected SSD"), "Password Protected SSD")
+
     def test_label_drops_api_key_assignments(self):
         for text in ("API Key: private", "ApiKey=private", "Model X (api-key = private)", "OPENAI_API_KEY=private"):
             self.assertIsNone(m.label(text), text)
@@ -1807,7 +1861,8 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.label("Model X Home/Pro"), "Model X Home/Pro")
 
     def test_label_drops_explicit_user_and_owner_fields(self):
-        for text in ("User: alex", "Model X (USER = alex)", "Owner=Alex", "Model X (owner : Alex)"):
+        for text in ("User: alex", "Model X (USER = alex)", "Owner=Alex", "Model X (owner : Alex)",
+                     "SUDO_USER=alex", "Model X (device_owner: Alex)"):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("Multi-User Workstation"), "Multi-User Workstation")
 
@@ -1819,6 +1874,11 @@ class ComputeTests(unittest.TestCase):
     def test_label_drops_host_names_with_or_without_a_separator(self):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
+
+    def test_label_drops_device_and_machine_names(self):
+        for key in ("Device Name", "device_name", "MachineName", "machine-name"):
+            self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
+        self.assertEqual(m.label("Model X"), "Model X")
 
     def test_label_drops_asset_tags_with_or_without_a_separator(self):
         for key in ("AssetTag", "Asset Tag", "asset_tag", "asset-tag"):
@@ -1843,3 +1903,14 @@ class ComputeTests(unittest.TestCase):
         raw = "some avg10=bad avg60=0.00\nfull avg10=2.50 avg60=0.00\n"
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
+
+    def test_linux_cpu_counters_must_fit_in_64_bits(self):
+        limit = 2**64 - 1
+        self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
+        self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))
+
+    def test_linux_cpu_rejects_oversized_counters_before_conversion(self):
+        counter = "9" * 4301
+        with patch.object(m, "int", wraps=int, create=True) as number:
+            self.assertIsNone(m.linux_cpu(f"cpu {counter} 0 0 0"))
+        number.assert_not_called()

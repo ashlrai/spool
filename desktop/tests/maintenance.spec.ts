@@ -51,7 +51,10 @@ function factory(){
   const ofOwn=[{...resting,name:'qwen:35b',keeper:'Ollama',bytes:34*gb,memory_bytes:21*gb,used_at:now-7200,used_by:['qwen'],removal:'ollama rm qwen:35b'},
     {...resting,name:'maker/coder-30b-instruct-4bit',keeper:'Hugging Face',bytes:15*gb,removal:'hf cache rm model/maker/coder-30b-instruct-4bit'},
     {...resting,name:'Earlier prompts',keeper:'oMLX',bytes:16*gb,removal:'delete the SSD cache in the dashboard of oMLX'}]
-  const stores={local:{...kept(),models:ofOwn},studio:kept(),offline:{leftovers:false,look:null}}
+  const here=kept()
+  // Only this computer has the jobs and runs of the factory.
+  Object.assign(here.look.kinds,{kept:{items:19_754,bytes:1.5*gb,removable:0,freed:0}})
+  const stores={local:{...here,models:ofOwn},studio:kept(),offline:{leftovers:false,look:null}}
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
@@ -918,6 +921,10 @@ test('storage tells what takes the space and frees it on one computer when asked
   const studio=page.getByRole('table',{name:'Storage of studio'}),builds=studio.getByRole('row',{name:/^Builds kept/})
   await expect(builds).toHaveText('Builds kept by spool check23 GiB20 GiB+3 GiB')
   await expect(studio.getByRole('row',{name:/^What others left/})).toContainText('210 GiB')
+  const work=page.getByRole('row',{name:/^Jobs and runs of this factory/})
+  await expect(work).toHaveCount(1)
+  await expect(work).toHaveText('Jobs and runs of this factory1.5 GiB0 B')
+  await expect(page.getByText('Spool keeps the 19,754 jobs and runs of this factory in .spool on purpose, and nothing removes them.')).toBeVisible()
   await expect(page.getByText('Not searched: ~/old is not there.')).toHaveCount(2)
   await expect(page.getByText('"storage": {"studio": {"leftovers": true}}')).toBeVisible()
   const models=page.getByRole('table',{name:/^Local models of/})

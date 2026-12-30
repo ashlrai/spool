@@ -162,25 +162,35 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 """
 
 _TABLE = r"""
-    const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
-    const tables = Array.from(document.querySelectorAll('table')).filter(table => {
+    const expected = HEADERS;
+    const inColumn = (el, column) => {
+        const index = el.getAttribute('aria-colindex');
+        return index === null || index === String(column);
+    };
+    const plain = (c, i) => c.colSpan === 1 && c.rowSpan === 1 && inColumn(c, i + 1) && visible(c);
+    const matches = table => {
         const head = table.tHead, headerRows = head && head.rows;
         if (!headerRows || headerRows.length !== 1) return false;
         const headers = Array.from(headerRows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
-            headers.every(plain) && visible(table);
-    });
-    if (tables.length !== 1) return '';
-    const table = tables[0];
+            inColumn(headerRows[0], 1) && visible(table) && headers.every(plain);
+    };
+    let table;
+    for (const candidate of document.querySelectorAll('table')) {
+        if (!matches(candidate)) continue;
+        if (table) return '';
+        table = candidate;
+    }
+    if (!table) return '';
     const columns = table.getAttribute('aria-colcount');
     if (columns !== null && columns !== String(expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies, body => body.rows);
     const count = bodies.reduce((n, body) => n + body.length, 0);
-    if (count > 32) return '';
+    if (!count || count > 32) return '';
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && total !== String(count + 1)) return '';
     var accountControls;
@@ -191,7 +201,8 @@ _TABLE = r"""
         for (const tr of Array.from(body)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
-            if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
+            if ((index !== null && index !== String(rows.length + 2)) ||
+                !inColumn(tr, 1) || !visible(tr)) return '';
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
             rows.push(cells.map(text));
@@ -243,7 +254,7 @@ _METERS = r"""
                 shared.add(p);
                 break;
             }
-            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
+            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable],' + dialogSelector)) break;
             if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
@@ -262,9 +273,21 @@ _METERS = r"""
 # again after the read to reject a focus change, navigation or switched tab.
 _JXA = r"""
 ObjC.import('AppKit');
+ObjC.import('Foundation');
 function run(argv) {
     const scripts = FIXED_PROGRAMS;
-    const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
+    const chrome = argv[0] === 'chrome', urls = argv[1].split(' ');
+    let label;
+    if (argv[2] === 'stdin') {
+        const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+        const text = $.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding);
+        if (!text) return '';
+        try {
+            const extra = JSON.parse(ObjC.unwrap(text));
+            if (!Array.isArray(extra) || extra.length !== 1 || typeof extra[0] !== 'string') return '';
+            label = extra[0];
+        } catch (_) { return ''; }
+    }
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
         const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -370,14 +393,28 @@ def _valid_label(label):
             bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
 
 
-def _read(browser, script, url, limit, *extra):
+def _read(browser, script, url, limit, extra=None):
     if sys.platform != "darwin":
         raise _Problem("Reading the browser directly is only supported on macOS.")
     require(browser in ("chrome", "safari"))
-    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url, *extra]
+    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url]
+    payload = b""
+    if extra is not None:
+        argv.append("stdin")
+        payload = json.dumps([extra]).encode() + b"\n"
+    missing = False
     try:
-        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={"PATH": "/usr/bin:/bin"}) as process:
+            if payload:
+                try:
+                    process.stdin.write(payload)
+                    process.stdin.close()
+                except OSError:
+                    # Popen waits without a timeout on context exit.
+                    process.kill()
+                    raise
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
             data = b""
@@ -404,9 +441,12 @@ def _read(browser, script, url, limit, *extra):
             if expired is not None:
                 raise expired
             reader.join()
-    except OSError:
+    except OSError as error:
         # A failed kill can retain the original timeout and its command.
         status = None
+        missing = isinstance(error, FileNotFoundError) and error.filename == argv[0]
+    if missing:
+        raise _Problem(f"{argv[0]} was not found. Check your macOS installation and retry.")
     if status != 0 or data is None:
         raise _ReadFailed()
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
@@ -426,7 +466,9 @@ def read_visible(browser, url, label):
     if url not in PAGES:
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
-        raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
+        raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces, "
+                         "parentheses, slashes, dots, underscores or hyphens, start with "
+                         "a letter or digit, and use no leading or trailing whitespace.")
     return _read(browser, _SCRIPT, url, 64, label)
 
 
@@ -443,16 +485,13 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
-    extra = []
-    if account is not None:
-        name = " ".join(account.split()) if isinstance(account, str) else ""
-        if not (0 < len(name) <= 128 and account.isprintable()):
-            raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
-        extra.append(name)
+    name = " ".join(account.split()) if isinstance(account, str) else None
+    if account is not None and (not name or len(name) > 128 or not account.isprintable()):
+        raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
     try:
         url, width = _PROFILES[source]
         program = _PROGRAMS[source, account is not None]
-        rows = json.loads(_read(browser, program, url, 8192, *extra))
+        rows = json.loads(_read(browser, program, url, 8192, name))
         require(isinstance(rows, list) and 1 <= len(rows) <= 32)
         for row in rows:
             require(isinstance(row, list) and len(row) == width)
@@ -511,16 +550,26 @@ def observe(argv):
     parser.add_argument("--url", choices=PAGES, required=True)
     parser.add_argument("--label", required=True)
     parser.add_argument("--window", required=True)
-    parser.add_argument("--reset-at", required=True, type=int)
+    parser.add_argument("--reset-at", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--limit-cents", type=int)
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
+    try:
+        args.reset_at = int(args.reset_at)
+    except ValueError:
+        args.reset_at = None
+    if args.reset_at is None:
+        raise _Problem("Invalid --reset-at. Use a future Unix timestamp in seconds "
+                       "and retry.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
-    require_option(_valid_label(args.label))
+    if not _valid_label(args.label):
+        raise _Problem("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
+                       "parentheses, slashes, dots, underscores or hyphens, start with "
+                       "a letter or digit, and use no leading or trailing whitespace.")
     if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
         raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
                        "(1 to 100000000000000) and retry.")

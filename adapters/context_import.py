@@ -30,6 +30,10 @@ TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
+# Joined emoji and Persian need the first two, and a soft hyphen says where a word may break.
+JOINERS = re.compile("[\u200c\u200d\u00ad]")
+# What is no letter counts as a word of one.
+WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|.")
 ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Conservative guard for common accidentally pasted secrets. Never print
 # a match or offer to bypass the guard. A human must still inspect the note.
@@ -49,11 +53,11 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_]{0,2}"
+    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_]{0,3}"
     r"(?:user|assistant|system|developer|human|tool|"
     r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
-    r"(?:[*_]{1,2})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
+    r"(?:[*_]{1,3})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -101,6 +105,17 @@ def decode(raw):
         raise Refused("unsupported_format")
 
 
+def path_like(value):
+    """Whether it has slashes and consists of words, a number only at the end of one. In a key
+    small letters, capitals and digits take turns, so nearly all of its words are too short."""
+    if "/" not in value:
+        return False
+    odd = [piece for piece in re.split("[/_-]", value)
+           if any(len(word) < 3 for word in WORD.findall(piece.rstrip("0123456789")))]
+    # A path has a few such as `db` and `e2e`. More of them could be the groups of a code.
+    return max(map(len, odd), default=0) <= 5 and len("".join(odd)) * 4 <= len(value)
+
+
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
@@ -115,22 +130,28 @@ def safe_text(text):
             for c in run[0]:
                 extra = seen.get(c)
                 if extra is None:
-                    require(unicodedata.category(c) not in ("Cc", "Cf", "Cs"), "control_characters")
+                    require(unicodedata.category(c) not in ("Cc", "Cf", "Cs") or JOINERS.match(c),
+                            "control_characters")
                     code = ord(c)
                     extra = 1 if code < 2048 else 2 if code < 65536 else 3
                     seen[c] = extra
                 size += extra
-    require(text.strip(), "select_nonempty_note")
+    require(JOINERS.sub("", text).strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
+    if JOINERS.search(normalized):
+        # Nobody sees them, so they must not hide a key either.
+        normalized = JOINERS.sub("", normalized)
+        require(not SENSITIVE.search(normalized), "sensitive_content")
     # A second speaker can only match after a newline.
     if "\n" in normalized:
         speakers = SPEAKER.finditer(normalized)
         require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
     for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
-        value = match[0]
-        require(not (re.search(r"[0-9]", value) and len(set(value)) >= 16), "sensitive_content")
+        for value in match[0].split("/") if path_like(match[0]) else [match[0]]:
+            require(not (len(value) >= 36 and re.search(r"[0-9]", value) and len(set(value)) >= 16),
+                    "sensitive_content")
 
 
 def resolve_exact(path, reason):
@@ -157,7 +178,7 @@ def source_file(path, limit, member=None):
                 and info.st_mtime_ns == current.st_mtime_ns
                 and getattr(info, stamp, info.st_ctime_ns) == getattr(current, stamp, current.st_ctime_ns),
                 "source_changed")
-        raw = archive_member(stream, member, limit) if member else stream.read(limit + 1)
+        raw = archive_member(stream, member, limit) if member else stream.read(current.st_size + 1)
         after = os.fstat(stream.fileno())
     require((member or len(raw) == current.st_size) and current.st_size == after.st_size
             and current.st_mtime_ns == after.st_mtime_ns and current.st_ctime_ns == after.st_ctime_ns, "source_changed")
@@ -229,7 +250,15 @@ def archive_member(stream, name, limit):
                 "unsupported_member")
         require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
         with archive.open(item) as stream:
-            data = stream.read(limit + 1)
+            chunks = []
+            remaining = limit + 1
+            while remaining:
+                chunk = stream.read(remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            data = b"".join(chunks)
         require(len(data) == item.file_size, "source_size")
         return data
 
@@ -270,7 +299,7 @@ def chatgpt(raw, args):
         require(isinstance(r, dict))
         if args.conversation in (r.get("id"), r.get("conversation_id")):
             matches.append(r)
-    row = only(matches, "conversation_not_found_check_id_and_file", "select_one_conversation")
+    row = only(matches, "conversation_not_found_check_id_and_file", "duplicate_conversation_id_use_file_with_one_match")
     require(all(row.get(key) in (None, args.conversation) for key in ("id", "conversation_id")),
             "ambiguous_conversation")
     project = row.get("project_id")
@@ -399,6 +428,8 @@ def selected_text(args, raw):
             raise Refused("unsupported_format")
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "\u2028" in text or "\u2029" in text:
+        text = text.replace("\u2028", "\n").replace("\u2029", "\n")
     # Only a line or heading selector needs each line.
     if args.lines is not None:
         start, end = line_bounds(args.lines)
@@ -468,7 +499,6 @@ def convert(args):
         # Preserve distinction between messages under the same topic
         # without publishing an account, project or conversation ID.
         key += "-" + digest(encode([args.project, args.conversation, args.message]))[:8]
-    require(KEY.fullmatch(key), "invalid_provenance")
     note = dict(id=key, author=args.author, source=source, text=text)
     packet = dict(version=1, agents=[], memories=[note])
     selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",

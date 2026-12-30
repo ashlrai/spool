@@ -40,6 +40,10 @@ import time
 RIGHTS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # The kinds of event the owner can choose, each mapped to a template.
 KINDS = ("mention", "pull_request")
+# How each answer of Spool on GitHub ends, and what it says when it takes an issue. The program
+# that writes them has the same words.
+OWN = "This is an automatic answer from Spool."
+TAKING = "Taking this. Spool"
 # A mission goal may not be longer, and a quoted request fills only part of it.
 LONGEST, QUOTED = 65536, 4000
 # The most a run reads, and how long `gh` may take.
@@ -79,8 +83,14 @@ def login(user):
 
 
 def mentioned(body, name):
-    """The name as a word, with or without @, never inside a longer word."""
-    return re.search(r"(?<![\w@])@?" + re.escape(name) + r"(?![\w.-])", body, re.IGNORECASE)
+    """The name as a word, with or without @, never inside a longer word or a quotation.
+
+    A sentence can end with it. What Spool answers itself names it, too, and asks for nothing."""
+    lines = body.rstrip().splitlines()
+    if lines and (lines[-1].strip() == OWN or body.strip() == TAKING):
+        return None
+    said = "\n".join(line for line in lines if not line.lstrip().startswith(">"))
+    return re.search(r"(?<![\w@])@?" + re.escape(name) + r"(?![\w-]|\.\w)", said, re.IGNORECASE)
 
 
 def link(url, repo, kind, number):

@@ -491,6 +491,7 @@ esac
         assert!(bridge.selected()?.unwrap().grant_bindings.is_empty());
         let saved = bridge.handle(&ws.token, watch(GrantSource::Anthropic, Some(&anthropic)))?;
         assert_eq!(saved["grantBindings"], json!({"anthropic":anthropic}));
+        assert_eq!(saved["grantPools"], json!({"anthropic":pool}));
         assert!(bridge.handle(&ws.token, due()).is_err());
         bridge.handle(&ws.token, watch(GrantSource::OpenAi, Some(&openai)))?;
         let restored = app();
@@ -511,6 +512,7 @@ esac
         assert_eq!(restored.selected()?.unwrap().grant_bindings.len(), 2);
         let disabled = restored.handle(&ws.token, watch(GrantSource::OpenAi, None))?;
         assert_eq!(disabled["grantBindings"], json!({"anthropic":anthropic}));
+        assert_eq!(disabled["grantPools"], json!({"anthropic":pool}));
         assert_eq!(disabled["grokBinding"], "b".repeat(64));
         assert!(restored.handle(&ws.token, due()).is_err());
         let revoked = restored.handle(

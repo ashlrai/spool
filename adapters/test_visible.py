@@ -815,21 +815,23 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
         # No AppleScript, browser, extension, live page or network access.
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         harness = r"""
-const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
 const row = () => ({cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
     getAttribute:()=>null, querySelector:()=>null});
-let checks;
+let checks, scans;
 function project(change) {
     checks = 0;
+    scans = 0;
     const visible = item => { checks++; return !item.hidden; };
     const text = item => item.value;
     const rows=[], accounts=[], first=row(), second=row();
     const grantTable={
-      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell), getAttribute:()=>null}]},
       tBodies:[{rows:[first,second]}], closest:()=>null, querySelector:()=>null, getAttribute:()=>null
     };
     const control={value:"Example",getAttribute:()=>null,querySelector:()=>null,closest:()=>null};
     const document={querySelectorAll:s=>{
+        scans++;
         if (s==="table") return [grantTable];
         if (control.tagName!=="A") return s.startsWith("button")?[control]:[];
         const tokens=control.getAttribute("rel").toLowerCase().split(/\s+/);
@@ -840,6 +842,10 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+for (const bodies of [[], [{rows:[]}, {rows:[]}]]) {
+    const empty = project(t => t.tBodies = bodies);
+    if (scans !== 1 || empty !== "") process.exit(13);
+}
 const sections = Array.from({length:20}, () => ({
     reads:0, items:[row()],
     get rows() { this.reads++; return this.items; }
@@ -852,6 +858,16 @@ const withColumns = value => t => {
 if (project(withColumns("4")).length !== 2) process.exit(10);
 for (const value of ["3", "5", "-1"])
     if (project(withColumns(value)) !== "") process.exit(11);
+for (const header of [false, true]) {
+    const withIndex = (start, balance) => (t, r) => {
+        const row = header ? t.tHead.rows[0] : r;
+        row.getAttribute = name => name === "aria-colindex" ? start : null;
+        row.cells[2].getAttribute = name => name === "aria-colindex" ? balance : null;
+    };
+    if (project(withIndex("1", "3")).length !== 2) process.exit(14);
+    if (project(withIndex("2", null)) !== "") process.exit(15);
+    if (project(withIndex(null, "4")) !== "") process.exit(16);
+}
 for (const selector of ["progress", '[role="progressbar"]'])
     if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
 const link = rel => (_,r,c) => {
@@ -892,11 +908,12 @@ if (project(more(31)) !== "" || checks !== 5) process.exit(4);
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         body = body.replace("ACCOUNT_CHECK", "")
         harness = r"""
-function project() {
+let list;
+function project(ambiguous = false) {
     let checks = 0;
-    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
     const makeTable = headers => ({
-        reads:0, head:{rows:[{cells:headers.map(cell)}]},
+        reads:0, head:{rows:[{cells:headers.map(cell), getAttribute:()=>null}]},
         get tHead() { this.reads++; return this.head; },
         tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
             getAttribute:()=>null, querySelector:()=>null}]}],
@@ -904,10 +921,13 @@ function project() {
     });
     const visible = () => { checks++; return true; };
     const text = item => item.value;
-    const rows = [], accounts = [], list = [];
+    const rows = [], accounts = [];
+    list = [];
     for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
     for (let i = 0; i < 40; i++) list.push(makeTable(["Received", "State", "Balance", "Notes"]));
-    list.push(makeTable(["Received", "State", "Balance", "Expires"]));
+    const grant = () => makeTable(["Received", "State", "Balance", "Expires"]);
+    if (ambiguous) list.unshift(grant(), grant());
+    else list.push(grant());
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
     if (list.some(table => table.reads !== 1)) process.exit(3);
@@ -917,6 +937,36 @@ const {checks, count} = project();
 if (count !== 1) process.exit(1);
 // 4 header cells, 1 table, 1 body row, and 4 body cells for the matching table only.
 if (checks !== 10) process.exit(2);
+// Two visible matches rule out a unique table regardless of the remaining headers.
+if (project(true) !== "") process.exit(4);
+if (list.reduce((n, table) => n + table.reads, 0) !== 2) process.exit(5);
+"""
+        self.node(harness, body)
+
+    def test_hidden_tables_skip_cell_visibility_checks(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+let checks = 0;
+function project() {
+    const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
+    const makeTable = () => ({table:true,
+      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell), getAttribute:()=>null}]},
+      tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+          getAttribute:()=>null, querySelector:()=>null}]}],
+      closest:()=>null, querySelector:()=>null, getAttribute:()=>null
+    });
+    const visible = el => { checks++; return !el.table; };
+    const text = item => item.value;
+    const rows = [], accounts = [];
+    const list = [];
+    for (let i = 0; i < 20; i++) list.push(makeTable());
+    const document = {querySelectorAll:s => s === "table" ? list : []};
+    BODY
+    return rows;
+}
+if (project() !== "") process.exit(1);
+if (checks !== 20) process.exit(2);
 """
         self.node(harness, body)
 
@@ -926,12 +976,12 @@ if (checks !== 10) process.exit(2);
         harness = r"""
 function project() {
     let scans = 0;
-    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
     const visible = () => true;
     const text = item => item.value;
     const rows = [], accounts = [];
     const grantTable = {
-      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell), getAttribute:()=>null}]},
       tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
           getAttribute:()=>null, querySelector:()=>null}]}],
       closest:()=>null, querySelector:()=>null, getAttribute:()=>null
@@ -1173,9 +1223,10 @@ const node = (text, ...kids) => {
 };
 const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
 const form = child => Object.assign(node("", child), {tag:"form"});
-function project(extra, wrap) {
+function project(extra, wrap, resetTag) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
-    const card = node("", node("This week"), meter(), node("Resets Monday 3:30 PM"), ...(extra ? [extra] : []));
+    const reset = Object.assign(node("Resets Monday 3:30 PM"), {tag:resetTag});
+    const card = node("", node("This week"), meter(), reset, ...(extra ? [extra] : []));
     const heading = node("Usage");
     const panel = node("", heading, wrap === "card" ? form(card) : card);
     panel.tag = wrap === "native" ? "dialog" : '[role="dialog"]';
@@ -1190,6 +1241,8 @@ function project(extra, wrap) {
 const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
 if (project() !== read || project(null, "native") !== read) process.exit(1);
 if (project(null, "nested") !== "[]") process.exit(5);
+for (const tag of ["dialog", '[role="dialog"]'])
+    if (project(null, null, tag) !== "[]") process.exit(6);
 for (const tag of ["form", "iframe"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }
@@ -1354,13 +1407,21 @@ class VisibleTests(unittest.TestCase):
         self.observe(expected=246)
         first, second = self.spawn.call_args_list
         self.assertEqual(first.args[0][:-3], second.args[0][:-3])
-        self.assertEqual(first.args[0][-3:], ["chrome", URL, LABEL])
-        self.assertEqual(second.args[0][-3:], ["safari", self.args[3], self.args[5]])
+        self.assertEqual(first.args[0][-3:], ["chrome", URL, "stdin"])
+        self.assertEqual(second.args[0][-3:], ["safari", self.args[3], "stdin"])
         self.assertNotIn(LABEL, first.args[0][4])
-        self.assertEqual(first.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(first.kwargs["stdin"], subprocess.PIPE)
         self.assertEqual(first.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(set(first.kwargs["env"]), {"PATH"})
         self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
+
+    def test_private_label_never_reaches_the_browser_command_line(self):
+        visible.read_visible("chrome", URL, PRIVATE)
+        argv = self.spawn.call_args.args[0]
+        self.assertTrue(all(PRIVATE not in word for word in argv))
+        self.assertEqual(argv[-1], "stdin")
+        self.assertEqual(self.child.stdin.write.call_args.args[0],
+                         json.dumps([PRIVATE], separators=(",", ":")).encode() + b"\n")
 
     def test_untrusted_label_never_reaches_the_browser_command(self):
         for label in ("", " credits", "Promotional credits\n", "a" * 97,
@@ -1368,6 +1429,18 @@ class VisibleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 visible.read_visible("chrome", URL, label)
         self.spawn.assert_not_called()
+
+    def test_broken_input_pipe_kills_osascript_before_context_exit(self):
+        def check_exit(*args):
+            self.child.kill.assert_called_once_with()
+
+        self.spawn.return_value.__exit__.side_effect = check_exit
+        for method in ("write", "close"):
+            self.child.kill.reset_mock()
+            with patch.object(self.child.stdin, method, side_effect=BrokenPipeError(PRIVATE)):
+                with self.assertRaises(visible._ReadFailed) as caught:
+                    visible.read_visible("chrome", URL, PRIVATE)
+                self.assertIsNone(caught.exception.__context__)
 
     def test_read_visible_timeout_keeps_the_label_private(self):
         def wait(timeout):
@@ -1401,7 +1474,9 @@ class VisibleTests(unittest.TestCase):
             ("chrome", "https://example.com/usage", LABEL,
              "^Unsupported URL\\. Use an exact URL from PAGES\\.$"),
             ("chrome", URL, "bad;label",
-             "^Invalid label\\. Pass 1 to 96 characters matching the allowed label format\\.$"),
+             "^Invalid label\\. Use 1 to 96 ASCII letters, digits, spaces, parentheses, "
+             "slashes, dots, underscores or hyphens, start with a letter or digit, and use "
+             "no leading or trailing whitespace\\.$"),
         )
         for browser, url, label, pattern in cases:
             with self.assertRaisesRegex(ValueError, pattern):
@@ -1431,11 +1506,10 @@ class VisibleTests(unittest.TestCase):
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
-        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)")):
-            previous = self.args[index]
-            self.args[index] = value
-            self.observe(error=INVALID_OPTIONS)
-            self.args[index] = previous
+        previous = self.args[1]
+        self.args[1] = "CHROME"
+        self.observe(error=INVALID_OPTIONS)
+        self.args[1] = previous
         self.spawn.assert_not_called()
 
     def test_invalid_window_explains_the_name_format(self):
@@ -1443,6 +1517,14 @@ class VisibleTests(unittest.TestCase):
             self.args[7] = name
             self.observe(error=("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                                 "underscores and retry.\n"))
+        self.spawn.assert_not_called()
+
+    def test_invalid_label_explains_the_allowed_format(self):
+        for label in ("", " credits", "Promotional credits\n", "a" * 97, "credits;rm"):
+            self.args[5] = label
+            self.observe(error=("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
+                                "parentheses, slashes, dots, underscores or hyphens, start with "
+                                "a letter or digit, and use no leading or trailing whitespace.\n"))
         self.spawn.assert_not_called()
 
     def test_grant_and_percentage_rounding(self):
@@ -1461,6 +1543,13 @@ class VisibleTests(unittest.TestCase):
     def test_split_pipe_output_is_reassembled(self):
         self.read.side_effect = [b"$12", b".34\n", b""]
         self.observe(expected=246)
+
+    def test_invalid_reset_time_says_to_use_unix_seconds(self):
+        for reset in ("tomorrow", "2027-01-01", str(RESET) + ".0"):
+            self.args[9] = reset
+            self.observe(error=("Invalid --reset-at. Use a future Unix timestamp in seconds "
+                                "and retry.\n"))
+        self.spawn.assert_not_called()
 
     def test_expired_reset_time_says_to_set_a_future_time(self):
         self.args[9] = str(NOW)
@@ -1539,6 +1628,17 @@ class VisibleTests(unittest.TestCase):
                             "Open the exact page given by --url in the front tab, keep that tab "
                             "focused, check the exact label given by --label, and retry.\n"))
 
+    def test_missing_osascript_names_the_executable(self):
+        self.spawn.side_effect = FileNotFoundError(2, PRIVATE, "/usr/bin/osascript")
+        message = "/usr/bin/osascript was not found. Check your macOS installation and retry."
+        self.observe(error=message + "\n")
+        for read, args in ((visible.read_visible, ("chrome", URL, LABEL)),
+                           (visible.capture_dashboard, ("safari", "claude"))):
+            with self.assertRaises(ValueError) as caught:
+                read(*args)
+            self.assertEqual(str(caught.exception), message)
+            self.assertIsNone(caught.exception.__context__)
+
     def test_osascript_launch_error_reports_browser_read_failure(self):
         self.spawn.side_effect = OSError("missing")
         self.observe(error=READ_FAILED)
@@ -1615,12 +1715,14 @@ class VisibleTests(unittest.TestCase):
         for account in ("Sample   Org", "-e Another Org"):
             self.assertEqual(visible.capture_dashboard("chrome", "openai", account), rows)
         first, second = self.spawn.call_args_list
-        self.assertEqual(first.args[0][:-1], second.args[0][:-1])
-        self.assertEqual(first.args[0][-1], "Sample Org")
+        self.assertEqual(first.args[0], second.args[0])
+        self.assertEqual(first.args[0][-1], "stdin")
         self.assertEqual(first.args[0][-4:-1], ["--", "chrome", visible._PROFILES["openai"][0]])
-        self.assertEqual(second.args[0][-1], "-e Another Org")
-        self.assertNotIn("Sample Org", first.args[0][4])
+        self.assertTrue(all("Sample Org" not in word for word in first.args[0]))
+        self.assertTrue(all("Another Org" not in word for word in first.args[0]))
         self.assertIn("querySelectorAll('button", first.args[0][4])
+        self.assertEqual([call.args[0] for call in self.child.stdin.write.call_args_list],
+                         [b'["Sample Org"]\n', b'["-e Another Org"]\n'])
 
     def test_dashboard_rejects_unknown_scopes_before_reading(self):
         cases = (

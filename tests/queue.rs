@@ -978,6 +978,24 @@ fn landing_plan_compares_jobs_with_the_base_without_writing() {
 }
 
 #[test]
+fn a_job_does_not_land_on_checks_that_could_not_be_made() {
+    let p = Project::new();
+    p.four();
+    // No check that gets this link can begin, so nobody knows whether it would pass.
+    std::os::unix::fs::symlink("/etc/hostname", p.0.root().join("app/link.py")).unwrap();
+    p.write("test_link.py", "import link\n");
+    p.commit("Name this computer");
+    p.0.json(&["work"]);
+    let done = p.land(&["empty"]);
+    assert_eq!(done["landed"], json!([]), "{done}");
+    let why = done["left_out"][0]["reason"].as_str().unwrap();
+    assert!(
+        why.contains(" could not be checked: the link link.py leads out"),
+        "{why}"
+    );
+}
+
+#[test]
 fn a_check_that_failed_before_stops_no_job_until_one_repairs_it() {
     let p = Project::new();
     let test = "from sums import top\nassert top([]) is None\n";
