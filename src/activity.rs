@@ -80,6 +80,18 @@ pub(crate) struct Mark {
     from: Option<String>,
 }
 
+/// A session on a maker's own computers.
+#[derive(Serialize)]
+struct Session {
+    provider: Option<String>,
+    worker: String,
+    start: u64,
+    end: Option<u64>,
+    /// That of its call. Without a sign that it worked there is no call, and this is
+    /// `started` where its maker accepted the start and `unknown` where nobody can tell.
+    outcome: &'static str,
+}
+
 #[derive(Serialize)]
 struct Run {
     run: String,
@@ -88,6 +100,8 @@ struct Run {
     units: u64,
     calls: Vec<Call>,
     marks: Vec<Mark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<Session>,
     /// The app an agent used last, when, and how often it used one.
     #[serde(skip_serializing_if = "Option::is_none")]
     hands: Option<Value>,
@@ -409,44 +423,57 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             units: record.units,
             calls,
             marks,
+            session: None,
             hands: if live { last_app(dir) } else { None },
             run: record.id,
         }
     })?;
-    // Unconfirmed requests stay in queue.away, without a synthetic call here.
     let away = queue::improve::away(state).into_iter();
-    rows.extend(
-        away.filter(|a| a.end.is_none() || a.at() >= since)
-            .filter_map(|a| {
-                let outcome = a.outcome?;
-                let mark = |at| Mark {
-                    at,
-                    kind: "passed",
-                    step: 1,
-                    worker: None,
-                    from: None,
-                };
-                Some(Run {
-                    run: a.job,
-                    job: None,
-                    status: a.status.into(),
-                    units: a.units,
-                    marks: a.passed.into_iter().map(mark).collect(),
-                    calls: vec![Call {
-                        way: a.worker.clone(),
-                        worker: a.worker,
-                        role: "writer".into(),
-                        step: 1,
-                        start: a.start,
-                        end: a.end,
-                        elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
-                        outcome,
-                        ..Call::default()
-                    }],
-                    hands: None,
-                })
-            }),
-    );
+    rows.extend(away.filter(|a| a.open() || a.at() >= since).map(|a| {
+        let mark = |at| Mark {
+            at,
+            kind: "passed",
+            step: 1,
+            worker: None,
+            from: None,
+        };
+        let session = Session {
+            provider: a.maker,
+            worker: a.worker.clone(),
+            start: a.start,
+            end: a.end,
+            outcome: match a.outcome {
+                Some("working") if !a.worked => "started",
+                Some("lost") if !a.worked => "unknown",
+                outcome => outcome.unwrap_or("unknown"),
+            },
+        };
+        // A start that was asked for or accepted is no work, so it is no call.
+        let call = a.outcome.filter(|_| a.worked).map(|outcome| Call {
+            way: a.worker.clone(),
+            worker: a.worker,
+            role: "writer".into(),
+            step: 1,
+            start: a.start,
+            end: a.end,
+            elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
+            outcome,
+            ..Call::default()
+        });
+        Run {
+            run: a.job,
+            job: None,
+            status: match session.outcome {
+                "started" => "started".into(),
+                _ => a.status.into(),
+            },
+            units: a.units,
+            marks: a.passed.into_iter().map(mark).collect(),
+            calls: call.into_iter().collect(),
+            session: Some(session),
+            hands: None,
+        }
+    }));
     let mut report = json!({
         "version":1, "as_of":as_of, "since":since,
         "unreadable":unreadable, "truncated":truncated
@@ -466,7 +493,8 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
     }
     if older > 0 {
         // A run goes on while its check does, however long ago its call ended.
-        rows.retain(|run| run.status == "running" || !run.calls.is_empty());
+        let waits = |run: &Run| run.session.as_ref().is_some_and(|s| s.end.is_none());
+        rows.retain(|run| run.status == "running" || waits(run) || !run.calls.is_empty());
         report["older"] = json!(older);
         let more = format!("spool activity --minutes {} --all", options.minutes);
         report["more"] = json!(more);
@@ -478,21 +506,29 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
 
 /// For a person: who is at work, then how the calls ended.
 pub fn table(report: &Value) -> String {
-    let (mut work, mut done) = (vec![], vec![]);
+    let (mut work, mut done, mut sessions) = (vec![], vec![], vec![]);
     let mut failed = None;
     let as_of = report["as_of"].as_u64().unwrap_or_default();
     for run in report["runs"].as_array().into_iter().flatten() {
         let job = run["job"].as_str().or(run["run"].as_str());
+        let session = &run["session"];
+        if session.is_object() && run["calls"].as_array().is_none_or(Vec::is_empty) {
+            sessions.push(json!({"agent":session["worker"], "job":job,
+                "provider":session["provider"], "outcome":session["outcome"],
+                "started_at":session["start"], "ended_at":session["end"]}));
+        }
         for call in run["calls"].as_array().into_iter().flatten() {
             if call["end"].is_null() {
                 let start = call["start"].as_u64().unwrap_or(as_of);
                 let seconds = as_of.saturating_sub(start);
                 work.push(
                     json!({"agent":call["worker"], "job":job, "for_seconds":seconds,
+                    "provider":session["provider"],
                     "tokens":call["tokens"], "cost_micro_usd":call["micro_usd"]}),
                 );
             } else {
                 let mut row = json!({"agent":call["worker"], "job":job, "ended_at":call["end"],
+                    "provider":session["provider"],
                     "outcome":call["outcome"], "took_ms":call["elapsed_ms"],
                     "tokens":call["tokens"], "cost_micro_usd":call["micro_usd"]});
                 if let Some(why) = call["why"].as_str() {
@@ -507,7 +543,8 @@ pub fn table(report: &Value) -> String {
         }
     }
     done.sort_by_key(|row| Reverse(row["ended_at"].as_u64()));
-    let mut shown = json!({"at_work":work, "done_lately":done,
+    let mut shown = json!({"at_work":work, "sessions_without_a_sign_of_work":sessions,
+        "done_lately":done,
         "older":report["older"], "more":report["more"]});
     if report["unreadable"].as_u64() > Some(0) {
         shown["unreadable_runs"] = report["unreadable"].clone();
@@ -644,6 +681,28 @@ mod tests {
             "{shown}"
         );
         assert!(shown.contains("3.8M") && shown.contains("$2.00"), "{shown}");
+    }
+
+    #[test]
+    fn a_session_that_only_started_is_not_listed_as_work() {
+        let session = |outcome: &str, end: Value| json!({"provider":"claude","worker":"sky","start":10,"end":end,"outcome":outcome});
+        let call = |outcome: &str, end: Value| json!([{"worker":"sky","start":10,"end":end,"outcome":outcome}]);
+        let text = table(&json!({"as_of":70,"runs":[
+            {"run":"asked","calls":[],"session":session("unknown", Value::Null)},
+            {"run":"accepted","calls":[],"session":session("started", Value::Null)},
+            {"run":"seen","calls":call("working", Value::Null),"session":session("working", Value::Null)},
+            {"run":"done","calls":call("replied", json!(60)),"session":session("replied", json!(60))},
+        ]}));
+        let jobs = |heading: &str| -> Vec<&str> {
+            let part = text.split("\n\n").find(|part| part.starts_with(heading));
+            let part = part.unwrap_or_else(|| panic!("no {heading} in {text}"));
+            assert!(part.contains("claude"), "{text}");
+            let all = ["asked", "accepted", "seen", "done"];
+            all.into_iter().filter(|job| part.contains(job)).collect()
+        };
+        assert_eq!(jobs("At work"), ["seen"]);
+        assert_eq!(jobs("Done lately"), ["done"]);
+        assert_eq!(jobs("Sessions without"), ["asked", "accepted"]);
     }
 
     #[test]
