@@ -158,7 +158,8 @@ main() {
       echo "The app $has is already here: $place"
     elif pgrep -x spool-desktop >/dev/null 2>&1; then
       stop "The app is running. Quit Spool, then run this line again."
-    elif [ -e "$place" ] && grep -qs '"installed":{' "$HOME/.local/share/spool/updates/desktop/state.json"; then
+    elif [ -e "$place" ] && ! [ -e "$HOME/.local/share/spool/updates/off" ] && [ "${DISABLE_UPDATES:-}" != 1 ] &&
+      grep -qs '"installed":{' "$HOME/.local/share/spool/updates/desktop/state.json"; then
       stop "Spool keeps this app up to date itself. See https://spoolsf.com/docs/releases"
     else
       echo "Downloading the app $version"

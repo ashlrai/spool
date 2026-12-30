@@ -3,14 +3,33 @@ import {
 } from '../../lib/cloud.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 
-async function githubUser(fetcher, token) {
+async function githubUser(fetcher, token, signal) {
   const response = await fetcher('https://api.github.com/user', {
+    signal,
     headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'User-Agent': 'spool-cloud' },
   })
   if (!response.ok) return null
   const body = await response.json()
   if (!body || typeof body.id !== 'number' || typeof body.login !== 'string') return null
   return { github_id: String(body.id), login: body.login, name: typeof body.name === 'string' ? body.name : body.login }
+}
+
+/** Both requests to GitHub share one deadline, response bodies included. An answer that
+ * comes after it counts for nothing, so a fetcher that never settles cannot hold the callback. */
+async function deadline(ms, work) {
+  const controller = new AbortController()
+  let timer
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => work(controller.signal)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => { controller.abort(); reject(new Error('timeout')) }, ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
 }
 
 export function handler(options = {}) {
@@ -34,19 +53,24 @@ export function handler(options = {}) {
       return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
     }
     try {
-      const tokenResponse = await ctx.fetcher('https://github.com/login/oauth/access_token', {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          client_id: ctx.env.GITHUB_CLIENT_ID, client_secret: ctx.env.GITHUB_CLIENT_SECRET,
-          code, redirect_uri: origin + '/api/auth/callback', code_verifier: stored.verifier,
-        }),
+      const profile = await deadline(6000, async signal => {
+        const tokenResponse = await ctx.fetcher('https://github.com/login/oauth/access_token', {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            client_id: ctx.env.GITHUB_CLIENT_ID, client_secret: ctx.env.GITHUB_CLIENT_SECRET,
+            code, redirect_uri: origin + '/api/auth/callback', code_verifier: stored.verifier,
+          }),
+        })
+        const tokenBody = await tokenResponse.json()
+        return tokenBody?.access_token ? await githubUser(ctx.fetcher, tokenBody.access_token, signal) : null
       })
-      const tokenBody = await tokenResponse.json()
-      const profile = tokenBody?.access_token ? await githubUser(ctx.fetcher, tokenBody.access_token) : null
       if (!profile) return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
       const existing = await ctx.store.userByGithub(profile.github_id)
-      const user = await ctx.store.upsertUser({ user_id: existing?.user_id ?? ('usr_' + randomToken(16)), ...profile })
+      const user = existing && existing.login === profile.login && existing.name === profile.name
+        ? existing
+        : await ctx.store.upsertUser({ user_id: existing?.user_id ?? ('usr_' + randomToken(16)), ...profile })
       const token = randomToken(32)
       const sessionHash = sha256(token)
       const maxAge = 14 * 24 * 3600

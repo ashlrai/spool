@@ -92,8 +92,14 @@ impl Server {
         }
         let phones = devices.into_iter().filter_map(|d| Some((d.id, d.push?)));
         let phones: BTreeMap<_, _> = phones.collect();
-        if !phones.is_empty() {
-            self.wake(&phones)?;
+        if !phones.is_empty()
+            && let Err(why) = self.wake(&phones)
+        {
+            // Nobody knows what became of any of them.
+            for id in phones.keys() {
+                tell::again(&self.state, id)?;
+            }
+            return Err(why);
         }
         Ok(())
     }

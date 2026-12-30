@@ -64,6 +64,17 @@ struct Suite {
 
 type Passing = BTreeSet<usize>;
 
+/// Why a plan cannot go on now, although nothing of it has changed: half of a file was
+/// there, or a check did not end in time.
+#[derive(Debug)]
+struct Later(String);
+
+impl std::fmt::Display for Later {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl Suite {
     fn load(path: &Path, pool: &Pool) -> Result<Self> {
         let path = crate::spec::find(path)?;
@@ -131,16 +142,32 @@ impl Suite {
         })
     }
 
+    // A verified candidate that cannot land stops the plan early: its
+    // target check runs first, then the checks it may not regress, then
+    // the rest, whose results are still promoted together.
     fn classify(
         &self,
         queue: &Queue,
         pool: &Pool,
         files: &Map<String>,
+        candidate: Option<(usize, &Passing)>,
         proceed: impl Fn() -> Result<bool>,
     ) -> Result<Option<Passing>> {
-        crate::sandbox::prove(pool)?;
+        crate::sandbox::prove(pool).context(Later("the checks need their sandbox".into()))?;
+        let count = self.missions.len();
+        let (order, required): (Vec<usize>, Passing) = match candidate {
+            Some((target, prior)) => (
+                [target]
+                    .into_iter()
+                    .chain(prior.iter().copied())
+                    .chain((0..count).filter(|i| *i != target && !prior.contains(i)))
+                    .collect(),
+                prior.iter().copied().chain([target]).collect(),
+            ),
+            None => ((0..count).collect(), Passing::new()),
+        };
         let mut passing = Passing::new();
-        for (index, mission) in self.missions.iter().enumerate() {
+        for index in order {
             if !proceed()? {
                 return Ok(None);
             }
@@ -148,15 +175,19 @@ impl Suite {
                 pool,
                 state: queue.state,
                 permissions: &Permissions::default(),
-                mission,
+                mission: &self.missions[index],
                 files: Map::new(),
                 verifier: self.verifier.clone(),
                 plans: Default::default(),
             };
-            if engine
+            let passed = engine
                 .check(files)
-                .with_context(|| format!("check {} failed to run", index + 1))?
-            {
+                .with_context(|| Later(format!("check {} failed to run", index + 1)))?;
+            ensure!(
+                passed || !required.contains(&index),
+                "candidate failed its target or regressed a passing check"
+            );
+            if passed {
                 passing.insert(index);
             }
         }
@@ -237,7 +268,7 @@ impl History {
 fn candidate(queue: &Queue, e: &Entry, job: &Snapshot) -> Result<Map<String>> {
     queue.check_verified(e)?;
     ensure!(
-        e.identity == job.identity && e.units <= u64::from(job.mission.budget),
+        e.identity == job.identity && e.counted() <= u64::from(job.mission.budget),
         "job or cost changed"
     );
     let (before, after) =
@@ -282,7 +313,7 @@ fn restore(
             promotion.units == entry.units && promotion.candidate_sha256 == hash(&files)?,
             "changed promotion"
         );
-        spent += entry.units;
+        spent += entry.counted();
         prior = &promotion.passing;
     }
     Ok((files, spent))
@@ -315,7 +346,9 @@ impl Producer<'_> {
     }
 
     fn unchanged(&self) -> Result<()> {
-        let current = Suite::load(&self.opts.plan, &read::<Pool>(self.pool_path)?)?;
+        let current = read::<Pool>(self.pool_path)
+            .and_then(|pool| Suite::load(&self.opts.plan, &pool))
+            .context(Later("the plan or a file of it cannot be read".into()))?;
         ensure!(
             self.suite.fingerprint == current.fingerprint,
             "plan, source, verifier or pool changed"
@@ -358,8 +391,8 @@ impl Producer<'_> {
         let priority = suite.plan.priority;
         let budget = u64::from(suite.plan.budget);
         // Only a registered plan can be deferred between checks.
-        let classify = |files: &Map<String>| {
-            suite.classify(queue, self.pool, files, || {
+        let classify = |files: &Map<String>, candidate: Option<(usize, &Passing)>| {
+            suite.classify(queue, self.pool, files, candidate, || {
                 Ok(!opts.enqueue || self.admission(deadline)?)
             })
         };
@@ -369,7 +402,7 @@ impl Producer<'_> {
             history
         } else {
             ensure!(!opts.patch, "{}", opts.not_yet());
-            let Some(baseline) = classify(&suite.files)? else {
+            let Some(baseline) = classify(&suite.files, None)? else {
                 return Ok(deferred());
             };
             checked = true;
@@ -421,7 +454,7 @@ impl Producer<'_> {
             }
             if e.status == Status::Verified {
                 let after = candidate(queue, &e, &job)?;
-                let Some(passing) = classify(&after)? else {
+                let Some(passing) = classify(&after, Some((target, history.passing())))? else {
                     return Ok(deferred());
                 };
                 monotone(history.passing(), &passing, target, suite.missions.len())?;
@@ -440,7 +473,7 @@ impl Producer<'_> {
                 });
                 history.pending = None;
                 self.persist(&history)?;
-                spent += e.units;
+                spent += e.counted();
                 files = after;
                 checked = true;
             }
@@ -479,7 +512,7 @@ impl Producer<'_> {
             && !blocked
             && !self.admission(deadline)?;
         if !checked && history.pending.is_none() && !blocked && !held {
-            let Some(passing) = classify(&files)? else {
+            let Some(passing) = classify(&files, None)? else {
                 return Ok(deferred());
             };
             ensure!(passing == *history.passing(), "check results changed");
@@ -492,11 +525,13 @@ impl Producer<'_> {
             return Ok(Value::Null);
         }
 
+        // Refused calls are told too, although they count on no budget.
+        let promoted: u64 = history.promotions.iter().map(|p| p.units).sum();
         let mut result = json!({"version":1,"id":opts.id,"plan_sha256":suite.fingerprint,
             "source_sha256":hash(&suite.files)?,"current_sha256":hash(&files)?,
             "checks":suite.missions.len(),"passed":history.passing().len(),
             "promotions":history.promotions.iter().map(|p| &p.job).collect::<Vec<_>>(),
-            "budget":budget,"units":spent});
+            "budget":budget,"units":promoted});
         let Some(target) = target else {
             result["status"] = json!(if history.promotions.is_empty() {
                 "already_passing"
@@ -561,10 +596,10 @@ impl Producer<'_> {
         result["job"] = json!(id);
         result["job_status"] = view["status"].clone();
         if opts.enqueue {
-            result["promoted_units"] = json!(spent);
+            result["promoted_units"] = json!(promoted);
         }
         result["units"] = json!(
-            spent
+            promoted
                 .checked_add(view["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?
         );

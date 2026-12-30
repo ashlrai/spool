@@ -38,6 +38,8 @@ const LOOK: Duration = Duration::from_secs(2);
 /// For what costs next to nothing to look at.
 const GLANCE: Duration = Duration::from_millis(250);
 const RETRY: Duration = Duration::from_secs(20);
+/// Some services lock an account whose password is refused again and again.
+const REFUSED: Duration = Duration::from_secs(300);
 /// How long an adapter may take to finish after its input is closed.
 const STOP: Duration = Duration::from_secs(2);
 /// Message ids already handled. Old enough to leave this window can act once more.
@@ -377,6 +379,8 @@ pub(super) struct Line {
     input: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
     ended: AtomicBool,
+    /// The service did not take the token or password.
+    refused: AtomicBool,
 }
 
 impl Line {
@@ -405,6 +409,17 @@ impl Line {
             }
             wait();
         }
+    }
+    /// How long after this one began another may try the same settings.
+    fn rest(&self) -> Duration {
+        match self.refused.load(Ordering::Acquire) {
+            true => REFUSED,
+            false => RETRY,
+        }
+    }
+    fn heard(&self, trouble: &str) {
+        let refused = trouble == "bad_secret";
+        self.refused.store(refused, Ordering::Release);
     }
     /// The reader has consumed every line. Reap the process, then say so.
     fn finish(&self) {
@@ -438,14 +453,14 @@ fn supervise(server: &Weak<Server>) {
                 let mut open = server.lines.lock().expect("chat lines");
                 let old = known.get(&service);
                 let same = old.map(|(p, _)| p) == print.as_ref();
-                let live = open
-                    .get(&service)
-                    .is_some_and(|line| !line.ended.load(Ordering::Acquire));
+                let line = open.get(&service);
+                let live = line.is_some_and(|line| !line.ended.load(Ordering::Acquire));
+                let rest = line.map_or(RETRY, |line| line.rest());
                 if same && (print.is_none() || live) {
                     continue;
                 }
                 // A line that failed waits its turn. New settings start at once.
-                if same && old.is_some_and(|(_, at)| at.elapsed() < RETRY) {
+                if same && old.is_some_and(|(_, at)| at.elapsed() < rest) {
                     continue;
                 }
                 open.remove(&service)
@@ -522,6 +537,7 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
         input: Mutex::new(child.stdin.take()),
         child: Mutex::new(Some(child)),
         ended: AtomicBool::new(false),
+        refused: AtomicBool::new(false),
     });
     server.chat_state(service, "starting");
     let (server, mine) = (Arc::downgrade(server), line.clone());
@@ -539,7 +555,10 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                         server.greet(&mine, &chat);
                     }
                 }
-                Event::Trouble { state } => server.chat_state(service, &state),
+                Event::Trouble { state } => {
+                    mine.heard(&state);
+                    server.chat_state(service, &state);
+                }
                 Event::Invite { .. } => {}
                 Event::Cursor { cursor } => {
                     let _ = commit(&server, &mine, &cursor);
@@ -662,6 +681,11 @@ fn span(seconds: u64) -> String {
 
 fn count(state: &Value, name: &str) -> usize {
     state["queue"]["counts"][name].as_u64().unwrap_or(0) as usize
+}
+
+/// The same with every earlier version of the pool. To edit the pool undoes no work.
+fn count_ever(state: &Value, name: &str) -> usize {
+    state["queue"]["all_counts"][name].as_u64().unwrap_or(0) as usize
 }
 
 /// The jobs that go on by themselves while the queue runs.
@@ -826,10 +850,13 @@ fn jobs_text(state: &Value) -> String {
             )
         })
         .collect();
-    if rows.is_empty() {
-        "No jobs yet. Add one from your computer".into()
-    } else {
+    let before = state["queue"]["all_counts"].as_object();
+    if !rows.is_empty() {
         rows.join("\n")
+    } else if before.is_some_and(|all| !all.is_empty()) {
+        "No jobs since your pool changed".into()
+    } else {
+        "No jobs yet. Add one from your computer".into()
     }
 }
 
@@ -1107,6 +1134,7 @@ impl Server {
                     book.devices.retain(|d| d.id != device.id);
                     Ok(())
                 })?;
+                self.number(device, vec![]);
                 self.log(&device.id, "unlinked", None);
                 "This chat is no longer linked".into()
             }
@@ -1132,9 +1160,7 @@ impl Server {
             .as_str()
             .context("The leader could not answer")?;
         // A number that follows is meant for the leader.
-        let mut numbers = self.numbers.lock().expect("chat numbers");
-        numbers.remove(&device.id);
-        drop(numbers);
+        self.number(device, vec![]);
         if turn["status"] == "map" {
             return Ok(format!(
                 "Spool, from the map (no model called):\n\n{answer}"
@@ -1181,8 +1207,8 @@ fn herald(server: &Weak<Server>) {
             last = None;
         } else if let Ok(state) = server.state_now() {
             let working = state["queue"]["consumer_active"] == true;
-            let failed = count(&state, "held") + count(&state, "failed");
-            let verified = count(&state, "verified");
+            let failed = count_ever(&state, "held") + count_ever(&state, "failed");
+            let verified = count_ever(&state, "verified");
             // A long standstill is told once. An agent that rests and a crash hold up nobody.
             let long = |row: &&Value| {
                 let since = row["since"].as_u64().unwrap_or(u64::MAX);
@@ -1222,6 +1248,20 @@ fn herald(server: &Weak<Server>) {
     }
 }
 
+/// The answers that have a number in the last message of each chat, by its device.
+pub(super) type Numbers = BTreeMap<String, Vec<Value>>;
+const NUMBERS: &str = "chat/numbers.json";
+
+/// As they were when this last ran, because the messages are still there too.
+pub(super) fn numbers(state: &Path) -> Numbers {
+    let raw = fs::read(state.join(NUMBERS)).ok();
+    let kept = raw.and_then(|raw| serde_json::from_slice::<Numbers>(&raw).ok());
+    let devices = load(state).map(|book| book.devices).unwrap_or_default();
+    let mut kept = kept.unwrap_or_default();
+    kept.retain(|id, _| devices.iter().any(|d| d.id == *id));
+    kept
+}
+
 /// How much waits and of what kind. What is asked stays out of it, because the chat
 /// service keeps what it carries. An answer that needs no reading has a number.
 fn asked(notice: &Value) -> String {
@@ -1246,10 +1286,25 @@ fn asked(notice: &Value) -> String {
 impl Server {
     /// What waits, for this chat. From now on a number means one of these answers.
     pub(super) fn asks(&self, device: &Device, notice: &Value) -> String {
-        let answers = notice["answers"].as_array().cloned().unwrap_or_default();
-        let mut numbers = self.numbers.lock().expect("chat numbers");
-        numbers.insert(device.id.clone(), answers);
+        self.number(
+            device,
+            notice["answers"].as_array().cloned().unwrap_or_default(),
+        );
         asked(notice)
+    }
+
+    fn number(&self, device: &Device, answers: Vec<Value>) {
+        let mut numbers = self.numbers.lock().expect("chat numbers");
+        let old = match answers.is_empty() {
+            true => numbers.remove(&device.id).unwrap_or_default(),
+            false => numbers
+                .insert(device.id.clone(), answers.clone())
+                .unwrap_or_default(),
+        };
+        if old != answers {
+            // Without the file they only end with this process.
+            let _ = save(&self.state.join(NUMBERS), &*numbers);
+        }
     }
 
     /// The answer that a number or its words stand for in this chat.
@@ -1391,6 +1446,7 @@ mod tests {
             input: Mutex::new(child.stdin.take()),
             child: Mutex::new(Some(child)),
             ended: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
         });
         let mine = line.clone();
         thread::spawn(move || {
@@ -1416,6 +1472,20 @@ mod tests {
         assert!(line.ended.load(Ordering::Acquire));
         assert!(line.child.lock().unwrap().is_none());
         assert!(elapsed >= STOP && elapsed < STOP + STOP, "{elapsed:?}");
+    }
+
+    #[test]
+    fn a_refused_password_waits_longer_than_a_lost_connection() {
+        let line = spawn_adapter("");
+        for (trouble, rest) in [
+            ("offline", RETRY),
+            ("bad_secret", REFUSED),
+            ("bad_person", RETRY),
+        ] {
+            line.heard(trouble);
+            assert_eq!(line.rest(), rest, "{trouble}");
+        }
+        line.stop();
     }
 
     #[test]

@@ -10,6 +10,7 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,7 @@ if not globals().get("READY"):
 
 LIMIT = 16 * 1024 * 1024
 MAX_ITEMS = 128
+MAX_LABEL_LENGTH = 128
 MAX_ROWS = 1024
 MAX_PAGES = 16
 LIVE_TIMEOUT = 72
@@ -68,6 +70,7 @@ ALIASES.update(
         "openai-developer-docs": "openai-docs",
         "openaideveloperdocs": "openai-docs",
         "post-hog": "posthog",
+        "microsoftsharepoint": "microsoft-sharepoint",
         "microsoftteams": "microsoft-teams",
         "chrome-dev-tools": "chrome-devtools",
         "teams": "microsoft-teams",
@@ -82,7 +85,7 @@ ALIASES.update(
 )
 ALIASES.update(
     ("google" + name, "google-" + name)
-    for name in "calendar contacts docs drive sheets slides workspace".split()
+    for name in "calendar contacts docs drive maps sheets slides workspace".split()
 )
 NORMALIZE = str.maketrans(" _", "--")
 PYTHON = {
@@ -133,7 +136,7 @@ def decode(raw):
 
 
 def label(name):
-    if not isinstance(name, str) or not name.isascii() or len(name) > 128:
+    if not isinstance(name, str) or not name.isascii() or len(name) > MAX_LABEL_LENGTH:
         return None
     return ALIASES.get(name) or ALIASES.get(name.lower().translate(NORMALIZE))
 
@@ -153,15 +156,13 @@ def source(state):
 def merge(known, record):
     if not record or not record["id"]:
         return 1
-    key = record["id"]
-    if key not in known:
-        known[key] = record
-    else:
+    current = known.setdefault(record["id"], record)
+    if current is not record:
         # Multiple scopes may disagree. Never mix positive evidence from
         # distinct installations to invent a single working connection.
         for field, value in record.items():
-            if known[key][field] != value:
-                known[key][field] = "unknown" if field == "auth" else None
+            if current[field] != value:
+                current[field] = "unknown" if field == "auth" else None
     return 0
 
 
@@ -222,8 +223,11 @@ def plugin(name, row):
 
 def claude_plugins(raw):
     def project(row):
-        require(isinstance(row["id"], str))
-        return plugin(row["id"].partition("@")[0], row)
+        name = row["id"]
+        require(isinstance(name, str))
+        # A longer prefix cannot match a public label.
+        end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
+        return plugin(name[:end] if end >= 0 else name, row)
 
     return collect(decode(raw), project)
 
@@ -255,7 +259,12 @@ def sdks(labels):
 
 def real_directory(path):
     try:
-        return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
+        info = os.stat(path, follow_symlinks=False)
+        # Windows junctions still have directory mode.
+        tag = getattr(info, "st_reparse_tag", 0)
+        if tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+            return False
+        return stat.S_ISDIR(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
 
@@ -270,7 +279,6 @@ def real_file(path):
 def python_sdks():
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
-    seps = os.sep + (os.altsep or "")
     roots = set()
     for root in (
         sysconfig.get_path("purelib"),
@@ -279,10 +287,8 @@ def python_sdks():
         *(site.getsitepackages() or ()), 
     ):
         if root and os.path.isabs(root):
-            stripped = root.rstrip(seps)
-            while os.path.basename(stripped) == ".":
-                stripped = os.path.dirname(stripped)
-            roots.add(stripped if os.path.isabs(stripped) else root)
+            # Keep ".." intact in case it follows a symlink.
+            roots.add(str(Path(root)))
 
     def scan(root):
         try:
@@ -294,20 +300,25 @@ def python_sdks():
                 lower = entry.name.lower()
                 if not lower.endswith(".dist-info"):
                     continue
-                name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
-                name = name.replace("-", "_")
+                version = re.search(r"-[0-9]", lower)
+                if not version:
+                    continue
+                name = lower[:version.start()].replace("-", "_")
+                sdk = PYTHON.get(name)
+                if sdk is None:
+                    continue
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
-                        name in PYTHON
-                        and "0" <= version[:1] <= "9"
-                        and entry.is_dir(follow_symlinks=False)
+                        real_directory(entry.path)
+                        if WINDOWS
+                        else entry.is_dir(follow_symlinks=False)
                     ):
-                        yield PYTHON[name]
+                        yield sdk
 
     return sdks(
         label
         for root in roots
-        if not os.path.islink(root)
+        if (real_directory(root) if WINDOWS else not os.path.islink(root))
         for label in scan(root)
     )
 
@@ -338,16 +349,11 @@ def node_sdks(path=None):
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
         appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata) and real_directory(appdata):
+        if appdata and os.path.isabs(appdata) and real_directory(Path(appdata)):
             roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
-    scopes = {}
-
-    def scope_directory(path):
-        if path not in scopes:
-            scopes[path] = real_directory(path)
-        return scopes[path]
+    scope_directory = cache(real_directory)
 
     return sdks(
         label
@@ -364,6 +370,7 @@ def server(child, found):
     budget, index = LIMIT, 0
 
     def send(method, **extra):
+        require(budget > 0)
         child.stdin.write(json.dumps(dict(method=method, **extra)).encode() + b"\n")
         child.stdin.flush()
 
@@ -378,15 +385,18 @@ def server(child, found):
             frame = decode(raw)
             require(isinstance(frame, dict))
             if "id" not in frame and isinstance(frame.get("method"), str):
+                require(budget > 0)
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
             if "error" in frame:
-                require("result" not in frame and isinstance(frame["error"], dict))
+                if "result" in frame or not isinstance(frame["error"], dict):
+                    raise MethodFailed()
                 if frame["error"].get("code") == -32601:
                     raise Unsupported()
                 raise MethodFailed()
-            require(isinstance(frame["result"], dict))
+            if not isinstance(frame.get("result"), dict):
+                raise MethodFailed()
             return frame["result"]
         raise ValueError()
 
@@ -420,14 +430,15 @@ def server(child, found):
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
         total += len(page["data"])
         require(total <= MAX_ROWS)
+        cursor = page["nextCursor"]
+        if cursor is not None:
+            require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         # One bad row fails the whole listing, so check before asking for more.
         for row in page["data"]:
             other += merge(known, mcp(row))
-        cursor = page["nextCursor"]
         if cursor is None:
             found["codex_mcp"] = finish(known, other)
             return
-        require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         seen.add(cursor)
         params["cursor"] = cursor
     raise ValueError()
@@ -501,6 +512,7 @@ def scan(cli, binary, keys, deadline, path=None):
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
             # Scratch files must not land in the shared system temp directory.
+            cwd = os.path.abspath(cwd)
             env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)
@@ -513,7 +525,7 @@ def scan(cli, binary, keys, deadline, path=None):
                 cmd = [binary, "plugin", "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                except (FileNotFoundError, FutureTimeout):
+                except (OSError, FutureTimeout):
                     raise
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without
@@ -547,7 +559,11 @@ def inventory(refresh):
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        binary = executable(cli, path)
+        try:
+            binary = executable(cli, path)
+        except OSError:
+            sources.update({key: source("failed") for key in keys})
+            continue
         if refresh and binary:
             jobs[keys] = background(scan, cli, binary, keys, deadline, path)
         else:
@@ -566,7 +582,8 @@ def inventory(refresh):
 def main(args):
     if args not in ([], ["--refresh"]):
         print(
-            "Unknown arguments. Run integrations.py with no arguments or with --refresh.",
+            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
+            "Add --refresh to also ask local CLIs for metadata.",
             file=sys.stderr,
         )
         return 2

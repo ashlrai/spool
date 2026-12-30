@@ -7,7 +7,7 @@ use super::{broken::broken, words::Relation};
 use crate::{
     Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
     models::{name, pick},
-    queue::{self, Entry, improve},
+    queue::{self, Entry, Status, improve},
     sign_ins,
     spec::{Map, Pool},
     store::{Ledger, Record, now, record_head, run_dir, spread},
@@ -541,9 +541,12 @@ impl<'a> World<'a> {
         }
     }
 
-    /// Who takes the credit or the blame: who answered, or else who was asked.
+    /// Who takes the credit or the blame: who answered, or else who was asked. Nobody was
+    /// where the check passed before.
     fn who<'b>(&'b self, e: &'b Entry) -> Option<&'b str> {
-        let asked = || Some(self.pool.actions.get(e.action.as_ref()?)?.writer.as_str());
+        let action = e.action.as_ref();
+        let action = action.filter(|_| e.status != Status::AlreadyPassing);
+        let asked = || Some(self.pool.actions.get(action?)?.writer.as_str());
         e.writer.as_deref().or_else(asked)
     }
 
@@ -639,11 +642,16 @@ impl<'a> World<'a> {
             let who = self.who(e).unwrap_or_default();
             let own = |way: &&String| way.split(' ').next() == Some(who);
             let way = e.spent.keys().find(own).map_or(who, String::as_str);
+            // What came of a split job is counted once, for the whole. Its pieces have the calls.
+            let whole = e.piece_of().is_none();
             add(&self.behind(way), &|sum| {
-                sum.jobs += 1;
-                sum.good += u64::from(state != "failed");
-                sum.failed += u64::from(state == "failed");
                 sum.uncounted += u64::from(e.units > 0 && e.spent.is_empty());
+                if !whole {
+                    return;
+                }
+                sum.jobs += 1;
+                sum.good += u64::from(state == "verified");
+                sum.failed += u64::from(state == "failed");
             });
             for (way, spent) in &e.spent {
                 add(&self.behind(way), &|sum| {

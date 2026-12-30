@@ -265,6 +265,9 @@ pub struct Delivery {
     /// A merged commit whose follow-up has not finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     then: Option<String>,
+    /// That follow-up failed when it ran last. `why` is about the open request, if there is one.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    fails: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     released: Option<String>,
     /// The last merge with nothing left to do, and when that was so.
@@ -351,21 +354,22 @@ impl Delivery {
     }
 }
 
-/// What of a delivery can stand still.
-pub fn still(d: &Delivery) -> Option<(&'static str, crate::still::Event)> {
+/// What of a delivery can stand still: what follows a merge, and the open request.
+pub fn still(d: &Delivery) -> Vec<(&'static str, crate::still::Event)> {
     use crate::still::{Event, RELEASE, REQUEST, known};
-    if d.then.is_some() {
-        // The rest of it is where its log is.
-        let failed = d.why.as_ref().is_some_and(|why| why.starts_with(FOLLOW_UP));
-        return failed.then(|| {
-            let does = "Spool runs it again every five minutes.";
-            let commit = json!(d.then);
-            let event = Event {
-                evidence: known([("commit", commit)]),
-                ..Event::new("the command in `then` failed", does)
-            };
-            (RELEASE, event)
-        });
+    let mut rows = vec![];
+    // That names a log on this computer. The rest is about the request.
+    let (follow_up, why_open) = match d.why.as_deref() {
+        Some(why) if why.starts_with(FOLLOW_UP) => (true, None),
+        why => (false, why),
+    };
+    if d.then.is_some() && (d.fails || follow_up) {
+        let does = "Spool runs it again every five minutes.";
+        let event = Event {
+            evidence: known([("commit", json!(d.then))]),
+            ..Event::new("the command in `then` failed", does)
+        };
+        rows.push((RELEASE, event));
     }
     let (why, does) = match d.stage {
         Stage::Checking => (
@@ -376,15 +380,16 @@ pub fn still(d: &Delivery) -> Option<(&'static str, crate::still::Event)> {
             "a check fails there",
             "Spool asked for a repair of what fails there.",
         ),
-        Stage::Idle | Stage::Closed => return None,
+        Stage::Idle | Stage::Closed => return rows,
     };
     let key = d.number.map(|number| format!("-{number}"));
     let row = Event {
         key: key.unwrap_or_default(),
         evidence: known([("request", json!(d.number)), ("stage", json!(d.stage))]),
-        ..Event::new(why, does).said("GitHub", d.why.as_deref())
+        ..Event::new(why, does).said("GitHub", why_open)
     };
-    Some((REQUEST, row))
+    rows.push((REQUEST, row));
+    rows
 }
 
 /// What only this process knows.
@@ -610,12 +615,11 @@ fn limited(out: &transport::Output, stderr: &str) -> bool {
     refused && (text.contains("api rate limit exceeded") || text.contains("secondary rate limit"))
 }
 
+/// Another header can name this one, so it has to begin a line.
 fn header(text: &str, name: &str) -> Option<u64> {
-    let lower = text.to_ascii_lowercase();
-    let at = lower.find(&name.to_ascii_lowercase())?;
-    let rest = text[at + name.len()..].trim_start_matches([':', ' ', '\t']);
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    let mut lines = text.lines().filter_map(|line| line.split_once(':'));
+    let (_, value) = lines.find(|(said, _)| said.trim().eq_ignore_ascii_case(name))?;
+    value.trim().parse().ok()
 }
 
 fn pause(seconds: u64) {
@@ -632,6 +636,7 @@ fn pause(seconds: u64) {
     thread::sleep(Duration::from_secs(seconds));
 }
 
+/// How long until GitHub answers again, as far as it says so.
 fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
     if let Some(after) = header(said, "retry-after") {
         return after;
@@ -639,16 +644,23 @@ fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
     if let Some(reset) = header(said, "x-ratelimit-reset") {
         return reset.saturating_sub(store::now());
     }
-    if let Ok((out, stderr)) = spoke(dir, &["gh", "api", "-i", "rate_limit"], &[]) {
-        let said = format!("{} {stderr}", String::from_utf8_lossy(&out.stdout));
-        if let Some(after) = header(&said, "retry-after") {
-            return after;
-        }
-        if let Some(reset) = header(&said, "x-ratelimit-reset") {
-            return reset.saturating_sub(store::now());
-        }
+    // GitHub asks for a minute then, and shows this limit nowhere.
+    if said.to_ascii_lowercase().contains("secondary rate limit") {
+        return MOST_WAIT;
     }
-    1u64 << attempt.min(5)
+    // Asking for the limits counts for none of them.
+    let limits = spoke(dir, &["gh", "api", "rate_limit"], &[]).ok();
+    let limits = limits.and_then(|(out, _)| serde_json::from_slice::<Value>(&out.stdout).ok());
+    let used_up = ["core", "graphql", "search"]
+        .into_iter()
+        .filter_map(|name| {
+            let limit = &limits.as_ref()?["resources"][name];
+            (limit["remaining"] == 0).then(|| limit["reset"].as_u64())?
+        });
+    match used_up.max() {
+        Some(reset) => reset.saturating_sub(store::now()),
+        None => 1 << attempt.min(5),
+    }
 }
 
 fn spoke(dir: &Path, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
@@ -704,7 +716,7 @@ fn gh_call(dir: &Path, argv: &[&str], input: &[u8], retry: bool) -> Result<trans
         if out.success || !retry || !reading(argv) || !limited(&out, &stderr) || attempt >= TRIES {
             return Ok(out);
         }
-        let said = format!("{} {stderr}", String::from_utf8_lossy(&out.stdout));
+        let said = format!("{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
         pause(wait_for(dir, &said, attempt));
         attempt += 1;
     }
@@ -1186,31 +1198,13 @@ impl<'a> Hub<'a> {
     /// The first change with which a check fails on this computer. None if it fails
     /// without all of them, or if what it fails with is not ours to take back.
     fn culprit(&self, base: &str, head: &str, id: &str) -> Result<Option<String>> {
-        let Some(steps) = self.tree.steps(base, head, &[])? else {
+        let only = [id.to_owned()];
+        let fails = |commit: &str| Ok(!self.tree.failing(commit, &only)?.is_empty());
+        let Some(change) = self.tree.first(base, head, &fails)? else {
             return Ok(None);
         };
-        let only = [id.to_owned()];
-        let fails =
-            |n: usize| Ok::<_, anyhow::Error>(!self.tree.failing(&steps[n], &only)?.is_empty());
-        let (mut low, mut high) = (0, steps.len() - 1);
-        if !fails(high)? || fails(low)? {
-            return Ok(None);
-        }
-        // It passes with the first `low` of them, and fails with the first `high`.
-        while high - low > 1 {
-            let at = (low + high) / 2;
-            if fails(at)? {
-                high = at;
-            } else {
-                low = at;
-            }
-        }
-        let made = self.tree.every(&format!("{base}..{head}"))?;
-        Ok(made
-            .into_iter()
-            .nth(high - 1)
-            .filter(|(_, text)| text.contains("\nSpool-Job: "))
-            .map(|(change, _)| change))
+        let text = self.tree.text(&["show", "-s", "--format=%B", &change])?;
+        Ok(text.contains("\nSpool-Job: ").then_some(change))
     }
 
     fn send_head(&self, d: &mut Delivery, head: &str, seen: Option<&str>) -> Result<()> {
@@ -1278,7 +1272,9 @@ impl<'a> Hub<'a> {
                 .log
                 .iter()
                 .find(|c| c.commit.as_deref() == Some(commit));
-            if let Some(issue) = change.and_then(|c| c.issue) {
+            // Taken back since then, also if that only goes out with the next request.
+            let kept = |c: &&Change| !self.log.iter().any(|other| other.takes_back(&c.job));
+            if let Some(issue) = change.filter(kept).and_then(|c| c.issue) {
                 body.push_str(&format!("\n\nCloses #{issue}"));
             }
         }
@@ -1535,10 +1531,11 @@ impl<'a> Hub<'a> {
         }
         let said = self.said(bad[0]);
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
+        let ids: Vec<_> = made.iter().map(|(change, _)| change.as_str()).collect();
         let mut last = vec![];
-        for (change, _) in &made {
-            if self.tree.files(change)?.iter().any(|f| mentions(&said, f)) {
-                last.push(change.clone());
+        for (change, files) in self.tree.files_of(&ids)? {
+            if files.iter().any(|file| mentions(&said, file)) {
+                last.push(change);
             }
         }
         let patches = self.tree.step_patches(&made)?;
@@ -2062,9 +2059,11 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         d.released = Some(commit.clone());
         d.last = Some((commit, store::now()));
         d.why = None;
+        d.fails = false;
     } else {
         let log = dir.join("shipped.log");
         d.why = Some(format!("{FOLLOW_UP}: see {}", log.display()));
+        d.fails = true;
         watch.next = Some(Instant::now() + RETRY);
     }
 }

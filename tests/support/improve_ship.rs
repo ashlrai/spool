@@ -1972,6 +1972,28 @@ fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
 
 #[cfg(unix)]
 #[test]
+fn a_release_that_fails_is_not_forgotten_while_the_next_request_is_open() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0,"then":["false"]}}));
+    f.ci("SUCCESS");
+    f.round();
+    f.until("merged", json!(1));
+    let done = f.until("fails", json!(true));
+    assert_eq!(done["delivery"]["released"], Value::Null);
+
+    // The next change goes out, and its checks run.
+    f.ci("");
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    f.changes(LISTED, test, "Take the mean of a generator.");
+    f.round();
+    f.until("stage", json!("checking"));
+    let done = f.pass();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+    assert_eq!(done["delivery"]["fails"], true, "{done}");
+}
+
+#[cfg(unix)]
+#[test]
 fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));
@@ -2006,7 +2028,7 @@ fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));
     let pulls = |open: Value, merged: Value| {
-        let all = json!({"open":{"nodes":open},"merged":{"nodes":merged}});
+        let all = json!({"nameWithOwner":"acme/app","open":{"nodes":open},"merged":{"nodes":merged}});
         fs::write(f.root().join("pulls"), all.to_string()).unwrap();
     };
     pulls(
@@ -2017,7 +2039,7 @@ fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
     f.pass();
     assert_eq!(f.json(&["analytics"])["requests"], Value::Null);
     // As if that had been five minutes ago.
-    let file = f.root().join(".spool/queue/requests.json");
+    let file = f.root().join(".spool/queue/requests/acme--app.json");
     let mut seen: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(seen["requests"]["3"]["waits"], "conflict");
     seen["looked"] = json!(seen["looked"].as_u64().unwrap() - 300);

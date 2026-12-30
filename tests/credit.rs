@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const DAY: u64 = 86_400;
@@ -13,14 +13,20 @@ const WORKER: &str = r#"
 import json, sys
 from pathlib import Path
 root = Path(__file__).parent
-assert json.load(sys.stdin)["role"] == "writer"
+role = json.load(sys.stdin)["role"]
+if "gone" in sys.argv:
+    print(json.dumps(dict(version=1, status="uncertain", stage="transport")))
+    sys.exit(70)
+if (root / "refuses").exists():
+    print(json.dumps(dict(version=1, status="quota_paused")))
+    sys.exit(75)
 with (root / "calls").open("a") as log:
     print("call", file=log)
 print((root / "used").read_text(), file=sys.stderr)
 wrong = root / "wrong"
 code = "wrong" if wrong.exists() else "fixed"
 wrong.unlink(missing_ok=True)
-print(json.dumps(dict(brief="done", edits=dict(code=code))))
+print(json.dumps(dict(brief="done", edits=dict(code=code) if role == "writer" else {})))
 "#;
 
 struct Fixture(tempfile::TempDir);
@@ -209,6 +215,62 @@ fn a_call_takes_what_it_cost_from_the_credit() {
 }
 
 #[test]
+fn what_a_call_did_not_need_comes_back_also_when_another_one_is_lost() {
+    let f = Fixture::new();
+    let file = f.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["here"] = json!({"billing":"local","slots":2,"limit":100});
+    let worker = f.0.path().join("worker.py");
+    for name in ["plain", "gone"] {
+        pool["resources"][name] = json!({"command":["python3","-I","-S",worker,name],
+            "group":"here","units":1,"context_bytes":8192});
+    }
+    pool["actions"]["api"] = json!({"writer":"plain","readers":["api","gone"]});
+    fs::write(&file, pool.to_string()).unwrap();
+    let mission = f.0.path().join("mission.json");
+    let mut wants: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    wants["budget"] = json!(6);
+    fs::write(&mission, wants.to_string()).unwrap();
+
+    f.enter("$1", now() + 20 * DAY, &["--monthly"]);
+    let (fine, said) = f.run("first");
+    assert!(!fine && said.to_string().contains("gone"), "{said}");
+    assert_eq!(f.calls(), 1, "{said}");
+    assert_eq!(f.left(), 1_000_000 - 14_000);
+}
+
+#[test]
+fn a_refusal_without_a_time_does_not_put_a_credit_aside_until_it_ends() {
+    // The person can fill up one that is nearly used up.
+    for left in ["180", "1.50"] {
+        let f = Fixture::new();
+        f.enter(left, now() + 20 * DAY, &[]);
+        fs::write(f.0.path().join("refuses"), "").unwrap();
+        assert!(!f.run("refused").0);
+        let (_, usage) = f.cli(&["usage"]);
+        let until = usage["groups"]["anthropic"]["paused_until"].as_u64();
+        let until = until.unwrap_or_else(|| panic!("{usage}"));
+        assert!((now()..=now() + 300).contains(&until), "{left}: {until}");
+    }
+}
+
+#[test]
+fn the_pace_counts_the_calls_that_a_credit_covers() {
+    let f = Fixture::new();
+    let most = (8192 + 16_384) * 4 + 4096 * 20;
+    for (left, calls) in [("0.50", 500_000 / most), ("0.10", 0)] {
+        // An hour and a half, so that most of it is for the next one.
+        f.enter(left, now() + 5400, &[]);
+        let (_, usage) = f.cli(&["usage", "--pace"]);
+        let worker = &usage["pace"]["workers"]["api"];
+        assert_eq!(worker["funded"], calls, "{worker}");
+        let next = usage["pace"]["mix"]["calls"]["api"].as_u64().unwrap_or(0);
+        assert!(next <= calls, "{next}");
+        assert_eq!(next > 0, calls > 0);
+    }
+}
+
+#[test]
 fn nothing_goes_beyond_a_credit() {
     let f = Fixture::new();
     let later = now() + 20 * DAY;
@@ -338,6 +400,33 @@ fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
             .0
     );
     assert_eq!(f.calls(), 4);
+}
+
+#[test]
+fn a_correction_of_how_much_there_was_uses_nothing_up() {
+    let f = Fixture::new();
+    let ends = now() + 28 * DAY;
+    let enter = |of: &[&str]| {
+        let ends = ends.to_string();
+        let args = ["credit", "anthropic", "--left", "180", "--ends", &ends];
+        let (fine, said) = f.cli(&[&args[..], of].concat());
+        assert!(fine, "{said}");
+    };
+    // A tenth of it was gone before, which the first entry did not say.
+    enter(&[]);
+    std::thread::sleep(Duration::from_millis(1100));
+    enter(&["--of", "200"]);
+    let window = |name: &str| {
+        let (_, usage) = f.cli(&["usage"]);
+        usage["windows"]["anthropic-grant"][name].clone()
+    };
+    assert_ne!(window("gave_share"), true, "{}", window("summary"));
+    assert!(f.run("first").0);
+    // It was not that much either. Nothing came back, so no new time began.
+    std::thread::sleep(Duration::from_millis(1100));
+    enter(&["--of", "190"]);
+    let kept = fs::read_to_string(f.0.path().join(".spool/usage.jsonl")).unwrap();
+    assert!(!kept.contains("ended_at"), "{kept}");
 }
 
 #[test]

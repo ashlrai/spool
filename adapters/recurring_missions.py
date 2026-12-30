@@ -23,8 +23,11 @@ work. Prechecks run with the schedules file's folder as working directory.
 Due times and the last job live in a state file, so restarts, long sleeps and
 repeated missed times still give at most one job at a time.
 
+`spool queue schedule FILE` runs this, and `spool service start` keeps that going.
+
 Events go to standard output and name no text of your files. If the queue
-refuses a mission, what it says about it goes to standard error.
+refuses a mission, what it says about it goes to standard error, and so does
+which schedule is not right.
 """
 
 import argparse
@@ -120,11 +123,27 @@ def at_seconds(text):
     return int(found[1]) * 3600 + int(found[2]) * 60
 
 
-def schedule(data, folder):
+class Asked(dict):
+    """Knows what was looked at last, so that a mistake can be named."""
+
+    last = None
+
+    def __getitem__(self, key):
+        self.last = key
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        self.last = key
+        return super().get(key, default)
+
+
+def schedule(data, folder, number):
     try:
         require(type(data) is dict)
-        name, mission = data["name"], data["mission"]
+        data = Asked(data)
+        name = data["name"]
         require(type(name) is str and NAME.fullmatch(name))
+        mission = data["mission"]
         require(type(mission) is str and mission and "\x00" not in mission)
         sha = data["mission_sha256"]
         require(type(sha) is str and SHA.fullmatch(sha))
@@ -172,6 +191,9 @@ def schedule(data, folder):
             out.weekday = WEEKDAYS[when["weekday"].lower()]
         return out
     except (ValueError, KeyError, TypeError):
+        about = getattr(data, "last", None)
+        about = f'"{about}" is missing or wrong' if about else "it is no object"
+        print(f"schedule {number}: {about}", file=sys.stderr, flush=True)
         raise Refused("invalid", "schedule") from None
 
 
@@ -186,7 +208,7 @@ def load(path):
         require(len(raw) <= MAX)
         items = decode(raw)["schedules"]
         require(type(items) is list and len(items) <= 256)
-        schedules = [schedule(item, path.parent) for item in items]
+        schedules = [schedule(item, path.parent, at) for at, item in enumerate(items, 1)]
         require(len({item.name for item in schedules}) == len(schedules))
         return schedules
     except Refused:
@@ -345,12 +367,12 @@ def submit(app, item, job):
     return receipt, 0, None, True
 
 
-def say(app, item, reason, code=0):
+def say(app, item, reason, code=0, **more):
     """Record why a run was skipped, once per reason."""
     if app.said.get(item.name) == (reason, code):
         return
     app.said[item.name] = (reason, code)
-    fields = dict(schedule=item.name, reason=reason)
+    fields = dict(schedule=item.name, reason=reason, **more)
     if code:
         fields["code"] = code
     event("skipped", **fields)
@@ -361,6 +383,14 @@ def process(app, item, entry, now):
     if not item.enabled:
         say(app, item, "disabled")
         return False
+    if (sha := mission_sha(item.mission)) != item.sha:
+        # The mission the owner approved is gone. Stop until it is approved again,
+        # and say so before its time, when they may still be there to do that.
+        if sha is None:
+            say(app, item, "mission_unreadable")
+        else:
+            say(app, item, "mission_changed", mission_sha256=sha)
+        return False
     due = latest_due(item, now)
     if due is None or entry.get("due", 0) >= due:
         return False
@@ -369,10 +399,6 @@ def process(app, item, entry, now):
         entry["due"] = due
         say(app, item, "missed")
         return True
-    if (sha := mission_sha(item.mission)) != item.sha:
-        # The mission the owner approved is gone. Stop until it is approved again.
-        say(app, item, "mission_unreadable" if sha is None else "mission_changed")
-        return False
     day = local_day(item, now)
     if entry.get("day") == day and entry.get("runs", 0) >= item.limit:
         say(app, item, "daily_limit")

@@ -252,7 +252,7 @@ impl Task {
     }
 
     fn meter_keys(&self, pool: &Pool, permissions: &Permissions) -> Result<BTreeSet<String>> {
-        let left = u64::from(self.mission.budget).saturating_sub(self.entry.units);
+        let left = u64::from(self.mission.budget).saturating_sub(self.entry.counted());
         Ok(self
             .candidates(pool, permissions)?
             .into_iter()
@@ -387,8 +387,12 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         Status::Verified | Status::Failed | Status::Unanswered
     ) {
         // A result that cannot be kept neither voids a repair nor repeats it.
-        let _ = outcomes::keep(engine, &e.id, rec);
-        e.evidence_recorded = options.learn && outcomes::proof(engine.pool, engine, rec).is_some();
+        // One whose check proves nothing says nothing about its agent either.
+        if e.proves() {
+            let _ = outcomes::keep(engine, &e.id, rec);
+            let proof = || outcomes::proof(engine.pool, engine, rec);
+            e.evidence_recorded = options.learn && proof().is_some();
+        }
     }
     Ok(())
 }
@@ -536,12 +540,7 @@ fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry
             .map(|k| pool.resources[k].group.clone())
             .collect()
     };
-    if queue
-        .checking
-        .lock()
-        .expect("runs between calls")
-        .contains(&e.run)
-    {
+    if queue.is_checked(&e.run) {
         // Another try may still come and is paid for. It takes the next place.
         return;
     }
@@ -590,6 +589,12 @@ fn prepare(
         }
     };
     if e.binding.is_none() {
+        let job = (&task.mission, &task.files);
+        if super::split::goes_on(queue, e)?
+            || super::split::unpaid(queue, pool, &opts.permissions, job, e)?
+        {
+            return Ok(None);
+        }
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
             queue.defer(e, Status::Held, "run_conflict", None)?;
@@ -662,7 +667,19 @@ fn prepare(
                     // Time changes nothing about that, only a person.
                     NOBODY
                 };
-                let why = nobody.to_string();
+                let mut why = nobody.to_string();
+                if reason == "no_eligible_route"
+                    && crate::engine::compact_input_size(&why).is_some()
+                    && let Some(more) = super::split::too_poor(
+                        pool,
+                        &opts.permissions,
+                        queue,
+                        (&task.mission, &engine.files),
+                        e,
+                    )?
+                {
+                    why = format!("{why}\n{more}");
+                }
                 let blocked = queue.defer(e, Status::Blocked, reason, Some(why.clone()))?;
                 if reason == "no_eligible_route" {
                     super::split::begin(
@@ -844,9 +861,7 @@ impl Blocked {
             if engine.allowed(key).is_err() {
                 continue;
             }
-            if resource.probe
-                && let Some(rest) = crate::rests::until(ledger, key, at)
-            {
+            if let Some(rest) = crate::rests::until(ledger, key, at) {
                 latest = latest.min(rest.until);
             }
             let id = &resource.group;
@@ -1467,9 +1482,19 @@ fn consume(
     // A job that is only checked needs no agent, and one that waits for a busy agent has
     // none. If as many of them are here as agents work, more answers would not help.
     // Who asks for one at a time wants each to know how the last one went.
+    // The jobs that an older shift still finishes count too, where somebody said how many.
+    let older = Cell::new(0);
+    let count_older = |elsewhere: &finishing::Inventory| {
+        older.set(opts.jobs.map_or(0, |_| elsewhere.len()));
+        let most = opts
+            .jobs
+            .map(|jobs| usize::from(jobs).saturating_sub(older.get()));
+        queue.agents().most = most;
+    };
+    count_older(&queue.finishing());
     let room = |active: &[Slot]| {
-        let most = most_now.get();
-        let all = if opts.jobs == Some(1) { 1 } else { 2 * most };
+        let most = most_now.get().saturating_sub(older.get());
+        let all = if opts.jobs == Some(1) { most } else { 2 * most };
         let works = |slot: &&Slot| queue.has_agent(&slot.entry.run);
         most.saturating_sub(active.iter().filter(works).count())
             .min(all.saturating_sub(active.len()))
@@ -1501,6 +1526,7 @@ fn consume(
                 let handle = &active[i].handle;
                 if handle.is_finished() || ready.contains(&handle.thread().id()) {
                     let slot = active.swap_remove(i);
+                    queue.agents().forget(&slot.entry.run);
                     let receipt = slot
                         .handle
                         .join()
@@ -1569,9 +1595,9 @@ fn consume(
                 // Say so where everyone looks, unless somebody deleted it all.
                 if queue.dir.exists() {
                     let _edit = queue.edit()?;
-                    // An update lets a new shift start while these jobs finish.
-                    let hand_over = crate::service::handover::wanted(queue.state);
-                    queue.drain(false, hand_over)?;
+                    // Only a kept shift hears this. The next one has another version or other
+                    // options, or its supervisor is gone. It starts while these jobs finish.
+                    queue.drain(false, true)?;
                 }
             }
             let handing_back = handback()?;
@@ -1585,7 +1611,12 @@ fn consume(
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
             // Every place waits for the last job, so each stops after the call that runs.
             // The next version goes on with it, or the next round of a shift that is kept.
-            let round = !ends && timed && Instant::now() >= end && crate::service::goes_on();
+            // A shift that only finishes its jobs would keep all others from that round.
+            let goes_on = match finishing.is_some() {
+                true => crate::service::kept(),
+                false => !ends && crate::service::goes_on(),
+            };
+            let round = timed && Instant::now() >= end && goes_on;
             queue.changing.store(pause || round, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
@@ -1628,6 +1659,9 @@ fn consume(
                 tools = take_tools(queue.state)?;
             }
             looker.look(pool, queue.state, |ledger| idle(pool, ledger));
+            if opts.jobs.is_some() {
+                count_older(&queue.finishing());
+            }
             let cleaning = beside.disks.cleaning();
             // A new job, a new plan, a changed ledger or room on a disk is worth
             // a look at once.
@@ -1716,7 +1750,12 @@ fn consume(
                         }
                     }
                     while producers.len() < MAX_PRODUCERS {
-                        let Some(id) = queue.unrouted().pop_first() else {
+                        let next = {
+                            let mut left = queue.unrouted();
+                            left.retain(|id| producers.iter().all(|(name, _)| name != id));
+                            left.pop_first()
+                        };
+                        let Some(id) = next else {
                             break;
                         };
                         let last = id.clone();
@@ -1875,6 +1914,7 @@ fn consume(
                         ledger.early = standing.early.clone();
                         ledger.given = standing.given.clone();
                         ledger.last = standing.last.clone();
+                        ledger.unbegun = standing.unbegun.clone();
                         if no_more {
                             extra::only_fewer(&mut ledger);
                         }
@@ -2061,6 +2101,7 @@ fn consume(
                             Map::new()
                         };
                         let mut ways = outcomes::ways(&planned, &ledger);
+                        queue.agents().runs.insert(task.entry.run.clone());
                         active.push(Slot {
                             entry: task.entry.clone(),
                             family: task.mission.family.clone(),
@@ -2111,10 +2152,11 @@ fn consume(
             }
             // A drain without an end waits only for room that is being made.
             let splitting = queue.split_busy() && !queue.paused()?;
+            let full = older.get() > 0 && room(&active) == 0 && !queue.paused()?;
             let over = if timed {
                 Instant::now() >= end
             } else {
-                !(left && cleaning) && source.current() && !splitting
+                !(left && cleaning) && source.current() && !splitting && !full
             };
             if active.is_empty() && producers.is_empty() && over && !holding {
                 break;

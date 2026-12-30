@@ -8,10 +8,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
+from worker import Steps
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -66,7 +68,7 @@ class HandsTests(unittest.TestCase):
 
     def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, worker=WORKER, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
-                       briefs=[], writable=["sum.py", "new.py"], feedback="", **more)
+                       briefs=[], writable=["sum.py", "new.py"], **{"feedback": "", **more})
         env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
         if apps:
             env["SPOOL_APPS"] = json.dumps(apps)
@@ -128,6 +130,27 @@ class HandsTests(unittest.TestCase):
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
         self.assertEqual(self.git("log", "--format=%s").split(), ["First"])
 
+    def test_a_project_of_somebody_else_is_copied_when_this_person_trusts_it(self):
+        # Git's own tests say with this variable that a folder belongs to somebody else.
+        # The copy belongs to whoever makes it.
+        git = self.bin / "git"
+        git.write_text(f"""#!/bin/sh
+[ "$1" = -C ] && [ "$2" != '{self.repo}' ] || export GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+exec {shutil.which("git")} "$@"
+""")
+        git.chmod(0o755)
+        self.git("config", "safe.directory", "*")  # Of itself it cannot say so.
+        for trusts, copied in (("", False), ("~/other", False), ("~/repo", True), ("*", True)):
+            with self.subTest(trusts):
+                (self.home / ".gitconfig").write_text(f"[safe]\n\tdirectory = {trusts}\n")
+                # The computers of GitHub trust everything in the settings of the system.
+                env = {"GIT_CONFIG_NOSYSTEM": "1"}
+                probe = self.start("pass", options=("--probe",), env=env)
+                self.assertEqual(json.loads(probe.stdout)["evidence"], "cli_present" if copied else "project_invalid")
+                done = self.start("pathlib.Path('sum.py').write_text('a + b\\n')", env=env)
+                self.assertEqual(done.returncode == 0, copied, done.stderr)
+                self.assertEqual(bool(self.seen), copied)
+
     def test_every_agent_stays_in_its_sandbox_without_connectors(self):
         wanted = {
             "grok": ["--sandbox workspace", "--deny MCPTool(*)"],
@@ -142,6 +165,16 @@ class HandsTests(unittest.TestCase):
             self.assertNotIn('"run" tool', self.seen["said"])
             # Grok's windows can share a background service, which goes on after the call.
             self.assertEqual(self.seen["env"].get("GROK_SHARED_DAEMON"), "0" if agent == "grok" else None)
+
+    def test_the_agent_gets_no_details_of_the_ssh_session(self):
+        # Over SSH the worker looks here first.
+        (self.home / ".local").mkdir()
+        (self.home / ".local/bin").symlink_to(self.bin)
+        ssh = {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22", "SSH_CLIENT": "192.0.2.1 1234 22",
+               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock"}
+        self.assertEqual(self.work("pathlib.Path('new.py').write_text('x')", env=ssh)[0], 0)
+        self.assertFalse(ssh.keys() & self.seen["env"].keys())
+        self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
 
     def test_an_effort_for_one_call_counts_more_than_the_one_around_it(self):
         do, around = "pathlib.Path('new.py').write_text('x')", {"CLAUDE_CODE_EFFORT_LEVEL": "low"}
@@ -263,6 +296,69 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
 
+    def test_a_streamed_reply_only_adds_up_new_token_counts(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.talks, steps.write = True, True, lines.append
+        message = dict(id="a", content=[dict(type="text", text="x")], usage=dict(input_tokens=5))
+        with patch.object(steps, "used", wraps=steps.used) as used:
+            for n in range(100):
+                steps.feed(dict(type="assistant", timestamp_ms=n, message=message))
+                steps.flush()
+            steps.feed(dict(type="result", usage=dict(input_tokens=5, output_tokens=2)))
+            steps.close()
+        self.assertEqual(used.call_count, 2)
+        self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
+        self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
+
+    def test_the_trace_counts_tokens_without_a_final_newline(self):
+        done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["tokens"], 7)
+        used = [step["used"] for step in map(json.loads, done.stderr.splitlines()) if "used" in step]
+        self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
+
+    def test_work_without_a_last_word_is_still_checked(self):
+        for agent in ("claude", "codex", "grok"):
+            with self.subTest(agent):
+                code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n'); text = ''", agent)
+                self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
+                self.assertEqual(reply["brief"], "The agent said nothing about its changes.")
+                # Neither words nor work.
+                self.assertEqual(self.work("text = ''", agent)[0], 68)
+        # Codex then has no message at all.
+        code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n'); print = lambda line, show=print: 'agent_message' in line or show(line)", "codex")
+        self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
+
+    def test_an_odd_name_or_letter_costs_no_work(self):
+        fix = "pathlib.Path('sum.py').write_text('a + b\\n'); "
+        for odd, brief in (
+            # A Mac takes no such name.
+            *[("open(b'caf\\xe9.txt', 'w').close()", "Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: caf\ufffd.txt")] * (not MAC),
+            ("text = 'Done \\ud83d'", "Done \ufffd"),
+        ):
+            with self.subTest(odd):
+                code, reply = self.work(fix + odd, "claude")
+                self.assertEqual((code, reply.get("edits"), reply.get("brief")), (0, {"sum.py": "a + b\n"}, brief))
+
+    @unittest.skipIf(MAC, "a Mac takes no such name")
+    def test_an_agent_starts_in_a_project_with_an_odd_name(self):
+        (self.repo / os.fsdecode(b"caf\xe9.txt")).write_text("")
+        self.git("add", "-A")
+        self.git("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Second")
+        (self.repo / "build").write_text("")
+        code, reply = self.work("pathlib.Path('sum.py').write_text('b')", options=("--carry", "build"))
+        self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "b"}), reply)
+
+    def test_only_a_second_attempt_hears_that_one_was_not_accepted(self):
+        for stage, more, first in ("baseline", {}, True), ("retry", {}, False), ("baseline", dict(proposal_rejections=["It was cut off."]), False):
+            with self.subTest(stage, more=more):
+                self.work("pass", feedback=json.dumps(dict(version=1, stage=stage, hints=["The sum is wrong."], **more)))
+                self.assertIn("The sum is wrong.", self.seen["said"])
+                self.assertEqual("The last attempt was not accepted" in self.seen["said"], not first)
+                self.assertEqual("before anything is changed" in self.seen["said"], first)
+
     def test_an_agent_that_needs_a_person_can_ask_and_leave_all_as_it_is(self):
         ask = "**Ask the operator:** May it be negative? I would say no.\n- yes\n- no"
         do = f"text = 'I looked.\\n\\n' + {ask!r}"
@@ -275,6 +371,30 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         code, reply = self.work(do)
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
         self.assertEqual(reply["brief"], "I looked.\n\nAlso changed, but not kept: tool.py\n\n" + ask)
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS does not tell whose a program is once its parent is gone")
+    def test_what_an_agent_forgot_ends_with_its_call(self):
+        other = subprocess.Popen(["sleep", "60"], cwd=self.repo, start_new_session=True, env=dict(os.environ, TMPDIR="/tmp/spool-other/t/scratch"))
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        do = """
+pathlib.Path('sum.py').write_text('a + b\\n')
+def start(words, **how):
+    return subprocess.Popen(["sh", "-c", "cd ~; " + words], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **how)
+start("sleep 60 & echo $! > server").wait()
+start("cat; sleep 1; echo > tidied", stdin=subprocess.PIPE)  # Such as a server for its tools, which ends after it.
+"""
+
+        def one(copy, agent, end, wanted):
+            code, reply = copy.work(do + end, agent)
+            copy.assertEqual((code, reply.get("edits")), wanted)
+            copy.assertTrue(copy.gone("server"))
+            copy.assertTrue((copy.home / "tidied").exists())
+
+        good = "", (0, {"sum.py": "a + b\n"})
+        cases = ("claude", *good), ("codex", *good), ("grok", *good), ("claude", "'FAIL'", (68, None))
+        together.cases(self, [({"case": case}, lambda copy, case=case: one(copy, *case)) for case in cases])
+        self.assertIsNone(other.poll())  # Not of this call.
 
     def test_nothing_the_agent_leaves_for_git_runs(self):
         # It would run without the agent's sandbox, as the person.
@@ -396,12 +516,15 @@ pathlib.Path('new.py').write_text('x')
 
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "SPOOL_KEYS": "2"}
+        given["SSLKEYLOGFILE"] = str(self.home / "keys")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
         env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
         self.assertNotIn("hunter2", env.values())
         self.assertNotIn("hunter2", self.seen["env"].values())
         self.assertNotIn("paid", env.values())
+        self.assertNotIn("SSLKEYLOGFILE", env)
+        self.assertNotIn("SSLKEYLOGFILE", self.seen["env"])
         self.assertEqual((env["SPOOL_PROJECT"], env["SPOOL_KEYS"], env["RUSTFLAGS"]), (str(self.repo), "2", "-g"))
         self.assertEqual(env["TMPDIR"], self.seen["env"]["TMPDIR"])
         self.assertEqual((self.home / "pwd").read_text().strip(), self.seen["cwd"])
@@ -528,6 +651,21 @@ pathlib.Path('new.py').write_text('x')
                 done = self.start("pass", agent, options=("--no-subagents", "--", "not-an-agent"))
                 self.assertEqual((done.returncode, done.stderr), (1, why))
                 self.assertIsNone(self.seen)
+
+    def test_at_rejects_a_revision_starting_with_a_dash(self):
+        done = self.start("pass", options=("--at=--all",))
+        why = "--at needs a commit or branch without a leading dash\n"
+        self.assertEqual((done.returncode, done.stderr), (1, why))
+        self.assertIsNone(self.seen)
+
+    def test_a_project_probe_rejects_a_range_of_commits(self):
+        done = self.start("pass", options=("--at", "HEAD..HEAD", "--probe"))
+        reply = json.loads(done.stdout)
+        self.assertEqual((reply["state"], reply["evidence"]), ("unavailable", "project_invalid"))
+
+    def test_project_accepts_a_path_under_home(self):
+        code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n')", options=("--project", "~/repo"))
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
 
 
 def load_tests(loader, tests, pattern):

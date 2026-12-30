@@ -55,7 +55,7 @@ for. A thing that is settled in another way goes from the list by itself.
 | The menu bar | The first few, below **Needs you**. A click opens that one in the app |
 | Your [phone](phone.md) | It is the first page while something waits |
 | A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
-| A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words |
+| A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words. If it asks for a number, write the number itself |
 
 Where an answer can be taken back, **Undo** stands beside the line that says what was
 done, and `spool inbox answer ID undo` does the same. One Undo takes back all that one
@@ -155,7 +155,8 @@ the agent is not shown.
 
 When nothing waits, Home says so in one line. Below it stands what came out since
 you left, and then what the leader decided, with **Undo**. Undo asks you the
-question and tells the job that the answer no longer holds. An agent's process
+question and tells the job that the answer no longer holds. You can then give the
+same answer or another one. An agent's process
 still answers nothing: `SPOOL_WORKER` cannot answer or undo.
 
 ## Be told while you look elsewhere
@@ -178,7 +179,7 @@ a button in the notification itself. An iPhone shows no such button.
 
 - Something new waits a minute for more to come, and then nothing follows for ten minutes.
 - You hear of each thing once. On a Mac the notification goes once nothing of it waits any
-  more, on a phone when you open the page.
+  more or you open another factory, on a phone when you open the page.
 - **Only what a job waits for** leaves out the rest.
 - In **Quiet hours** you hear nothing. What still waits afterwards is told then.
 
@@ -218,6 +219,7 @@ Ask the operator: Which name should the option get? I would take quiet.
 
 An agent that gave no change along with its question gets the job again once you
 answered. With a change, its job goes on, and your answer comes with the next attempt.
+Behind the first words there has to be a question. "None" or "No questions" asks nothing.
 
 ```sh
 spool ask "Which name should the option get? I would take quiet." --choice quiet --choice silent --from builder

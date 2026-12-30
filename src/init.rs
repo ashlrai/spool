@@ -1,11 +1,12 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
 use crate::kit;
 use crate::quota::Window;
-use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
+use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash, identifier};
 use crate::store::save;
 use crate::transport::{self, PYTHON};
-use crate::{agents, factories, map, meter};
+use crate::{agents, factories, map, meter, show};
 use anyhow::{Context, Result, ensure};
+use clap::builder::{PossibleValue, PossibleValuesParser};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -37,7 +38,7 @@ pub struct Options {
     )]
     peers: Vec<String>,
     /// Configure collectors or dashboard windows without contacting providers.
-    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","grok-cli","glm","muse","devin-pro","devin-max","devin-max-cli","openai","anthropic"])]
+    #[arg(long, value_delimiter = ',', value_parser = profiles())]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
     #[arg(long, requires = "limits")]
@@ -87,7 +88,7 @@ pub struct Options {
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
-    /// Show a pack of mission templates. Nothing in the pack runs.
+    /// Show what a pack of mission templates would run and write. Makes nothing.
     #[arg(long, value_name = "PACK")]
     pack: Option<PathBuf>,
     /// The sha256 that showing the pack printed. Copies that pack into the new kit.
@@ -115,6 +116,8 @@ const CLAUDE_USAGE: [(&str, &str); 2] = [
         include_str!("../adapters/claude-usage/package-lock.json"),
     ),
 ];
+/// Calls of an account whose limits nobody reads, until a person changes that.
+const FEW: u64 = 5;
 const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"import os
@@ -134,6 +137,33 @@ except OSError:
     raise SystemExit(2)
 raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)
 "#;
+
+/// What `--track` takes. The names with `dual` are from when a person had to know how many
+/// limits a plan has. They still work, and nobody has to choose between them any more.
+fn profiles() -> PossibleValuesParser {
+    const NAMES: [&str; 18] = [
+        "codex",
+        "codex-dual",
+        "agy",
+        "claude",
+        "claude-web",
+        "claude-cli",
+        "claude-cli-dual",
+        "duet",
+        "fable",
+        "grok",
+        "grok-cli",
+        "glm",
+        "muse",
+        "devin-pro",
+        "devin-max",
+        "devin-max-cli",
+        "openai",
+        "anthropic",
+    ];
+    let name = |name: &'static str| PossibleValue::new(name).hide(name.ends_with("-dual"));
+    PossibleValuesParser::new(NAMES.map(name))
+}
 
 fn own_limit(text: &str) -> Result<(String, Window), String> {
     let (id, rest) = text.split_once('=').unwrap_or_default();
@@ -570,9 +600,10 @@ fn console_worker(
     let group = pool
         .groups
         .entry("anthropic".into())
-        .or_insert_with(|| group("credit", 5));
+        .or_insert_with(|| group("credit", FEW));
     ensure!(group.billing == "credit", "anthropic needs credit billing");
-    if all_in {
+    // What is left of the credit bounds it then. A limit of the person's own stays.
+    if all_in && group.limit == FEW {
         group.limit = crate::spec::unlimited();
     }
     if group.windows.is_empty() {
@@ -646,12 +677,15 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             _ => None,
         })
         .context("the pool has no worker.py of this computer")?;
+    // As in a new factory. There a plan has no limit but its own.
+    let mut groups = pool.groups.values();
+    let all_in = groups.any(|g| !g.windows.is_empty() && g.limit == crate::spec::unlimited());
     console_worker(
         &mut pool,
         [&python, &script],
         &state.join(CONSOLE),
         model,
-        false,
+        all_in,
     )?;
     pool.validate()?;
     let mut original: Value = crate::spec::read(path)?;
@@ -666,10 +700,15 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             && let Some(value) = configured[part].get(id)
         {
             original[part][id] = value.clone();
-        } else if part == "groups"
-            && original[part][id]["windows"] != configured[part][id]["windows"]
-        {
-            original[part][id]["windows"] = configured[part][id]["windows"].clone();
+        } else if part == "groups" {
+            let group = original[part][id].as_object_mut().context("no group")?;
+            for key in ["windows", "limit"] {
+                // The file names no limit where there is none.
+                match configured[part][id].get(key) {
+                    Some(value) => group.insert(key.into(), value.clone()),
+                    None => group.remove(key),
+                };
+            }
         }
     }
     let folder = console_folder(state)?;
@@ -677,8 +716,17 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
         let _ = fs::remove_dir(folder);
         return Err(error);
     }
-    Ok(json!({"connected":[CONSOLE],"pool":path,"contacted":false,
-        "summary":"Run `spool access --sign-in claude-console`, then enter the credit. Restart any running shift."}))
+    let mut summary =
+        "Run `spool access --sign-in claude-console`, then enter the credit. Restart \
+        any running shift."
+            .to_owned();
+    let limit = pool.groups["anthropic"].limit;
+    if limit < crate::spec::unlimited() {
+        summary += &format!(
+            " It stops after {limit} calls. To change that, edit the `limit` of `anthropic` in the pool."
+        );
+    }
+    Ok(json!({"connected":[CONSOLE],"pool":path,"contacted":false,"summary":summary}))
 }
 
 struct KitCleanup {
@@ -831,11 +879,12 @@ pub fn init(options: Options) -> Result<Value> {
         pack,
         expect,
     } = options;
-    let shown = pack
-        .as_ref()
-        .map(|pack| pack_report(pack, None))
-        .transpose()?;
-    if let (Some(shown), Some(expect)) = (&shown, &expect) {
+    if let Some(pack) = &pack {
+        let shown = pack_report(pack, None)?;
+        let Some(expect) = &expect else {
+            let summary = pack_words(&shown);
+            return Ok(json!({"version":1, "pack":shown, "summary":summary}));
+        };
         ensure!(
             shown["sha256"].as_str() == Some(expect.as_str()),
             "the pack changed since it was shown"
@@ -1112,8 +1161,8 @@ pub fn init(options: Options) -> Result<Value> {
         .collect();
     for &id in &own {
         let need = match id.as_str() {
-            "opus" => "claude-cli or claude-cli-dual",
-            "fable" => "claude-cli or claude-cli-dual with fable",
+            "opus" => "claude-cli",
+            "fable" => "claude-cli,fable",
             "devin" => "devin-pro, devin-max or devin-max-cli",
             "grok" => "grok or grok-cli",
             _ => id.as_str(),
@@ -1241,7 +1290,7 @@ pub fn init(options: Options) -> Result<Value> {
     save(&root.join("pool.json"), &pool.file()?)?;
     let installed = match (&pack, &expect) {
         (Some(pack), Some(expect)) => Some(pack_report(pack, Some((&root.join("pack"), expect)))?),
-        _ => shown,
+        _ => None,
     };
     cleanup.armed = false;
     factories::remember(&root.join("pool.json"), &pool);
@@ -1283,6 +1332,19 @@ pub fn init(options: Options) -> Result<Value> {
     for step in &steps {
         write!(summary, "\n{}:\n  {}\n", step.why, step.argv.join(" "))?;
     }
+    if let Some(pack) = &installed {
+        summary += "\nThe pack is in the folder pack. These add its jobs:\n";
+        for mission in pack["missions"].as_array().into_iter().flatten() {
+            let file = format!("pack/{}", mission["file"].as_str().unwrap_or_default());
+            let id = mission["id"].as_str().filter(|id| identifier(id).is_ok());
+            writeln!(
+                summary,
+                "  spool queue add {} --id {}",
+                pasted(&file),
+                id.unwrap_or("NAME")
+            )?;
+        }
+    }
     let mut result = json!({
         "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
@@ -1295,6 +1357,45 @@ pub fn init(options: Options) -> Result<Value> {
         result["pack"] = pack;
     }
     Ok(result)
+}
+
+/// A word for a shell. Somebody else can have named the file.
+fn pasted(word: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+    if word.chars().all(bare) {
+        word.to_owned()
+    } else {
+        quoted(Path::new(&show::plain(word)))
+    }
+}
+
+/// What a pack would run and write, for a person who has to say whether it may.
+fn pack_words(shown: &Value) -> String {
+    let words = |value: &Value| show::line(value.as_str().unwrap_or_default());
+    let about = &shown["pack"];
+    let mut text = format!(
+        "{} {} by {}, license {}, {} files\nNothing was made, and nothing in it ran.\n",
+        words(&about["name"]),
+        words(&about["version"]),
+        words(&about["author"]),
+        words(&about["license"]),
+        shown["file_count"]
+    );
+    for mission in shown["missions"].as_array().into_iter().flatten() {
+        text += &format!("\n{}\n", words(&mission["file"]));
+        for command in mission["commands"].as_array().into_iter().flatten() {
+            let argv = command.as_array().into_iter().flatten();
+            let argv = show::command(argv.filter_map(Value::as_str));
+            text += &format!("  runs    {argv}\n");
+        }
+        for path in mission["writable"].as_array().into_iter().flatten() {
+            text += &format!("  writes  {}\n", words(path));
+        }
+    }
+    let hash = words(&shown["sha256"]);
+    text + &format!(
+        "\nTo make a factory with it, give the same command again with\n  --expect {hash}\n"
+    )
 }
 
 fn pack_report(pack: &Path, install: Option<(&Path, &str)>) -> Result<Value> {
@@ -1372,10 +1473,7 @@ mod tests {
         assert!(pool.resources["agy"].disabled);
         assert_eq!(pool.groups["agy"].windows, ["google-short", "google-week"]);
         assert_eq!(pool.groups["agy"].limit, 5);
-        assert_eq!(
-            pool.groups["codex"].windows,
-            ["codex-primary", "codex-secondary"]
-        );
+        assert_eq!(pool.groups["codex"].windows, ["codex-short", "codex-week"]);
         assert_eq!(
             pool.groups["claude"].windows,
             ["claude-short", "claude-week"]
@@ -1386,7 +1484,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_profiles_require_all_reported_windows() -> Result<()> {
+    fn a_codex_profile_asks_for_every_limit_a_plan_can_have() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         for profile in ["codex", "codex-dual"] {
             let dir = tmp.path().join(profile);
@@ -1399,11 +1497,8 @@ mod tests {
             let collector = json!(pool.collectors["codex"]);
             let command = collector["command"].as_array().unwrap();
             assert!(command.contains(&json!("--require-complete")));
-            assert!(command.contains(&json!("primary=codex-primary")));
-            assert_eq!(
-                command.contains(&json!("secondary=codex-secondary")),
-                profile == "codex-dual"
-            );
+            assert!(command.contains(&json!("primary=codex-short")));
+            assert!(command.contains(&json!("secondary=codex-week")));
             assert_eq!(collector["windows"], json!(pool.groups["codex"].windows));
         }
         Ok(())
@@ -1897,11 +1992,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir()?;
-        for (profile, dual, fable) in [
-            ("claude-cli", false, false),
-            ("claude-cli-dual", true, false),
-            ("claude-cli,fable", false, true),
-            ("fable,claude-cli-dual", true, true),
+        for (profile, fable) in [
+            ("claude-cli", false),
+            ("claude-cli-dual", false),
+            ("claude-cli,fable", true),
+            ("fable,claude-cli-dual", true),
         ] {
             let dir = temp.path().join(format!("kit {profile}"));
             let kit = cli_init(&dir, &["--track", profile])?;
@@ -1925,13 +2020,8 @@ mod tests {
                 fs::read_to_string(dir.join(".gitignore"))?.contains("claude-usage/node_modules/")
             );
             let path = reader.join("read.mjs");
-            let mut command = vec!["node", path.to_str().unwrap()];
-            let mut windows = vec![];
-            if dual {
-                command.push("--dual");
-                windows.push("claude-short");
-            }
-            windows.push("claude-week");
+            let mut command = vec!["node", path.to_str().unwrap(), "--dual"];
+            let mut windows = vec!["claude-short", "claude-week"];
             assert_eq!(pool.groups["claude"].windows, windows);
             assert_eq!(pool.groups["claude"].limit, 5);
             if fable {

@@ -15,7 +15,7 @@ use crate::{
     },
     overview, report, show,
     spec::{Action, InputSizes, Map, Mission, Pool, Reply, hash, identifier, left_of_limit, read},
-    store::{Ledger, Record, lock, lock_run, now, run_dir, save},
+    store::{Ledger, Record, holds, lock, lock_run, now, run_dir, save},
     team::{Focus, Focused},
     transport::object,
 };
@@ -352,13 +352,16 @@ pub(crate) fn look(e: &Engine, rec: &mut Record, now: Attempt, asked: &[String])
             continue;
         };
         let mut text = text.clone();
-        while text.to_string().len() > room / 2 && shorter(&mut text) {}
+        while text.to_string().len() > room / 2 && shorter(asked, &mut text) {}
         let says = match asked.as_str() {
             NEWS => "What is new in the tools",
             NOTES => "What the team shares",
             _ => "Earlier answers",
         };
-        if text.to_string().len() <= room / 2 {
+        let none = text.as_array().is_some_and(Vec::is_empty);
+        if none || text.to_string().len() > room / 2 {
+            others.push(json!({"asked":asked, "error":"there is no room for it in this turn"}));
+        } else {
             others.push(json!({"asked":asked, "says":says, SAID:text}));
             quotes = true;
         }
@@ -391,8 +394,32 @@ pub(crate) fn look(e: &Engine, rec: &mut Record, now: Attempt, asked: &[String])
     rec.event(now.dir, "looked", detail)
 }
 
-/// Leaves out one of the notes of a team, as long as there is one.
-fn shorter(notes: &mut Value) -> bool {
+/// The beginning of a text, with no letter cut in two.
+fn begins(text: &str, most: usize) -> &str {
+    let mut end = text.len().min(most);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Leaves out a part of this, as long as there is one: the oldest news or answer, or one
+/// of the notes of a team.
+fn shorter(asked: &str, notes: &mut Value) -> bool {
+    if let Some(all) = notes.as_array_mut() {
+        if let [Value::String(text)] = &mut all[..]
+            && text.len() > 200
+        {
+            text.truncate(begins(text, text.len() / 2).len());
+            text.push('…');
+            return true;
+        }
+        return match asked {
+            // The newest is the last one there, and the first one of the news.
+            EARLIER if !all.is_empty() => !all.remove(0).is_null(),
+            _ => all.pop().is_some(),
+        };
+    }
     ["memories", "handoffs"]
         .iter()
         .any(|key| notes[key].as_array_mut().and_then(Vec::pop).is_some())
@@ -503,6 +530,16 @@ fn fleet(data: &Value) -> Value {
 fn u8_is_zero(n: &u8) -> bool {
     *n == 0
 }
+
+/// No writer that may have this message can read so much at once. Another one can still fit.
+#[derive(Debug)]
+pub(crate) struct TooLong;
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the complete message and fleet exceed the selected writers' context")
+    }
+}
+impl std::error::Error for TooLong {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -700,7 +737,7 @@ impl Snapshot {
             self.resources
                 .iter()
                 .any(|id| pool.resources[id].input_limit() >= size),
-            "the complete message and fleet exceed the selected writers' context"
+            TooLong
         );
         Ok(())
     }
@@ -733,7 +770,9 @@ impl Snapshot {
     fn fit_context(&mut self, pool: &Pool, context: Value) -> Result<()> {
         // What it asks the map needs room, too.
         let kept = usize::from(self.rounds) * 2 * LEAST;
-        self.fit(pool, "project_context", context, kept, shorter)
+        self.fit(pool, "project_context", context, kept, |notes| {
+            shorter(NOTES, notes)
+        })
     }
 
     /// Tell it that too, as far as it fits beside so many bytes for what comes later.
@@ -886,6 +925,7 @@ impl Snapshot {
             limits: Map::new(),
             revision: None,
             source: Default::default(),
+            programs: Default::default(),
         })
     }
 
@@ -1004,6 +1044,8 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
             record.candidate_sha256 == Some(hash(&files)?),
             "leader candidate drift"
         );
+        // What it was asked stands there too.
+        holds(&dir.join("candidate"), &files)?;
         Some(value)
     } else {
         None
@@ -1251,6 +1293,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1344,24 +1387,36 @@ fn permitted_all(pool: &Pool, state: &Path, jobs: &[Mission]) -> Result<Vec<Stri
     Ok(ids)
 }
 
-fn job_view(state: &Path, pool: &Path, job: &str) -> Result<(Mission, Value)> {
+fn job(state: &Path, job: &str) -> Result<(std::path::PathBuf, Mission)> {
     let dir = state.join("queue/jobs").join(job);
     let mission: Mission = read(&dir.join("mission.json"))?;
-    let root = pool.parent().unwrap_or(pool).join(&mission.root);
-    let mut files = Map::new();
-    for name in &mission.files {
-        if let Ok(text) = fs::read_to_string(root.join(name)) {
-            let mut end = text.len().min(2000);
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            files.insert(name.clone(), text[..end].to_owned());
+    // The queue keeps its own copy of what the job may read.
+    Ok((dir.join(&mission.root), mission))
+}
+
+/// The files of a job, each from its beginning, as far as there is room for them. Those
+/// that the question names come first.
+fn job_files(root: &Path, mission: &Mission, question: &str, mut room: usize) -> Value {
+    const EACH: usize = 2000;
+    let mut names: Vec<_> = mission.files.iter().collect();
+    names.sort_by_key(|name| !question.contains(name.as_str()));
+    let (mut files, mut left) = (Map::new(), 0);
+    for name in names {
+        // Not all of them are text.
+        let Ok(text) = fs::read_to_string(root.join(name)) else {
+            continue;
+        };
+        let part = begins(&text, EACH);
+        // As it goes to the agent, in a file that is a text of its own.
+        let size = json!(json!({name:part}).to_string()).to_string().len();
+        if size > room {
+            left += 1;
+            continue;
         }
+        room -= size;
+        files.insert(name.clone(), part.to_owned());
     }
-    Ok((
-        mission.clone(),
-        json!({"goal": mission.goal, "files": files}),
-    ))
+    json!({"files":files, "files_left_out":left})
 }
 
 /// One turn that answers what agents ask. The family is not `leader`, so a person
@@ -1369,20 +1424,28 @@ fn job_view(state: &Path, pool: &Path, job: &str) -> Result<(Mission, Value)> {
 ///
 /// The answer to a persistent agent leaves this computer. So its question has a turn of
 /// its own, where nothing of any job is known.
-pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value> {
+pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path, due: &[String]) -> Result<()> {
     let _guard = lock(&state.join("asks.lock"))?;
-    let open = inbox::open_asks(state)?;
-    ensure!(!open.is_empty(), "nothing asks");
-    let (away, here): (Vec<_>, Vec<_>) = open.into_iter().partition(|(_, q)| q.mate.is_some());
-    let turns = away.into_iter().map(|one| vec![one]).chain([here]);
-    let turns = turns.filter(|these| !these.is_empty());
-    // One without an answer keeps no other waiting.
-    let turns: Vec<_> = turns.map(|these| ask((pool, state, path), these)).collect();
-    turns.into_iter().next_back().context("nothing asks")?
+    let mut open = inbox::open_asks(state)?;
+    open.retain(|(id, _)| due.contains(id));
+    let (mut alone, mut here): (Vec<_>, Vec<_>) =
+        open.into_iter().partition(|(_, q)| q.mate.is_some());
+    // Each job says who may hear of it. If nobody may hear of all, each has its own turn.
+    let jobs = here.iter().filter_map(|(_, q)| q.job.as_ref());
+    let jobs: Vec<_> = jobs.filter_map(|id| Some(job(state, id).ok()?.1)).collect();
+    if permitted_all(pool, state, &jobs).is_err() {
+        alone.append(&mut here);
+    }
+    let turns = alone.into_iter().map(|one| vec![one]).chain([here]);
+    for these in turns.filter(|these| !these.is_empty()) {
+        // One without an answer keeps no other waiting. It stays open, and that is seen.
+        let _ = ask((pool, state, path), these);
+    }
+    Ok(())
 }
 
-fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> Result<Value> {
-    let mut jobs = vec![];
+fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> Result<()> {
+    let (mut jobs, mut views) = (vec![], vec![]);
     let mut questions = vec![];
     for (id, question) in &open {
         let mut row = json!({
@@ -1396,16 +1459,27 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             row["where"] = json!(question.url);
             row["reads_it"] = json!("outside this computer, so say nothing private");
         }
-        if let Some(job) = &question.job
-            && let Ok((mission, view)) = job_view(state, path, job)
+        if let Some(id) = &question.job
+            && let Ok((root, mission)) = job(state, id)
         {
-            row["goal"] = view["goal"].clone();
-            row["files"] = view["files"].clone();
+            row["goal"] = json!(mission.goal);
+            views.push((questions.len(), root));
             jobs.push(mission);
         }
         questions.push(row);
     }
     let resources = permitted_all(pool, state, &jobs)?;
+    // Half of what the smallest of them reads is for the files.
+    let limits = resources.iter().map(|id| pool.resources[id].input_limit());
+    let room = limits.min().unwrap_or(0) / 2 / views.len().max(1);
+    for ((n, root), mission) in views.iter().zip(&jobs) {
+        let text = questions[*n]["text"].as_str().unwrap_or_default();
+        let seen = job_files(root, mission, text, room);
+        questions[*n]["files"] = seen["files"].clone();
+        if seen["files_left_out"] != 0 {
+            questions[*n]["files_left_out"] = seen["files_left_out"].clone();
+        }
+    }
     let permissions = Permissions {
         all_in: true,
         allow: vec![],
@@ -1465,6 +1539,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1479,17 +1554,11 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let id = format!("asks-{}", &hash(&stamp.to_string())?[..24]);
     let record = engine.execute(&id, Some(choice))?;
-    let mut result = json!({
-        "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
-    });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;
         record.check_candidate(&dir)?;
         let body = fs::read_to_string(dir.join("candidate/answer.json"))?;
         let value = answer(body.as_bytes()).context("invalid verified answer")?;
-        result["answer"] = json!(value.answer);
-        result["action"] = json!(value.action);
         let by = record.route().0;
         // What it read was written by others, so every step but an answer stays an offer.
         let may = acts::May {
@@ -1498,7 +1567,15 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             ..Default::default()
         };
         acts::take((pool, state, path), &id, by, value.steps, may)?;
-        for passed in value.pass {
+        let mut wrong = None;
+        for mut passed in value.pass {
+            // An agent can name the job, which stands beside the ID.
+            let mut of_job = open
+                .iter()
+                .filter(|(_, q)| q.job.as_ref() == Some(&passed.to));
+            if let (Some((qid, _)), None) = (of_job.next(), of_job.next()) {
+                passed.to = qid.clone();
+            }
             let mut told = inbox::Passed {
                 ask: passed.ask,
                 why: passed.why,
@@ -1512,7 +1589,10 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
                 told.ask = theirs.ask;
                 told.why = format!("{} {}", theirs.why, told.why);
             }
-            inbox::pass_on(state, &passed.to, told)?;
+            // One that is wrong takes no other with it.
+            if let Err(error) = inbox::pass_on(state, &passed.to, told) {
+                wrong.get_or_insert(error);
+            }
         }
         // A question about what only a person decides is never answered here.
         for (qid, question) in &open {
@@ -1525,11 +1605,11 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
                 }
             }
         }
-        result["steps"] = json!(acts::of(&acts::rows(state), &id));
+        wrong.map_or(Ok(()), Err)?;
     } else {
         anyhow::bail!("the leader could not answer");
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Use a choice for this one turn. The file of the pool and its fingerprint stay as
@@ -1743,6 +1823,8 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
         .and_then(|text| Question::find(LEADER, text));
     if let Some((mut question, _)) = asked {
         question.quoted = quotes;
+        // Nobody but the person may answer its own question, with all-in neither.
+        question.person = true;
         // The answer holds it too, so nothing is lost when no more can wait.
         let _ = question.put(state);
     }

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fail, json } from '../lib/cloud.mjs'
-import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed } from '../lib/account.mjs'
+import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
 import { guard, runtime } from '../lib/runtime.mjs'
 
 // The raw pricing config sits where site/lib/pricing.mjs looks for it.
@@ -47,6 +47,38 @@ function includedOf(plan) {
 // Match adapters/cloud_onboarding_state.py. The API stores no repository installation, so that step is left out.
 const STARTED = new Set(['running', 'done', 'verified'])
 
+// The default grace a failed payment keeps before a factory is cut off, matching site/api/cloud/lease.mjs.
+const PAST_DUE_GRACE = 259200
+// A paid period ending inside this window is worth warning about.
+const PERIOD_ENDING = 72 * 3600
+
+/** Payment and renewal warnings from the stored entitlement. `at` is the moment that matters; Stripe ids stay out. */
+function billingNotices(row, now) {
+  if (!row) return []
+  const until = Number(row.until_at) || 0
+  switch (row.status) {
+    case 'past_due': {
+      const graceEnd = until > 0 ? until + PAST_DUE_GRACE : null
+      const kind = graceEnd !== null && now >= graceEnd ? 'payment_grace_ended' : 'payment_failed'
+      return [{ kind, action: 'payment_method', at: graceEnd }]
+    }
+    case 'incomplete':
+      return [{ kind: 'payment_incomplete', action: 'manage', at: null }]
+    case 'canceled':
+    case 'incomplete_expired':
+      return [{ kind: 'subscription_ended', action: 'choose_plan', at: null }]
+    case 'active':
+    case 'trialing': {
+      if (!row.stripe_subscription_id || until <= 0) return []
+      if (until <= now) return [{ kind: 'period_update_pending', action: 'manage', at: null }]
+      if (until - now <= PERIOD_ENDING) return [{ kind: 'period_ending', action: 'manage', at: until }]
+      return []
+    }
+    default:
+      return []
+  }
+}
+
 // A stored checkpoint that cannot be read counts as no started job.
 function jobStarted(body) {
   try {
@@ -57,9 +89,12 @@ function jobStarted(body) {
   } catch { return false }
 }
 
-async function onboardingState(store, userId, entitlement, factories, hosted) {
+async function onboardingState(store, userId, entitlement, factories, hosted, row, env) {
   const completed = ['sign_in']
-  if (entitlement.status !== 'active' && entitlement.status !== 'trialing' || !hosted) {
+  // A failed payment inside its grace period keeps the lease, so it keeps the setup steps too.
+  const eligible = entitlement.status === 'active' || entitlement.status === 'trialing'
+    || (entitlement.status === 'past_due' && withinGrace(row?.until_at, env))
+  if (!eligible || !hosted) {
     const waiting = entitlement.status === 'incomplete'
     return {
       completed,
@@ -92,13 +127,16 @@ export function handler(options = {}) {
     const current = await currentSession(request, ctx.store, ctx.now(), ctx.env.SESSION_SECRET)
     if (!current) return fail('Sign in required', 401)
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
-    const entitlement = await readEntitlement(ctx.store, current.user.user_id, pricing)
-    const factories = await ctx.store.factories(current.user.user_id)
-    const quotas = {}
+    const userId = current.user.user_id
+    const [row, factories] = await Promise.all([ctx.store.entitlement(userId), ctx.store.factories(userId)])
+    // All that asks for this user's entitlement below gets the row read here.
+    const store = Object.create(ctx.store)
+    store.entitlement = async id => id === userId ? row : ctx.store.entitlement(id)
+    const entitlement = await readEntitlement(store, userId, pricing)
     const plan = pricing?.plans.find(item => item.id === entitlement.planId)
-    if (plan) {
-      for (const name of Object.keys(plan.quotas)) quotas[name] = await checkQuota(ctx.store, current.user.user_id, name, pricing)
-    }
+    const names = plan ? Object.keys(plan.quotas) : []
+    const checked = await Promise.all(names.map(name => checkQuota(store, userId, name, pricing)))
+    const quotas = Object.fromEntries(names.map((name, index) => [name, checked[index]]))
     // Injected test pricing is already normalized; otherwise read the raw config for the catalog fields.
     const config = options.pricing ?? rawConfig({ env: ctx.env, read: options.read })
     const byId = new Map((config?.plans ?? []).map(item => [item.id, item]))
@@ -134,7 +172,8 @@ export function handler(options = {}) {
       byo_compute_billed: billed,
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
-      onboarding: await onboardingState(ctx.store, current.user.user_id, entitlement, factories, hosted),
+      billing_notices: billingNotices(row, Math.floor(ctx.now() / 1000)),
+      onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted, row, ctx.env),
     })
   }
 }

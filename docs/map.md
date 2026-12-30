@@ -84,8 +84,9 @@ commit ID. These questions use a change from the `usage` area as an example:
 
 The recent changes come from the progress log of each improvement loop. For what
 landed the map also reads the newest 1,000 commits of the project: changes that the
-log has forgotten, and what others merged, such as `change:pull-12`. It knows nobody
-who wrote those. `back_to` in the answer is the time where that ends, if there is
+log has forgotten, and what others merged, such as `change:pull-12`, also as one commit.
+If a second project has a pull request of that number, its change has the name of the
+loop too, as in `change:pull-12-site`. The map knows nobody who wrote those. `back_to` in the answer is the time where that ends, if there is
 more. It keeps the recorded state even after a repair: a repaired
 change is still `landed`. The separate outcome is `faulty`, `repaired` or
 `taken_back`. A repair or reversal counts only after it lands; with

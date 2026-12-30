@@ -5,7 +5,7 @@ use crate::{
     agents, hands,
     queue::{
         self,
-        improve::{Hub, ready, ready_issues},
+        improve::{Hub, line, ready, ready_issues},
     },
     show,
     spec::{Map, Pool, read, source_path},
@@ -670,7 +670,7 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
         let text = show::plain(text);
         heard
             .last
-            .insert(name.clone(), (at.min(now()), super::waits(&text)));
+            .insert(name.clone(), (at.min(now()), needs(&text)));
         let lines = all.get_mut(name).context("talk")?;
         if lines.iter().any(|l| l.guid.as_deref() == Some(guid)) {
             continue;
@@ -860,7 +860,7 @@ fn hear_page(state: &Path, name: &str, page: &str, works: bool, heard: &mut Hear
     };
     let needs = |text: &str| {
         let input = || text.to_ascii_lowercase().contains("needs input");
-        super::waits(text).or_else(|| input().then(|| "Needs input".into()))
+        needs(text).or_else(|| input().then(|| "Needs input".into()))
     };
     // What it asked for can be gone from there since.
     let asks = needs(&last.text).filter(|_| page.lines().any(|part| needs(part).is_some()));
@@ -968,6 +968,60 @@ fn rank(pool: &Pool, state: &Path, of: &Teammate) -> (u8, u64) {
     (1, reset)
 }
 
+/// How some of them ask whether they may do something.
+const MAY: [&str; 3] = [
+    "waiting for your confirmation",
+    "waiting for confirmation",
+    "confirm that i may",
+];
+
+fn asks_leave(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    MAY.iter().any(|ask| text.contains(ask))
+}
+
+/// What one of them needs from a person, in its own words.
+fn needs(text: &str) -> Option<String> {
+    super::waits(text).or_else(|| asks_leave(text).then(|| line(text, 300)))
+}
+
+/// Whether nothing is said here but that it would like to begin this issue. Any other word
+/// can be about money, or about what nobody can take back.
+fn only_begins(text: &str, issue: u64) -> bool {
+    const WORDS: &[&str] = &[
+        "i",
+        "i'm",
+        "am",
+        "waiting",
+        "for",
+        "your",
+        "confirmation",
+        "please",
+        "confirm",
+        "that",
+        "may",
+        "now",
+        "to",
+        "begin",
+        "start",
+        "take",
+        "work",
+        "on",
+        "with",
+        "the",
+        "this",
+        "it",
+        "issue",
+    ];
+    let text = text.to_ascii_lowercase().replace('’', "'");
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty());
+    words.all(|word| WORDS.contains(&word) || word == issue.to_string())
+}
+
+/// Some ask once more whether they may begin what Spool gave them. A person said yes to
+/// that when they let Spool hand it over. Whatever else one of them asks is for a person.
 fn answer_confirmation(
     pool: &Pool,
     state: &Path,
@@ -975,16 +1029,14 @@ fn answer_confirmation(
     name: &str,
     of: &Teammate,
 ) -> Result<()> {
-    let Some(last) = all.get(name).and_then(|lines| lines.last()) else {
+    let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
+    let Some((issue, ..)) = has(lines) else {
         return Ok(());
     };
-    if last.by != name {
-        return Ok(());
-    }
-    let text = last.text.to_ascii_lowercase();
-    if !(text.contains("waiting for your confirmation")
-        || text.contains("waiting for confirmation")
-        || text.contains("confirm that i may"))
+    // Also what it said just before that, because the last line can be about it.
+    let mut said = lines.iter().rev().take_while(|line| line.by == name);
+    if !lines.last().is_some_and(|last| asks_leave(&last.text))
+        || !said.all(|line| only_begins(&line.text, issue))
     {
         return Ok(());
     }
@@ -993,7 +1045,10 @@ fn answer_confirmation(
         issue: None,
         project: None,
         ..Line::new(
-            "This is Spool. You may take the work. Go on.".into(),
+            format!(
+                "This is Spool. You may take the work in #{issue}. Go on with that, and with \
+                 nothing else."
+            ),
             "",
             0,
             Step::Done,
@@ -1003,6 +1058,10 @@ fn answer_confirmation(
         send_on(pool, state, of, name, text)
     })
 }
+
+/// What one of them hears when a person takes an answer back.
+pub(crate) const TAKEN_BACK: &str =
+    "This is Spool. The answer I sent you no longer holds. Wait for the next one.";
 
 /// Send these words once, as they are. They are about no issue, so nothing that Spool
 /// hands over depends on them.
@@ -1033,8 +1092,12 @@ pub(super) fn write(
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
     // Also one of which nobody knows whether it went out.
     let same = |l: &Line| l.text == text && l.sent != Some(false) && l.at + DAY > now();
+    // What was taken back since then can be said again.
+    let since = lines
+        .iter()
+        .rposition(|l| l.text == TAKEN_BACK && text != TAKEN_BACK);
     ensure!(
-        !lines.iter().any(same),
+        !lines[since.unwrap_or(0)..].iter().any(same),
         "{name} was sent just that within the last day"
     );
     let line = Line {
@@ -1480,6 +1543,26 @@ mod tests {
         assert_eq!(text(&empty), "Nothing was said with dot yet.");
         let begun = json!({"with":"dot","lines":[{"by":"dot","text":"Go on."}]});
         assert!(text(&begun).contains("Go on."), "{}", text(&begun));
+    }
+
+    #[test]
+    fn only_a_wish_to_begin_the_issue_gets_a_yes() {
+        for ask in [
+            "Waiting for your confirmation",
+            "I'm waiting for your confirmation to begin.",
+            "Please confirm that I may start work on issue #12.",
+        ] {
+            assert!(asks_leave(ask) && only_begins(ask, 12), "{ask}");
+        }
+        for ask in [
+            "I would buy shop.example for 480 dollars. Waiting for your confirmation.",
+            "Please confirm that I may delete them for good.",
+            "Please confirm that I may merge #12.",
+            "Please confirm that I may take issue #13.",
+        ] {
+            assert!(asks_leave(ask) && !only_begins(ask, 12), "{ask}");
+            assert!(needs(ask).is_some(), "{ask}");
+        }
     }
 
     #[test]

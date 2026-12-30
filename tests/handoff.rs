@@ -56,8 +56,10 @@ if key == 'primary' and (root/'drop-cash').exists():
     (root/'cash.offline').touch()
 if mode == 'wrong-then-stop':
     mode = 'wrong' if json.loads(data["feedback"])["stage"] == "baseline" else "stop"
-if mode in ("first-step", "silent", "slow-answer"):
+if mode in ("first-step", "silent", "slow-answer", "slow-start"):
     import time
+    if mode == "slow-start":
+        time.sleep(2)
     if mode == "silent":
         print("still starting", file=sys.stderr, flush=True)
         time.sleep(60)
@@ -1050,6 +1052,8 @@ fn a_displaced_checkpoint_cannot_supply_a_writer_stage_or_handoff() {
 #[test]
 fn hard_mission_budget_and_pins_still_apply() {
     let mut f = Fixture::new();
+    // A provider that only refuses takes nothing of it.
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
     f.mission["budget"] = json!(2);
     f.invoke(
         &[
@@ -1196,7 +1200,7 @@ fn a_silent_worker_with_fast_first_steps_hands_off_before_the_deadline() {
     let out = f.run(0);
     assert_eq!(out["writer"], "backup");
     assert_eq!(out["units"], 3);
-    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(started.elapsed() < Duration::from_secs(12));
     let trace = f.invoke(&["trace", "live"], 0);
     assert!(
         trace.lines().any(|line| {
@@ -1216,6 +1220,18 @@ fn the_first_step_leaves_the_worker_its_normal_deadline() {
     f.mission["timeout_ms"] = json!(15_000);
     learn_first_step(&f);
     fs::write(f.dir.path().join("primary"), "slow-answer").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["writer"], "primary");
+    assert_eq!(out["units"], 2);
+}
+
+#[test]
+fn a_worker_that_usually_begins_at_once_may_begin_late_once() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    f.mission["timeout_ms"] = json!(15_000);
+    learn_first_step(&f);
+    fs::write(f.dir.path().join("primary"), "slow-start").unwrap();
     let out = f.run(0);
     assert_eq!(out["writer"], "primary");
     assert_eq!(out["units"], 2);
@@ -1266,6 +1282,10 @@ fn lost_calls_hold_the_job_without_an_ask_until_a_worker_answers() {
         3
     );
     assert_eq!(f.cli(&["inbox"], 0)["entries"], json!([]));
+    // So nothing sends a person there.
+    assert_eq!(f.cli(&["status"], 0)["next"], "start_consumer");
+    let table = f.invoke(&["status", "--table"], 0);
+    assert!(table.contains("1 waiting   0 to inspect"), "{table}");
 
     fs::write(f.dir.path().join("primary"), "solo").unwrap();
     f.cli(&shift, 0);
@@ -1500,6 +1520,43 @@ fn queue_hands_off_only_the_writer_with_the_same_required_review() {
     assert!(
         usage["groups"]["first"]["paused_until"].as_u64().unwrap()
             > usage["as_of"].as_u64().unwrap()
+    );
+}
+
+#[test]
+fn a_result_counts_for_the_agent_that_answered_after_a_way_back() {
+    let mut f = Fixture::new();
+    f.pool["default"] = json!("solo");
+    f.pool["actions"] = json!({"solo":{"writer":"primary"},"next":{"writer":"backup"}});
+    f.mission["attempts"] = json!(1);
+    // Both plans are used up. The first one has room again before the other.
+    fs::write(f.dir.path().join("primary"), "each stop solo").unwrap();
+    fs::write(f.dir.path().join("backup"), "stop").unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "back"], 0);
+    let work = ["queue", "work", "--all-in", "--live", "--learn"];
+    assert_eq!(f.cli(&work, 0)["counts"], json!({"paused":1}));
+    let books = f.dir.path().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&books).unwrap()).unwrap();
+    assert!(
+        ledger["cooldowns"]
+            .as_object_mut()
+            .unwrap()
+            .remove("first")
+            .is_some()
+    );
+    fs::write(&books, ledger.to_string()).unwrap();
+    assert_eq!(f.cli(&work, 0)["counts"], json!({"verified":1}));
+    assert_eq!(f.calls(), "primary\nbackup\nprimary\n");
+    let results = f.dir.path().join(".spool/queue/results.jsonl");
+    let known = fs::read_to_string(results).unwrap();
+    let known: Vec<Value> = known
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(known.len(), 1, "{known:?}");
+    assert_eq!(
+        (&known[0]["way"], &known[0]["passed"]),
+        (&json!("primary"), &json!(true))
     );
 }
 
@@ -1749,7 +1806,8 @@ fn forecast_reports_the_missing_budget_in_units() {
     f.pool["resources"]["review"]["units"] = json!(2);
     f.pool["resources"]["primary"]["units"] = json!(3);
     f.pool["resources"]["backup"]["units"] = json!(4);
-    // Both teams fit in isolation. Stopping the primary consumes five units.
+    // Both teams fit in isolation. A useless answer of the primary consumes five units.
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
     f.mission["budget"] = json!(6);
     let preview = handoff_forecast(&f);
     assert_eq!(preview["first_units"], 5);

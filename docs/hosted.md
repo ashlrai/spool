@@ -167,6 +167,15 @@ Each job gets one session. If a start fails, the next worker in the list gets th
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
 look. After six hours Spool waits no longer, and stops the session if its maker has a way.
 
+**If a session fails,** its worker starts no other one for an hour, and `spool improve status` says
+why. That counts only where the maker itself calls it failed, as Codex, Devin and Grok do. Its job
+goes back to the loop and gets no second session.
+
+**If a session does not stop,** Spool asks again every five minutes, 12 times in all. After that
+`spool improve status` names the session and its page for a day, and stopping it is up to you. When
+you take `ship` out of `improve.json`, Spool stops its sessions in the same way, one after the other,
+while `spool improve run` goes on.
+
 **When your own computer has no room,** because checks wait for free cores or more programs want
 to run than it has cores, more goes out. Spool then opens a job for each free place in `cloud`,
 also beyond `offer`, and beside a session it begins one job of its own at a time instead of three.
@@ -219,7 +228,7 @@ claude --cloud "Do the job in issue 12 of this project, as it says there."
 - Sign in here with `codex login`. A session draws on your ChatGPT plan, and then on credits
   if you have some.
 - Write `"provider": "codex"`, `"env": ["HOME"]` and your Codex windows from `pool.json` (such as
-  `"windows": ["codex-primary"]`, or `["codex-primary", "codex-secondary"]` with `codex-dual`)
+  `"windows": ["codex-short", "codex-week"]`, or `["codex-primary"]` in an older pool)
   instead of `["claude-week"]`, and end the command with `"codex", "--environment", "asenvcfg_ID"`.
 
 OpenAI does not say that a session opens a pull request by itself. If yours does not, open it

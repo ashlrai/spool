@@ -3,20 +3,24 @@
 //! nobody can tell why a free place got no job.
 use super::DAY;
 use crate::{
+    health,
+    queue::{Queue, Status},
+    report::countdown,
     spec::{Map, Pool, read},
-    store::{Ledger, now, save},
+    store::{Ledger, now, run_dir, save},
 };
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const FILE: &str = "queue/places.json";
 const LOOK: Duration = Duration::from_secs(2);
 const SAVE: Duration = Duration::from_secs(60);
+const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
 const HOURS: u64 = 8 * 24;
 
@@ -24,6 +28,7 @@ pub(crate) const WORKS: &str = "works";
 const NO_JOB: &str = "no_job";
 /// Idle time that could have been used.
 const OPEN_ISSUE: &str = "open_issue";
+const RAN: &str = "ran";
 /// Why a shift gives out no more jobs.
 pub(crate) const NEW_VERSION: &str = "new_version";
 pub(crate) const SHIFT_ENDS: &str = "shift_ends";
@@ -95,7 +100,8 @@ const BEYOND: [(&str, &str, &str); 7] = [
     ("paused", "the queue was paused", "Let it go on"),
 ];
 
-/// Milliseconds by hour, account and what its places did.
+/// Milliseconds by hour, account and what its places did. The account without a name says
+/// how long a shift looked.
 type Hours = BTreeMap<u64, Map<Map<u64>>>;
 
 /// A job that waits: which accounts may do it, if that is known, and whether it
@@ -133,20 +139,36 @@ impl Places {
 
     /// Count the time since the last look, and go on with what they do now.
     pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>) {
-        let hour = now() / 3600;
-        let ms = self.looked.elapsed().as_millis() as u64;
-        self.looked = Instant::now();
-        for (group, what, places) in std::mem::replace(&mut self.now, now_do) {
-            let row = self
-                .hours
-                .entry(hour)
-                .or_default()
-                .entry(group)
-                .or_default();
-            *row.entry(what.into()).or_default() += ms * places;
-        }
+        let now_ms = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        let looked = Instant::now();
+        let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
+        self.looked = looked;
+        self.turn_at(now_ms, elapsed_ms);
+        self.now = now_do;
         if self.saved.elapsed() >= SAVE {
             self.keep();
+        }
+    }
+
+    fn turn_at(&mut self, now_ms: u64, elapsed_ms: u64) {
+        // Skip expired hours before walking the interval, even after a long sleep.
+        let first = (now_ms / HOUR_MS).saturating_sub(HOURS - 1);
+        let mut start = now_ms.saturating_sub(elapsed_ms).max(first * HOUR_MS);
+        while start < now_ms {
+            let hour = start / HOUR_MS;
+            let ms = (now_ms - start).min(HOUR_MS - start % HOUR_MS);
+            let ran = (String::new(), RAN, 1);
+            let ran = (!self.now.is_empty()).then_some(&ran);
+            for (group, what, places) in self.now.iter().chain(ran) {
+                let row = self
+                    .hours
+                    .entry(hour)
+                    .or_default()
+                    .entry(group.clone())
+                    .or_default();
+                *row.entry((*what).into()).or_default() += ms * places;
+            }
+            start += ms;
         }
     }
 
@@ -293,6 +315,98 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         .collect()
 }
 
+/// What each idle worker does now, by the same keys as `now_do`. A worker at
+/// work is left out. The phrases stay in `DOES`.
+pub(crate) fn told(
+    pool: &Pool,
+    state: &Path,
+    ledger: &Ledger,
+    permissions: &crate::Permissions,
+) -> Result<Map<String>> {
+    let queue = Queue::new(state);
+    let entries = queue.active_entries().unwrap_or_default();
+    let waiting = entries.iter().filter(|e| {
+        matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
+            && !ledger.pending.contains_key(&e.run)
+    });
+    let waiting = waiting.map(|e| {
+        let team = e.binding.as_ref().and(e.action.as_ref());
+        let own =
+            team.and_then(|id| Some(&pool.resources.get(&pool.actions.get(id)?.writer)?.group));
+        Waiting {
+            groups: own.map(|group| vec![group.clone()]),
+            on_purpose: false,
+        }
+    });
+    let used: Vec<_> = pool
+        .resources
+        .iter()
+        .filter(|(id, r)| !r.disabled && health::authorize(pool, permissions, id).is_ok())
+        .map(|(id, _)| id)
+        .collect();
+    let group = |id: &String| &pool.resources[id].group;
+    let accounts: BTreeSet<_> = used.iter().map(|id| group(id)).collect();
+    let running: BTreeSet<_> = ledger
+        .pending
+        .keys()
+        .filter(|run| {
+            entries.iter().any(|e| e.run == **run)
+                || run_dir(state, run).is_ok_and(|dir| crate::activity::alive(&dir))
+        })
+        .collect();
+    let at = now();
+    let busy = entries.iter().any(|e| {
+        matches!(e.status, Status::Running | Status::Uncertain)
+            || ledger.pending.contains_key(&e.run)
+    });
+    let full = busy && ledger.pending.len() >= crate::extra::all(ledger, pool, at);
+    let seen = now_do(Look {
+        pool,
+        ledger,
+        silent: BTreeSet::new(),
+        accounts,
+        running,
+        waiting: waiting.collect(),
+        issues: crate::queue::improve::still::waiting_issues(state),
+        paused: queue.paused().unwrap_or(false),
+        over: if queue.hold().ok().flatten().is_some() {
+            Some(NEW_VERSION)
+        } else if queue.stopping().unwrap_or(false) {
+            Some(SHIFT_ENDS)
+        } else {
+            None
+        },
+        full,
+    });
+    let mut why = Map::new();
+    for (id, worker) in &pool.resources {
+        if worker.disabled || ledger.off.contains(id) {
+            why.insert(id.clone(), "off".into());
+            continue;
+        }
+        let works = entries.iter().any(|e| {
+            e.writer.as_deref() == Some(id.as_str())
+                && (matches!(e.status, Status::Running | Status::Uncertain)
+                    || ledger.pending.contains_key(&e.run))
+        });
+        if works {
+            continue;
+        }
+        let idle = |what: &&str| !matches!(*what, WORKS | "starts" | "lost");
+        let rows = seen
+            .iter()
+            .filter(|(group, what, _)| group == &worker.group && idle(what));
+        let pick = rows
+            .clone()
+            .find(|(_, what, _)| *what == OPEN_ISSUE)
+            .or_else(|| rows.max_by_key(|(_, _, n)| *n));
+        if let Some((_, what, _)) = pick {
+            why.insert(id.clone(), (*what).into());
+        }
+    }
+    Ok(why)
+}
+
 /// Why jobs waited for an agent in the last day, where no code of a project can change
 /// that, and what a person can do about it.
 pub(crate) fn beyond(report: &Value) -> Option<(&'static str, &'static str)> {
@@ -325,7 +439,11 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let hours = hours.split_off(&((now() - DAY) / 3600 + 1));
     let mut sum = Map::<u64>::new();
     let mut accounts = Map::<Map<u64>>::new();
-    for (group, row) in hours.into_values().flatten() {
+    // An older version did not note how long it looked.
+    let looked = |hour: &Map<Map<u64>>| hour.get("")?.get(RAN).copied();
+    let ran = hours.values().map(looked).sum::<Option<u64>>();
+    let rows = hours.into_values().flatten();
+    for (group, row) in rows.filter(|(group, _)| !group.is_empty()) {
         for (what, ms) in row {
             *sum.entry(what.clone()).or_default() += ms;
             *accounts
@@ -351,7 +469,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     }
     let all = rows(&sum);
     let work = sum.get(WORKS).copied().unwrap_or(0) * 100 / whole;
-    let mut says = format!("The places of the agents were at work for {work}% of the last day.");
+    let long = ran.map_or("time".into(), |ms| countdown((ms / 1000).max(1)));
+    let of = format!("the {long} that the queue ran in the last day");
+    let mut says = format!("The places of the agents were at work for {work}% of {of}.");
     if let Some(most) = all.iter().find(|row| row["does"] != WORKS) {
         let share = most["share_bps"].as_u64().unwrap_or(0) / 100;
         let what = most["what"].as_str().unwrap_or_default();
@@ -360,7 +480,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let accounts = accounts
         .iter()
         .map(|(id, did)| json!({"account":id, "ms":did.values().sum::<u64>(), "places":rows(did)}));
-    Ok(json!({"says":says, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}))
+    Ok(
+        json!({"says":says, "of":of, "ran_ms":ran, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}),
+    )
 }
 
 #[cfg(test)]
@@ -634,8 +756,35 @@ mod tests {
         assert_eq!(said["ms"].as_u64().unwrap() / 1000, 80);
         assert_eq!(
             said["says"],
-            "The places of the agents were at work for 62% of the last day. Most of the rest, 37%: no job was waiting."
+            "The places of the agents were at work for 62% of the 20s that the queue ran in the last day. Most of the rest, 37%: no job was waiting."
         );
         assert_eq!(said["accounts"][0]["places"][1]["does"], "no_job");
+        assert_eq!(said["accounts"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn place_time_is_divided_between_the_hours_it_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let mut places = Places::new(dir.path());
+        places.turn(vec![("a".into(), WORKS, 2)]);
+        let hour = now() / 3600;
+        places.turn_at(hour * HOUR_MS + 30_000, 90_000);
+        assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
+        assert_eq!(places.hours[&(hour - 1)]["a"][WORKS], 120_000);
+
+        // A long interval ending on the hour adds nothing to the current hour.
+        places.turn_at(hour * HOUR_MS, (HOURS + 1) * HOUR_MS);
+        assert!(places.hours.keys().copied().eq(hour + 1 - HOURS..=hour));
+        assert_eq!(places.hours[&(hour + 1 - HOURS)]["a"][WORKS], 2 * HOUR_MS);
+        assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
+
+        // Save only the measured intervals, excluding time spent running the test.
+        places.now.clear();
+        drop(places);
+        let full_hours = 23 - (now() / 3600 - hour);
+        let said = report(dir.path()).unwrap();
+        assert_eq!(said["ms"], 2 * (full_hours * HOUR_MS + 90_000));
+        assert_eq!(said["ran_ms"], full_hours * HOUR_MS + 90_000);
     }
 }

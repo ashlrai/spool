@@ -859,7 +859,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Providers(options) => return providers::run(&pool, state, options),
         Command::Models => return models::run(&pool, state),
         Command::Offers(options) => return offers::run(&pool, state, options),
-        Command::Cloud(options) => return cloud::run(&pool, options),
+        Command::Cloud(options) => return cloud::run(&pool, state, options),
         Command::Lease(options) => return lease::run(state, options),
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
@@ -1237,6 +1237,7 @@ fn serve() -> std::process::ExitCode {
                 | Command::Run { .. }
                 | Command::Resume { .. }
                 | Command::Batch(_)
+                | Command::Contribute(_)
                 | Command::Experiment { .. }
                 | Command::Cycle { .. }
                 | Command::Queue {

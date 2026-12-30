@@ -25,7 +25,14 @@ use std::{
 
 const FOLDER: &str = "newest";
 /// What the program is made of. A change to anything else needs no new one.
-const PARTS: [&str; 4] = ["src", "adapters", "Cargo.toml", "Cargo.lock"];
+const PARTS: [&str; 6] = [
+    "src",
+    "adapters",
+    "Cargo.toml",
+    "Cargo.lock",
+    "release/install.py",
+    "release/source_build.py",
+];
 const HOUR: u64 = 3600;
 /// The first half hour goes to calls that begin again, and the hour after it counts.
 const PROOF: u64 = HOUR + HOUR / 2;

@@ -44,6 +44,17 @@ may still be at work. Check again until the status is `current`. After `changed`
 you built between two releases is `unmanaged` for the next one. Delete it there, and check
 again.
 
+Nothing is written while a path there is `unsafe`. **Why** says in one word what is wrong,
+and **Help** which command to run there:
+
+| Why | What it means |
+| --- | --- |
+| `others_can_write` | Other accounts may write to the home folder, `~/spool-home` or a file of Spool in it. Many Linux systems make folders like that |
+| `not_yours` | It belongs to another account |
+| `link` | The home folder or `~/spool-home` is a link or behind one. The account there needs the real path as its home folder |
+| `no_access` | This account may not read or write there |
+| `other` | Anything else, such as a folder where a file should be |
+
 ## Keep them up to date
 
 They follow by themselves. Once this computer has the
@@ -180,8 +191,40 @@ one that passed stays, and `changed_on_both` names it. Every call counts, wherev
 made, also in the [limits](usage.md#limits-of-your-own) of an account. You can go on like this, back and
 forth, and also bring a standby up to date again while the laptop still works.
 
-Start only one of the two, or both do the same jobs. While they share the work,
-`spool lease status` says who may write. A blip does not move that lease.
+Start only one of the two, or both do the same jobs.
+
+### Let that happen by itself
+
+Two computers can also take turns. They meet at a [lease](cloud.md#always-on-runtime), a small
+program that you run in your own Cloudflare account. Put its token into `SPOOL_LEASE_TOKEN` for
+one command on the laptop:
+
+```sh
+spool cloud standby https://spool-cloud-lease.YOU.workers.dev
+```
+
+It says what to type on the other computer. That one needs the same `pool.json` and its own
+sign-ins. Then keep the queue going on both:
+
+```sh
+spool service start queue work --all-in --live
+```
+
+- The laptop works as long as it is there. Close it, and 25 seconds later the other computer
+  takes over its queue and goes on. What the laptop had under way is asked for again a minute
+  after that.
+- Open it again, and after half a minute the other computer finishes what it began and gives the
+  queue back. Until then the laptop starts no job.
+- `spool service status` and the app say who works now, and why this computer waits.
+- End the work on the laptop with `spool service stop`, and the other computer leaves it alone too.
+- A computer that cannot reach the lease starts nothing new after 20 seconds, because the other
+  one may work by then. That holds from the day on which both were there once.
+- Jobs, results and the code they work on go to the lease, in parts as they change. Keys and
+  sign-ins do not. Whoever has the token can read them.
+- This is about commands that `spool service` keeps going. A shift that you start by hand asks
+  nobody.
+
+`spool cloud standby --off` on both computers ends it.
 
 ## When a connection breaks
 

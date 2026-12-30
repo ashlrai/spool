@@ -32,7 +32,7 @@ type Body={pool_sha256:string; id:string; text:string; sha256:string}
 type Page='memory'|'mail'|'members'|'proposals'
 type Panel={kind:'memory'; item?:MemoryItem; text?:string; forget?:boolean}|
   {kind:'message'; item?:Mail; text?:string; to?:string; reply?:string; threadRoot?:string; proof?:{sha256:string; revision:number}}
-type Change=Extract<Operation,{op:'teamInit'|'teamSharing'|'teamRemember'|'teamForget'|'teamSend'}>|{op:'teamSync'}|{op:'teamAck'; id:string}
+type Change=Extract<Operation,{op:'teamInit'|'teamSharing'|'teamRemember'|'teamForget'|'teamSend'}>|{op:'teamSync'}|Extract<Operation,{op:'teamAck'}>
 const encoder=new TextEncoder()
 const validId=(id:string)=>/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)
 const validText=(s:string,limit=4096)=>s.trim().length>0&&encoder.encode(s).length<=limit&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(s)
@@ -346,6 +346,8 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   const seen=mail?team.messages.find(m=>m.id===mail.id&&m.to===mail.to&&m.from===mail.from):null
   const stale=shared!==team.share_all||!same||!!mail&&!seen||slackDraft&&!team.messages.some(m=>
     m.id===reply&&m.from===to&&m.to===operator&&m.reply_to===threadRoot&&m.transport==='slack')
+  // The text of an entry goes when it is old, but not what this person has written since.
+  const wrote=!!entry&&edit&&!forget&&text!==panel.text&&shared===team.share_all
   const duplicate=!entry&&memory&&team.memories.some(m=>m.id===id)
   const recorded=!memory&&!mail&&team.messages.some(m=>m.id===id)
   const ready=!stale&&!recorded&&validId(id)&&!duplicate&&!tooLong&&validText(text)&&(memory||team.share_all&&known)&&(!entry||text!==panel.text)
@@ -371,8 +373,9 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   return <DialogFrame box={dialog} label={title} className="tmDialog" close={close} closeText="Close private detail" disabled={working||waiting} title={title}>
       {recorded?<p role="status" className="hint">Message ID {id} is already in the local mailbox. Close this draft to review its receipt.</p>:
         issue&&<div role="alert" className="errorBox">{issue}</div>}
-      {stale?<div role="alert" className="errorBox">This entry changed or expired. Reopen it to read the latest version.</div>:
-      draft&&seen?<HandoffDraft mail={seen} text={text} back={()=>setDraft(false)}/>:
+      {stale&&<div role="alert" className="errorBox">{wrote?'This entry changed or expired while you wrote. Copy your text, then reopen the entry to read the latest version.':
+        'This entry changed or expired. Reopen it to read the latest version.'}</div>}
+      {stale&&!wrote?null:draft&&seen?<HandoffDraft mail={seen} text={text} back={()=>setDraft(false)}/>:
       <div className="body">
         {forget&&entry?<><h3>{entry.id}</h3>
           <p>Remove revision {entry.revision} from this team’s project memory? Previously dispatched work and frozen requests retain their copies.</p>
@@ -436,6 +439,9 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             {team.share_all&&recipients.some(a=>a.id===seen.from)&&<button className="btn primary" disabled={working}
               onClick={()=>show({kind:'message',to:seen.from,reply:id})}><Reply size={15}/>Reply</button>}
           </>)}
+        {!stale&&!forget&&!edit&&seen?.to==='leader'&&pending(seen)&&<button className="btn" disabled={working}
+          title="The leader reads the newest four that are pending" onClick={()=>save({op:'teamAck',id,leader:true},'Message acknowledged.')}>
+          <CheckCheck size={15}/>Acknowledge</button>}
       </div>}
   </DialogFrame>
 }

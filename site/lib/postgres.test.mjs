@@ -124,7 +124,7 @@ test('after a mistake the line stays, after a cut or a silence the next question
     await assert.rejects(query('SELECT 1'), code('42P01'))
     assert.deepEqual(await query('SELECT 2'), [])
     assert.equal(seen.lines, 1)
-    await assert.rejects(query('SELECT 3'), code('line'))
+    await assert.rejects(query('UPDATE plan SET done = true'), code('line'))
     await assert.rejects(query('SELECT 4'), code('time'))
     assert.deepEqual(await query('SELECT 5'), [])
     assert.equal(seen.lines, 3)
@@ -207,6 +207,11 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
       await Promise.all([store.saveEntitlement(event(at + 1, 'canceled')), other.saveEntitlement(event(at, 'active'))])
       assert.equal((await store.entitlement('u1')).status, 'canceled')
     }
+    // The seats of the last one stay, and one that says none has none.
+    await store.saveEntitlement({ ...event(191, 'active'), seats: 5 })
+    assert.equal(Number((await other.entitlement('u1')).seats), 5)
+    await store.saveEntitlement(event(191, 'canceled'))
+    assert.equal(Number((await other.entitlement('u1')).seats), 0)
     // Two of one second both count, and so does one that does not say when it was.
     for (const [at, status, now = status] of [[191, 'active'], [undefined, 'past_due'], [190, 'active', 'past_due'], [191, 'active']]) {
       await other.saveEntitlement(event(at, status))
@@ -230,6 +235,10 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     await store.beat('u1', 'h')
     await store.addFactory({ user_id: 'u1', factory_id: 'f', pool_sha256: 'other' })
     assert.deepEqual((await store.factories('u1')).map(row => row.factory_id), ['h', 'f', 'g', 'i'])
+    // Whoever linked a factory first keeps it.
+    await store.upsertUser({ user_id: 'u2', github_id: '43', login: 'other', name: null })
+    assert.deepEqual([await other.addFactory({ user_id: 'u2', factory_id: 'f' }), await other.addFactory({ user_id: 'u1', factory_id: 'f' })], [false, true])
+    assert.deepEqual(await store.factories('u2'), [])
     assert.deepEqual((await Promise.all([store.takeLease(lease), other.takeLease(lease)])).sort(), [false, true])
   } finally {
     if (server) { const gone = new Promise(done => server.once('exit', done)); server.kill('SIGINT'); await gone }

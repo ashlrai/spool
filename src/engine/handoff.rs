@@ -317,7 +317,7 @@ impl Engine<'_> {
                     let writer = &action.writer;
                     if !distinct.insert(writer)
                         || rejected(rec, writer)
-                        || rec.units + team_cost(rec, writer) > budget
+                        || rec.counted() + team_cost(rec, writer) > budget
                     {
                         continue;
                     }
@@ -528,7 +528,7 @@ impl Engine<'_> {
                 return Err(error);
             }
             cheapest = cheapest.min(cost(key));
-            if rec.units + cost(key) > budget {
+            if rec.counted() + cost(key) > budget {
                 unaffordable = Some(unaffordable.map_or(cost(key), |min| min.min(cost(key))));
                 continue;
             }
@@ -590,8 +590,12 @@ impl Engine<'_> {
             let mut first = !flexible;
             loop {
                 if std::mem::take(&mut first) || self.books()?.stage_at(pool, keys, now()).is_ok() {
+                    attempt.take_turn(&rec.id)?;
                     let handoff = handoff.clone();
-                    let how = Dispatch::Writer { handoff };
+                    let how = Dispatch::Writer {
+                        action: name,
+                        handoff,
+                    };
                     let input = (&request[..], &delivery);
                     let Some(mut replies) = self.dispatch(attempt, rec, how, keys, input)? else {
                         return Ok(None);
@@ -648,7 +652,8 @@ impl Engine<'_> {
             .iter()
             .map(|keys| keys.iter().map(|key| cost(key)).sum::<u64>())
             .min();
-        pending.retain(|keys| rec.units + keys.iter().map(|key| cost(key)).sum::<u64>() <= budget);
+        let counted = rec.counted();
+        pending.retain(|keys| counted + keys.iter().map(|key| cost(key)).sum::<u64>() <= budget);
         let required = if pending.is_empty() {
             pending_min
                 .or(unaffordable.filter(|_| had_rejection))
@@ -706,7 +711,7 @@ impl Engine<'_> {
         }
         let failure = if more || rejected_all {
             "no_valid_edit"
-        } else if rec.units + required > budget {
+        } else if counted + required > budget {
             detail["required"] = json!(required);
             "budget_exhausted"
         } else if pending.is_empty() {

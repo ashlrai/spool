@@ -378,6 +378,11 @@ impl Receipt {
                         }
                     }
                 }
+                // It asks to look something up, so this reply is not the one that is checked.
+                "looked" => {
+                    let (_, step) = writer.take().context("unbound look")?;
+                    ensure!(step == d.step);
+                }
                 "check" => {
                     // Nobody wrote a job that was put together from smaller ones.
                     let whole = self.action == "split" && calls.is_empty();
@@ -572,10 +577,11 @@ impl Report {
         }
     }
 
-    fn include(&mut self, calls: Vec<Call>, lead: bool) {
+    fn include(&mut self, calls: Vec<Call>, earlier: &[Call], lead: bool) {
         self.coverage.records += 1;
         let serial = self.coverage.records;
-        self.spend.add(&calls, &mut self.coverage.truncated);
+        self.spend
+            .add(&calls, earlier, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, true);
@@ -769,8 +775,9 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             } else {
                 record_head(&dir.join("record.json"), MAX_BODY)?
             };
-            let mut calls = receipt.calls(id, pool, &revision)?;
-            calls.retain(|c| (since..=as_of).contains(&c.at));
+            let calls = receipt.calls(id, pool, &revision)?.into_iter();
+            let (calls, earlier): (Vec<_>, Vec<_>) =
+                calls.partition(|c| (since..=as_of).contains(&c.at));
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
                 return Ok(None);
             }
@@ -783,10 +790,10 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         true
                     }
                 };
-            Ok(Some((calls, lead, receipt)))
+            Ok(Some((calls, earlier, lead, receipt)))
         })();
         match row {
-            Ok(Some((calls, lead, receipt))) => {
+            Ok(Some((calls, earlier, lead, receipt))) => {
                 kept.insert(
                     id.clone(),
                     Head {
@@ -796,7 +803,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         receipt,
                     },
                 );
-                report.include(calls, lead);
+                report.include(calls, &earlier, lead);
             }
             Ok(None) => {
                 report.coverage.truncated = true;

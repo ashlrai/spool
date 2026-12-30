@@ -76,6 +76,25 @@ pub fn plain(text: &str) -> String {
     text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
 }
 
+/// The same as part of one line, such as a name that somebody else gave.
+pub fn line(text: &str) -> String {
+    plain(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The words of a command, for a person to judge. It stays on one line, and what is no plain
+/// word stands in quotes with every break written out.
+pub fn command<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let word = |word: &str| {
+        let bare = |c: char| c.is_ascii_alphanumeric() || "_-./=:,@+%".contains(c);
+        if !word.is_empty() && word.chars().all(bare) {
+            word.to_owned()
+        } else {
+            plain(&serde_json::Value::from(word).to_string())
+        }
+    };
+    words.into_iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
 /// Breaks lines at spaces where the terminal would cut a word. What follows
 /// lines up below the last column.
 pub fn wrap(text: &str) -> String {
@@ -236,6 +255,7 @@ fn label(key: &str) -> (String, Option<Unit>) {
         "tokens" => "tokens tokens".into(),
         "micro_usd" => "cost micro usd".into(),
         "time" => "time ms".into(),
+        "week" => "week began at".into(),
         // A rate has its unit in the middle, such as `bytes_per_hour`.
         _ if key.contains("bytes_per_") => key.replace("bytes_", "").replace('_', " ") + " bytes",
         _ => key.replace('_', " "),
@@ -583,6 +603,16 @@ mod tests {
             "Wait        640 ms",
         ];
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn a_week_says_how_long_ago_it_began() {
+        let began = now() - 3 * 86_400 - 60;
+        let weeks = json!({"weeks": [{"week": began, "kind": "fix", "tried": 2, "passed": 1}]});
+        assert_eq!(
+            page(&weeks, 60),
+            "Weeks\n  Kind  Passed  Tried  Week began\n  fix   1       2      3d 0h ago"
+        );
     }
 
     #[test]

@@ -63,6 +63,10 @@ mod store {
         Ok(tempfile::tempfile()?)
     }
 
+    pub fn held(_: &Path) -> bool {
+        false
+    }
+
     pub fn save<T>(_: &Path, _: &T) -> Result<()> {
         Ok(())
     }
@@ -859,6 +863,12 @@ fn a_connector_reading_from_the_future_never_replaces_the_saved_one() {
     let peer = &report["machines"][PEER];
     assert_eq!(peer["scan_failed"], true);
     assert_eq!(peer["connectors"], saved);
+    // It answered, so nobody has to look at the network.
+    let error = peer["scan_error"].as_str().unwrap();
+    assert!(
+        error.contains("clock") && !error.contains("online"),
+        "{error}"
+    );
     p.stub("ssh", &integrations(p.now + 10));
     let report = p.ok(&refresh);
     let peer = &report["machines"][PEER];
@@ -1533,6 +1543,47 @@ fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
         p.ok(&["upkeep", "status", "--host", PEER])["machines"][PEER],
         installed
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_that_is_held_back_keeps_no_other_from_its_update() {
+    let p = Pool::new();
+    let ready = &software(p.now)["tools"]["codex"];
+    let told = |tools: Value| {
+        let mut said = software(p.now);
+        said["tools"] = tools;
+        said.to_string()
+    };
+    let (mut lost, mut done) = (ready.clone(), ready.clone());
+    lost["state"] = json!("failed");
+    (done["state"], done["current"]) = (json!("updated"), json!("1.1.0"));
+    // The update of codex ends in nobody knows what. The one of gemini would work.
+    let ssh = p.root().join("bin/ssh");
+    write(
+        &ssh,
+        format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\nprintf '%s\\n' \"$*\" >> \"$HOME/calls\"\n\
+            case \"$*\" in\n*--apply*codex) echo '{}';;\n*--apply*gemini) echo '{}';;\n*) echo '{}';;\nesac\n",
+            told(json!({"codex":lost})),
+            told(json!({"gemini":done})),
+            told(json!({"codex":ready,"gemini":ready})),
+        ),
+    );
+    private(&ssh, 0o700);
+    let tools = ["--tool", "codex", "--tool", "gemini"];
+    p.ok(&[&["upkeep", "configure", "--host", PEER][..], &tools].concat());
+    let pass = || {
+        let last = p.ok(&["upkeep", "maintain"])["last"].clone();
+        let actions = last["updates"][PEER]["actions"].as_array().unwrap().clone();
+        let said = |row: &Value| format!("{} {}", row["tool"], row["status"]).replace('"', "");
+        actions.iter().map(said).collect::<Vec<_>>()
+    };
+    // What just went wrong can go wrong for the next one too.
+    assert_eq!(pass(), ["codex failed"]);
+    assert_eq!(pass(), ["codex held", "gemini updated"]);
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert_eq!(calls.matches("--apply").count(), 2, "{calls}");
 }
 
 #[cfg(unix)]
@@ -2901,6 +2952,39 @@ fn a_peer_scan_opens_no_configured_port_forwards() {
     let calls = fs::read_to_string(p.root().join("calls")).unwrap();
     assert!(calls.contains("-oClearAllForwardings=yes"), "{calls}");
     assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
+}
+
+/// The stand-in is ssh that carries the calls of others too and stays for them, and then with
+/// a line that dies during the call. In both it waits as long as ssh would, unless it was
+/// told better.
+#[cfg(unix)]
+#[test]
+fn a_peer_scan_carries_no_other_call_and_notices_when_its_line_is_dead() {
+    let p = Pool::new();
+    let answer = sign_ins(p.now).to_string();
+    let ssh = |name: &str, body: &str| {
+        let bin = p.root().join("bin/ssh");
+        write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *' {name} '*) {body};; esac\nexec /bin/sleep 100\n"
+            ),
+        );
+        private(&bin, 0o700);
+        let said = p.ok(&["access", "--host", PEER, "--refresh"]);
+        said["machines"][PEER].clone()
+    };
+    let own = ssh(
+        "-oControlMaster=no",
+        &format!("while IFS= read -r line; do :; done; echo '{answer}'; exit"),
+    );
+    assert_eq!(own["scan_failed"], false, "{own}");
+    let dead = ssh(
+        "-oServerAliveInterval=15 -oServerAliveCountMax=4",
+        "exit 255",
+    );
+    let error = dead["scan_error"].as_str().unwrap();
+    assert!(error.contains("SSH or python3 failed"), "{error}");
 }
 
 #[cfg(unix)]

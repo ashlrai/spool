@@ -1,5 +1,6 @@
 """Offline worker contract tests. Fake CLI PATH, mock HTTPS and real loopback HTTP."""
 
+from contextlib import suppress
 import errno
 import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -327,6 +328,25 @@ class AdapterTests(unittest.TestCase):
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
 
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_a_second_account_in_a_folder_that_the_pool_names_is_used(self):
+        folders = dict(codex="CODEX_HOME", claude="CLAUDE_CONFIG_DIR", grok="GROK_HOME")
+        self.env.update({name: f"/accounts/{tool}" for tool, name in folders.items()}, ZAI_CODING_PLAN_KEY="KEY_STUB")
+        for name in (*folders, "glm"):
+            with self.subTest(name):
+                self.fake_cli("claude" if name == "glm" else name, f"""
+import json, os, pathlib
+seen = {{name: os.environ.get(name) for name in {[*folders.values()]!r}}}
+pathlib.Path(os.environ["HOME"], "folders").write_text(json.dumps(seen))
+""" + FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test"))
+                seen = json.loads((self.home / "folders").read_text())
+                if name == "glm":  # It has a plan of its own, and settings that nobody else uses.
+                    self.assertNotEqual(seen.pop("CLAUDE_CONFIG_DIR"), "/accounts/claude")
+                self.assertEqual({k: v for k, v in seen.items() if v}, {folders[name]: f"/accounts/{name}"} if name in folders else {})
+        self.fake_cli("grok", 'import os\nprint("You are logged in." if os.environ.get("GROK_HOME") == "/accounts/grok" else "You are not authenticated.")')
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+
     def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
         for name, extra, passed in [
             ("claude", ["--effort", "max"], ["--effort", "max"]),
@@ -643,6 +663,37 @@ print(json.dumps(dict(event="result", result=dict(
             self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
             self.assertLessEqual(len(result["brief"].encode()), 4096)
 
+    def test_an_agent_that_needs_nothing_asks_nothing(self):
+        def asks(text):
+            reply = dict(brief="Done.\n\n**Ask the operator:** " + text, edits={})
+            return worker.proposal(REQUEST, json.dumps(reply), None)["brief"]
+
+        # The same lines are in `src/inbox.rs`.
+        for text in (
+            "None", "none.", "N/A", "n/a.", "Nothing", "no", "No.", "-", "...", "None at this time.", "None at the moment",
+            "None needed.", "No questions", "No questions at this time.", "No further input needed from the operator.",
+            "No need to ask.", "Not applicable.", "**None.**", '"None."', "(none)", "`N/A`", "None, thanks!",
+            "**None.** The change is complete.", "None. I would merge it as it is.", "N/A - the fix is complete",
+            "Nothing — all tests pass.", "No questions: the names are clear.",
+        ):
+            with self.subTest(text), self.assertRaises(worker.Refusal):  # It changed nothing and asks nothing.
+                asks(text)
+            brief = "Done.\n\n**Ask the operator:** " + text
+            self.assertEqual(worker.proposal(REQUEST, json.dumps(dict(ANSWER, brief=brief)), None)["brief"], brief)
+        for text in (
+            "None of the names fit. I would take quiet.", "None. Or should I drop the old name?",
+            "Nothing says which name to use. I would take quiet.", "No test covers this. I would add one.",
+            "No. 5 is broken. I would leave it out.", "No input for this task. I would skip it.",
+            "No key is set, so I need one.", "No? I would keep it.", "No further action needed, but I need a key.",
+            "Not sure which name. I would take quiet.", "N of the names is free. I would take it.",
+        ):
+            with self.subTest(text):
+                self.assertTrue(asks(text).endswith(text))
+        self.assertTrue(asks("None of them?\n- yes\n- no"))
+        self.assertTrue(asks("Nothing\n- one\n- two"))
+        with self.assertRaises(worker.Refusal):
+            asks("None.\n\nWhich file did you mean by it?")
+
     def test_replacements_are_simultaneous_literal_splices_of_original_files(self):
         files = {"x.py": "🧰 αβ+\r\nEND", "a b.py": 'cost = "$1.00"\n', "guide": "read-only"}
         request = dict(REQUEST, files=files.copy(), writable=["x.py", "a b.py"])
@@ -909,7 +960,7 @@ sys.exit({code})
         for change in (
             dict(is_error=True), dict(is_error=0), dict(subtype="error_max_turns"),
             dict(num_turns=2), dict(terminal_reason="aborted_streaming"),
-            dict(permission_denials=["x"]), dict(stop_reason="max_tokens"), dict(queued_turn_count=1),
+            dict(permission_denials=["x"]), dict(stop_reason="tool_use"), dict(queued_turn_count=1),
             dict(earlier_results=["x"]), dict(deferred_tool_use={"id": "x"}), dict(local_command=True),
         ):
             stopped("terminal", [init, reply, dict(result, **change)])
@@ -1096,6 +1147,10 @@ sys.exit({code})
         for last, told in ((until(end), end), (until(end, "seven_day_opus"), 1), (until("PRIVATE"), None), (until(None), None)):
             with self.subTest(last=last):
                 self.expect_pause(self.invoke_claude_stream([init, until(1), last, assistant, result]), told)
+        # When only this model has reached its week, Spool goes on with the others.
+        for at, own in ((end, b',"resets_at":%d,"of":"model"}' % end), (None, b',"of":"model"}')):
+            call = self.invoke_claude_stream([init, until(at, "seven_day_opus"), assistant, result])
+            self.expect_end(call, 75, QUOTA_RECEIPT[:-1] + own)
         # Work on a whole project ends the same way, without the strict reading above.
         for error, ended in (
             ("rate_limit", lambda call: self.expect_pause(call, end)),
@@ -1127,6 +1182,14 @@ sys.exit({code})
                     with self.assertRaises(worker.Refusal):
                         worker.claude_result(raw, 0, expected_model=model)
             self.assertEqual(worker.claude_result(raw, 0, expected_model="opus"), ("done", 21))
+        # Claude Code names the larger context at the start and in the usage, but not in a message.
+        init, message, result = claude_completed("done")
+        init["model"], message["message"]["model"] = model + "[1m]", model
+        result["modelUsage"] = {model + "[1m]": {}}
+        raw = "".join(json.dumps(dict(event, session_id="private")) + "\n" for event in (init, message, result))
+        self.assertEqual(worker.claude_result(raw, 0, expected_model=model + "[1m]"), ("done", 21))
+        with self.assertRaises(worker.Refusal):
+            worker.claude_result(raw, 0, expected_model="claude-opus-5-5[1m]")
 
     def test_claude_stream_allows_only_known_builtin_metadata_without_tools(self):
         init, limit, assistant, result = claude_refusal()
@@ -1381,6 +1444,49 @@ time.sleep(30)
             self.gone("helper")
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_an_answer_counts_although_something_still_writes_where_the_agent_worked(self):
+        events = [dict(type="thread.started"),
+                  dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(ANSWER))),
+                  dict(type="turn.completed")]
+        # Such as a development server that it forgot.
+        (self.home / "server.py").write_text("""
+import itertools, os, pathlib, sys, time
+home, until = pathlib.Path(sys.argv[1]), time.monotonic() + 20
+for n in itertools.count():
+    if (home / "enough").exists() or time.monotonic() > until:
+        break
+    try:
+        os.makedirs("cache", exist_ok=True)
+        open("cache/%d" % n, "w").close()
+        (home / "writes").write_text(os.getcwd())
+    except OSError:
+        pass
+(home / "stopped").touch()
+""")
+        self.fake_cli("codex", f"""
+import json, os, pathlib, subprocess, sys, time
+home = pathlib.Path(os.environ["HOME"])
+subprocess.Popen([sys.executable, str(home / "server.py"), str(home)], start_new_session=True,
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+while not (home / "writes").exists():
+    time.sleep(0.01)
+for event in {events!r}:
+    print(json.dumps(event))
+""")
+        try:
+            self.expect_ok(self.invoke("codex", "--allow-remote"))
+        finally:
+            (self.home / "enough").touch()
+            until = time.monotonic() + 20
+            while not (self.home / "stopped").exists() and time.monotonic() < until:
+                time.sleep(0.01)
+        # What is left of the folder says that it may go, as after a call that was killed.
+        place = Path((self.home / "writes").read_text()).parent
+        if place.exists():
+            self.assertEqual((place / "lock").read_text(), worker.NOTE)
+            shutil.rmtree(place)
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_codex_stops_name_the_fixed_stream_or_terminal_stage(self):
         def stream(*events, code=0):
             raw = "".join((event if isinstance(event, str) else json.dumps(event)) + "\n"
@@ -1404,6 +1510,7 @@ time.sleep(30)
             with self.subTest(stage=stage, code=code, events=events):
                 self.expect_stopped(stream(*events, code=code), stage)
         self.expect_ok(stream(began, answer, done))
+        self.expect_ok(stream("Update available", began, "", answer, "A notice", done))
         self.expect_stopped(stream(began, dict(type="turn.failed", error=dict(kind="authRequired")), code=1),
                             "signed_out")
         self.expect_pause(stream(began, dict(type="turn.failed", error=dict(quota=dict(resetsAtMs=1234000))), code=1),
@@ -1820,6 +1927,54 @@ HTTPServer((host, int(port)), Handler).serve_forever()
                 break
             time.sleep(0.01)
         self.assertFalse(worker.answers(port))
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time(self):
+        self.fake_cli("ollama", f"""
+import json, os, pathlib, socket, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+socket.getfqdn = str  # A real lookup takes seconds on some Macs.
+home = pathlib.Path(os.environ["HOME"])
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if b"SLOW" in self.rfile.read(int(self.headers["Content-Length"])):
+            (home / "asked").touch()
+            time.sleep(60)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(done=True, message=dict(content={json.dumps(ANSWER)!r}))).encode())
+    def log_message(self, *_): pass
+with open(home / "started", "a") as log:
+    print(os.getppid(), file=log)
+host, port = os.environ["OLLAMA_HOST"].split(":")
+ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
+""")
+        port, args = self.models()
+        self.env["TMPDIR"] = str(self.home)
+
+        def keepers():
+            return [int(pid) for pid in (self.home / "started").read_text().split()]
+
+        def end():
+            for pid in keepers():
+                with suppress(OSError):
+                    os.kill(pid, signal.SIGTERM)
+
+        self.addCleanup(end)
+        with subprocess.Popen([sys.executable, worker.__file__, *args, "m:7b", "--timeout", "60"], env=self.env, start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as first:
+            first.stdin.write(json.dumps(dict(REQUEST, goal="SLOW")).encode())
+            first.stdin.close()
+            until = time.monotonic() + 30
+            while not (self.home / "asked").exists():
+                self.assertLess(time.monotonic(), until)
+                time.sleep(0.02)
+            first.send_signal(signal.SIGALRM)  # As its clock does.
+            self.assertIn(b'"stage":"deadline"', first.stdout.read())
+        self.expect_ok(self.invoke(*args, "m:7b"))
+        (keeper,) = keepers()
+        if sys.platform == "linux":  # By this folder, a call around this one would take it for its own.
+            self.assertNotIn(b"TMPDIR=", Path(f"/proc/{keeper}/environ").read_bytes())
 
     def test_ollama_that_somebody_else_started_is_used_and_never_ended(self):
         port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}})
@@ -2267,6 +2422,14 @@ sys.exit(int((home / "code").read_text()))
         self.expect_failure(self.invoke_mock_http("openai", 200, {"choices": [forged]}))
         self.expect_ok(self.invoke_mock_http("openai", 200, CHAT), tokens=11)
 
+    def test_a_probe_looks_for_the_key_that_the_worker_names(self):
+        args = ["openai", "--model", "fixture", "--key", "SECOND_PROJECT", "--allow-remote"]
+        self.env["OPENAI_API_KEY"] = "KEY_STUB"
+        self.observe("api", "unavailable", "settings_missing", *args)
+        self.env = {name: value for name, value in self.env.items() if name != "OPENAI_API_KEY"}
+        self.env["SECOND_PROJECT"] = "KEY_STUB"
+        self.observe("api", "available", "settings_present", *args)
+
     def test_litellm_uses_only_its_virtual_key_on_loopback(self):
         port, calls = self.serve(CHAT)
         args = ["litellm", "--model", "team-model", "--port", port, "--max-tokens", "123"]
@@ -2407,7 +2570,7 @@ sys.exit(int((home / "code").read_text()))
         ):
             with self.subTest(provider, used=used):
                 done = self.invoke_mock_http(provider, 200, dict(dict(model="exact-1"), **body))
-                self.assertEqual(done.returncode, 68, done.stderr)
+                self.assertEqual(done.returncode, 66, done.stderr)
                 rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith(b"{")]
                 said = [row["used"] for row in rows if "used" in row]
                 model = {} if "model" in body else dict(model="exact-1")
@@ -2416,6 +2579,42 @@ sys.exit(int((home / "code").read_text()))
         for usage in (None, dict(total_tokens=11, prompt_tokens="9"), dict(total_tokens=11, prompt_tokens=9.5)):
             done = self.invoke_mock_http("openai", 200, dict(CHAT, usage=usage))
             self.assertEqual((done.returncode, b"used" in done.stderr), (0, False), done.stderr)
+
+    def test_an_answer_that_was_cut_or_refused_is_a_used_attempt(self):
+        def chat(end, **message):
+            return dict(choices=[dict(finish_reason=end, message=dict(message, content='{"brief":"PRIVATE'))])
+
+        cut, refused = (PROPOSAL_RECEIPT[:-1] + b',"stage":"%s"}' % stage for stage in (b"reply_size", b"refused"))
+        for provider, body, receipt in (
+            ("openai", chat("length"), cut), ("openai", chat("content_filter"), refused),
+            ("openai", chat("stop", refusal="PRIVATE"), refused), ("openrouter", chat("length"), cut),
+            ("anthropic", dict(stop_reason="max_tokens", content=[]), cut), ("anthropic", dict(stop_reason="refusal", content=[]), refused),
+            ("ollama", dict(done=True, done_reason="length", message=dict(content="{")), cut),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_end(self.invoke_mock_http(provider, 200, body), 66, receipt)
+        # Nobody knows how these ended, or whether the count of a gateway is right.
+        for provider, body in (
+            ("openai", chat("tool_calls")), ("openai", chat(None)), ("anthropic", dict(stop_reason="pause_turn", content=[])),
+            ("ollama", dict(done=False, done_reason="length", message=dict(content="{"))), ("ollama", dict(done=True, done_reason="load")),
+            ("openrouter", dict(chat("length"), usage=dict(total_tokens=-1))), ("openrouter", dict(choices=[dict(chat("length")["choices"][0], error="x")])),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_stopped(self.invoke_mock_http(provider, 200, body), "transport")
+        init, reply, result = claude_completed('{"brief":"PRIVATE')
+        for end, receipt in ("max_tokens", cut), ("refusal", refused):
+            with self.subTest("claude", end=end):
+                self.expect_end(self.invoke_claude_stream([init, reply, dict(result, stop_reason=end)], code=0), 66, receipt)
+
+    def test_half_a_letter_in_the_report_costs_no_work(self):
+        def said(text, edits):
+            return json.dumps(dict(CHAT, choices=[dict(finish_reason="stop", message=dict(content=json.dumps(dict(brief=text, edits=edits))))]))
+
+        for text, shown in ("Done \ud83d", "Done \ufffd"), ("Done \ud83d\ude00", "Done \U0001f600"):
+            result = self.invoke_mock_http("openai", 200, json.loads(said(text, ANSWER["edits"])))
+            self.assertEqual((result.returncode, json.loads(result.stdout)), (0, dict(ANSWER, brief=shown, tokens=11)), result.stderr)
+        # A file with one would not be the file that it meant.
+        self.expect_no_proposal(self.invoke_mock_http("openai", 200, json.loads(said("Done", {"x.py": "\ud83d"}))))
 
     def test_anthropic_cache_tokens_count_toward_usage(self):
         usage = dict(
@@ -2594,6 +2793,7 @@ def load_tests(loader, tests, pattern):
             "test_ollama_generation_flags_are_provider_specific",
             # Another test could get the port that this one found free.
             "test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too",
+            "test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time",
             "test_a_server_ends_after_three_looks_without_a_model",
             "test_a_server_of_its_own_needs_ollama_and_another_port",
             "test_mock_org_apis",

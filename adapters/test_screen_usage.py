@@ -61,7 +61,7 @@ class Reading(unittest.TestCase):
             (self.home / tool).write_text(TOOL, encoding="utf-8")
             (self.home / tool).chmod(0o700)
         # Another computer is this one, and ssh hands the order to a shell.
-        (self.home / "ssh").write_text('#!/bin/sh\nfor order; do :; done\nexec /bin/sh -c "$order"\n')
+        (self.home / "ssh").write_text('#!/bin/sh\necho "$@" > "$HOME/asked"\nfor order; do :; done\nexec /bin/sh -c "$order"\n')
         (self.home / "ssh").chmod(0o700)
         (self.home / "spool-home/devin").mkdir(parents=True)
         # There the reader finds a tool where people have their own.
@@ -94,6 +94,7 @@ class Reading(unittest.TestCase):
         done = self.read("fine", "devin", "--map", "weekly=week", "--host", "studio", "--folder", str(self.home / "spool-home/devin"))
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertEqual(json.loads(done.stdout)["windows"]["week"]["remaining_bps"], 7200)
+        self.assertIn(" -oControlMaster=no ", (self.home / "asked").read_text())
 
     def test_it_says_why_there_is_no_reading(self):
         for how, why in (("signed out", "Nobody is signed in to Devin CLI. Run devin auth login."), ("ends", "ended before it showed"),
@@ -114,7 +115,7 @@ class Reading(unittest.TestCase):
         reset = int(datetime(2031, 1, 2, 20, 21).timestamp())
         self.assertEqual(screen_usage.grok(GROK, NOW), (92, reset))
         # A line of another form is not read as this one.
-        for old, new in (("20:21", "8:21 PM"), ("8%", ""), ("Weekly", "Monthly")):
+        for old, new in (("20:21", "8:21 PM"), ("8%", ""), ("8%", "99.5%"), ("8%", "8,0%"), ("Weekly", "Monthly")):
             self.assertIsNone(screen_usage.grok(GROK.replace(old, new), NOW), new)
         for text in (GROK.replace("January 2", "March 2"), "Couldn't load usage"):
             with self.assertRaises(screen_usage.Reason):
