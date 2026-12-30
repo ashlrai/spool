@@ -943,6 +943,13 @@ class UpkeepTests(unittest.TestCase):
         (resources / "app-update.yml").write_text("url: https://updates.example:bad/cursor\n")
         (resources / "product.json").write_text('{"updateUrl":"https://updates.example/latest.json"}')
         self.assertEqual(u.named_feed(u.mac_app("cursor")), ("updates.example", "/latest.json"))
+        (resources / "app").mkdir()
+        product = resources / "app/product.json"
+        product.write_text('{"updateUrl":"https://updates.example/app.json"}')
+        self.assertEqual(u.named_feed(u.mac_app("cursor")), ("updates.example", "/app.json"))
+        for url in ("https://bad host/feed", "https://updates.example/bad\tpath"):
+            product.write_text(json.dumps({"updateUrl": url}))
+            self.assertEqual(u.named_feed(u.mac_app("cursor")), ("updates.example", "/latest.json"), url)
 
     def test_cursor_reads_the_update_url_in_product_json(self):
         app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")

@@ -393,7 +393,7 @@ def downloaded(install):
 
 
 def https_feed(url):
-    if not isinstance(url, str) or len(url) > 512:
+    if not isinstance(url, str) or len(url) > 512 or re.search(r"[\x00-\x20\x7f]", url):
         return None
     try:
         parts = urlsplit(url)
