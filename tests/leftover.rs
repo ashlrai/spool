@@ -615,3 +615,58 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     plan.cli(&["queue", "work", "--all-in"]);
     assert_eq!(job("other")["writer"], "local");
 }
+
+#[test]
+fn a_plan_says_what_is_likely_left_and_how_many_usual_jobs_that_is() {
+    // What an hour took of the week, or none for a week that has only just begun.
+    let ask = |per_hour: Option<u64>| {
+        let plan = Plan::new();
+        let end = now() + 2 * DAY;
+        if let Some(per_hour) = per_hour {
+            plan.day(per_hour, 5000, end);
+            plan.read(5000, end, true);
+            // For twenty hours one job after the other, each for nearly half an hour.
+            let job = |n: u64| {
+                let job = json!({"job":format!("job-{n}"),"family":"fix","way":"opus",
+                    "at":now() - n * HOUR / 2,"ms":29 * 60_000,"passed":true});
+                format!("{job}\n")
+            };
+            fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+            let jobs: String = (0..40).map(job).collect();
+            plan.write(".spool/queue/results.jsonl", &jobs);
+        } else {
+            plan.read(9990, now() + 7 * DAY - 600, true);
+        }
+        let ledger = plan.0.path().join(".spool/capacity.json");
+        let before = (fs::read(&ledger).unwrap(), plan.history());
+        let preview = plan.cli(&["plan", "mission.json", "--forecast"]);
+        assert_eq!(
+            preview["action"],
+            plan.cli(&["plan", "mission.json"])["action"]
+        );
+        assert_eq!((fs::read(&ledger).unwrap(), plan.history()), before);
+        let plans = preview["forecast"]["plans"].clone();
+        // A computer of one's own is no plan.
+        assert_eq!(plans.as_object().unwrap().len(), 1, "{plans}");
+        plans["claude-week"].clone()
+    };
+    let number = |row: &Value, key: &str| row[key].as_u64().unwrap_or_else(|| panic!("{row}"));
+
+    // 90 an hour takes 4320 of the 5000 in the two days, and a job about 45.
+    let fast = ask(Some(90));
+    assert!((670..=690).contains(&number(&fast, "left_bps")), "{fast}");
+    assert!((44..=46).contains(&number(&fast, "bps_per_job")), "{fast}");
+    assert!((14..=16).contains(&number(&fast, "jobs_left")), "{fast}");
+
+    // 20 an hour takes 960, and a job about 10.
+    let slow = ask(Some(20));
+    assert!((4030..=4050).contains(&number(&slow, "left_bps")), "{slow}");
+    assert!((9..=11).contains(&number(&slow, "bps_per_job")), "{slow}");
+    assert!((380..=440).contains(&number(&slow, "jobs_left")), "{slow}");
+
+    let unknown = ask(None);
+    for key in ["left_bps", "sure", "bps_per_job", "jobs_left"] {
+        assert!(unknown[key].is_null(), "{key}: {unknown}");
+    }
+    assert!(unknown["reset_at"].is_u64(), "{unknown}");
+}
