@@ -169,6 +169,10 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
       try { await store.ready(); break } catch (error) { if (i > 100) throw error; await new Promise(done => setTimeout(done, 100)) }
     }
     await other.ready()
+    // Whoever is not its owner sees no row of a table.
+    const ask = postgres(env.DATABASE_URL)
+    const shown = await ask("SELECT relname FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND NOT relrowsecurity")
+    assert.deepEqual(shown, [])
     const now = Date.now(), later = Math.floor(now / 1000) + 600
     const user = await store.upsertUser({ user_id: 'u1', github_id: '42', login: 'one', name: 'Zoë' })
     assert.equal((await other.upsertUser({ user_id: 'u2', github_id: '42', login: 'two', name: 'Zoë' })).user_id, 'u1')
@@ -180,11 +184,52 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     assert.deepEqual([await store.approveDevice('d', 'u1'), await other.approveDevice('d', 'u1')], [true, false])
     assert.deepEqual([(await other.consumeDevice('d')).user_id, await store.consumeDevice('d')], ['u1', null])
     assert.deepEqual([await store.hitLimit('b', 1), await other.hitLimit('b', 1)], [1, 2])
+    // What is over goes as soon as something of its kind comes.
+    const count = async table => (await ask(`SELECT count(*)::int AS n FROM ${table}`))[0].n
+    const day = 24 * 3600_000
+    assert.equal(await store.hitLimit('c', 2 * day), 1)
+    assert.equal(await count('rate_limits'), 1)
+    assert.equal(await store.hitLimit('d', 2 * day + 60_000), 1)
+    assert.deepEqual([await store.hitLimit('c', 2 * day), await count('rate_limits')], [2, 2])
+    const ended = Math.floor(now / 1000) - 1
+    await ask('UPDATE login_codes SET expires_at = $1', [ended])
+    await store.createSession({ user_id: 'u1', session_hash: 'over', expires_at: ended })
+    await store.saveOauth({ state: 'over', verifier: 'v', next: '/', expires_at: ended })
+    await store.createDevice({ device_hash: 'e', user_code: 'ABCD', status: 'pending', expires_at: later })
+    await store.createSession({ user_id: 'u1', session_hash: 'i', expires_at: later })
+    await store.saveOauth({ state: 'new', verifier: 'v', next: '/', expires_at: later })
+    assert.deepEqual([await count('login_codes'), await count('sessions'), await count('oauth_states')], [1, 2, 1])
     await store.saveEntitlement({ user_id: 'u1', plan: 'pro', status: 'active', stripe_customer_id: 'cus', stripe_subscription_id: 'sub' })
     assert.equal((await other.entitlementByCustomer('cus')).plan, 'pro')
+    // Of two events about one subscription the later one counts, also when both come at once.
+    const event = (at, status) => ({ user_id: 'u1', plan: 'pro', status, at, stripe_customer_id: 'cus', stripe_subscription_id: 'sub' })
+    for (let at = 100; at < 200; at += 10) {
+      await Promise.all([store.saveEntitlement(event(at + 1, 'canceled')), other.saveEntitlement(event(at, 'active'))])
+      assert.equal((await store.entitlement('u1')).status, 'canceled')
+    }
+    // Two of one second both count, and so does one that does not say when it was.
+    for (const [at, status, now = status] of [[191, 'active'], [undefined, 'past_due'], [190, 'active', 'past_due'], [191, 'active']]) {
+      await other.saveEntitlement(event(at, status))
+      assert.equal((await store.entitlement('u1')).status, now)
+    }
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)
+    await store.saveCheckpoint({ user_id: 'u1', factory_id: 'f', body: '{"jobs":[]}' })
+    assert.equal((await other.checkpointOf('u1', 'f')).body, '{"jobs":[]}')
+    await store.saveGrant({ user_id: 'u1', grant_id: 'g', ciphertext: 'c', scope: 'plan.claude' })
+    assert.deepEqual((await other.grants('u1')).map(row => row.scope), ['plan.claude'])
+    // A name that somebody gave stays, also in a database from before there were names.
+    await ask('ALTER TABLE grants DROP COLUMN name')
+    const next = open()
+    await next.ready()
+    await next.saveGrant({ user_id: 'u1', grant_id: 'h', ciphertext: 'c', scope: 'computer.hetzner', name: 'Build box' })
+    assert.deepEqual((await other.grants('u1')).map(row => row.name), [null, 'Build box'])
+    // Without an ID it is about the factory that was at work last, whatever is written since.
+    for (const factory_id of ['g', 'h', 'i']) await store.addFactory({ user_id: 'u1', factory_id })
+    await store.beat('u1', 'h')
+    await store.addFactory({ user_id: 'u1', factory_id: 'f', pool_sha256: 'other' })
+    assert.deepEqual((await store.factories('u1')).map(row => row.factory_id), ['h', 'f', 'g', 'i'])
     assert.deepEqual((await Promise.all([store.takeLease(lease), other.takeLease(lease)])).sort(), [false, true])
   } finally {
     if (server) { const gone = new Promise(done => server.once('exit', done)); server.kill('SIGINT'); await gone }

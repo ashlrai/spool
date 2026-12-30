@@ -2269,6 +2269,32 @@ fn listed_tests_follow_the_command_when_the_listed_file_is_the_wrong_one() {
 }
 
 #[test]
+fn listed_tests_stay_when_the_command_names_only_what_runs_them() {
+    // A script among the tests, and a test with the name of an argument.
+    for (command, other) in [
+        (json!([PYTHON, "-B", "tests/run.py"]), "tests/run.py"),
+        (json!([PYTHON, "-B", "run.py", "mean"]), "tests/mean.rs"),
+        (json!([PYTHON, "-B", "check_all.sh"]), "check_all.sh"),
+    ] {
+        let f = Factory::new();
+        fs::create_dir(f.root().join("app/tests")).unwrap();
+        let run = "import runpy, sys\nsys.path.insert(0, '.')\nrunpy.run_path('check.py')\n";
+        for name in ["tests/run.py", "run.py", "check_all.sh", "tests/mean.rs"] {
+            fs::write(f.root().join("app").join(name), run).unwrap();
+        }
+        f.commit("Run the tests from a script");
+        f.program(json!({"areas":[{
+            "id":"mean","files":["code_.py"],"tests":["check.py"],"test":command
+        }]}));
+        f.pass();
+        f.json(&["queue", "work", "--live"]);
+        let asked = f.asked(false);
+        let writable = &asked.last().unwrap()["writable"];
+        assert_eq!(*writable, json!(["code_.py", "check.py"]), "{other}");
+    }
+}
+
+#[test]
 fn a_deleted_test_file_is_replaced_by_the_one_the_command_runs() {
     let f = Factory::new();
     fs::write(f.root().join("app/old_check.py"), TEST).unwrap();
@@ -2320,6 +2346,107 @@ fn a_red_base_asks_no_writer() {
     );
     fs::write(f.root().join("app/check.py"), TEST).unwrap();
     f.commit("The tests pass again");
+    assert_eq!(f.pass()["open"][0]["area"], "mean");
+}
+
+/// The project divides by zero, and its own test says so.
+#[cfg(unix)]
+const RED: &str = "from code_ import mean\nassert mean([1, 3]) == 2\nassert mean([]) == 0\n";
+
+#[test]
+#[cfg(unix)]
+fn a_red_base_lets_its_own_repair_through() {
+    let f = with_issues(&[issue(13, "Round the sums", &["mean"])]);
+    fs::write(f.root().join("app/check.py"), RED).unwrap();
+    f.commit("Say what an empty list gives");
+    f.git(&["push", "-q", "origin", "main"]);
+    // Nobody could prove a change now.
+    assert_eq!(f.pass()["open"], json!([]));
+
+    // The repair is asked for before all that waits, and says what is wrong.
+    f.issues(&[
+        issue(13, "Round the sums", &["mean"]),
+        issue(14, "Repair main", &["mean"]),
+    ]);
+    let test = "assert mean([]) == 0\nassert mean(()) == 0\n";
+    f.changes(
+        FIXED,
+        test,
+        "Return zero for an empty list. It divided by zero.",
+    );
+    let done = f.round();
+    assert_eq!(done["recent"][0]["issue"], 14, "{done}");
+    assert_eq!(done["recent"][0]["state"], "landed", "{done}");
+    let asked = f.asked(false);
+    let goal = asked[0]["goal"].as_str().unwrap();
+    assert!(goal.contains("fail as the project is now"), "{goal}");
+    // With it the tests pass, so the rest goes on.
+    let done = f.pass();
+    assert_eq!(done["areas"][0].get("failing"), None, "{done}");
+    assert_eq!(done["open"][0]["issue"], 13, "{done}");
+}
+
+#[test]
+fn a_person_can_name_the_test_that_keeps_an_area_waiting() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/check.py"), "assert False\n").unwrap();
+    f.commit("The tests fail without a change");
+    f.json(&["improve", "idea", "mean", "Round the sums."]);
+    // That could not prove itself.
+    assert_eq!(f.pass()["open"], json!([]));
+    f.json(&[
+        "improve",
+        "idea",
+        "mean",
+        "Nothing true is asserted in check.py.",
+    ]);
+    f.round();
+    let goal = f.asked(false)[0]["goal"].clone();
+    assert!(
+        goal.as_str().unwrap().contains("asserted in check.py"),
+        "{goal}"
+    );
+}
+
+#[test]
+fn a_red_base_is_looked_at_again_once_something_could_have_repaired_it() {
+    let f = Factory::new();
+    let runs = f.root().join("runs");
+    let count = || fs::read_to_string(&runs).unwrap_or_default().len();
+    let (note, app) = (json!(runs), f.root().join("app"));
+    let test = format!("open({note}, 'a').write('.')\nimport helper\n{TEST}");
+    fs::write(app.join("check.py"), &test).unwrap();
+    f.commit("Need a helper that is not there yet");
+    f.pass();
+    let first = count();
+    f.pass();
+    assert_eq!((first, count()), (2, 2), "nothing had changed");
+
+    // No file of this part, and no repair. One look is enough for that.
+    fs::write(app.join("other.py"), "").unwrap();
+    f.commit("Begin another part");
+    f.pass();
+    f.pass();
+    assert_eq!(count(), 3);
+
+    // The repair is in a file that this part does not have.
+    fs::write(app.join("helper.py"), "").unwrap();
+    f.commit("Add the helper");
+    let done = f.pass();
+    assert_eq!(done["areas"][0].get("failing"), None, "{done}");
+    assert_eq!(done["open"][0]["area"], "mean", "{done}");
+}
+
+#[test]
+fn a_corrected_test_command_is_tried_once() {
+    let f = Factory::new();
+    let area = |test: &str| {
+        json!({"areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+            "test":[PYTHON,"-B",test]}]})
+    };
+    f.program(area("chek.py"));
+    assert_eq!(f.pass()["open"], json!([]));
+    f.program(area("check.py"));
     assert_eq!(f.pass()["open"][0]["area"], "mean");
 }
 
@@ -2673,6 +2800,10 @@ fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Facto
     saved["groups"]["cloud"]["limit"] = json!(limit);
     saved["resources"]["cloud"]["disabled"] = json!(setting == "disabled");
     saved["resources"]["peer"] = saved["resources"]["cloud"].clone();
+    let worker = root.join("hosted-fixture.py");
+    for id in ["cloud", "peer"] {
+        saved["resources"][id]["command"] = json!([PYTHON, "-I", "-S", "-B", worker, id]);
+    }
     fs::write(pool, saved.to_string()).unwrap();
     let mut sessions = serde_json::Map::new();
     for n in 1..=active {
@@ -2690,22 +2821,27 @@ fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Facto
     )
     .unwrap();
     fs::write(
-        root.join("hosted-fixture.py"),
+        worker,
         r#"
 import json, sys
 from pathlib import Path
-if sys.argv[-1] == "--probe":
-    root = Path(__file__).parent
+root, name, action = Path(__file__).parent, sys.argv[1], sys.argv[-1]
+with (root / "hosted-calls").open("a") as log:
+    print(name, action, file=log)
+if action == "--probe":
     with (root / "hosted-probes").open("a") as log:
         print("probe", file=log)
-    if (root / "probe-fails").exists():
+    if (root / "probe-fails").exists() or (root / f"{name}.offline").exists():
         sys.exit(1)
+    pool = json.loads((root / "pool.json").read_text())
+    group = pool["resources"][name]["group"]
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready",
-        billing_class="credit", target=dict(kind="hosted_session", provider="devin"))))
+        billing_class=pool["groups"][group]["billing"], target=dict(kind="hosted_session", provider="devin"))))
 else:
     job = json.load(sys.stdin)
-    assert sys.argv[-1] == "start" and job["remote"] == "https://github.com/acme/app.git"
-    with Path(__file__).with_name("hosted-starts").open("a") as log:
+    assert action == "start" and job["remote"] == "https://github.com/acme/app.git"
+    assert Path(job["folder"]).name == name
+    with (root / "hosted-starts").open("a") as log:
         print(job["job"], file=log)
     print(json.dumps(dict(version=1, state="started", id="synthetic-session")))
 "#,
@@ -2734,6 +2870,46 @@ if argv[:2] == ["issue", "comment"]:
     )
     .unwrap();
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_jobs_prefer_included_compute_before_paid_credit() {
+    for (cloud, peer, offline, expected) in [
+        ("credit", "subscription", false, "peer"),
+        ("credit", "subscription", true, "cloud"),
+        ("subscription", "subscription", false, "cloud"),
+        ("api", "credit", false, "cloud"),
+    ] {
+        // One occupied place makes the loop probe for room before opening another offer.
+        let f = hosted_admission(1, 2, 2, "");
+        let root = f.root();
+        let file = root.join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        pool["groups"]["cloud"]["billing"] = json!(cloud);
+        pool["groups"]["peer"] = json!({"billing":peer,"slots":1,"limit":1});
+        pool["resources"]["peer"]["group"] = json!("peer");
+        fs::write(file, pool.to_string()).unwrap();
+        if offline {
+            fs::write(root.join("peer.offline"), "").unwrap();
+        }
+
+        f.hosted_pass();
+        let starts = fs::read_to_string(root.join("hosted-starts")).unwrap();
+        let ledger: Value =
+            serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
+        assert_eq!(
+            ledger["sessions"][starts.trim()][0],
+            expected,
+            "{cloud}/{peer}"
+        );
+        let failed = if offline { "peer --probe\n" } else { "" };
+        assert_eq!(
+            fs::read_to_string(root.join("hosted-calls")).unwrap(),
+            format!("{failed}{expected} --probe\n{expected} start\n"),
+            "{cloud}/{peer}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -3685,6 +3861,41 @@ fn an_issue_whose_job_nobody_began_goes_again() {
 
 #[cfg(unix)]
 #[test]
+fn a_change_that_was_left_out_before_many_other_merges_has_not_landed() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.ci("");
+    f.round();
+    f.json(&["improve", "pause"]);
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(0))
+    );
+
+    // It was sent without this change and merged, and then many others were merged. All of
+    // that comes back at once.
+    let change = done["recent"][0]["commit"].as_str().unwrap();
+    let own = f.git(&["rev-parse", "spool/improve"]);
+    let main = f.git(&["rev-parse", "origin/main"]);
+    let tree = format!("{main}^{{tree}}");
+    let merge =
+        |on: &str, text: &str| f.git(&["commit-tree", &tree, "-p", on, "-p", &main, "-m", text]);
+    let mut newest = merge(&own, &format!("Leave it out\n\nLeft-out: {change}"));
+    for _ in 0..12 {
+        newest = merge(&newest, "Merge what somebody else did");
+    }
+    f.git(&["push", "-q", "origin", &format!("{newest}:main")]);
+    f.ci("SUCCESS");
+    f.pass();
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(0), &json!(1))
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_waits_when_its_area_is_gone() {
     let f = with_issues(&[issue(12, "An empty list fails", &[])]);
     f.sorts("mean");
@@ -3830,6 +4041,25 @@ fn an_issue_edited_while_its_change_is_out_is_not_closed_by_it() {
 
     f.json(&["queue", "work", "--live"]);
     assert_eq!(f.asked_for("It should give one."), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
+    let mut asked = issue(12, "An empty list fails", &["mean"]);
+    let f = with_issues(&[asked.clone()]);
+    f.round();
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+
+    // The request already says it closes the issue. A later edit and a new
+    // label mean that merge must not close the new text.
+    asked["bodyText"] = json!("It should give one.");
+    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
+    f.issues(&[asked]);
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
+    assert!(!f.request()["body"].to_string().contains("Closes"));
 }
 
 #[cfg(unix)]

@@ -109,6 +109,30 @@ impl Factory {
 }
 
 #[test]
+fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
+    let factory = Factory::new();
+    factory.look();
+    let folder = factory.root().join(".spool/requests");
+    let settings = || fs::read_to_string(folder.join(".github-o-r.json")).unwrap();
+    let before = settings();
+    fs::copy(
+        factory.root().join("project/fix.json"),
+        factory.root().join("project/other.json"),
+    )
+    .unwrap();
+
+    let other = "project/other.json";
+    let ask = ["requests", "github", "o/r", "--mention", other];
+    let goes_on = fs::File::open(folder.join(".github-o-r.lock")).unwrap();
+    goes_on.lock().unwrap();
+    assert!(factory.why(&ask).contains("busy"));
+    assert_eq!(settings(), before);
+    drop(goes_on);
+    factory.json(&ask);
+    assert!(settings().contains("other.json"));
+}
+
+#[test]
 fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
     let f = Factory::new();
     f.events(&[(1, "MEMBER", "spool do what was there before")]);

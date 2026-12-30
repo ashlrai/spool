@@ -1309,7 +1309,7 @@ fn look(
     queue: &Queue,
     pool: &Pool,
     opts: &Options,
-    (active, full): (&[Slot], bool),
+    (active, full, over): (&[Slot], bool, Option<&'static str>),
     cache: &Checks,
     disks: &Keeper,
     issues: usize,
@@ -1363,6 +1363,7 @@ fn look(
         waiting: waiting.collect(),
         issues,
         paused: queue.paused()?,
+        over,
         full,
     }))
 }
@@ -1582,6 +1583,10 @@ fn consume(
             let new =
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
+            // Every place waits for the last job, so each stops after the call that runs.
+            // The next version goes on with it, or the next round of a shift that is kept.
+            let round = !ends && timed && Instant::now() >= end && crate::service::goes_on();
+            queue.changing.store(pause || round, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
                 stopping = true;
@@ -1972,10 +1977,7 @@ fn consume(
                             entries: jobs.as_slice(),
                             slots: room(&active),
                         };
-                        ledger.leaves_last = e.ordinary()
-                            && e.units == 0
-                            && e.binding.is_none()
-                            && e.identity.revises.is_none();
+                        ledger.leaves_last = e.leaves_last() && e.binding.is_none();
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.
@@ -2097,7 +2099,12 @@ fn consume(
             }
             if record.due() || started {
                 // A look that fails now must not end the shift.
-                let jobs = (&active[..], room(&active) == 0);
+                let over = match pause {
+                    true => Some(places::NEW_VERSION),
+                    false if stopping || timed && Instant::now() >= end => Some(places::SHIFT_ENDS),
+                    false => None,
+                };
+                let jobs = (&active[..], room(&active) == 0, over);
                 let (disks, issues) = (&beside.disks, looker.issues());
                 let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
                 record.turn(seen.unwrap_or_default());

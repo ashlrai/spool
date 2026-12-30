@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, Layers3, ListOrdered, ListTodo, MessageSquareText, Play, Plus, RefreshCw, Search, Settings2, Smartphone, type LucideIcon } from 'lucide-react'
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { ConnectSheet, CreditSheet } from './Connect'
 import { OfferSheet } from './Offers'
@@ -12,16 +12,17 @@ import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
 import { leaderPart, whoAnswers } from './Leader'
-import { CheckRow, Detail, Dot, Empty, Host, JobModels, JobName, JobWorkers, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, JobModels, JobName, JobWorkers, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, placeIcons } from './ui'
 import { PhoneAccess } from './Phone'
 import { Alone, want } from './Inbox'
 import { heldQuestion } from './jobResponsibility'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
+import { Diff, samePlace, type Place } from './Diff'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { LeftoversForm } from './Leftovers'
-import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
+import type { Case, Challenge, Details, Issue, Job, LineNote, Page, Sheet, TopologyReport } from './types'
 import type { Did } from './types'
 import { useReport, type Report } from './useReport'
 
@@ -145,17 +146,14 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   </Modal>
 }
 
-function Diff({patch}:{patch:string}){
-  const lines=plain(patch).split('\n')
-  return <div className="diff" role="region" aria-label="Verified Git patch" tabIndex={0}>
-    <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={patchTone(line)}>{line||' '}</div>)}</pre>
-    {lines.length>4000&&<p className="caption">Showing 4,000 lines. Save the patch for the complete diff.</p>}
-  </div>
-}
 function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:string}){
   const [tab,setTab]=useState(diff&&j.status==='verified'?'diff':focus!==undefined?'trace':'details')
   const [details,setDetails]=useState<Details>()
   const [patch,setPatch]=useState<string>()
+  // They stay while you look at another tab.
+  const [lineNotes,setLineNotes]=useState<LineNote[]>([])
+  const [place,setPlace]=useState<Place>()
+  const lines=useRef<HTMLDivElement>(null)
   const [failure,setFailure]=useState('')
   const {notes,failure:noteFailure,setNotes}=useNotes(app,j)
   const loaded=tab==='notes'||tab==='trace'||(tab==='details'?!!details:!!patch)
@@ -217,7 +215,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         </>}
       </section>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading the job…"/>:
-      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
+      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff ref={lines} patch={patch!} marked={place?[...lineNotes,place]:lineNotes}
+        pick={community?undefined:p=>setPlace(samePlace(p,place)?undefined:p)}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
         <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
         {jobTitle(j.id)!==j.id&&<Detail label="Job ID"><code>{j.id}</code></Detail>}
         {j.revises&&<Detail label="Revises"><code>{j.revises}</code></Detail>}
@@ -231,7 +230,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       </>}
     </div>
     {takesNotes(j)&&!community&&<NoteBar app={app} job={j} notes={notes} sent={n=>{setNotes(n);setTab('notes')}}/>}
-    {tab==='diff'&&patch&&!community&&<ReviseBar app={app} job={j}/>}
+    {tab==='diff'&&patch&&!community&&<ReviseBar app={app} job={j} notes={lineNotes} place={place}
+      setNotes={n=>{setLineNotes(n);lines.current?.focus()}} add={n=>{setLineNotes([...lineNotes,n]);setPlace(undefined);lines.current?.focus()}}/>}
     <div className="modalActions">
       {j.status==='verified'&&community&&<button className="btn" onClick={()=>app.perform(async()=>{
         const item=await call<Case>({op:'export',id:j.id});app.open({type:'case',item,job:j.id})
@@ -395,7 +395,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'trace':return <Modal app={app} own title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
     case 'job':{
       const job=app.snapshot&&allWork(app.snapshot).find(j=>j.id===sheet.id)
-      return job?.away?<SessionSheet app={app} job={job} issue={job.away}/>:job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
+      return job?.away?<SessionSheet app={app} job={job} issue={job.away}/>:job?<JobSheet key={job.id} app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
     }
   }
 }

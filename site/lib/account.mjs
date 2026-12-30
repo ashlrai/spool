@@ -21,6 +21,10 @@ export function requireCsrf(request, session, body) {
   return given && equal(given, session.csrf) ? null : fail('Forbidden', 403)
 }
 
+/** What Stripe calls a subscription that is over. All others still bill, or will again. */
+const over = new Set(['canceled', 'incomplete_expired', 'inactive'])
+export const subscribed = (subscription, status) => Boolean(subscription) && !over.has(status)
+
 export async function readEntitlement(store, userId, pricing) {
   const row = await store.entitlement(userId)
   const planId = row?.plan || pricing?.defaultPlan || null

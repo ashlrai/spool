@@ -249,7 +249,8 @@ Three meters, all counted on the server:
 
 A plan spends included units first. Extra units bill at the overage rate
 through Stripe Billing Meters and the metered prices named in the config.
-Pay as you go has no included units; every unit is metered. Prepaid credit
+Pay as you go has no included units; every unit is metered. Checkout does
+not sell Pay as you go, because that plan has no subscription price. Prepaid credit
 packs of $20, $50 and $100 sit on the customer and draw down before a card
 is charged for metered use. Checkout can sell a pack without changing the
 plan.
@@ -314,7 +315,8 @@ change may turn on a hybrid: keep the plan fee, add a success fee from
 the only charge: idle always-on time still costs a machine.
 
 The outcome meter reads the queue ledger and GitHub merge state. It never
-trusts an agent's word that a job succeeded.
+trusts an agent's word that a job succeeded. A pull request of the loop can
+hold several changes, and it is reverted once each of them was taken back.
 
 ### Checkout and webhooks
 
@@ -363,6 +365,7 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `GET` | `/api/cloud/status` | device token | user, entitlement, link, lease |
 | `POST` | `/api/cloud/heartbeat` | device token | refresh this host's beat |
 | `POST` | `/api/cloud/lease` | device token | claim or renew the writer lease |
+| `POST` | `/api/cloud/writer` | device token | pass a beat or checkpoint to the cloud lease |
 | `POST` | `/api/cloud/checkpoint` | device token | store an allowlisted checkpoint |
 | `GET` | `/api/billing/usage` | session cookie | live meters, cap, projection |
 | `POST` | `/api/billing/checkout` | session cookie | Checkout URL for a plan or pack |
@@ -434,8 +437,15 @@ and `CLOUDFLARE_API_TOKEN` from the environment, and the Worker refuses a
 request that does not carry `SPOOL_LEASE_TOKEN`. The hosted brain in
 `adapters/cloud_brain.py` pulls queued jobs from a checkpoint and starts
 each job only while the standby holds that lease. A laptop that is still
-beating keeps the lease. If the laptop stays quiet for 25 seconds, the
+beating keeps the lease. `spool lease beat --host laptop` posts that beat
+after `spool cloud login`, using the factory id from that login. The site
+passes it to the cloud lease. `SPOOL_LEASE_URL` and `SPOOL_LEASE_TOKEN` still
+talk to the Worker directly. The other `spool lease` commands ask there too, and
+only that lease decides then, by its own clock. While it does not answer,
+nothing starts. A running `spool service` posts the same beat and the
+allowlisted checkpoint every 5 seconds. If the laptop stays quiet for 25 seconds, the
 Durable Object alarm claims the lease for the standby and keeps beating.
+It starts no job: that is up to the brain, on a machine that can run it.
 `adapters/cloud_brain_loop.py` is one turn of that brain. It loads the
 checkpoint from `SPOOL_CHECKPOINT` or from the Durable Object, starts each
 queued job once, and runs it. The Durable Object keeps that checkpoint and

@@ -1,24 +1,146 @@
-import {bearer, json} from './device.mjs'
-import {cloudStore} from './state.mjs'
+import {json, route} from './device.mjs'
+import {ownedFactory} from './state.mjs'
 
-export async function handler(request) {
-  if (request.method !== 'GET') return json({error: 'method'}, 405)
-  const who = await bearer(request)
-  if (!who) return json({error: 'signed_out'}, 401)
-  const store = await cloudStore()
-  const factories = await store.factories(who.user.id)
-  const factory = factories[0]
-  const lease = factory ? await store.lease(who.user.id, factory.factory_id) : null
-  const entitlement = store.entitlement ? await store.entitlement(who.user.id) : null
+const revertWindow = 7 * 86_400
+const stallSeconds = 300
+const finished = new Set(['done', 'verified'])
+const seconds = value => Number.isSafeInteger(value) && value >= 0
+const validId = value => Number.isSafeInteger(value) || (typeof value === 'string' && value.trim())
+
+function byId(a, b) {
+  if (typeof a === 'number' && typeof b === 'number') return a - b
+  if (typeof a === 'number') return -1
+  if (typeof b === 'number') return 1
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function outcomes(receipts) {
+  const counts = {verified: 0, waiting: 0, reverted: 0, ignored: 0, charged: false}
+  if (!Array.isArray(receipts)) return counts
+
+  const now = Math.floor(Date.now() / 1000)
+  const seen = new Set()
+  for (const receipt of receipts) {
+    const {type, id, merged_at, checks_passed, reverted_at = null} = receipt ?? {}
+    if (type !== 'pull_request' || !validId(id) || typeof checks_passed !== 'boolean' ||
+        (merged_at !== null && !seconds(merged_at)) ||
+        (reverted_at !== null && (!seconds(reverted_at) || merged_at === null || reverted_at < merged_at))) {
+      counts.ignored++
+      continue
+    }
+    if (!checks_passed || merged_at === null || merged_at > now || seen.has(id)) continue
+    seen.add(id)
+
+    const deadline = merged_at + revertWindow
+    if (reverted_at !== null && reverted_at <= now && reverted_at <= deadline) counts.reverted++
+    else if (now <= deadline) counts.waiting++
+    else counts.verified++
+  }
+  return counts
+}
+
+// Finishing order on a job graph without recursion: a chain can be longer than a call stack.
+function walk(graph, root, seen, order) {
+  seen.add(root)
+  const stack = [[root, graph.get(root).values()]]
+  while (stack.length) {
+    const [node, edges] = stack[stack.length - 1]
+    let next = edges.next()
+    while (!next.done && seen.has(next.value)) next = edges.next()
+    if (next.done) {
+      stack.pop()
+      order.push(node)
+    } else {
+      seen.add(next.value)
+      stack.push([next.value, graph.get(next.value).values()])
+    }
+  }
+}
+
+function progress(jobs) {
+  const report = {stalled: [], cycles: [], blocked: [], ignored: 0}
+  if (!Array.isArray(jobs)) return report
+
+  const now = Math.floor(Date.now() / 1000)
+  const seen = new Set(), open = new Map(), failed = new Set()
+  for (const job of jobs) {
+    const {id, status, depends_on: needs = []} = job ?? {}
+    const valid = job !== null && typeof job === 'object' && !Array.isArray(job) &&
+      validId(id) && typeof status === 'string' && status.trim() &&
+      Array.isArray(needs) && needs.every(validId) && !seen.has(id)
+    if (!valid) {
+      report.ignored++
+      continue
+    }
+    seen.add(id)
+    if (status === 'failed') failed.add(id)
+    if (!finished.has(status)) open.set(id, new Set(needs))
+    if (status !== 'running') continue
+    // A heartbeat is a sign of life, never of progress.
+    const times = [job.started_at, job.last_progress_at, job.checkpoint_at]
+      .filter(at => seconds(at) && at <= now)
+    if (!times.length) continue
+    const idle = now - Math.max(...times)
+    if (idle >= stallSeconds) report.stalled.push({id, idle_seconds: idle})
+  }
+  report.stalled.sort((a, b) => b.idle_seconds - a.idle_seconds || byId(a.id, b.id))
+
+  // A depends_on edge only counts between unfinished jobs; done and verified never block.
+  const dependents = new Map([...open.keys()].map(id => [id, []]))
+  for (const needs of open.values()) for (const dep of [...needs]) if (!open.has(dep)) needs.delete(dep)
+  for (const [id, needs] of open) for (const dep of needs) dependents.get(dep).push(id)
+
+  // Kosaraju: finishing order on the dependent edges, then components on depends_on.
+  const order = [], passed = new Set()
+  for (const id of open.keys()) if (!passed.has(id)) walk(dependents, id, passed, order)
+  passed.clear()
+  const cyclic = new Set()
+  for (const id of order.reverse()) {
+    if (passed.has(id)) continue
+    const group = []
+    walk(open, id, passed, group)
+    if (group.length > 1 || open.get(group[0]).has(group[0])) {
+      for (const member of group) cyclic.add(member)
+    }
+  }
+
+  // So are the jobs waiting on a cycle, directly or through other unfinished jobs.
+  const cycled = new Set(cyclic), queue = [...cyclic]
+  while (queue.length) {
+    for (const other of dependents.get(queue.shift())) {
+      if (!cycled.has(other)) {
+        cycled.add(other)
+        queue.push(other)
+      }
+    }
+  }
+  report.cycles = [...cycled].sort(byId)
+
+  for (const [id, needs] of open) {
+    const blocking = [...needs].filter(dep => failed.has(dep)).sort(byId)
+    if (blocking.length) report.blocked.push({id, failed: blocking})
+  }
+  report.blocked.sort((a, b) => byId(a.id, b.id))
+  return report
+}
+
+export const GET = route('GET', async ({user: {user_id, login, name}, store, query}) => {
+  const factory_id = query.get('factory_id')
+  const factory = await ownedFactory(store, user_id, factory_id)
+  if (factory_id !== null && factory?.factory_id !== factory_id) return json({error: 'unlinked'}, 400)
+  const lease = factory && await store.lease(user_id, factory.factory_id)
+  const checkpoint = factory && await store.checkpointOf(user_id, factory.factory_id)
+  const body = checkpoint ? JSON.parse(checkpoint.body) : null
+  const entitlement = await store.entitlement(user_id)
   return json({
-    user: {id: who.user.id, login: who.user.login, name: who.user.name},
+    user: {id: user_id, login, name},
     entitlement: {
       plan: entitlement?.plan ?? '', status: entitlement?.status ?? 'none',
-      until: entitlement?.until_at ?? 0, interval: entitlement?.interval ?? '',
+      until: Number(entitlement?.until_at ?? 0), interval: entitlement?.interval ?? '',
     },
     link: factory ? {factory_id: factory.factory_id} : null,
     lease: lease ? {holder: lease.holder, epoch: Number(lease.epoch)} : null,
+    outcomes: outcomes(body?.receipts),
+    progress: progress(body?.jobs),
   })
-}
-
-export const GET = handler
+})

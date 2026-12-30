@@ -316,6 +316,16 @@ fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
     Ok(open_dir(q)?.join(id))
 }
 
+/// Opens the way for plans whose registration is about to come from another computer.
+pub(in crate::queue) fn expect<'a>(q: &Queue, ids: impl Iterator<Item = &'a str>) -> Result<()> {
+    if is_real_dir(&open_dir(q)?)? {
+        for id in ids {
+            fs::write(open_path(q, id)?, b"")?;
+        }
+    }
+    Ok(())
+}
+
 fn close_open(q: &Queue, id: &str) -> Result<()> {
     // Removing through a symlink would delete another directory's file.
     if !is_real_dir(&open_dir(q)?)? {

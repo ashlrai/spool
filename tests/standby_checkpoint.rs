@@ -648,7 +648,7 @@ fn a_standby_goes_on_where_a_lost_computer_stopped() {
     let told: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         told,
-        json!({"version":1,"status":"restored","jobs":3,"runs":2,"paused":false})
+        json!({"version":1,"status":"restored","jobs":3,"runs":2,"changed_on_both":[],"paused":false})
     );
     assert_eq!(kept(standby), kept(laptop), "nothing got lost on the way");
 
@@ -677,9 +677,9 @@ fn a_checkpoint_never_covers_what_a_factory_has() {
     let other = working();
     let own_job = other.path();
     add(own_job, "mine", 10);
-    let before = export(own_job);
+    let before = kept(own_job);
     refused(&restore(own_job, &checkpoint), "has jobs of its own");
-    assert_eq!(export(own_job), before);
+    assert_eq!(kept(own_job), before);
     assert!(!state(own_job).join("runs").exists());
 
     let other = working();
@@ -713,10 +713,13 @@ fn a_checkpoint_never_covers_what_a_factory_has() {
     assert_eq!(capacity["spent"], checkpoint["capacity"]["spent"]);
 }
 
-/// All that is exported but the list of open jobs, which the next shift makes from the jobs.
+/// All that is exported but its time, what is common with another factory, and the list of
+/// open jobs, which the next shift makes from the jobs.
 fn kept(root: &Path) -> Value {
     let mut checkpoint = export(root);
-    checkpoint.as_object_mut().unwrap().remove("active");
+    for own in ["active", "common", "made_at"] {
+        checkpoint.as_object_mut().unwrap().remove(own);
+    }
     checkpoint
 }
 
@@ -734,7 +737,7 @@ fn a_damaged_checkpoint_leaves_the_standby_empty() {
     let other = working();
     let standby = other.path();
     let damage: [(&str, Spoil); 5] = [
-        ("twice", |c| {
+        ("changed_on_both", |c| {
             let job = c["jobs"][0].clone();
             c["jobs"].as_array_mut().unwrap().push(job);
         }),
@@ -802,16 +805,397 @@ fn a_plan_goes_on_at_the_standby_too() {
     assert_eq!(report["plans"]["both"]["status"], "verified", "{report}");
 }
 
+#[test]
+fn what_a_check_found_is_repaired_at_the_standby() {
+    let tmp = tempfile::tempdir().unwrap();
+    let laptop = tmp.path().join("laptop");
+    let made = Command::new(PYTHON)
+        .args(["-I", "-S", "examples/discover/prepare.py"])
+        .arg(&laptop)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let args = ["discover", "profile.json", "--id", "scan"];
+    assert!(queue(&laptop, &args).output().unwrap().status.success());
+    let checkpoint = export(&laptop);
+
+    // Like a plan, it was allowed for one pool, whose worker lies beside it.
+    let standby = tmp.path().join("standby");
+    fs::create_dir(&standby).unwrap();
+    for item in fs::read_dir(&laptop).unwrap().map(Result::unwrap) {
+        if item.file_type().unwrap().is_file() {
+            fs::copy(item.path(), standby.join(item.file_name())).unwrap();
+        }
+    }
+    let out = restore(&standby, &checkpoint);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let report = work(&standby);
+    assert_eq!(report["counts"], json!({"verified":2}), "{report}");
+
+    // Only a fingerprint can stand there, and a campaign here is never replaced by another one.
+    let mut other = export(&standby);
+    other["campaigns"][0]["body"] = json!(EXTRA);
+    refused(&restore(&laptop, &other), "invalid campaign");
+    other["campaigns"][0]["body"] = json!(DIGEST);
+    refused(&restore(&laptop, &other), "scan is another campaign here");
+}
+
+/// A laptop with one finished job and one that waits, and a standby that took over from it.
+fn both() -> (tempfile::TempDir, tempfile::TempDir) {
+    let (laptop, standby) = (working(), working());
+    add(laptop.path(), "done", 10);
+    work(laptop.path());
+    add(laptop.path(), "next", 10);
+    hand_over(laptop.path(), standby.path());
+    (laptop, standby)
+}
+
+fn hand_over(from: &Path, to: &Path) -> Value {
+    let out = restore(to, &export(from));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn spent(root: &Path) -> Value {
+    export(root)["capacity"]["spent"]["local"].clone()
+}
+
+#[test]
+fn a_laptop_takes_back_what_the_standby_did() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    add(standby, "came-there", 10);
+    work(standby);
+    add(laptop, "came-here", 10);
+    let told = hand_over(standby, laptop);
+    assert_eq!(
+        (&told["jobs"], &told["changed_on_both"]),
+        (&json!(2), &json!([]))
+    );
+    let patch = queue(laptop, &["patch", "next"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&patch.stdout).contains("+ok"));
+
+    let report = work(laptop);
+    assert_eq!(report["counts"], json!({"verified":4}), "{report}");
+    assert_eq!(
+        (calls(laptop), calls(standby)),
+        (2, 2),
+        "nothing was asked twice"
+    );
+    assert_eq!(spent(laptop), 4, "every call counts, wherever it was made");
+
+    // And away again. The standby takes only what is new, however often it is told.
+    add(laptop, "later", 10);
+    assert_eq!(hand_over(laptop, standby)["jobs"], 2);
+    assert_eq!(hand_over(laptop, standby)["jobs"], 0);
+    assert_eq!(work(standby)["counts"], json!({"verified":5}));
+    assert_eq!((calls(standby), spent(standby)), (3, json!(5)));
+}
+
+#[test]
+fn what_happened_on_both_sides_stays_with_the_better_end() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    for id in ["dropped-there", "dropped-here", "again-here"] {
+        add(laptop, id, 10);
+    }
+    assert!(control(laptop, &["cancel", "again-here"]));
+    hand_over(laptop, standby);
+    // That one changes on the laptop alone, so nothing comes back for it.
+    assert!(control(laptop, &["retry", "again-here"]));
+    // Both do what waited, except for what somebody dropped on one of them.
+    assert!(control(standby, &["cancel", "dropped-there"]));
+    assert!(control(laptop, &["cancel", "dropped-here"]));
+    work(standby);
+    let old = export(standby);
+    work(laptop);
+    let own = fs::read(state(laptop).join("queue/jobs/next/receipt.json")).unwrap();
+    let told = hand_over(standby, laptop);
+    let twice = json!(["dropped-here", "dropped-there", "next"]);
+    assert_eq!(told["changed_on_both"], twice);
+    assert_eq!(
+        told["jobs"], 1,
+        "only the one that was dropped here is better there"
+    );
+    let same = fs::read(state(laptop).join("queue/jobs/next/receipt.json")).unwrap();
+    assert_eq!(same, own, "of two that are as good, the one here stays");
+    let report = work(laptop);
+    assert_eq!(report["counts"], json!({"verified":5}), "{report}");
+    // One before, two there and three here.
+    assert_eq!(spent(laptop), 6);
+    // The same checkpoint again changes nothing, and nothing is counted twice.
+    let before = kept(laptop);
+    assert_eq!(hand_over(standby, laptop)["jobs"], 0);
+    assert_eq!(kept(laptop), before);
+
+    let mut older = old;
+    older["made_at"] = json!(1);
+    refused(&restore(laptop, &older), "older than the one");
+    assert_eq!(kept(laptop), before);
+}
+
+#[test]
+fn two_jobs_with_one_name_are_never_mixed_up() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    for (root, bytes) in [(laptop, 10), (standby, 20)] {
+        add(root, "namesake", bytes);
+    }
+    let before = kept(laptop);
+    let out = restore(laptop, &export(standby));
+    refused(&out, "both have a job called namesake");
+    assert_eq!(kept(laptop), before);
+}
+
+#[test]
+fn a_way_back_that_was_cut_off_goes_on_and_counts_nothing_twice() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    work(standby);
+    let back = export(standby);
+    // A file where a folder belongs ends it after the calls were counted.
+    let plans = state(laptop).join("queue/plans");
+    write(&plans, "in the way");
+    assert!(!restore(laptop, &back).status.success());
+    assert_eq!(spent(laptop), 2);
+    fs::remove_file(plans).unwrap();
+    let out = restore(laptop, &back);
+    assert!(out.status.success());
+    assert_eq!(work(laptop)["counts"], json!({"verified":2}));
+    assert_eq!((calls(laptop), spent(laptop)), (1, json!(2)));
+}
+
+#[test]
+fn an_open_call_stays_with_whoever_has_its_job() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    work(standby);
+    let path = state(laptop).join("capacity.json");
+    let mut capacity: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let call = json!({"groups":["local"],"role":"writer","step":1,"total_units":1,
+        "until":4_102_444_800_u64});
+    capacity["pending"]["by-hand"] = call.clone();
+    fs::write(&path, capacity.to_string()).unwrap();
+    // This job is the same on both, so nothing of it is taken.
+    let mut back = export(standby);
+    back["capacity"]["pending"]["q-done"] = call;
+    assert!(restore(laptop, &back).status.success());
+    let open = &export(laptop)["capacity"]["pending"];
+    assert_eq!(
+        open.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["by-hand"]
+    );
+}
+
+#[test]
+fn what_is_out_of_order_there_says_nothing_about_this_computer() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    work(standby);
+    let path = state(laptop).join("capacity.json");
+    let mut capacity: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    capacity["asked"] = json!({"a tool here":[1, null]});
+    capacity["cooldowns"] = json!({"local":5});
+    fs::write(&path, capacity.to_string()).unwrap();
+    let mut back = export(standby);
+    back["capacity"]["asked"] = json!({"a tool there":[2, "it is missing"]});
+    back["capacity"]["unavailable"] = json!(["there"]);
+    // A provider that asks for a break asks the account, wherever that works.
+    back["capacity"]["cooldowns"] = json!({"local":7});
+    assert!(restore(laptop, &back).status.success());
+    let capacity = &export(laptop)["capacity"];
+    assert_eq!(capacity["asked"], json!({"a tool here":[1, null]}));
+    assert_eq!(capacity["unavailable"], Value::Null);
+    assert_eq!(capacity["cooldowns"], json!({"local":7}));
+}
+
+#[test]
+fn nothing_is_taken_back_while_a_shift_runs() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    work(standby);
+    let back = export(standby);
+    fs::remove_file(laptop.join("started")).unwrap();
+    fs::write(laptop.join("hold"), "").unwrap();
+    let mut shift = queue(laptop, &["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| laptop.join("started").exists());
+    let out = restore(laptop, &back);
+    fs::remove_file(laptop.join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+    refused(&out, "a shift works here");
+}
+
+fn control(root: &Path, args: &[&str]) -> bool {
+    queue(root, args).output().unwrap().status.success()
+}
+
 fn refused(out: &std::process::Output, says: &str) {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
     assert!(said.contains(says), "{said}");
 }
 
-fn until(there: impl Fn() -> bool) {
+fn until(mut there: impl FnMut() -> bool) {
     let start = Instant::now();
     while !there() {
         assert!(start.elapsed() < Duration::from_secs(20), "it never came");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Changes the pool of a factory.
+fn pooled(root: &Path, change: impl FnOnce(&mut Value)) {
+    let path = root.join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut pool);
+    fs::write(path, pool.to_string()).unwrap();
+}
+
+/// How much of a limit of 20 is used.
+fn used(root: &Path) -> Value {
+    export(root)["capacity"]["usage"]["plan"]["used"].clone()
+}
+
+/// Two factories whose worker has a plan with so many calls.
+fn limited(most: u64) -> (tempfile::TempDir, tempfile::TempDir) {
+    let both = (working(), working());
+    for root in [both.0.path(), both.1.path()] {
+        pooled(root, |pool| {
+            // It starts over in some years, and not while this test runs.
+            pool["windows"] =
+                json!({"plan":{"kind":"periodic","limit":most,"seconds":1_u64 << 31}});
+            pool["resources"]["cpu"]["windows"] = json!(["plan"]);
+        });
+    }
+    both
+}
+
+#[test]
+fn what_both_used_of_a_limit_counts_together() {
+    let (laptop, standby) = limited(4);
+    let (laptop, standby) = (laptop.path(), standby.path());
+    add(laptop, "done", 10);
+    work(laptop);
+    hand_over(laptop, standby);
+    for (root, id) in [(laptop, "here"), (standby, "there")] {
+        add(root, id, 10);
+        work(root);
+    }
+    hand_over(standby, laptop);
+    // One before and one on each side. So a single one is left of four.
+    for id in ["fourth", "fifth"] {
+        add(laptop, id, 10);
+    }
+    let report = work(laptop);
+    assert_eq!(report["counts"], json!({"verified":4,"blocked":1}));
+    assert_eq!(calls(laptop) + calls(standby), 4);
+    // The way there adds up as well.
+    hand_over(laptop, standby);
+    assert_eq!(work(standby)["counts"], json!({"verified":4,"blocked":1}));
+}
+
+#[test]
+fn a_limit_counts_each_call_once_however_often_the_two_meet() {
+    let (laptop, standby) = limited(20);
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let mut made = 0;
+    for round in 0..3 {
+        add(laptop, &format!("here-{round}"), 10);
+        work(laptop);
+        hand_over(laptop, standby);
+        // Both go on from here, and each job is done once.
+        add(standby, &format!("there-{round}"), 10);
+        work(standby);
+        add(laptop, &format!("meanwhile-{round}"), 10);
+        work(laptop);
+        let back = export(standby);
+        // The first try ends after the calls were counted.
+        let plans = state(laptop).join("queue/plans");
+        fs::remove_dir_all(&plans).ok();
+        write(&plans, "in the way");
+        assert!(!restore(laptop, &back).status.success());
+        fs::remove_file(plans).unwrap();
+        assert!(restore(laptop, &back).status.success());
+        made += 3;
+        assert_eq!(used(laptop), made);
+        assert_eq!(calls(laptop) + calls(standby), made);
+    }
+}
+
+#[test]
+fn a_plan_that_began_at_the_standby_goes_on_at_the_laptop() {
+    let (laptop, standby) = (working(), working());
+    let (laptop, standby) = (laptop.path(), standby.path());
+    // A plan was allowed for one pool.
+    fs::copy(laptop.join("pool.json"), standby.join("pool.json")).unwrap();
+    let plan = |root: &Path, id: &str| {
+        add(root, id, 10);
+        let steps = json!({"version":1,"missions":["mission.json"],"budget":2});
+        fs::write(root.join(id).join("plan.json"), steps.to_string()).unwrap();
+        let file = format!("{id}/plan.json");
+        let args = ["advance", &file, "--id", &format!("plan-{id}"), "--enqueue"];
+        assert!(control(root, &args));
+    };
+    plan(laptop, "first");
+    assert_eq!(work(laptop)["plans"]["plan-first"]["status"], "verified");
+    hand_over(laptop, standby);
+    plan(standby, "second");
+    hand_over(standby, laptop);
+    let report = work(laptop);
+    assert_eq!(
+        report["plans"]["plan-second"]["status"], "verified",
+        "{report}"
+    );
+}
+
+#[test]
+fn nothing_is_taken_back_while_a_shift_finishes_its_jobs() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    work(standby);
+    let back = export(standby);
+    fs::remove_file(laptop.join("started")).unwrap();
+    fs::write(laptop.join("hold"), "").unwrap();
+    let mut shift = queue(laptop, &["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| laptop.join("started").exists());
+    // Another shift may begin from here on, and this one still has its job.
+    assert!(control(laptop, &["stop", "--hand-over"]));
+    let out = restore(laptop, &back);
+    fs::remove_file(laptop.join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+    refused(&out, "a shift works here");
+    assert!(restore(laptop, &back).status.success());
+}
+
+#[test]
+fn a_shift_that_waits_at_the_standby_begins_what_comes() {
+    let laptop = working();
+    let laptop = laptop.path();
+    for id in ["one", "two"] {
+        add(laptop, id, 10);
+    }
+    let standby = working();
+    let standby = standby.path();
+    let mut shift = queue(standby, &["--json", "work", "--for-seconds", "60"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| state(standby).join("queue/active").exists());
+    hand_over(laptop, standby);
+    until(|| calls(standby) == 2 || shift.try_wait().unwrap().is_some());
+    assert!(shift.try_wait().unwrap().is_none(), "the shift ended");
+    assert!(control(standby, &["stop"]));
+    assert!(shift.wait().unwrap().success());
+    assert_eq!(work(standby)["counts"], json!({"verified":2}));
 }

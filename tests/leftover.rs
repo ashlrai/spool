@@ -4,6 +4,7 @@ use std::{
     fs,
     io::Write,
     process::{Command, Stdio},
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -38,6 +39,11 @@ elif sys.argv[1] == "beside":
         print(json.dumps({"version": 1, "status": "quota_paused"}))
         sys.exit(75)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "slow-check":
+    (here / "checking").touch()
+    end = time.monotonic() + 20
+    while (here / "hold").exists() and time.monotonic() < end: time.sleep(0.02)
+    sys.exit(Path("code").read_text() != "fixed")
 elif sys.argv[1] == "stop":
     print(json.dumps({"version": 1, "status": "worker_stopped"}))
     sys.exit(68)
@@ -364,6 +370,42 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
     assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
 }
 
+/// Two hours from now the clocks go forward, or back, in a place that is made up.
+#[cfg(unix)]
+#[test]
+fn a_time_of_day_is_right_in_the_night_when_the_clocks_change() {
+    let plan = two_plans(LASTS, None);
+    let now = now();
+    // The day of the year, from 0 on, and the time.
+    let moment = |at: u64| {
+        let (time, mut there) = (at as libc::time_t, unsafe {
+            std::mem::zeroed::<libc::tm>()
+        });
+        assert!(unsafe { !libc::gmtime_r(&time, &mut there).is_null() });
+        format!(
+            "{}/{}:{}:{}",
+            there.tm_yday, there.tm_hour, there.tm_min, there.tm_sec
+        )
+    };
+    let (soon, other) = (now + 2 * HOUR, now + 100 * 24 * HOUR);
+    let forward = format!("AAA0BBB-1,{},{}", moment(soon), moment(other));
+    let back = format!("AAA0BBB-1,{},{}", moment(other), moment(soon + HOUR));
+    // What the clock shows five hours from now.
+    for (zone, ahead) in [("UTC0", 0), (&forward, HOUR), (&back, 0)] {
+        let there = now + 5 * HOUR + ahead;
+        let clock = format!("{:02}:{:02}", there / HOUR % 24, there / 60 % 60);
+        plan.text(
+            &["pool", "--use", "leftover", "--until", &clock],
+            zone,
+            true,
+        );
+        let ledger = fs::read(plan.0.path().join(".spool/capacity.json")).unwrap();
+        let ledger: Value = serde_json::from_slice(&ledger).unwrap();
+        let until = ledger["uses"][""]["until"].as_u64().unwrap();
+        assert_eq!(until, (now + 5 * HOUR) / 60 * 60, "{clock} in {zone}");
+    }
+}
+
 #[test]
 fn a_person_says_how_much_of_each_plan_is_used() {
     // Opus would keep a quarter of its week, and grok is used up early.
@@ -640,6 +682,74 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     plan.cli(&["queue", "add", "mission.json", "--id", "other"]);
     plan.cli(&["queue", "work", "--all-in"]);
     assert_eq!(job("other")["writer"], "local");
+}
+
+/// Its agent can be gone again before it asks for the first time.
+#[test]
+fn a_job_that_changes_its_agent_at_the_start_leaves_that_tenth_too() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    plan.day(200, 900, end);
+    plan.read(900, end, true);
+    let at = |name: &str| plan.0.path().join(name);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(at("mission.json")).unwrap()).unwrap();
+    mission["verify"][4] = json!("slow-check");
+    plan.write("mission.json", &mission.to_string());
+    plan.write("hold", "");
+    let work = |id: &str| {
+        let work = ["queue", "work", "--all-in"];
+        thread::scope(|scope| {
+            let work = scope.spawn(|| plan.cli(&work));
+            let start = Instant::now();
+            while !at("checking").exists() && start.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            // It has its agent, and looks at what is there before it asks.
+            plan.cli(&["pool", "--off", "local"]);
+            let _ = fs::remove_file(at("hold"));
+            work.join().unwrap();
+        });
+        plan.cli(&["queue", "status", id])
+    };
+    plan.cli(&["queue", "add", "mission.json", "--id", "any"]);
+    let any = work("any");
+    assert_eq!(
+        (&any["status"], &any["units"]),
+        (&json!("paused"), &json!(0)),
+        "{any}"
+    );
+    // It goes on as soon as somebody else can take it.
+    plan.cli(&["pool", "--on", "local"]);
+    plan.cli(&["queue", "work", "--all-in"]);
+    let any = plan.cli(&["queue", "status", "any"]);
+    assert_eq!(
+        (&any["status"], &any["writer"]),
+        (&json!("verified"), &json!("local")),
+        "{any}"
+    );
+
+    // What a person puts first takes what there is.
+    for name in ["hold", "checking"] {
+        let _ = fs::remove_file(at(name));
+    }
+    plan.write("hold", "");
+    let first = [
+        "queue",
+        "add",
+        "mission.json",
+        "--id",
+        "first",
+        "--priority",
+        "1",
+    ];
+    plan.cli(&first);
+    let first = work("first");
+    assert_eq!(
+        (&first["status"], &first["writer"]),
+        (&json!("verified"), &json!("opus")),
+        "{first}"
+    );
 }
 
 #[test]

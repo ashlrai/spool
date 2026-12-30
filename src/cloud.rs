@@ -242,3 +242,73 @@ fn status() -> Result<Value> {
     );
     Ok(clean)
 }
+
+/// Post one lease action. A signed-in computer uses the cloud site, so a release
+/// needs only `spool cloud login`. SPOOL_LEASE_URL still talks to the Worker directly.
+pub fn post_lease(action: Value) -> Result<Option<Value>> {
+    if let Ok(base) = env::var("SPOOL_LEASE_URL")
+        && !base.is_empty()
+    {
+        let token = env::var("SPOOL_LEASE_TOKEN")
+            .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
+        let mut saved = load()?;
+        let id = factory_id(&mut saved)?;
+        keep(&saved)?;
+        let url = format!("{}/lease/{id}", base.trim_end_matches('/'));
+        return answer(&url, &token, &action);
+    }
+    let Ok(mut saved) = load() else {
+        return Ok(None);
+    };
+    if saved.token.is_empty() {
+        return Ok(None);
+    }
+    let id = factory_id(&mut saved)?;
+    keep(&saved)?;
+    let mut body = action;
+    if let Some(map) = body.as_object_mut() {
+        map.insert("factory_id".into(), json!(id));
+    }
+    let url = format!("{}/api/cloud/writer", origin().trim_end_matches('/'));
+    answer(&url, &saved.token, &body)
+}
+
+fn answer(url: &str, token: &str, action: &Value) -> Result<Option<Value>> {
+    let raw = if url.starts_with("https://") {
+        lease_https(url, token, action)?
+    } else {
+        http("POST", url, Some(token), Some(action))?
+    };
+    let value: Value =
+        serde_json::from_str(&raw).context("the cloud lease did not answer with JSON")?;
+    ensure!(
+        !raw.contains(token),
+        "the cloud lease reply must not print the lease token"
+    );
+    if let Some(error) = value.get("error").and_then(Value::as_str) {
+        bail!("{error}");
+    }
+    Ok(Some(value))
+}
+
+fn lease_https(url: &str, token: &str, body: &Value) -> Result<String> {
+    let script = r#"
+import json, sys, urllib.error, urllib.request
+req = json.load(sys.stdin)
+data = json.dumps(req["body"]).encode()
+call = urllib.request.Request(req["url"], data=data, method="POST")
+call.add_header("Content-Type", "application/json")
+call.add_header("Authorization", "Bearer " + req["token"])
+call.add_header("User-Agent", "spool-cloud-lease")
+try:
+    with urllib.request.urlopen(call, timeout=20) as reply:
+        sys.stdout.write(reply.read().decode())
+except urllib.error.HTTPError as error:
+    sys.stdout.write(error.read().decode())
+"#;
+    let child = transport::isolated_python(script).context("Python 3 is needed for https")?;
+    let input = json!({"url": url, "token": token, "body": body});
+    let out = transport::run(child, input.to_string().as_bytes(), 25_000, 65_536)?;
+    ensure!(out.success, "the cloud lease did not answer");
+    Ok(String::from_utf8(out.stdout)?)
+}
