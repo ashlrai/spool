@@ -131,6 +131,10 @@ and passed alone is reported as unsteady and has to pass again.
 
 Nothing else counts, so tell Spool where something else decides:
 
+- **A version that your folder chooses**, as with `rustup override`, a `.nvmrc` or a
+  `.python-version`. A check runs in another folder, and `tools` are asked in one like it.
+  So name the file that chooses in `needs`. If a tool says something else in your own
+  folder, Spool tells you.
 - **A package of Python, or a program that a test starts.** Name a command in `tools` that
   lists it, such as `["python3", "-m", "pip", "freeze"]`.
 - **What lies behind a path in a variable**, such as `JAVA_HOME`. The path is another one on

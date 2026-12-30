@@ -218,6 +218,9 @@ fn seconds() -> u64 {
     300
 }
 
+/// The mode of a symbolic link.
+const LINK: &str = "120000";
+
 /// Git's name for a file's content, and its mode.
 pub(crate) type Files = Map<(String, String)>;
 
@@ -642,7 +645,7 @@ impl Source<'_> {
             let _ = fs::remove_file(&to);
             let body = &bodies[id];
             #[cfg(unix)]
-            if mode == "120000" {
+            if mode == LINK {
                 use std::os::unix::ffi::OsStrExt;
                 let target = Path::new(std::ffi::OsStr::from_bytes(body));
                 ensure!(
@@ -1385,13 +1388,19 @@ impl ProofPackages {
             return None;
         }
         same_package_env(&self.build)?;
+        let mut trees = trees.into_iter().peekable();
+        // As `spool check` asks, or the packages that it installed would not be found.
+        let asked = outside(source, &self.tools, &[&self.build.needs], trees.peek()?).ok()?;
         let tools = self
             .tools
             .iter()
-            .map(|tool| Some((tool.first()?.clone(), version(tool, &source.repo)?)))
+            .zip(asked)
+            .map(|(tool, said)| {
+                let said = said.or_else(|| version(tool, &source.repo))?;
+                Some((tool.first()?.clone(), said))
+            })
             .collect::<Option<Vec<_>>>()?;
         trees
-            .into_iter()
             .map(|files| {
                 let key = made(&self.build, files, &tools).ok()??;
                 let memory = source.memory;
@@ -1979,6 +1988,26 @@ impl<'a> Task<'a, '_> {
     }
 }
 
+/// What each tool says about its version in a folder as checks get it. A file at the top of
+/// the project can choose one, such as `rust-toolchain.toml`, and counts if a group needs
+/// it. What the project's own folder has set reaches no check.
+fn outside(
+    source: &Source,
+    tools: &[Vec<String>],
+    needs: &[&Vec<String>],
+    files: &Files,
+) -> Result<Vec<Option<String>>> {
+    if tools.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut top = files.clone();
+    top.retain(|path, (_, mode)| !path.contains('/') && mode != LINK && source_path(path));
+    let some = needs.iter().flat_map(|n| select(&top, n)).collect();
+    let folder = crate::storage::Folder::new()?;
+    source.lay(folder.path(), &Files::new(), &some)?;
+    Ok(tools.iter().map(|t| version(t, folder.path())).collect())
+}
+
 /// What a tool says about its version, if it works here.
 fn version(tool: &[String], at: &Path) -> Option<String> {
     let mut out = transport::invoke(tool, at, &[], 30_000, 1 << 16, &[]).ok()?;
@@ -1992,6 +2021,20 @@ fn version(tool: &[String], at: &Path) -> Option<String> {
         log.take(1 << 16).read_to_end(&mut out.stdout).ok()?;
     }
     (out.success).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Say where a person who runs a tool in the project gets another version than the checks.
+fn differs(plan: &Plan, room: &Room) {
+    for (tool, (_, said)) in plan.tools.iter().zip(&room.tools) {
+        let own = version(tool, &room.source.repo).filter(|own| own != said);
+        if let Some(own) = own {
+            let [own, said] = [&own, said].map(|said| said.lines().next().unwrap_or_default());
+            eprintln!(
+                "`{}` says {own} in the project and {said} where checks run. If a file at the top chooses the version, name it in `needs`",
+                tool.join(" ")
+            );
+        }
+    }
 }
 
 /// Is there a program of this name? One with a folder in it may be built first.
@@ -2158,8 +2201,11 @@ fn run_on(
             && !(light && (g.from.is_some() || !g.first.is_empty()))
     });
     let (mut tools, mut missing) = (vec![], BTreeSet::new());
-    for tool in &plan.tools {
-        let said = match version(tool, &source.repo) {
+    let needs: Vec<_> = plan.groups.iter().map(|g| &g.needs).collect();
+    let asked = outside(&source, &plan.tools, &needs, files)?;
+    for (tool, said) in plan.tools.iter().zip(asked) {
+        // One that lies deeper in the project works only there.
+        let said = match said.or_else(|| version(tool, &source.repo)) {
             Some(said) => said,
             // The other computer knows that, and wants what works without it.
             None if hear.is_some() => String::new(),
@@ -2372,6 +2418,10 @@ fn run_on(
         for n in 0..choice.hosts.len() {
             let loan = &loan;
             scope.spawn(move || loan.lend(n));
+        }
+        // For a person, and not for a landing, which has no use for it.
+        if hear.is_none() && !quick && !light && !todo.is_empty() {
+            scope.spawn(|| differs(&plan, &room));
         }
         for _ in 0..jobs {
             scope.spawn(|| {

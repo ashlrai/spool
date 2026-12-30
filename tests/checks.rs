@@ -579,6 +579,46 @@ fn a_tool_can_say_its_version_beside_its_output() {
 }
 
 #[test]
+fn a_pass_counts_for_the_version_that_the_check_ran_with() {
+    // As rustup, pyenv and nvm do: the version of the folder or one above it, otherwise
+    // the usual one.
+    let tool = "#!/bin/sh\nat=$PWD; here=$(dirname \"$0\")/..\n\
+        while [ ! -e \"$at/.version\" ] && [ \"$at\" != / ]; do at=$(dirname \"$at\"); done\n\
+        v=$(cat \"$at/.version\" 2>/dev/null || cat \"$here/usual\")\n\
+        [ \"$1\" = --version ] && echo tool $v || test $v != 3\n";
+    let plan = |needs: Value| {
+        json!({"version":1,"tools":[["tool","--version"],["sh","deep/version"]],
+            "groups":[{"id":"t","run":["tool"],"needs":needs}]})
+        .to_string()
+    };
+    let repo = Repo::plain(&[
+        ("checks.json", &*plan(json!(["a"]))),
+        ("a", ""),
+        (".version", "2\n"),
+        ("deep/version", "echo 1\n"),
+    ]);
+    repo.program("tool", tool);
+    let usual = |v: &str| fs::write(repo.0.path().join("usual"), v).unwrap();
+    usual("1");
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    let told = said["told"].as_str().unwrap();
+    assert!(told.contains("`tool --version` says tool 2 in the project and tool 1 where"));
+    assert_eq!(repo.check(&[]).1["known"], 1);
+    usual("3");
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+
+    // Where the check gets the file that chooses the version, both are the same.
+    repo.write("checks.json", &plan(json!(["a", ".version"])));
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    assert!(!said["told"].as_str().unwrap().contains("in the project"));
+    usual("1");
+    assert_eq!(repo.check(&[]).1["known"], 1);
+}
+
+#[test]
 fn a_check_that_would_look_at_nothing_is_named() {
     for (needs, on, why) in [
         // There are no such braces.

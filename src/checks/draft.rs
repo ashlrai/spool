@@ -1170,8 +1170,10 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     }
 
     let mut works = vec![];
-    for tool in tools(&files, &found) {
-        if let Some(said) = version(&tool, repo) {
+    let all = tools(&files, &found);
+    let asked = outside(&room.source, &all, &[&argv(ALL)], &files)?;
+    for (tool, said) in all.into_iter().zip(asked) {
+        if let Some(said) = said {
             room.tools.push((tool[0].clone(), said));
             works.push(tool);
         }
