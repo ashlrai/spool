@@ -305,6 +305,11 @@ folder:
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 ```
 
+The folder before the change needs its packages too. If it lacks some that the changed one
+has, and the tests fail there even with the change in it, Spool says so and calls nothing
+proven. `--shorter` in place of the test files asks for less code. It counts neither what a
+tool put into the folder nor what a link names.
+
 If the folder holds only a few files of a larger project, `--project` names the Git
 repository to put them in, `--at` the commit and `--memory` a folder for what the
 tests build.
