@@ -40,7 +40,7 @@ export function FleetView({app}:Props){
   const shared={snapshot:app.snapshot!,busy:report.busy,onWorker:(id:string)=>app.open({type:'agent',id}),onSettings:()=>app.open({type:'access'})}
   return <>
     <Failure error={report.error||spent.error}/>
-    {page==='analytics'&&<Analytics {...shared} data={report.data as AnalyticsReport|null}
+    {page==='analytics'&&<Analytics {...shared} app={app} data={report.data as AnalyticsReport|null}
       days={days} onDays={setDays} onRefresh={()=>{void report.load({op:'analytics',days});void spent.load({op:'traceSummary',days})}}>
       <TimeSpent app={app} data={spent.data}/></Analytics>}
     {page==='spend'&&<Spend {...shared} data={report.data as AnalyticsReport|null}
