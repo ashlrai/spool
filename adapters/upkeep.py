@@ -770,14 +770,17 @@ def own_npm_install(tool, exe):
     return install
 
 
+def npm_modules(prefix):
+    return prefix / ("node_modules" if PLATFORM == "windows" else "lib/node_modules")
+
+
 def npm_install(tool, root, launcher):
     package, suffix = NPM[tool]
-    base = root / ("node_modules" if PLATFORM == "windows" else "lib/node_modules") / package
-    require(
-        base.resolve() == base and (base / suffix).is_file() and (base / suffix).resolve() == base / suffix
-    )
+    base = npm_modules(root) / package
+    script = base / suffix
+    require(base.resolve() == base and script.is_file() and script.resolve() == script)
     if PLATFORM != "windows":
-        require(launcher.resolve() == base / suffix)
+        require(launcher.resolve() == script)
     else:
         shim = bounded(launcher).decode("utf-8").replace("\\", "/")
         require(f"node_modules/{package}/{suffix}" in shim)
@@ -1130,8 +1133,7 @@ def ensure_stopped(install, cwd, scan=None):
             }.get(install.tool, [])
         )
     elif install.manager == "npm":
-        modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
-        roots.append(install.prefix / modules / NPM[install.tool][0])
+        roots.append(npm_modules(install.prefix) / NPM[install.tool][0])
     elif install.manager.startswith("homebrew-"):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
@@ -1171,7 +1173,7 @@ def npm_command(install, target, cwd):
     package, _ = NPM[install.tool]
     prefix = install.prefix
     node, npm = npm_programs(prefix)
-    modules = prefix / ("node_modules" if PLATFORM == "windows" else "lib/node_modules")
+    modules = npm_modules(prefix)
     require(node.is_file() and node.resolve().is_relative_to(node.parent.parent))
     meta = decode(bounded(npm.parent.parent / "package.json"))
     require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
@@ -1860,8 +1862,7 @@ def verify(install, cwd):
     elif install.manager == "npm" and (PLATFORM == "windows" or not (install.prefix / "bin/node").exists()):
         node, _ = npm_programs(install.prefix)
         package, bin_path = NPM[install.tool]
-        modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
-        script = install.prefix / modules / package / bin_path
+        script = npm_modules(install.prefix) / package / bin_path
         raw = command([node, script, "--version"], cwd)
         require(probe_version(install.tool, raw) == install.current)
     elif install.manager != "native":
