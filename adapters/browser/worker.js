@@ -71,8 +71,10 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const state = owned.get(id);
   if (!state) return;
   const loading = !state.loaded;
+  // A fragment change can arrive without a loading event.
+  const page = state.url;
   if ("groupId" in change || "pinned" in change || "mutedInfo" in change || !inspect(state, tab)) release(id);
-  else if (loading && state.loaded) wake(id);
+  else if (state.loaded && (loading || state.url !== page)) wake(id);
 });
 
 async function current(state) {
