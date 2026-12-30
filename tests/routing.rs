@@ -1020,7 +1020,7 @@ fn only_what_an_agent_works_on_counts_as_a_job() {
 
 #[test]
 fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
-    for how in ["--all-in", "--live"] {
+    let goes_back = |how| {
         let f = Fleet::new(&["mine", "other"]);
         f.change("pool.json", |pool| {
             for name in ["mine", "other"] {
@@ -1036,9 +1036,9 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
         }
         let args = [&WORK[..], &[how]].concat();
         let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
-        // Its first answer takes a while, so its next one is worth waiting for.
+        // Its first answer takes a while, so its next one is worth waiting for that long.
         f.wait("calls");
-        thread::sleep(Duration::from_millis(2500));
+        thread::sleep(Duration::from_secs(6));
         fs::remove_file(f.root().join("hold")).unwrap();
         f.wait("saw-wrong");
         // Somebody else takes the free place before the check ends.
@@ -1086,7 +1086,12 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
             calls.ends_with("\nthree mine\nthree mine\n"),
             "{how} {calls}"
         );
-    }
+    };
+    thread::scope(|scope| {
+        for how in ["--all-in", "--live"] {
+            scope.spawn(move || goes_back(how));
+        }
+    });
 }
 
 #[test]
