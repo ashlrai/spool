@@ -9,6 +9,7 @@ mod forecast;
 pub(crate) mod improve;
 mod land;
 mod receipt;
+mod schedule;
 mod split;
 mod tree;
 #[path = "queue/improve/widen.rs"]
@@ -59,6 +60,8 @@ pub enum Command {
     Discover(discover::Options),
     /// Turn one failing check into a job. Only --submit JOB adds it.
     Repair(discover::repair::Options),
+    /// Add missions that you approved when they are due, night after night.
+    Schedule(schedule::Options),
     /// Have the agents do the jobs, and wait for more if you like.
     Work(work::Options),
     /// List the jobs, or show one. Prints no file contents.
@@ -1988,6 +1991,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 )?),
                 Command::Work(opts) => work::run(&queue, &pool, pool_path, &opts),
                 Command::Land(options) => land::run(&queue, &pool, options),
+                Command::Schedule(options) => schedule::run(&queue, pool_path, &options),
                 _ => unreachable!(),
             }
         }

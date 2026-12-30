@@ -153,8 +153,9 @@ spool service status
 
 Spool starts each of them again when it ends, after a crash and when you sign in. That
 works for every command that can run for long, `remote serve` too. A command goes by its
-first word. To keep two of a kind, name one: `spool service start --name nights` and then
-the command. The same name again replaces what it stood for.
+first word, and `queue schedule` by `schedule`. To keep two of a kind, name one: `spool
+service start --name nights` and then the command. The same name again replaces what it
+stood for.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
 two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
@@ -190,6 +191,53 @@ and the app stop for good too. They end every kept `queue` and `improve`.
   crashes, it is back only after the next sign-in.
 
 `.spool/service.log` tells when each command started and how it ended.
+
+## Add missions at set times
+
+Some work comes back: tidy up every night, look at the oldest issue every Monday. Write down
+the mission once, and Spool adds it each time it is due and there is something to do.
+Put this in `schedules.json` next to your `pool.json`:
+
+```json
+{
+  "version": 1,
+  "schedules": [
+    {
+      "name": "tidy",
+      "enabled": true,
+      "mission": "missions/tidy.json",
+      "mission_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "schedule": {"kind": "daily", "at": "02:30", "offset": "+02:00"},
+      "precheck": ["./something-to-tidy"],
+      "daily_limit": 1
+    }
+  ]
+}
+```
+
+```sh
+spool queue schedule schedules.json
+spool service start queue schedule schedules.json
+```
+
+The first line looks once. It says for each schedule what it did, or why it added nothing. The
+second [keeps it running](#keep-it-running) beside your shift and looks every minute.
+
+- **You approve each mission.** `mission_sha256` is the SHA-256 of its file. With another one
+  nothing is added, and the answer names the right one. Read the mission, then put that in.
+  After every change of the file you approve it again. A schedule is off until `enabled` is
+  `true`.
+- **When.** `kind` is `hourly` with a `minute`, `daily` or `weekdays` with `at`, or `weekly`
+  with a `weekday` and `at`. `offset` is how far your clock is from UTC. It does not
+  follow summer time.
+- **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
+  your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
+  something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
+- **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
+  day. If the computer slept at that time, the job is added late, but no later than an
+  hour, or as long as `grace_seconds` says.
+
+`spool queue stop` ends this for good too, like every kept `queue`.
 
 ## Steer a job with a note
 
@@ -493,6 +541,7 @@ With `--resume` it goes on after an interruption. The report is in
 - [Failing checks](discovery.md) of your project, once or all night, and [files that
   change](discovery.md#whenever-a-file-changes).
 - [A plan](advance.md) of several changes that build on each other.
+- [Missions at set times](#add-missions-at-set-times) that you approved once.
 - [Spool's own search](improve.md) for what to improve next.
 - [A change in a tool](news.md) that you use.
 - [A teammate's request](team.md#turn-a-request-into-a-change) that you approve.
