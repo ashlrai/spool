@@ -437,7 +437,10 @@ def receive(local, token, msg, after=None, replay=False):
                   and row.get("channel", packet["target"]) == packet["target"])
             continue
         item = proof(packet, row, True, senders)
-        item["text"] = re.sub(SLACK_TOKEN, "[redacted]", item["text"])
+        # Skip the boundary check at every character when neither token prefix occurs.
+        text = item["text"]
+        if "xox" in text or "xapp-" in text:
+            item["text"] = re.sub(SLACK_TOKEN, "[redacted]", text)
         current = stamp(item["external_id"])
         check(current > boundary)
         boundary = current

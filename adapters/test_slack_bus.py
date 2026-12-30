@@ -202,6 +202,29 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(packet, dict(ts=root, text=BODY, edited={"ts": answer}))
 
+    def test_only_replies_with_slack_token_prefixes_need_a_redaction_scan(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        plain = ["example output " * 250 + str(n) for n in range(14)]
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            self.assertEqual([row["text"] for row in data["rows"]], plain + ["[redacted]"])
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        for token in ("xoxb-1234567890", "xapp-1234567890"):
+            rows = [dict(ts=root, text=BODY)]
+            rows.extend(dict(ts=f"1700000000.{n:06d}", thread_ts=root, text=text)
+                        for n, text in enumerate(plain + [token], 2))
+            with self.subTest(token=token), patch.object(bus, "connected", return_value=USER), \
+                    patch.object(bus, "api", return_value={"messages": rows}), \
+                    patch.object(bus, "re", wraps=bus.re) as regex:
+                result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+                self.assertEqual(result["imported"], 15)
+                self.assertEqual(regex.sub.call_count, 1)
+
     def test_slack_tokens_are_redacted_without_matching_inside_words(self):
         root, first, second = (f"1700000000.00000{n}" for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
