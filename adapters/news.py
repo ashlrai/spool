@@ -2711,6 +2711,10 @@ def main(names):
             page = {}
         print(json.dumps(page))
         return 0
+    if len(names) > 1 and names[0] in ("--wiki", "--offers"):
+        example = "question.json" if names[0] == "--wiki" else "pages.json"
+        print(f"Too many arguments. Use {names[0]} < {example}", file=sys.stderr)
+        return 2
     if names == ["--wiki"]:
         try:
             asked = json.load(sys.stdin)
