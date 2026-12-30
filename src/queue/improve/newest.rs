@@ -860,8 +860,10 @@ mod tests {
         record.built(built, "b".into(), old.clone(), Hour::default());
         assert_eq!(record.stage, Stage::Ready);
         assert_eq!((&*record.former_commit, record.before.landed), ("o", 9));
-        // The shift runs the one that was cut short, and the loop the former one.
-        assert_eq!(record.aim(&first, true), Some(&*second));
+        // The shift runs the one that was cut short, and the loop the former one. On Windows
+        // no shift makes a pause, so there none turns to a new one.
+        let next = (!cfg!(windows)).then_some(&*second);
+        assert_eq!(record.aim(&first, true), next);
         record.turn(Stage::Shift);
         record.turn(Stage::Back);
         assert_eq!(record.aim(&second, true), Some(&*old));
