@@ -309,14 +309,14 @@ def section(lines, title):
         if line.startswith("    "):
             continue
         stripped = line.lstrip(" ")
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(("```", "~~~")) else None
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(fence or ("```", "~~~")) else None
         if marker:
             mark = marker[1]
             if fence is None:
                 # Backticks closed on the same line are inline code, not a fence.
                 if mark[0] == "~" or "`" not in marker[2]:
                     fence = mark
-            elif mark.startswith(fence) and not marker[2].strip():
+            elif not marker[2].strip():
                 fence = None
             continue
         if fence is not None:

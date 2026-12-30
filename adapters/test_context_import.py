@@ -378,6 +378,14 @@ class Import(unittest.TestCase):
             self.assertEqual(converter.section(lines, "Summary"), chosen)
         self.assertEqual(fullmatch.call_count, 2)
 
+    def test_heading_scan_skips_mismatched_fence_markers(self):
+        examples = ["```sh", "# Example", "```", "~~~~", "## Other", "~~~~"] * 50
+        chosen = ["## Summary", "````markdown", *examples, "  `````"]
+        lines = chosen + ["## Other", "PRIVATE_BODY"]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
+            self.assertEqual(converter.section(lines, "Summary"), chosen)
+        self.assertEqual(match.call_count, 2)
+
     def test_heading_scan_skips_indented_code(self):
         chosen = ["   ## Summary", ""] + ["    # comment", "    ---", "    ```"] * 100
         lines = chosen + ["   ## Other", "PRIVATE_BODY"]
