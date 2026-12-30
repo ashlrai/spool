@@ -761,6 +761,39 @@ mod tests {
         )
     }
 
+    /// Whoever starts a program has to take note of its end. In a container nobody may do so
+    /// for one whose starter is gone, and then it stays in the list of processes for good.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_in_which_every_program_has_ended_is_over() {
+        use std::{io::Read, os::unix::process::CommandExt};
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("call.group");
+        // The first one ends at once and leaves another in its group.
+        let mut first = Command::new("/bin/sh")
+            .args(["-c", "sleep 60 >/dev/null & echo $!"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::fs::write(&note, first.id().to_string()).unwrap();
+        let mut other = String::new();
+        let told = first.stdout.take().unwrap().read_to_string(&mut other);
+        told.unwrap();
+        let other: i32 = other.trim().parse().unwrap();
+        assert!(!ended(&note), "one of them still works");
+
+        // SAFETY: the test started it, and nothing but this ends it.
+        assert_eq!(unsafe { libc::kill(other, libc::SIGKILL) }, 0);
+        let began = Instant::now();
+        while !ended(&note) {
+            assert!(began.elapsed() < Duration::from_millis(PATIENT / 6));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        first.wait().unwrap();
+        assert!(ended(&note));
+    }
+
     #[test]
     fn odd_replies_are_refused_or_read_as_they_are() {
         let reply = json!({

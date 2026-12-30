@@ -555,6 +555,9 @@ impl<'a> Seen<'a> {
     }
 }
 
+const NO_GH: &str =
+    "`gh` is missing. Get it from https://cli.github.com, then run `gh auth login`.";
+
 pub struct Hub<'a> {
     ship: &'a Ship,
     tree: &'a Tree,
@@ -595,6 +598,21 @@ impl<'a> Hub<'a> {
     /// belongs to when one was added.
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20)
+    }
+    /// What `gh` answered, also if GitHub refused. `failed` is what to say for any other reason
+    /// than the two that a person can end at once.
+    pub(crate) fn gh(dir: &Path, argv: &[&str], failed: &'static str) -> Result<transport::Output> {
+        let out = Self::call(dir, argv, &[]).map_err(|error| {
+            let cause = error.root_cause().downcast_ref::<std::io::Error>();
+            let missing = cause.is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            anyhow::anyhow!(if missing { NO_GH } else { failed })
+        })?;
+        // The number that `gh` has for this.
+        ensure!(
+            out.code != Some(4),
+            "Nobody is signed in to GitHub here. Run `gh auth login`."
+        );
+        Ok(out)
     }
     pub fn command(dir: &Path, argv: &[&str]) -> Result<Command> {
         let mut full: Vec<String> = vec![];

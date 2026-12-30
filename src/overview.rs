@@ -526,5 +526,6 @@ pub fn table(data: &Value) -> String {
         let free = cap["free_slots"].as_u64().unwrap();
         out += &format!("\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}");
     }
-    out + &format!("\n\n{routes} eligible routes before mission checks. Funded calls can overlap.")
+    let routes = crate::trace::many(routes as u64, "eligible route");
+    out + &format!("\n\n{routes} before mission checks. Funded calls can overlap.")
 }
