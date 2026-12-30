@@ -14,9 +14,4 @@ export default {
     const stub = env.LEASE.get(env.LEASE.idFromName(parts[1]))
     return stub.fetch(request)
   },
-  async scheduled(_event, env) {
-    // Each factory alarm already runs the brain. The cron keeps the Worker awake
-    // and refuses to run when the lease secret is missing.
-    if (!env.SPOOL_LEASE_TOKEN) throw new Error('missing SPOOL_LEASE_TOKEN')
-  },
 }

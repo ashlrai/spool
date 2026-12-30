@@ -42,7 +42,7 @@ export function handler(options = {}) {
       const profile = tokenBody?.access_token ? await githubUser(ctx.fetcher, tokenBody.access_token) : null
       if (!profile) return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
       const existing = await ctx.store.userByGithub(profile.github_id)
-      const user = await ctx.store.upsertUser({ user_id: existing?.user_id ?? randomToken(16), ...profile })
+      const user = await ctx.store.upsertUser({ user_id: existing?.user_id ?? ('usr_' + randomToken(16)), ...profile })
       const token = randomToken(32)
       const maxAge = 14 * 24 * 3600
       await ctx.store.createSession({

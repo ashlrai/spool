@@ -185,6 +185,10 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)
+    await store.saveCheckpoint({ user_id: 'u1', factory_id: 'f', body: '{"jobs":[]}' })
+    assert.equal((await other.checkpointOf('u1', 'f')).body, '{"jobs":[]}')
+    await store.saveGrant({ user_id: 'u1', grant_id: 'g', ciphertext: 'c', scope: 'plan.claude' })
+    assert.deepEqual((await other.grants('u1')).map(row => row.scope), ['plan.claude'])
     assert.deepEqual((await Promise.all([store.takeLease(lease), other.takeLease(lease)])).sort(), [false, true])
   } finally {
     if (server) { const gone = new Promise(done => server.once('exit', done)); server.kill('SIGINT'); await gone }
