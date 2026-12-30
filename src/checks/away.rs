@@ -928,7 +928,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         self.board().away.works_here(&id);
         let habit = Habit {
             seconds,
-            wide: false,
+            ..Habit::default()
         };
         self.habits.lock().expect("habits").insert(id, habit);
     }
@@ -1114,7 +1114,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             // It counts also when the check began here meanwhile.
             let files = check.all.as_ref().filter(|_| wide).unwrap_or(&check.files);
             let key = self.room.key_of(&peer.known.tools, check, files)?;
-            fs::write(self.room.pass(&key), format!("{id}\n"))?;
+            self.room.passed(&key, id, &peer.known.tools)?;
             if wide && !check.group.built() {
                 let mut habits = self.habits.lock().expect("habits");
                 if let Some(habit) = habits.get_mut(id) {
@@ -1575,7 +1575,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             let why = proof.run(&source, &memory)?;
             let habit = Habit {
                 seconds: began.elapsed().as_secs_f64(),
-                wide: false,
+                ..Habit::default()
             };
             learn(&memory, [(prove::KEPT.into(), habit)].into())?;
             let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, why.is_none())?;
@@ -1590,6 +1590,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
                 Habit {
                     seconds,
                     wide: true,
+                    failed: None,
                 },
             )
         });

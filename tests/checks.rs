@@ -1081,6 +1081,52 @@ fn since_a_commit_only_what_is_not_the_same_there_runs() {
 }
 
 #[test]
+fn since_a_commit_what_only_passed_with_another_version_of_a_tool_runs_too() {
+    let plan = json!({"version":1,"tools":[["tool","--version"]],"groups":[
+        {"id":"code","run":["tool"],"needs":["code"]},
+        {"id":"red","run":["false"],"needs":["code"]}]});
+    let repo = Repo::plain(&[("checks.json", &*plan.to_string()), ("code", "")]);
+    let at = repo.0.path().join("version");
+    // It works with all versions but the second one.
+    let tool = format!(
+        "#!/bin/sh\nv=$(cat {})\n[ \"$1\" = --version ] && echo $v || test $v != 2\n",
+        at.display()
+    );
+    repo.program("tool", &tool);
+    let version = |n: &str| fs::write(&at, n).unwrap();
+    let since = |more: &[&str]| {
+        let (ok, out) = repo.check(&[&["--list", "--since", "HEAD"], more].concat());
+        assert!(ok, "{out}");
+        let ids = out["run"].as_array().unwrap().iter();
+        ids.map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    version("1");
+    assert!(!repo.check(&[]).0);
+    assert_eq!(since(&[]), [""; 0]);
+
+    // Nothing changed but the version. A check that never passed says nothing about it.
+    version("2");
+    assert_eq!(since(&[]), ["code"]);
+    let fresh = repo.0.path().join("fresh");
+    assert_eq!(since(&["--memory", fresh.to_str().unwrap()]), [""; 0]);
+    let (ok, out) = repo.check(&["--since", "HEAD"]);
+    assert!(!ok && out["failed"][0]["id"] == "code", "{out}");
+    // Now that it is known to be red with this one, it is not the fault of a change.
+    assert_eq!(since(&[]), [""; 0]);
+    version("1");
+    assert_eq!(since(&[]), [""; 0]);
+
+    // An older Spool did not say with which versions a check passed.
+    version("3");
+    assert_eq!(since(&[]), ["code"]);
+    for pass in fs::read_dir(repo.memory().join("passed")).unwrap() {
+        fs::write(pass.unwrap().path(), "code\n").unwrap();
+    }
+    assert_eq!(since(&[]), [""; 0]);
+}
+
+#[test]
 fn a_second_try_uses_the_build_that_is_there() {
     let build = json!(["sh", "-c", "mkdir out && echo yes > out/built"]);
     let repo = Repo::new(
@@ -2761,7 +2807,12 @@ fn after_ctrl_c_the_next_check_starts_and_what_passed_still_counts() {
     let memory = repo.memory();
     for item in fs::read_dir(memory.join("passed")).unwrap() {
         let text = fs::read_to_string(item.unwrap().path()).unwrap();
-        assert_eq!(text, "quick\n");
+        // Whole, with the versions of the tools on its second line.
+        assert!(
+            text.starts_with("quick\n") && text.lines().count() == 2,
+            "{text}"
+        );
+        assert!(text.ends_with('\n'));
     }
     if memory.join("habits.json").exists() {
         let _: Value =

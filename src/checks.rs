@@ -784,6 +784,9 @@ struct Habit {
     /// It uses files that nothing it names leads to.
     #[serde(default)]
     wide: bool,
+    /// The versions of the tools with which it failed since it last passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<String>,
 }
 
 /// Keep what this run learned beside what others learned at the same time.
@@ -956,10 +959,18 @@ fn link(there: &Path, here: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A name for these versions of the tools.
+fn versions(tools: &[String]) -> String {
+    hash(&tools).expect("they are texts")[..16].into()
+}
+
 impl Room<'_> {
+    fn said(&self) -> Vec<String> {
+        self.tools.iter().map(|(_, said)| said.clone()).collect()
+    }
+
     fn key(&self, check: &Check, files: &Files) -> Result<String> {
-        let tools: Vec<_> = self.tools.iter().map(|(_, said)| said.clone()).collect();
-        self.key_of(&tools, check, files)
+        self.key_of(&self.said(), check, files)
     }
 
     /// The name of a pass that was earned with these tools, here or on another
@@ -982,6 +993,27 @@ impl Room<'_> {
         with_values(own, group.env.iter().chain(built))
     }
 
+    /// The checks of which nobody knows how they do with any of these versions of the tools,
+    /// only with others. Those that never ran here are not among them.
+    fn outdated(&self, now: &[String], habits: &Map<Habit>) -> Result<BTreeSet<String>> {
+        let mut old = BTreeMap::new();
+        for item in fs::read_dir(self.memory.join("passed"))?.flatten() {
+            // Another run can take it back in this moment.
+            let pass = fs::read_to_string(item.path()).unwrap_or_default();
+            let mut lines = pass.lines();
+            if let Some(id) = lines.next() {
+                // An older Spool did not write down the versions.
+                let other = lines
+                    .next()
+                    .is_some_and(|with| !now.iter().any(|n| n == with));
+                *old.entry(id.to_owned()).or_insert(true) &= other;
+            }
+        }
+        let failed = |id: &String| habits.get(id).and_then(|h| h.failed.as_ref());
+        old.retain(|id, old| *old && !failed(id).is_some_and(|with| now.contains(with)));
+        Ok(old.into_keys().collect())
+    }
+
     /// Take away what a commit has just like this, and say how many that were.
     fn same(
         &self,
@@ -990,6 +1022,7 @@ impl Room<'_> {
         checks: &mut Vec<Check>,
         commit: &str,
         habits: &Map<Habit>,
+        now: &[String],
     ) -> Result<usize> {
         let files = self.source.files(&self.source.tree(Some(commit))?)?;
         // A commit whose `checks.json` cannot be used checks nothing.
@@ -1008,11 +1041,14 @@ impl Room<'_> {
         };
         let before: BTreeMap<_, _> = before.iter().map(|c| (c.id.as_str(), c)).collect();
         let all = checks.len();
+        // The files alone do not say that a change brings another version of a tool.
+        let old = self.outdated(now, habits)?;
         checks.retain(|c| {
-            let same = before.get(c.id.as_str()).is_some_and(|was| {
-                // Nobody knows yet whether a new one also reads what it does not name.
-                was.key == c.key && (habits.contains_key(&c.id) || was.all == c.all)
-            });
+            let same = !old.contains(&c.id)
+                && before.get(c.id.as_str()).is_some_and(|was| {
+                    // Nobody knows yet whether a new one also reads what it does not name.
+                    was.key == c.key && (habits.contains_key(&c.id) || was.all == c.all)
+                });
             !same
         });
         Ok(all - checks.len())
@@ -1020,6 +1056,14 @@ impl Room<'_> {
 
     fn pass(&self, key: &str) -> PathBuf {
         self.memory.join("passed").join(key)
+    }
+
+    /// Remember a pass with these versions of the tools.
+    fn passed(&self, key: &str, id: &str, tools: &[String]) -> Result<()> {
+        // A half-written pass must not count on the next run.
+        let mut temp = tempfile::NamedTempFile::new_in(self.memory.join("passed"))?;
+        writeln!(temp, "{id}\n{}", versions(tools))?;
+        crate::store::replace(temp, &self.pass(key))
     }
 
     /// It failed, so an earlier pass on the same files says nothing more, wherever it
@@ -2174,11 +2218,16 @@ fn run_on(
         let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < c.limit as f64);
         checks.retain(short);
     }
+    let peers = away::peers(memory, choice.hosts);
+    let said = room.said();
     let same = match choice.since {
-        Some(commit) => Some(room.same(&plan, &chosen, &mut checks, commit, &habits)?),
+        Some(commit) => {
+            let now = peers.iter().filter_map(|p| p.tools()).chain([&said[..]]);
+            let now: Vec<_> = now.map(versions).collect();
+            Some(room.same(&plan, &chosen, &mut checks, commit, &habits, &now)?)
+        }
         None => None,
     };
-    let peers = away::peers(memory, choice.hosts);
     for check in checks.iter_mut().filter(|c| !c.known) {
         for tools in peers.iter().filter_map(|p| p.tools()) {
             let key = room.key_of(tools, check, &check.files)?;
@@ -2194,7 +2243,7 @@ fn run_on(
         checks.retain(|c| {
             only.contains(&c.id)
                 && fs::read_to_string(room.pass(&c.key))
-                    .is_ok_and(|name| name == format!("{}\n", c.id))
+                    .is_ok_and(|pass| pass.lines().next() == Some(&c.id))
         });
     }
     if choice.again || choice.confirm {
@@ -2279,16 +2328,16 @@ fn run_on(
         let seconds = began.elapsed().as_secs_f64();
         if !passed && !(light && late) {
             room.unlearn(check, &elsewhere)?;
+            if let Some(habit) = habits.lock().expect("habits").get_mut(&check.id) {
+                habit.failed = Some(versions(&said));
+            }
         }
         if passed {
-            // A half-written pass must not count on the next run.
-            let pass = room.pass(&key);
-            let mut temp = tempfile::NamedTempFile::new_in(pass.parent().unwrap())?;
-            writeln!(temp, "{}", check.id)?;
-            crate::store::replace(temp, &pass)?;
+            room.passed(&key, &check.id, &said)?;
             let habit = Habit {
                 seconds,
                 wide: wide && !check.group.built(),
+                failed: None,
             };
             habits
                 .lock()

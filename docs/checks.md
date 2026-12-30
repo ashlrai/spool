@@ -309,6 +309,8 @@ by hand.
 A pull request does not have to run what it cannot change. With `--since` and the commit
 that it begins at, `spool check` leaves out each check that finds all of its files as they
 are there, and `same` says how many that are. Then a red `main` turns no other request red.
+A check that ran only with other versions of `tools` so far runs too, so a request that
+brings another version is checked with it. With an empty memory Spool cannot know that.
 Run everything on `main` after each merge, because only that run looks at them.
 
 ```sh
