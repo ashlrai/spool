@@ -81,6 +81,7 @@ class Integrations(unittest.TestCase):
             ("Ashlr Lexicon", "lexicon"),
             ("Frontend Design", "frontend-design"),
             ("GoogleMaps", "google-maps"),
+            ("MicrosoftSharePoint", "microsoft-sharepoint"),
         ]:
             self.assertEqual(scan.label(alias), expected)
 

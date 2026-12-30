@@ -70,6 +70,7 @@ ALIASES.update(
         "openai-developer-docs": "openai-docs",
         "openaideveloperdocs": "openai-docs",
         "post-hog": "posthog",
+        "microsoftsharepoint": "microsoft-sharepoint",
         "microsoftteams": "microsoft-teams",
         "chrome-dev-tools": "chrome-devtools",
         "teams": "microsoft-teams",
