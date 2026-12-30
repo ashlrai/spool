@@ -413,7 +413,9 @@ pub(crate) fn text(report: &Value) -> String {
     let stage = record["stage"].as_str();
     let mut out = match stage {
         Some("ready") => {
-            format!("Commit {commit} is ready. The shift and loop still run {former}.")
+            format!(
+                "Commit {commit} is ready. The loop still runs {former}, and the shift changes once its calls have ended."
+            )
         }
         Some("shift" | "loop_ready") => format!(
             "The shift began running commit {commit} {}. The loop still runs {former}.",
@@ -513,27 +515,31 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     look(p.pool, state)?;
     let every = switch.every_hours * HOUR;
     // Move the last look back so at most SOON seconds remain.
-    let soon = || now().saturating_sub(every.saturating_sub(SOON));
+    let soon = |every: u64| now().saturating_sub(every.saturating_sub(SOON));
     if let Some((commit, run)) = watch.0.take_if(|(_, run)| run.is_finished()) {
         let built = run.join().unwrap_or_else(|_| Err(anyhow!("it broke off")));
         let (own, before) = (own()?, Hour::now(p.pool, state)?);
         return change(state, |record| {
             record.id = name.into();
-            record.looked = if built.is_err() { soon() } else { now() };
+            record.looked = if built.is_err() { soon(every) } else { now() };
             record.built(built, commit, own, before);
         });
     }
     let record = load(state);
     let open = matches!(record.stage, Stage::Rest | Stage::Kept | Stage::Back);
+    // Something else spoiled its last hour, and that can go on for long. A newer commit can
+    // be the one that repairs it.
+    let stuck = matches!(record.stage, Stage::Shift | Stage::Loop) && record.not_before > 0;
+    let every = if stuck { SOON } else { every };
     // On Windows no shift makes a pause.
     let off = cfg!(windows) || upkeep::off();
-    if watch.0.is_some() || !open || off || record.looked + every > now() {
+    if watch.0.is_some() || !(open || stuck) || off || record.looked + every > now() {
         return Ok(());
     }
     // Whatever goes wrong now is tried again next time.
     change(state, |record| record.looked = now())?;
     let own = own()?;
-    let runs = if own == record.to {
+    let runs = if stuck || own == record.to {
         &*record.commit
     } else {
         ""
@@ -542,7 +548,7 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     hub.fetch_target()?;
     let new = |commit: &str| commit != runs && !record.bad.contains(commit);
     let Some(commit) = hub.green(new)? else {
-        return change(state, |record| record.looked = soon());
+        return change(state, |record| record.looked = soon(every));
     };
     if !runs.is_empty() {
         let compare = ["diff", "--quiet", runs, &commit, "--"];
@@ -574,23 +580,31 @@ impl Record {
         own: PathBuf,
         before: Hour,
     ) {
+        // Something else spoiled the hours of this one, so the new one takes its place.
+        let trial = matches!(self.stage, Stage::Shift | Stage::LoopReady | Stage::Loop);
         match built {
             Ok(Some(to)) => {
                 // Whoever still runs an older one follows as well.
+                let left = (self.to.clone(), stamp(&self.to));
+                self.former.push(left);
                 self.former
-                    .retain(|(path, time)| *path != own && stamp(path) == *time);
+                    .retain(|(path, time)| *path != own && *time > 0 && stamp(path) == *time);
                 self.former.push((own.clone(), stamp(&own)));
                 if own == self.to {
                     self.former_commit.clone_from(&self.commit);
-                } else if self.stage != Stage::Back {
+                } else if !trial && self.stage != Stage::Back {
                     self.former_commit.clear();
                 }
-                (self.commit, self.to, self.before) = (commit, to, before);
+                // The last hour that nothing spoiled still says what is usual.
+                self.before = if trial { self.before } else { before };
+                (self.commit, self.to) = (commit, to);
                 (self.after, self.measured) = (Hour::default(), false);
                 (self.shift_since, self.loop_since) = (0, 0);
                 self.why = None;
                 self.turn(Stage::Ready);
             }
+            // It is the program that the loop runs, and the shift goes back to that.
+            Ok(None) if trial => self.turn(Stage::Back),
             // It is the program that runs already.
             Ok(None) => (self.commit, self.to) = (commit, own),
             Err(why) => {
@@ -642,11 +656,17 @@ impl Work {
         let tried = self.tried(&trial);
         let _ = fs::remove_dir_all(&trial);
         tried?;
-        // The one of now and the one before are enough.
+        // Besides this one only two are needed: what the loop runs, and what the shift can
+        // still be ending its calls in.
+        let used = [&self.to, &self.own, &load(&self.state).to];
+        let used: Vec<_> = used
+            .iter()
+            .filter_map(|path| path.canonicalize().ok())
+            .collect();
         for file in fs::read_dir(&folder)?.flatten() {
             let old = file.file_name().to_string_lossy().starts_with("spool-");
             let path = file.path();
-            if old && path != self.to && path.canonicalize().ok().as_ref() != Some(&self.own) {
+            if old && !path.canonicalize().is_ok_and(|path| used.contains(&path)) {
                 fs::remove_file(path)?;
             }
         }
@@ -773,6 +793,43 @@ mod tests {
             calls.iter().map(Hour::failed).collect::<Vec<_>>(),
             [false, true, true]
         );
+    }
+
+    #[test]
+    fn a_trial_that_is_cut_short_leaves_nobody_behind_and_nothing_bad() {
+        let room = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            fs::write(room.path().join(name), name).unwrap();
+            room.path().join(name)
+        };
+        let (old, first, second) = (file("old"), file("first"), file("second"));
+        let trial = || Record {
+            stage: Stage::Shift,
+            commit: "a".into(),
+            to: first.clone(),
+            former: vec![(old.clone(), stamp(&old))],
+            former_commit: "o".into(),
+            before: Hour {
+                landed: 9,
+                ..Hour::default()
+            },
+            ..Record::default()
+        };
+        let mut record = trial();
+        let built = Ok(Some(second.clone()));
+        record.built(built, "b".into(), old.clone(), Hour::default());
+        assert_eq!(record.stage, Stage::Ready);
+        assert_eq!((&*record.former_commit, record.before.landed), ("o", 9));
+        // The shift runs the one that was cut short, and the loop the former one.
+        assert_eq!(record.aim(&first, true), Some(&*second));
+        record.turn(Stage::Shift);
+        record.turn(Stage::Back);
+        assert_eq!(record.aim(&second, true), Some(&*old));
+        // Built again, the newest commit gives the program that the loop runs.
+        let mut record = trial();
+        record.built(Ok(None), "b".into(), old.clone(), Hour::default());
+        assert_eq!(record.aim(&first, true), Some(&*old));
+        assert!(record.bad.is_empty() && record.why.is_none());
     }
 
     #[test]

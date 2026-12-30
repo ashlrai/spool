@@ -258,3 +258,37 @@ fn a_new_version_that_ends_gives_its_place_back_and_one_that_cannot_read_gets_no
     assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
     assert!(improve.wait().unwrap().success());
 }
+
+#[test]
+fn a_newer_version_takes_the_place_of_one_whose_hours_say_nothing() {
+    let f = Factory::new(BUILD);
+    let old = PathBuf::from(SPOOL).canonicalize().unwrap();
+    f.checks("Linux\tsuccess\n");
+    let mut shift = f.start(&["queue", "work"]);
+    let mut improve = f.start_loop();
+    f.shift_changes();
+    let first = f.record();
+    // Something else is the reason for each bad hour, and that can go on for days.
+    let usual = json!({"landed":9,"calls":9,"failed":0,"accounts":2});
+    assert!(f.spool(&["queue", "pause"]).status().unwrap().success());
+    f.later(usual.clone());
+    f.until("excused", || f.record()["not_before"].as_u64() > Some(0));
+    assert_eq!(f.record()["stage"], "shift");
+
+    // The repair of that lands.
+    fs::write(f.root().join("app/src/sum.py"), "total = 2\n").unwrap();
+    f.git(&["commit", "-qam", "Repair what stands still"]);
+    f.git(&["push", "-q", "origin", "main"]);
+    let mut record = f.record();
+    record["looked"] = json!(1);
+    f.write(&record);
+    f.until("built", || f.record()["commit"] != first["commit"]);
+    f.shift_changes();
+    let record = f.record();
+    assert_ne!(record["to"], first["to"]);
+    assert_eq!(f.run()[1], old);
+    // The one before was not bad, and the last usual hour still says what is usual.
+    assert_eq!((&record["bad"], &record["before"]), (&json!([]), &usual));
+    assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
+    assert!(shift.wait().unwrap().success() && improve.wait().unwrap().success());
+}
