@@ -414,6 +414,16 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_run_skips_a_probe_if_a_symlink_replaces_its_home(self):
+        folder = self.root / "probe"
+        folder.mkdir()
+        cloud.environment(folder)
+        folder.rmdir()
+        folder.symlink_to(self.root / ".claude", target_is_directory=True)
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(cloud.Invalid):
+                cloud.run("never", ["--help"], folder, time.monotonic() + 5)
+
     def test_run_skips_claude_if_the_profile_disappears(self):
         profile = self.root / ".claude"
         profile.rmdir()

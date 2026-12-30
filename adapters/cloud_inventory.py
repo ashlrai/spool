@@ -215,6 +215,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
     elif MAC:
         require(profile is None)
+    # An earlier CLI call may have replaced its disposable home with a symlink.
+    require(stat.S_ISDIR(os.lstat(cwd).st_mode))
     if until <= time.monotonic():
         raise TimeoutError()
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
