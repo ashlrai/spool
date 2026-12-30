@@ -304,7 +304,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             .windows
             .iter()
             .chain(&r.windows)
-            .filter(|id| seen.insert(*id))
+            .filter(|id| usage["windows"][*id]["absent"] != true && seen.insert(*id))
             .collect();
         if r.disabled {
             disabled.insert(
@@ -358,6 +358,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         }
     }
     let mix = pace::available_mix(pool, &usage, &available, at);
+    // Who looks at limits has nothing from one that the plan does not have.
+    if let Some(windows) = usage["windows"].as_object_mut() {
+        windows.retain(|_, row| row["absent"] != true);
+    }
     let (next, message) = guidance(
         &queue,
         actions.len(),

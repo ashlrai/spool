@@ -113,21 +113,19 @@ export function observation(report, options, now) {
     windows[id] = reading(row, now);
   }
   check(windows["claude-week"]);
+  // Only a pool from before December 30 does not know both.
   if (!options.dual && windows["claude-short"]) {
     throw told(
-      `Your plan also has a limit for a few hours. ${AGAIN} with claude-cli-dual in place of claude-cli.`,
+      `Your plan also has a limit for a few hours, which this pool does not know. ${AGAIN} with spool init.`,
     );
   }
-  if (options.dual && !windows["claude-short"]) {
-    throw told(
-      `Your plan has only a limit for the week. ${AGAIN} with claude-cli in place of claude-cli-dual.`,
-    );
-  }
+  const absent = options.dual && !windows["claude-short"] && ["claude-short"];
   if (options.fable && !windows.fable) {
     throw told(`Your plan has no limit of its own for Fable. ${AGAIN} without fable.`);
   }
   if (!options.fable) delete windows.fable;
-  return { version: 1, observed_at: now, windows };
+  const sample = { version: 1, observed_at: now, windows };
+  return absent ? { ...sample, absent_windows: absent } : sample;
 }
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,

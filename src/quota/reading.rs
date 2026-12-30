@@ -166,6 +166,34 @@ impl Usage {
         .map(drop)
     }
 
+    /// The plan does not have this limit. A later reading of it counts as the first one.
+    pub(crate) fn apply_absent(&mut self, pool: &Pool, id: &str, observed_at: u64, at: u64) {
+        let observation = Observation {
+            observed_at,
+            // Its period is over, so nothing holds a later reading to this one.
+            reset_at: observed_at,
+            revision: self.revision(id).map_or(1, |last| last.saturating_add(1)),
+            remaining_bps: None,
+            full_since_reset: false,
+            last_charge_at: None,
+            local_units: None,
+            doubt: None,
+            absent: true,
+        };
+        self.0.insert(
+            id.to_owned(),
+            Counter {
+                window: pool.windows[id],
+                last_at: at,
+                used: 0,
+                events: VecDeque::new(),
+                observation: Some(observation),
+                grant: None,
+                credit: None,
+            },
+        );
+    }
+
     /// One reading cannot refund usage in a period, but two that agree can, for a plan.
     /// Then this returns when the period was to end. A different grant can start a
     /// distinct period early only with an exact zero in the same scoped reading.
@@ -239,6 +267,7 @@ impl Usage {
             last_charge_at: None,
             local_units: None,
             doubt: None,
+            absent: false,
         };
         let mut early = None;
         if let Some(counter) = prior {
