@@ -286,6 +286,16 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["m1", "m2", "m3"])
         self.assertEqual(calls, len(rows) + 1)
 
+    def test_discord_skips_repeated_ids_within_and_across_polls(self):
+        bot = chat.Discord(dict(DISCORD, cursor="2"))
+        bot.room = "55"
+        old = dict(id="2", content="old", author=dict(id=DISCORD["person"]))
+        new = dict(id="3", content="new", author=dict(id=DISCORD["person"]))
+        with patch.object(bot, "api", side_effect=[[new, old, new], [new, old]]):
+            self.assertEqual([(m["text"], m["cursor"]) for m in bot.read()], [("new", "3")])
+            self.assertEqual(list(bot.read()), [])
+        self.assertEqual(bot.after, 3)
+
     def test_discord_keeps_its_cursor_when_a_page_is_malformed(self):
         bot = chat.Discord(dict(DISCORD, cursor="1"))
         bot.room = "55"
