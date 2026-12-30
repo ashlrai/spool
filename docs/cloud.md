@@ -534,7 +534,8 @@ Nothing below belongs in git.
 
 | Variable | Used by |
 | --- | --- |
-| `DATABASE_URL` | Supabase pooled Postgres URL |
+| `DATABASE_URL` | Supabase pooled Postgres URL. Any other Postgres works too |
+| `DATABASE_CA` | the certificate to trust, as text, where the database has an authority of its own. Supabase does: **Download certificate** in its database settings |
 | `GITHUB_CLIENT_ID` | GitHub OAuth app |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth app |
 | `SESSION_SECRET` | mixed into session hashing |
@@ -566,6 +567,10 @@ Nothing below belongs in git.
 | `SPOOL_CLOUD_KMS_KEY` | 32-byte key, base64, wraps per-user grant keys |
 | `SPOOL_CLOUD_URL` | CLI and standby; default `https://spoolsf.com` |
 | `SENTRY_DSN` | optional error tracking |
+
+If sign-in says that it is unavailable, the log of that function names why the database
+did not answer: `28P01` is a wrong password, `SELF_SIGNED_CERT_IN_CHAIN` a missing
+`DATABASE_CA`, `ENOTFOUND` a wrong address, and `time` no answer within 8 seconds.
 
 Also needed, outside env vars: a GitHub OAuth app with callback
 `https://spoolsf.com/api/auth/callback`, a GitHub App for repository access
