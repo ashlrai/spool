@@ -3,6 +3,35 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.56 (2026-12-30)
+
+What changed since v0.1.55, in the words of those who did it.
+
+### Changed
+
+- `Preserve a bounded diagnostic for proof infrastructure failures`
+- `Show the companion on a paired phone`
+- `Split oversized queued jobs and keep the original checks`
+- `Tell the leader what the person looks at`
+- `Export an allowlisted queue checkpoint for a standby`
+- `Ask for a reason before undoing a change the loop landed days ago`
+- `Restart idle apps on other computers when SSH can see idle time`
+- `Add a drawn companion look and the terminal picture`
+- `Read a shared quota window once while many agents ask`
+- `Keep later analytics reports from rereading every record`
+- `Group allowance gauges by account, not provider`
+- `Talk to a teammate through an allowed app window`
+- `Show where a change waits on Analytics`
+- `Fit fleet topology into narrow text-size viewports`
+- `Show transferred work on the Compute page`
+- `Unify Spool and provider software update inventory`
+- `Document Jules retirement instead of promising new sessions`
+- `List newcomers who still lack a useful reply (#113)`
+- `Repair what a new user of the Devin and strangers pages runs into (#62)`
+- `Document Windows and Linux updater support`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.55...v0.1.56)
+
 ## v0.1.55 (2026-12-30)
 
 What changed since v0.1.54, in the words of those who did it.
