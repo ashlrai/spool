@@ -1055,6 +1055,28 @@ class InventoryTests(unittest.TestCase):
             providers = cloud.report()["providers"]
         self.assertEqual(providers, {tool: cloud.empty("ok") for tool in VERSION})
 
+    def test_timed_out_posix_run_signals_process_group_once(self):
+        class FakeChild:
+            pid = 42
+            returncode = None
+            stdout = Mock()
+
+            def wait(self, timeout=None):
+                return 0
+
+        task = Mock()
+        task.result.side_effect = FutureTimeout()
+        with patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "background", return_value=task), \
+                patch.object(subprocess, "Popen", return_value=FakeChild()), \
+                patch.object(os, "killpg", create=True) as killpg, \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True):
+            for _ in range(4):
+                with self.assertRaises(FutureTimeout):
+                    cloud.run(self.root / "codex", ["--version"], self.root,
+                              time.monotonic() + 5)
+        self.assertEqual(killpg.call_count, 4)
+
 
 if __name__ == "__main__":
     unittest.main()
