@@ -2,26 +2,26 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "d0da64b95f83df2bd89697f25f5b39a4e2fd13fd",
- "read_at": "2026-12-29T23:45:44Z",
+ "commit": "6e1d569a9504bcbb391e08d3aae95a1f9171339e",
+ "read_at": "2026-12-30T03:47:06Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 8,
- "changes": 5682,
- "verified": 5532,
+ "changes": 5697,
+ "verified": 5544,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 3792,
  "last_7_days": {
-  "changes": 4790,
-  "verified": 4689
+  "changes": 4417,
+  "verified": 4314
  },
- "merges": 858,
- "verified_merges": 843,
+ "merges": 869,
+ "verified_merges": 854,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 66,
- "releases": 43,
- "stars": 22,
+ "releases": 44,
+ "stars": 23,
  "agents": [
   {
    "id": "claude",
@@ -69,7 +69,7 @@
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
-   "changes": 42
+   "changes": 44
   },
   {
    "id": "instinct",
@@ -153,17 +153,23 @@
     null
    ],
    [
-    "2026-12-29T23:45:44Z",
+    "2026-12-30T00:00:00Z",
     5682,
     5532,
+    null
+   ],
+   [
+    "2026-12-30T03:47:06Z",
+    5697,
+    5544,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-29T23:45:46Z",
-  "count": 22,
+  "observed_at": "2026-12-30T03:47:09Z",
+  "count": 23,
   "rows": [
    [
     "2026-12-23T21:22:51Z",
@@ -192,6 +198,10 @@
    [
     "2026-12-29T23:45:46Z",
     22
+   ],
+   [
+    "2026-12-30T03:47:09Z",
+    23
    ]
   ]
  },
@@ -2202,25 +2212,55 @@
     1798582500,
     1,
     1
+   ],
+   [
+    1798591500,
+    1,
+    1
+   ],
+   [
+    1798596900,
+    1,
+    1
+   ],
+   [
+    1798597800,
+    1,
+    1
+   ],
+   [
+    1798599600,
+    1,
+    0
+   ],
+   [
+    1798600500,
+    4,
+    4
+   ],
+   [
+    1798601400,
+    7,
+    5
    ]
   ]
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2026-12-29T23:45:50Z",
-  "total": 12733,
+  "observed_at": "2026-12-30T03:47:12Z",
+  "total": 12876,
   "platforms": {
    "macOS": {
-    "app": 439,
-    "cli": 3976
+    "app": 443,
+    "cli": 4026
    },
    "Linux": {
-    "app": 454,
-    "cli": 5024
+    "app": 456,
+    "cli": 5080
    },
    "Windows": {
-    "app": 367,
-    "cli": 2473
+    "app": 369,
+    "cli": 2502
    }
   }
  },
