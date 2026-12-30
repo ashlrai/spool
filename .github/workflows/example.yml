@@ -1,8 +1,14 @@
 name: Example
+# Only for what it runs. Other changes would take three computers from Verify for nothing.
 on:
   push:
     branches: [main]
+    paths: [action.yml, action/**, examples/checks/**, .github/workflows/example.yml]
   pull_request:
+    paths: [action.yml, action/**, examples/checks/**, .github/workflows/example.yml]
+  # Also for what changes outside of this project.
+  schedule:
+    - cron: '47 5 * * *'
 permissions:
   contents: read
 jobs:

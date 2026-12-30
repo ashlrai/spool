@@ -1,8 +1,14 @@
 name: Homebrew
+# Only for what it installs. Other changes would take two computers from Verify for nothing.
 on:
   push:
     branches: [main]
+    paths: [Formula/**, .github/workflows/homebrew.yml]
   pull_request:
+    paths: [Formula/**, .github/workflows/homebrew.yml]
+  # Also for what changes outside of this project.
+  schedule:
+    - cron: '37 5 * * *'
 permissions:
   contents: read
 concurrency:

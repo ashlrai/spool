@@ -53,6 +53,14 @@ def events(lines, at):
     return names if names and all(name and re.fullmatch(r"\w+", name) for name in names) else None
 
 
+def paths(lines, event):
+    """The files for which this event starts the workflow, or None for every change."""
+    at = next(at for at, line in enumerate(lines) if line.strip() == f"{event}:" and depth(line) == 2)
+    found = [re.fullmatch(r" +paths: \[(.+)\]", row) for row in below(lines, at)]
+    named = [match[1].split(", ") for match in found if match]
+    return named[0] if named else None
+
+
 def writes(lines, at):
     """What this block lets a run change, or None."""
     value = lines[at].partition(":")[2].strip()
@@ -201,6 +209,27 @@ class WorkflowTests(unittest.TestCase):
                 wrote.update({(path.name, job): names for job, names in found.items()})
         # What no job needs any more is not allowed any more.
         self.assertEqual(wrote, MAY_WRITE)
+
+    def test_only_verify_starts_for_every_change(self):
+        """Each place that another workflow takes makes all requests wait longer for theirs."""
+        root, started = FOLDER.parents[1], {}
+        for path in sorted(FOLDER.iterdir()):
+            lines = lines_of(path.read_text(encoding="utf-8"))
+            names = events(lines, next(at for at, line in enumerate(lines) if line.startswith("on:")))
+            for event in {"push", "pull_request"}.intersection(names):
+                started.setdefault(path.name, {})[event] = paths(lines, event)
+        self.assertEqual(started.pop("ci.yml"), {"push": None, "pull_request": None})
+        own = {"homebrew.yml": ["Formula/**"], "example.yml": ["action.yml", "action/**", "examples/checks/**"]}
+        for name, files in own.items():
+            files = [*files, f".github/workflows/{name}"]
+            self.assertEqual(started.pop(name), {"push": files, "pull_request": files})
+            # What changes outside of this project is found within a day.
+            self.assertIn("\n  schedule:\n", (FOLDER / name).read_text(encoding="utf-8"))
+        for name, found in started.items():
+            for event, files in found.items():
+                with self.subTest(name, event=event):
+                    self.assertIn(f".github/workflows/{name}", files or [])
+        self.assertTrue((root / "Formula/spool.rb").is_file())
 
     def test_manual_numbers_binds_dispatch_to_the_green_commit(self):
         text = (FOLDER / "numbers.yml").read_text(encoding="utf-8")
