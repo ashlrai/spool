@@ -560,7 +560,11 @@ def inventory(refresh):
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        binary = executable(cli, path)
+        try:
+            binary = executable(cli, path)
+        except OSError:
+            sources.update({key: source("failed") for key in keys})
+            continue
         if refresh and binary:
             jobs[keys] = background(scan, cli, binary, keys, deadline, path)
         else:
