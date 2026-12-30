@@ -1338,7 +1338,14 @@ fn what_nobody_can_repair_is_taken_back() {
     let f = not_repaired();
     let done = f.pass();
     assert_eq!(done["nothing"], 2);
-    assert_eq!(done["faults"], json!({"found":1,"repaired":1,"open":0}));
+    assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":0}));
+    // It is a commit of its own and no change that landed.
+    assert_eq!(
+        (&done["landed"], &done["taken_back"]),
+        (&json!(1), &json!(1))
+    );
+    let mean = &done["areas"][0];
+    assert_eq!((&mean["landed"], &mean["closed"]), (&json!(1), &json!(3)));
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
     assert_eq!(f.git(&["show", "spool/improve:check.py"]), TEST.trim());
     let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
@@ -1378,6 +1385,58 @@ fn what_nobody_can_repair_is_taken_back() {
         goal.contains("nobody could repair. A generator: It has no length"),
         "{goal}"
     );
+}
+
+#[test]
+fn a_change_that_was_taken_back_long_ago_is_still_counted_as_that() {
+    let f = Factory::new();
+    let row = |n: usize| {
+        let mut row = json!({"job":format!("improve-main-mean-{n}"),"area":"mean","angle":"defect",
+            "at":n,"state":"landed","judged_by":"bob","commit":"0".repeat(40)});
+        if n == 1 {
+            row["job"] = json!("undo-main-mean-1");
+            row["angle"] = json!("undo");
+        }
+        row
+    };
+    f.json(&["improve", "pause"]);
+    f.pass();
+    // The log keeps 400, so the first two leave it.
+    f.remember(|old| old["log"] = (1..=402).map(row).collect());
+    let count = || {
+        let all = f.json(&["improve", "status"]);
+        [&all["landed"], &all["taken_back"]].map(|n| n.as_u64().unwrap())
+    };
+    assert_eq!(count(), [401, 1]);
+    f.pass();
+    f.remember(|kept| assert_eq!(kept["log"].as_array().unwrap().len(), 400));
+    assert_eq!(count(), [401, 1]);
+}
+
+#[test]
+fn nobody_is_said_to_write_what_has_ended() {
+    let f = Factory::new();
+    let open = || {
+        let row = f.json(&["improve", "status"])["open"][0].take();
+        ["state", "queue_status", "why"].map(|key| row[key].as_str().unwrap_or("").to_owned())
+    };
+    f.pass();
+    assert_eq!(open(), ["writing", "", ""]);
+    f.json(&["queue", "work", "--live"]);
+    // The loop does not run, so it has not seen that.
+    let why = "It is written and waits for the loop.";
+    assert_eq!(open(), ["ended", "verified", why]);
+    f.pass();
+    assert_eq!(open(), ["judging", "", ""]);
+    f.json(&["queue", "work", "--live"]);
+    let why = "Its review is over and waits for the loop.";
+    assert_eq!(open(), ["ended", "verified", why]);
+    assert_eq!(f.pass()["landed"], 1);
+    f.fails("It does nothing.");
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let why = "Its job ended without a change and waits for the loop.";
+    assert_eq!(open(), ["ended", "failed", why]);
 }
 
 #[test]
@@ -2691,6 +2750,15 @@ fn an_idea_for_an_unknown_area_is_dropped_with_a_word() {
     };
     assert_eq!(said(), 1);
     assert_eq!(said(), 0);
+}
+
+#[test]
+fn a_program_that_is_refused_hears_which_number_is_wrong() {
+    let f = Factory::new();
+    f.program(json!({"timeout_ms":3_600_000}));
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("a timeout_ms of 1000–1800000"), "{said}");
 }
 
 #[test]
