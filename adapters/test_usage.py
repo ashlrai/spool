@@ -1748,7 +1748,28 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models, {})
 
-    def test_read_codex_rejects_unsupported_default_reasoning_effort(self):
+    def test_a_new_codex_model_that_works_with_helpers_leaves_the_others(self):
+        row = lambda model, effort, *levels, default=False: dict(
+            model=model, isDefault=default, defaultReasoningEffort=effort,
+            supportedReasoningEfforts=[dict(reasoningEffort=level) for level in levels])
+        rows = [
+            # Ultra is max with helpers, and Spool starts none.
+            row("gpt-7-sol", "ultra", "high", "max", "ultra", default=True),
+            row("gpt-6-sol", "medium", "medium", "high"),
+            row("gpt-7-terra", "persistent", "persistent"),
+        ]
+        ask = lambda method, request_id, params: {"data": rows} if method == "model/list" else {}
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual({name: (uses["effort"], uses["efforts"], uses["place"]) for name, uses in models.items()}, {
+            "gpt-7-sol": ("max", ["high", "max"], 0),
+            "default": ("max", ["high", "max"], 0),
+            "gpt-6-sol": ("medium", ["medium", "high"], 1),
+        })
+
+    def test_read_codex_leaves_out_a_model_without_an_effort_for_it(self):
         valid = {
             "model": "gpt-6.3-astra",
             "isDefault": True,
@@ -1768,7 +1789,7 @@ print(json.dumps(%r))
                 usage.os.environ, {"SPOOL_MODELS": "1"}
             ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
                 _, models = usage.read_codex(Mock())
-            self.assertEqual(models, {})
+            self.assertEqual(list(models), ["gpt-6.3-astra", "default"])
 
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
