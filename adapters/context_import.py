@@ -180,7 +180,7 @@ def archive_entries(stream):
                 if offset >= base:
                     require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
                     return entries
-                start, span = offset, directory
+                start, span = offset, base - offset
                 break
         end = pos
     seen, carry = 0, b""
@@ -191,6 +191,9 @@ def archive_entries(stream):
             break
         span -= len(chunk)
         data = carry + chunk
+        if entries is not None and not span:
+            # A directory signature can straddle the last chunk and the saved tail.
+            data += tail[:pos]
         seen += data.count(b"PK\x01\x02")
         require(seen <= 4096, "archive_size")
         carry = data[-3:]

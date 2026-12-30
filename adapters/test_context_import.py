@@ -173,6 +173,21 @@ class Import(unittest.TestCase):
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
 
+    def test_large_archive_directory_reuses_the_tail(self):
+        marker = b"PK\x01\x02"
+        member = zipfile.ZipInfo("summary.md")
+        member.comment = b"x" * 65535
+        raw = archive([(member, ANS)])
+        stream = io.BytesIO(raw)
+        with mock.patch.object(stream, "read", wraps=stream.read) as read:
+            self.assertEqual(converter.archive_entries(stream), 1)
+        requested = sum(call.args[0] for call in read.call_args_list)
+        self.assertEqual(requested, len(raw) - raw.index(marker))
+
+        member.comment = (marker * 4096).ljust(65535, b"x")
+        with self.assertRaisesRegex(converter.Refused, "archive_size"):
+            converter.archive_entries(io.BytesIO(archive([(member, ANS)])))
+
     def test_archive_member_read_skips_unselected_file_data(self):
         class Counted:
             def __init__(self, stream):
