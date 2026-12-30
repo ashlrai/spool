@@ -425,8 +425,8 @@ test('the page Updates begins with the answer, one list of software, and the sel
   await expect(page.getByRole('table').getByRole('row').filter({hasText:'Worker 0.1.0'})).toContainText('An agent works there')
   await expect(button(itself,'Restart now')).toBeVisible()
   await shot(page,'desk-updates-ready')
-  // A version that did not start is not tried again without a click.
-  const failed='0.2.0 did not start as the app. 0.1.0 stays until the next version. The new one could not take its place'
+  // A version that failed is not tried again without a click.
+  const failed='0.2.0 could not be installed as the app. 0.1.0 stays until the next version. The new one could not take its place'
   fixture.spool={...fixture.spool,ready:null,failed,answer:failed+'.'}
   await tell(page,fixture.spool)
   await button(itself,'Try again').click()

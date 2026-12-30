@@ -15,7 +15,7 @@ use crate::{
     factories, fleet,
     report::countdown,
     spec::{Map, Pool},
-    store::{now, save, saved},
+    store::{home, now, save, saved},
     team, transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -51,6 +51,13 @@ pub(super) fn folder() -> Option<PathBuf> {
 const VARIABLE: &str = "DISABLE_UPDATES=1 was set";
 const PERSON: &str = "You turned that off";
 const OWN: &str = "This is a build of your own. It does not update itself.";
+
+/// One `sudo spool` leaves root what Spool keeps here. Then no pass can say so itself.
+const NOT_YOURS: &str = "not_yours";
+
+fn denied(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+}
 
 fn forbidden() -> bool {
     env::var_os("DISABLE_UPDATES").is_some_and(|v| v == "1")
@@ -104,10 +111,14 @@ impl Place {
 impl Record {
     fn load(base: &Path) -> Self {
         // It only times and reports. Another version may have written it.
-        fs::read(base.join("auto.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default()
+        match fs::read(base.join("auto.json")) {
+            Ok(raw) => serde_json::from_slice(&raw).unwrap_or_default(),
+            Err(e) if denied(&e) => Self {
+                reason: Some(NOT_YOURS.into()),
+                ..Self::default()
+            },
+            Err(_) => Self::default(),
+        }
     }
     /// A clock that was set back must not keep this waiting for long.
     fn due(&self) -> bool {
@@ -332,6 +343,13 @@ pub fn off() -> bool {
 
 /// Turn it off for good, or on again.
 pub(super) fn turn(on: bool) -> Result<Value> {
+    turned(on).map_err(|error| match error.downcast_ref() {
+        Some(e) if denied(e) => anyhow::anyhow!(why(NOT_YOURS)),
+        _ => error,
+    })
+}
+
+fn turned(on: bool) -> Result<Value> {
     let base = folder().context("a development build does not update itself")?;
     if on {
         ensure!(
@@ -417,9 +435,11 @@ pub(super) fn pass(when: &str, known: Option<(&Pool, &Path)>) -> Value {
         && done["reason"] != "update_busy"
         && let Some(base) = folder()
     {
+        // A link stays one until somebody changes it.
+        let wait = [900, 6 * 3600][usize::from(done["reason"] == "unsafe_directory")];
         let _ = note(
             &base,
-            json!({"reason":done["reason"],"next_at":now() + 900}),
+            json!({"reason":done["reason"],"next_at":now() + wait}),
         );
     }
     done
@@ -530,8 +550,19 @@ pub(super) fn exact() -> bool {
             .is_some_and(|place| place.exact && place.version == VERSION)
 }
 
+/// The first of these folders that is a link. install.py follows none of them.
+fn linked(folders: impl IntoIterator<Item = PathBuf>) -> Option<String> {
+    let found = folders.into_iter().find(|path| path.is_symlink())?;
+    let home = env::home_dir().and_then(|home| {
+        let rest = found.strip_prefix(home).ok()?;
+        Some(format!("~/{}", rest.display()))
+    });
+    Some(home.unwrap_or_else(|| found.display().to_string()))
+}
+
 /// What a person can do about it, or what it waits for.
 pub(super) fn why(reason: &str) -> String {
+    const INSTEAD: &str = "Put a folder there, or run the install line for each new version";
     match reason {
         "in_use" => "It starts once nobody uses the old one",
         "at_work" => "It starts once the agents make a pause",
@@ -553,13 +584,86 @@ pub(super) fn why(reason: &str) -> String {
             "Its installer did not run. It needs Python 3.9 or newer and some room on the disk"
         }
         "unsupported_platform" => "There is no release for this system",
+        "not_yours" => {
+            "What it keeps in ~/.local/share/spool belongs to somebody else, as after one sudo spool. sudo chown -R $USER ~/.local/share/spool gives it back"
+        }
+        "unsafe_directory" => {
+            // ~/.local, then share, spool and updates in it.
+            let way = folder().map(|base| base.ancestors().take(4).map(PathBuf::from).collect());
+            let way: Vec<_> = way.unwrap_or_default();
+            let link = linked(way.into_iter().rev());
+            let link = link.unwrap_or_else(|| "A folder that it needs, such as ~/.local/share,".into());
+            return format!("{link} is a link, and Spool updates itself only through folders. {INSTEAD}");
+        }
+        "unsafe_settings" => {
+            let settings = home().map(|home| vec![home.clone(), home.join("factories")]);
+            let link = linked(settings.unwrap_or_default());
+            let link = link.unwrap_or_else(|| "The folder with its settings".into());
+            return format!("{link} is a link, so Spool cannot see whether agents work. {INSTEAD}");
+        }
+        "factory_registry_unreadable" => {
+            "The list of factories cannot be read, so nobody knows whether agents work"
+        }
+        "unsafe_file" => {
+            "A file that it needs is a link, or somebody else may change it. For a build of your own, run chmod go-w on it first"
+        }
         "disk_full" => "The disk has too little room",
         "network_error" => "GitHub cannot be reached",
+        "download_incomplete" => "The line broke off before the whole file was there",
+        "asset_missing" | "digest_missing" => "The release lacks a file for this system",
+        "not_stable" => "That release was withdrawn or is not public yet",
+        "invalid_metadata" | "unexpected_repository" | "unexpected_redirect" => {
+            "GitHub gave an answer that Spool does not understand"
+        }
         "rate_limited" => "GitHub asks to wait",
         "update_busy" => "Another update is at work",
         "interrupted" => "The last try broke off",
         "tag_mismatch" => "Another version is the newest by now",
         "destination_busy" => "Another program holds the file",
+        "desktop_running" => "The app is open. Quit it first",
+        "destination_changed" => "Somebody replaced or changed the one that is there",
+        "executable_check_failed" | "version_mismatch" => "It does not start here",
+        "invalid_executable" | "invalid_app" | "invalid_deb" | "download_limit" => {
+            "The file is not a Spool for this system"
+        }
+        "invalid_os_signature" | "signature_check_failed" => {
+            "The system does not accept its signature"
+        }
+        "processes_unknown" => "The system does not say which programs run",
+        "invalid_state" | "other_computer" => {
+            "What Spool noted about this program does not fit this computer"
+        }
+        "recovery_conflict" => {
+            "An update broke off, and somebody replaced the program since. Nothing was changed"
+        }
+        "recovery_required" => "An update broke off. Run spool upkeep self recover first",
+        "missing_local_cache" => "The copy to go back to is gone",
+        "no_previous" => "There is no earlier version to go back to",
+        "not_staged" | "state_changed" => {
+            "That version is not ready. Run spool upkeep self stage first"
+        }
+        "update_staged" => "A release that is as new is ready already",
+        "version_not_newer" => "It is not newer than the one that is there",
+        "already_managed" => "Spool keeps one there already",
+        "not_adopted" => "The one that is there is not a build of your own",
+        "identity_mismatch" | "missing_executable_identity" | "use_running_spool" => {
+            "Spool cannot tell that this is the program you run"
+        }
+        "tag_required" | "invalid_version" => "Name the version, such as --tag v1.2.3",
+        "source_mode_mismatch" => "Use --source for an app that was built from source, and only then",
+        "invalid_arguments" => "These options do not go together",
+        "invalid_source"
+        | "dependency_digest_mismatch"
+        | "unsafe_dependency_cache"
+        | "unsupported_lockfile"
+        | "source_build_failed"
+        | "source_build_timeout" => {
+            "The app could not be built from its source. Build it from a checkout once before"
+        }
+        "package" => "The system asks for your password",
+        "off" => "Updates are turned off",
+        "not_sent" => "The other computer did not send it",
+        "invalid_or_unavailable" => "Something happened that it does not know",
         "not_writable" => "Its folder belongs to somebody else",
         "os_not_approved" => "Apple has not approved the new app, as it has the one that is there",
         "swap_failed" => "The new one could not take its place",
@@ -601,7 +705,7 @@ pub(super) fn told(place: &Place) -> Option<String> {
             format!("The {name} waits for {to}{}", because(reason))
         }
         "failed" => format!(
-            "{to} did not start as the {name}. {} stays until the next version{}",
+            "{to} could not be installed as the {name}. {} stays until the next version{}",
             place.version,
             because(reason)
         ),
@@ -730,11 +834,13 @@ fn answer(on: Option<bool>, record: &Record, computers: &[Value]) -> String {
             reason @ ("gh_required"
             | "gh_upgrade_required"
             | "python_required"
+            | "not_yours"
+            | "unsafe_directory"
             | "unsupported_platform"),
         ) => return format!("Spool cannot update itself. {}.", why(reason)),
         Some(reason) => {
-            let why = why(reason);
-            return format!("The last look for a new version failed. {why}. It tries again soon.");
+            let (why, again) = (why(reason), again(record.next_at));
+            return format!("The last look for a new version failed. {why}. {again}");
         }
         None => (),
     }
@@ -752,7 +858,13 @@ fn answer(on: Option<bool>, record: &Record, computers: &[Value]) -> String {
             1 => " One more computer waits.".into(),
             n => format!(" {n} more computers wait."),
         };
-        return format!("{who}{}.{more}", first["waits"].as_str().unwrap_or("waits"));
+        let looks = who.is_empty() && record.places.values().any(|p| p.state == "waiting");
+        let again = looks.then(|| format!(" {}", again(record.next_at)));
+        return format!(
+            "{who}{}.{}{more}",
+            first["waits"].as_str().unwrap_or("waits"),
+            again.unwrap_or_default()
+        );
     }
     if record.here().is_some_and(|place| place.state == "own") {
         return OWN.into();
@@ -760,6 +872,14 @@ fn answer(on: Option<bool>, record: &Record, computers: &[Value]) -> String {
     match record.checked_at {
         0 => format!("Spool {VERSION} updates itself. It has not looked for a new version yet."),
         at => format!("Everything is current. Checked {} ago.", ago(at)),
+    }
+}
+
+/// It looks beside a command or while the app is open, so this is the earliest moment.
+fn again(at: u64) -> String {
+    match at.saturating_sub(now()) {
+        0 => "It looks again soon.".into(),
+        left => format!("It looks again in {}.", countdown(left)),
     }
 }
 
@@ -786,10 +906,69 @@ pub(crate) fn text(result: &Value) -> String {
     let mut rest = result.clone();
     let more = rest.as_object_mut().is_some_and(|rest| {
         rest.remove("spool");
+        // The answer has said why.
+        let told = rest.get("reason").and_then(Value::as_str);
+        if told.is_some_and(|why| answer.contains(why)) {
+            rest.remove("status");
+            rest.remove("reason");
+        }
         rest.len() > 1
     });
     if !more {
         return out.trim_end().into();
     }
     format!("{}\n\n{}", out.trim_end(), crate::show::text(&rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn every_reason_of_the_installer_has_words() {
+        // Each word that install.py stops with or writes down.
+        const REASONS: &str = r#"
+import ast, sys
+
+def words(node):
+    if isinstance(node, ast.IfExp):
+        return words(node.body) + words(node.orelse)
+    return [node.value] if isinstance(node, ast.Constant) and isinstance(node.value, str) else []
+
+for node in ast.walk(ast.parse(sys.stdin.buffer.read())):
+    said = []
+    if isinstance(node, ast.Call):
+        at = {"Stop": 0, "SourceError": 0, "require": 1, "execute": 1}.get(getattr(node.func, "id", None), 9)
+        said = node.args[at:at + 1] + [word.value for word in node.keywords if word.arg == "reason"]
+    elif isinstance(node, ast.Dict):
+        said = [v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant) and k.value == "reason"]
+    elif isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "reason":
+        said = [node.value]
+    elif isinstance(node, ast.FunctionDef) and node.name in ("because", "denied"):
+        said = [part.value for part in ast.walk(node) if isinstance(part, ast.Return)]
+    for word in sum(map(words, said), []):
+        print(word)
+"#;
+        let mut python = Command::new(transport::PYTHON)
+            .args(["-I", "-S", "-c", REASONS])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut source = python.stdin.take().unwrap();
+        source
+            .write_all(super::super::self_update::INSTALL.as_bytes())
+            .unwrap();
+        drop(source);
+        let out = python.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let reasons = String::from_utf8(out.stdout).unwrap();
+        let bare: Vec<_> = reasons
+            .lines()
+            .filter(|reason| why(reason) == why("") + reason)
+            .collect();
+        assert!(bare.is_empty(), "why() lacks words for {bare:?}");
+        assert!(reasons.lines().count() > 50, "{reasons}");
+    }
 }
