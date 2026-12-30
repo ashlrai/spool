@@ -657,6 +657,9 @@ class Dashboard(unittest.TestCase):
         for row, message in (
             (closed, "every matching grant is spent, inactive or expired"),
             (["?", *closed[1:]], "Check the focused page"),
+            (["Dec 1, 2029, 2:23 PM GMT+24", *closed[1:]], "rows do not match"),
+            (["Dec 1, 2029, 2:23 PM UTC-3:60", *closed[1:]], "rows do not match"),
+            (["Dec 1, 2029, 2:23 PM GMT+5:30", *closed[1:]], "Correct --timezone"),
         ):
             visible = {"capture_dashboard": lambda *args: [row]}
             output = io.StringIO()

@@ -103,7 +103,7 @@ def date_time(value, zone):
     if shown not in zone_names(local, zone) and shown not in zone_names(local.replace(fold=1), zone):
         require(
             re.fullmatch(
-                r"(?:[A-Za-z]{2,5}|(?:GMT|UTC)[+-][0-9]{1,2}(?::[0-9]{2})?)",
+                r"(?:[A-Za-z]{2,5}|(?:GMT|UTC)[+-](?:[01]?[0-9]|2[0-3])(?::[0-5][0-9])?)",
                 shown,
             )
         )
