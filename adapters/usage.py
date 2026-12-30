@@ -378,7 +378,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     exhausted = False
     for source, target in mappings.items():
         window = limits[source]
-        require(isinstance(window, dict))
+        require(isinstance(window, dict) and "error" not in window)
         if provider == "agy" and window.get("disabled") is True:
             # When weekly quota is gone the CLI can omit the shorter
             # reset and still show a positive, unusable fraction.

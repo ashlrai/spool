@@ -1532,6 +1532,10 @@ class ComputeTests(unittest.TestCase):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
 
+    def test_label_drops_asset_tags_with_or_without_a_separator(self):
+        for key in ("AssetTag", "Asset Tag", "asset_tag", "asset-tag"):
+            self.assertIsNone(m.label(f"Model X ({key}: IT-2048)"), key)
+
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")
         self.assertIsNone(m.label("MacBook Pro\nsecret-value"))
