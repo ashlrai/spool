@@ -97,10 +97,10 @@ about all plans together, and each limit has its own sentence below the table.
 
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
-`past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
-a period that nobody read has `null` for what was left, which is not nothing. A reading
-counts if it came in the last twentieth, which is eight hours of a week, or if less than 5
-percent was left.
+`past` begins with the latest. For the longest limit of a plan it goes four weeks back,
+and a period that nobody read has `null` for what was left, which is not nothing. For a
+shorter one such a period is left out. A reading counts if it came in the last
+twentieth, which is eight hours of a week, or if less than 5 percent was left.
 `at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
 weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
 ones and those that came early.
@@ -108,7 +108,7 @@ ones and those that came early.
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
 
-Before you start a long run, `spool plan mission.json --forecast` says it for each
+Before you start a long run, `spool plan mission.json --all-in --forecast` says it for each
 plan in **Plans**: what is likely left when it starts over (`left_bps`) and how many
 jobs of the usual size that is (`jobs_left`). The size is what at least five recent jobs
 took of the plan. What is not known is `null`. This changes nothing about who gets a job.

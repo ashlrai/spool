@@ -286,7 +286,13 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
 /// When each period ended, the latest first, and its last reading. There is none for one
 /// that went by while nobody looked, which only the `length` of a limit tells. Nor is there
 /// one if much was left long before the end, because somebody may have used it after that.
-fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Level>)> {
+/// Only if it is `whole`, the periods are there that went by between two readings.
+fn ended(
+    levels: &[Level],
+    length: Option<u64>,
+    whole: bool,
+    at: u64,
+) -> Vec<(u64, Option<&Level>)> {
     let mut all = vec![];
     for (n, level) in levels.iter().enumerate() {
         let Some(end) = level.ended_at else {
@@ -299,6 +305,7 @@ fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Le
         };
         all.push((end, length.is_none_or(known).then_some(level)));
         let last = n + 1 == levels.len();
+        let length = length.filter(|_| whole);
         if let (Some(length), Some(next)) = (length, level.next_at.or(last.then_some(at))) {
             let missed = next.saturating_sub(end) / length;
             all.extend((1..=missed).map(|n| (end + n * length, None)));
@@ -474,8 +481,13 @@ fn forecast<'a>(
     let pace = much / time;
     let end = at_end((much, time));
     let lately = used(levels, length, hours * AN_HOUR);
-    // Minutes after a reset that nobody saw say nothing about the hours before it.
-    let seen = (now.at - first.at) as f64 >= hours * AN_HOUR && lately.1 >= hours * AN_HOUR / 2.0;
+    // Minutes after a reset that nobody saw say nothing about the hours before it. The same
+    // holds for a pause that a reset ended, whatever was read before that pause.
+    let reset = levels.iter().rposition(|l| l.ended_at.is_some());
+    let since = reset.and_then(|n| Some((&levels[n], levels.get(n + 1)?)));
+    let since = since.filter(|(last, next)| (next.at - last.at) as f64 > hours * AN_HOUR);
+    let since = since.map_or(first, |(_, next)| next);
+    let seen = (now.at - since.at) as f64 >= hours * AN_HOUR && lately.1 >= hours * AN_HOUR / 2.0;
     Some(Forecast {
         left: end,
         lately: seen.then(|| at_end(lately)),
@@ -907,9 +919,10 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             let over = if credit { "ends" } else { "starts over" };
             text.push(match f.used_up_at {
                 Some(then) if then == read_at => format!("{limit} is used up. It {over} {ends}."),
+                // To the full hour it could be after that.
                 Some(then) => format!(
                     "At this pace {limit} is used up {}, {} before it {over}.",
-                    say(then, true),
+                    say(then, end - then >= HOUR),
                     span(end - then)
                 ),
                 None => format!("At this pace {} of {limit} is left {ends}.", share(f.left)),
@@ -965,9 +978,10 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         }
         row["gave_share"] = json!(gave);
         // Spool counts the others itself, so it knows them also where nothing was used.
-        let read = decides && matches!(window, Window::Observed { .. });
-        let length = holdings::length(pool, id).filter(|_| read);
-        let past = ended(levels, length, at).into_iter().enumerate();
+        let observed = matches!(window, Window::Observed { .. });
+        let length = holdings::length(pool, id).filter(|_| observed);
+        let past = ended(levels, length, decides, at).into_iter();
+        let past = past.filter(|(_, l)| decides || l.is_some()).enumerate();
         let counts = |n, end| n < SHOWN || decides && end + FOUR_WEEKS >= at;
         let past = past.take_while(|(n, (end, _))| counts(*n, *end));
         let past: Vec<_> = past.map(|(_, period)| period).collect();

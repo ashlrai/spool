@@ -2146,7 +2146,7 @@ fn consume(
                 let jobs = (&active[..], room(&active) == 0, over);
                 let (disks, issues) = (&beside.disks, looker.issues());
                 let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
-                record.turn(seen.unwrap_or_default());
+                record.turn(seen.unwrap_or_default(), started);
             }
             // A drain without an end waits only for room that is being made.
             let splitting = queue.split_busy() && !queue.paused()?;
