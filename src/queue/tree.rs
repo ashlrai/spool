@@ -734,7 +734,14 @@ impl Tree {
     fn check_report(&self, commit: &str, choice: checks::Choice<'_>) -> Result<Value> {
         let memory = checks::home(&self.dir)?;
         let jobs = crate::cores::jobs();
-        checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)
+        let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)?;
+        // Where this computer stood in the way, no change is to blame.
+        for row in out["failed"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(why)) = (row["id"].as_str(), row["error"].as_str()) {
+                bail!("{id} could not be checked: {why}");
+            }
+        }
+        Ok(out)
     }
 
     /// Every check of the project on one exact commit, or some of them, and

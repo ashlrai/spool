@@ -18,7 +18,7 @@ use std::{fmt::Write, fs, path::Path};
 mod folder;
 mod keeper;
 mod models;
-pub(crate) use folder::Folder;
+pub(crate) use folder::{Folder, reopen, wipe};
 pub(crate) use keeper::{Keeper, trial};
 pub(crate) use models::Shelves;
 

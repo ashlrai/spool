@@ -1399,8 +1399,9 @@ if Path({flag:?}).exists():
     fs::write(f.root().join("app/whole.py"), test).unwrap();
     fs::write(f.root().join("app/extra.txt"), "").unwrap();
     edit(&f.root().join("app/checks.json"), |plan| {
+        // By its own name in `needs`, each check would get it on the first run.
         plan["groups"][0] = json!({"id":"each","each":"{name}.py",
-            "run":[PYTHON,"-B","{name}.py"],"needs":["*.py","extra.txt"]});
+            "run":[PYTHON,"-B","{name}.py"],"needs":["*.py","*.txt"]});
     });
     f.commit("A check can need more files on a second run");
     assert_eq!(f.json(&["check", "app", "--only", "each/whole"])["ran"], 1);
