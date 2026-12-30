@@ -207,8 +207,11 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
       await Promise.all([store.saveEntitlement(event(at + 1, 'canceled')), other.saveEntitlement(event(at, 'active'))])
       assert.equal((await store.entitlement('u1')).status, 'canceled')
     }
-    await other.saveEntitlement(event(201, 'active'))
-    assert.equal((await store.entitlement('u1')).status, 'active')
+    // Two of one second both count, and so does one that does not say when it was.
+    for (const [at, status, now = status] of [[191, 'active'], [undefined, 'past_due'], [190, 'active', 'past_due'], [191, 'active']]) {
+      await other.saveEntitlement(event(at, status))
+      assert.equal((await store.entitlement('u1')).status, now)
+    }
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)
