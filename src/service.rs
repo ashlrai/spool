@@ -659,7 +659,10 @@ fn status(entry: &Entry, state: &Path) -> Value {
         "version":1, "running":alive, "starts_at_sign_in":known, "commands":commands, "error":error,
     });
     if alive && Lease::load(state).is_ok_and(|lease| lease.is_some()) {
-        let turn = turns::Kept::load(state);
+        let mut turn = turns::Kept::load(state);
+        if turn.says.is_empty() {
+            turn.says = "It asks the cloud lease whose turn it is.".into();
+        }
         row["turn"] = json!({"works":turn.works, "says":turn.says});
         lines += &format!("{gap}{}\n", turn.says);
     }

@@ -112,7 +112,8 @@ class Computer:
         return {job["id"]: job["status"] for job in self.spool("queue", "status")["jobs"]}
 
     def says(self):
-        return self.spool("service", "status")["turn"]["says"]
+        # There is no turn before the supervisor is there.
+        return self.spool("service", "status").get("turn", {}).get("says", "")
 
 
 @unittest.skipUnless(SPOOL and os.name == "posix" and shutil.which("node"), "needs an engine, Node and signals")
