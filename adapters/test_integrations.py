@@ -1711,6 +1711,13 @@ class Integrations(unittest.TestCase):
                 self.assertFalse(scan.real_directory("node_modules"))
             check.assert_called_once_with("node_modules", follow_symlinks=False)
 
+    def test_node_sdk_file_check_rejects_windows_reparse_points(self):
+        for tag in (0xA0000003, 0x9000001A):
+            reparse = SimpleNamespace(st_mode=scan.stat.S_IFREG, st_reparse_tag=tag)
+            with patch("integrations.os.stat", return_value=reparse) as check:
+                self.assertFalse(scan.real_file("package.json"))
+            check.assert_called_once_with("package.json", follow_symlinks=False)
+
     def test_windows_node_sdks_resolve_the_executable_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

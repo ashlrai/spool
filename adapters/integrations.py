@@ -293,7 +293,11 @@ def real_directory(path):
 
 def real_file(path):
     try:
-        return stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode)
+        info = os.stat(path, follow_symlinks=False)
+        # Windows reparse points can still have regular file mode.
+        if getattr(info, "st_reparse_tag", 0):
+            return False
+        return stat.S_ISREG(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
 
