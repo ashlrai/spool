@@ -777,6 +777,18 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
 
+    def test_single_line_selection_skips_speaker_scans(self):
+        answer = "Assistant: " + " ".join([ANS] * 80)
+        self.note.write_text("User: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+        args = self.args("markdown", self.note)
+        with mock.patch.object(converter, "SPEAKER", wraps=converter.SPEAKER) as speaker:
+            chosen = self.convert(*args, "--lines", "2-2")
+            self.assertEqual(chosen["memories"][0]["sha256"], converter.digest(answer.encode()))
+            self.assertEqual(speaker.finditer.call_count, 0)
+            with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(speaker.finditer.call_count, 1)
+
     def test_speaker_scan_stops_at_the_second_match(self):
         class Counted:
             def __init__(self, pattern):

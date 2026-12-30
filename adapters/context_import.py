@@ -124,8 +124,10 @@ def safe_text(text):
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
-    speakers = SPEAKER.finditer(normalized)
-    require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
+    # A second speaker can only match after a newline.
+    if "\n" in normalized:
+        speakers = SPEAKER.finditer(normalized)
+        require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
     for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
         value = match[0]
         require(not (re.search(r"[0-9]", value) and len(set(value)) >= 16), "sensitive_content")
