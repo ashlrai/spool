@@ -760,6 +760,17 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
         self.assertEqual(fraction.call_count, 0)
 
+    def test_missing_or_invalid_percentage_names_the_field(self):
+        reason = "model quota percentage is missing or invalid"
+        for value in (None, PRIVATE, True, -1, 100.01):
+            with self.subTest(value=value):
+                data = envelope(dict(SHORT, percentage=value), WEEK)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+        row = dict(SHORT)
+        del row["percentage"]
+        self.invoke(envelope(row, WEEK), "--summary", reason=reason)
+
     def test_invalid_disabled_flag_explains_the_expected_values(self):
         reason = "disabled flag on a model quota. Check for true or false without quotes."
         for flag in (None, 0, 1, "false", PRIVATE):
