@@ -1315,6 +1315,8 @@ fn what_nobody_can_repair_is_taken_back() {
         "{said}"
     );
     assert_eq!(done["lines"], 0);
+    let week = f.json(&["analytics"])["way"]["week"].clone();
+    assert_eq!(week["undone"], 1, "{week}");
     let results = fs::read_to_string(f.root().join(".spool/queue/results.jsonl")).unwrap();
     assert_eq!(
         results.matches("\"lost\":\"improve-main-mean-1\"").count(),
@@ -2272,6 +2274,25 @@ fn a_change_that_came_to_nothing_always_keeps_a_reason() {
     let why = because[0]["why"].as_str().unwrap();
     assert!(!why.is_empty(), "{told}");
     assert_ne!(why, "No reason was kept.", "{told}");
+}
+
+#[test]
+fn a_red_base_asks_no_writer() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/check.py"), "assert False\n").unwrap();
+    f.commit("The tests fail without a change");
+    let done = f.pass();
+    assert_eq!(done["open"], json!([]), "{done}");
+    assert!(f.asked(false).is_empty(), "{:?}", f.asked(false));
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(
+        status["areas"],
+        json!([{"id":"mean","failing":"The test command fails without a change."}]),
+        "{status}"
+    );
+    fs::write(f.root().join("app/check.py"), TEST).unwrap();
+    f.commit("The tests pass again");
+    assert_eq!(f.pass()["open"][0]["area"], "mean");
 }
 
 #[test]
@@ -4778,6 +4799,8 @@ fn a_change_that_undoes_one_from_the_last_days_needs_a_reason() {
     let done = reverse("Raise on an empty list. Zero would hide a missing reading.");
     assert_eq!(done["landed"], 2, "{done}");
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let week = f.json(&["analytics"])["way"]["week"].clone();
+    assert_eq!(week["undone"], 1, "{week}");
 }
 
 fn writing(done: &Value) -> Vec<String> {
