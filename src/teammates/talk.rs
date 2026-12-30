@@ -572,33 +572,34 @@ fn overlaps(files: &BTreeSet<String>, busy: &BTreeSet<String>) -> bool {
     files.iter().any(|file| busy.contains(file))
 }
 
-/// Files of open pull requests of this project.
-fn pull_files(state: &Path, project: &str, open: &[Value]) -> BTreeSet<String> {
-    let mut files = BTreeSet::new();
-    for pull in open {
-        let Some(number) = pull["number"].as_u64() else {
-            continue;
-        };
-        let path = format!("repos/{project}/pulls/{number}/files");
-        let out = Hub::call(state, &["gh", "api", &path, "--jq", ".[].filename"], &[]);
-        if let Ok(out) = out
-            && out.success
-        {
-            for name in String::from_utf8_lossy(&out.stdout).lines() {
-                if source_path(name) {
-                    files.insert(name.into());
-                }
-            }
-        }
-    }
-    files
+/// Files of every open pull request of this project, whoever opened it. None if GitHub
+/// gives no answer.
+fn pull_files(state: &Path, project: &str) -> Option<BTreeSet<String>> {
+    let list = ["gh", "pr", "list", "--repo", project, "--state", "open"];
+    let what = [
+        "--limit",
+        "200",
+        "--json",
+        "files",
+        "--jq",
+        ".[].files[].path",
+    ];
+    let out = Hub::call(state, &[&list[..], &what].concat(), &[]).ok()?;
+    let files = String::from_utf8_lossy(&out.stdout).into_owned();
+    let files = files.lines().filter(|name| source_path(name));
+    out.success.then(|| files.map(str::to_owned).collect())
 }
 
-/// Files that another unlimited teammate holds.
-fn leased(state: &Path, except: &str) -> BTreeSet<String> {
+/// Files that another unlimited teammate of this project holds. One that left the pool
+/// holds nothing.
+fn leased(pool: &Pool, state: &Path, project: &str, except: &str) -> BTreeSet<String> {
+    let here = |name: &String| {
+        let of = pool.teammates.get(name);
+        name != except && of.is_some_and(|of| of.project.as_deref() == Some(project))
+    };
     jobs(state)
         .into_iter()
-        .filter(|(name, job)| name != except && job.status == "running")
+        .filter(|(name, job)| here(name) && job.status == "running")
         .flat_map(|(_, job)| job.files)
         .collect()
 }
@@ -1264,8 +1265,11 @@ fn keep(
         };
         let theirs: Vec<_> = all.iter().filter_map(theirs).collect();
         let mut busy = queue::busy_files(state);
-        busy.extend(pull_files(state, project, &seen.open));
-        busy.extend(leased(state, name));
+        if !ready.is_empty() {
+            // Without an answer nobody gets what somebody else may be changing.
+            busy.extend(pull_files(state, project)?);
+        }
+        busy.extend(leased(pool, state, project, name));
         let had = |n: &u64| {
             lines
                 .iter()

@@ -11,9 +11,10 @@ import json, sys
 root = Path(__file__).parent.parent
 with (root/"asked").open("a") as out:
     out.write("\n".join(sys.argv[1:]) + "\n")
-if any("/pulls/" in word and word.endswith("/files") for word in sys.argv):
+if sys.argv[1:3] == ["pr", "list"]:
+    # What all open pull requests of the project change.
     print((root/"files").read_text() if (root/"files").exists() else "")
-    sys.exit()
+    sys.exit((root/"no-files").exists())
 if any(word.startswith("repos/") for word in sys.argv):
     print((root/"state").read_text())
     sys.exit()
@@ -1557,6 +1558,47 @@ fn an_unlimited_teammate_gets_free_work_and_skips_busy_files() {
         place.run(&["teammates", "--go-on"]).unwrap()["teammates"]["instinct"]["assignment"],
         13
     );
+}
+
+#[test]
+fn an_unlimited_teammate_gets_no_issue_whose_files_somebody_else_changes() {
+    let place = Place::new(json!({"instinct": unlimited("messages")}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    );
+    put("state", "open");
+    let about = |number: u64, file: &str| {
+        let mut issue = labeled(number, "Yes.");
+        issue["bodyText"] = json!(format!("Change {file}."));
+        issue
+    };
+    let ready = [about(12, "src/busy.rs"), about(13, "src/free.rs")];
+    put(
+        "ready",
+        &json!({"issues":{"nodes":ready},"refs":none}).to_string(),
+    );
+    // Somebody else has it in an open pull request.
+    put("files", "docs/start.md\nsrc/busy.rs");
+    // This one is in the pool no more, so it holds nothing.
+    fs::create_dir_all(place.root().join(".spool")).unwrap();
+    let left = json!({"dot":{"issue":9,"status":"running","files":["src/free.rs"],"updated_at":1}});
+    put(".spool/teammate-jobs.json", &left.to_string());
+    let said = |place: &Place| {
+        let talk = place.run(&["teammates", "--talk", "instinct"]).unwrap();
+        talk["lines"].as_array().unwrap().clone()
+    };
+    // As long as GitHub does not say what is being changed, nobody gets anything.
+    put("no-files", "");
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(said(&place), Vec::<Value>::new());
+    fs::remove_file(place.root().join("no-files")).unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let lines = said(&place);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["issue"], 13, "{lines:?}");
 }
 
 #[test]

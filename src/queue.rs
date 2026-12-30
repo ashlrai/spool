@@ -354,6 +354,7 @@ pub(crate) struct Queue<'a> {
     // Parents split in this process, so a drain can wait for their children
     // without opening every waiting job again.
     splits: std::sync::Mutex<BTreeSet<String>>,
+    unrouted: std::sync::Mutex<BTreeSet<String>>,
 }
 
 /// What tells a file from every one that was there before it. A save makes a new file.
@@ -395,6 +396,7 @@ impl<'a> Queue<'a> {
             closed: Default::default(),
             open: Default::default(),
             splits: Default::default(),
+            unrouted: Default::default(),
         }
     }
 
@@ -539,7 +541,7 @@ impl Queue<'_> {
         fs::create_dir_all(&self.dir)?;
         wait(&self.dir.join("edit.lock"))
     }
-    fn paused(&self) -> Result<bool> {
+    pub(crate) fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
     /// Why new jobs wait, and until when. An end time in the past is over, even
