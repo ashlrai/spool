@@ -924,7 +924,7 @@ class UpkeepTests(unittest.TestCase):
             SUFeedURL="https://updates.example/devin.xml",
         )
         feed = (
-            b'<?xml version="1.0"?><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
+            b'<?xml version="1.0"?><rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
             b'<channel><item><enclosure url="https://updates.example/devin.zip" '
             b'sparkle:shortVersionString="1.2.0"/></item></channel></rss>'
         )
@@ -933,6 +933,10 @@ class UpkeepTests(unittest.TestCase):
         read.assert_called_once_with("updates.example", "/devin.xml")
         self.assertEqual((row["current"], row["available"], row["state"]), ("1.0.0", "1.2.0", "manual"))
         self.assertEqual(row["detail"], "use_vendor_updater")
+
+    def test_rss_without_a_release_has_no_app_version(self):
+        with self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
+            u.feed_version("devin-desktop", b'<rss version="2.0"><channel/></rss>')
 
     def test_feed_version_checks_each_distinct_label_once(self):
         item = b'<item shortVersionString="1.10.0" version="bad"><version> 1.10.0 </version></item>'
