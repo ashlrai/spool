@@ -58,14 +58,16 @@ async function open(page:Page,scene:Scene,look?:string){
     own.__TAURI_INTERNALS__={invoke:async(command:string,{wish}:{wish:string})=>{
       if(command!=='companion')throw Error('Unknown invocation')
       own.wishes.push(wish)
+      if(wish==='pointer')return (own as unknown as {pointer?:unknown}).pointer??{x:-1,y:-1,inside:false}
       return own.scene
     }}
   },{scene,look})
   await page.setViewportSize({width:240,height:240})
   await page.goto('/companion.html')
 }
-const wishes=(page:Page)=>page.evaluate(()=>(window as unknown as {wishes:string[]}).wishes.filter(w=>w!=='look'))
+const wishes=(page:Page)=>page.evaluate(()=>(window as unknown as {wishes:string[]}).wishes.filter(w=>w!=='look'&&w!=='pointer'))
 const drawn=(page:Page)=>page.locator('canvas').evaluate(c=>Number(c.dataset.drawn))
+const signs=(page:Page)=>page.locator('canvas').evaluate(c=>Number(c.dataset.signs))
 
 test('the count and lowest limit fit even the smallest window without taking focus or presses',async({page})=>{
   const asOf=Math.floor(Date.now()/1000)
@@ -106,7 +108,7 @@ test('a reset expires the minimum locally, and a stuck reply cannot keep work al
   await expect(caption).toContainText('Lowest 0% left')
   await page.clock.fastForward(1000)
   await expect(caption).toContainText('Limits unknown')
-  expect(await page.evaluate(()=>(window as unknown as {wishes:string[]}).wishes)).toEqual(['look'])
+  expect(await page.evaluate(()=>(window as unknown as {wishes:string[]}).wishes.filter(w=>w!=='pointer'))).toEqual(['look'])
   await page.evaluate(()=>{
     const shell=window as unknown as {__TAURI_INTERNALS__:{invoke:()=>Promise<unknown>}}
     shell.__TAURI_INTERNALS__.invoke=()=>new Promise(()=>{})
@@ -177,6 +179,21 @@ test('it says in words what it shows, a click opens Spool and a drag moves it',a
   expect(await wishes(page)).toEqual(['open','drag'])
 })
 
+test('a pull at the edge asks to change the size, and does not open Spool',async({page})=>{
+  await open(page,work)
+  await expect(page.getByRole('img')).toBeVisible()
+  await page.mouse.move(2,120);await page.mouse.down();await page.mouse.move(0,120,{steps:3});await page.mouse.up()
+  expect((await wishes(page)).filter(w=>w==='open'||w==='drag')).toEqual([])
+  expect((await wishes(page)).some(w=>w==='resize')).toBe(true)
+})
+
+test('pointing shows the words even when the page is not told about the pointer',async({page})=>{
+  await open(page,work)
+  await expect(page.getByRole('img')).toBeVisible()
+  await page.evaluate(()=>{(window as unknown as {pointer:{x:number;y:number;inside:boolean}}).pointer={x:120,y:120,inside:true}})
+  await expect(page.getByRole('tooltip')).toContainText('old-exports, failed')
+})
+
 test('it draws while agents work, and nothing while they rest or motion is reduced',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   await open(page,work)
@@ -192,6 +209,26 @@ test('it draws while agents work, and nothing while they rest or motion is reduc
   const rests=await drawn(page)
   await page.waitForTimeout(600)
   expect(await drawn(page)).toBe(rests)
+})
+
+test('at rest nothing is drawn, and a change redraws only the signs that changed',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'})
+  const rest:Scene={...work,threads:work.threads.filter(t=>t.passed!==null),waits:false,tip:'Spool: Ready'}
+  await open(page,rest)
+  await expect(page.getByRole('img')).toBeVisible()
+  const first=await signs(page)
+  expect(first).toBeGreaterThan(10)
+  const drawnOnce=await drawn(page)
+  await page.waitForTimeout(600)
+  expect(await drawn(page)).toBe(drawnOnce)
+  await page.evaluate(()=>{
+    const own=window as unknown as {scene:Scene}
+    own.scene={...own.scene,threads:own.scene.threads.map((thread,i)=>i?thread:{...thread,passed:!thread.passed})}
+  })
+  await expect.poll(()=>drawn(page),{timeout:10_000}).toBeGreaterThan(drawnOnce)
+  const changed=await signs(page)
+  expect(changed).toBeGreaterThan(0)
+  expect(changed).toBeLessThan(first)
 })
 
 test('it is off until a person turns it on, and shows the jobs of the factory',async({page,native})=>{
