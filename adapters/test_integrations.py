@@ -989,12 +989,18 @@ class Integrations(unittest.TestCase):
             for value in result.values():
                 self.assertEqual(value, scan.source("failed"))
         out, err = io.StringIO(), io.StringIO()
-        with redirect_stderr(err), redirect_stdout(out):
+        with (
+            patch("integrations.inventory") as inventory,
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
             self.assertEqual(scan.main([PRIVATE]), 2)
+        inventory.assert_not_called()
         self.assertNotIn(PRIVATE, err.getvalue())
         self.assertEqual(
             err.getvalue(),
-            "Unknown arguments. Run integrations.py with no arguments or with --refresh.\n",
+            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
+            "Add --refresh to also ask local CLIs for metadata.\n",
         )
         self.assertEqual(out.getvalue(), "")
 

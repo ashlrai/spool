@@ -582,7 +582,8 @@ def inventory(refresh):
 def main(args):
     if args not in ([], ["--refresh"]):
         print(
-            "Unknown arguments. Run integrations.py with no arguments or with --refresh.",
+            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
+            "Add --refresh to also ask local CLIs for metadata.",
             file=sys.stderr,
         )
         return 2
