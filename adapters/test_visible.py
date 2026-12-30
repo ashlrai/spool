@@ -783,7 +783,6 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
         # Run just the fixed local table projection against synthetic rows.
         # No AppleScript, browser, extension, live page or network access.
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
-        body = body.replace("ACCOUNT_CHECK", visible._BUTTONS)
         harness = r"""
 const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
 const row = () => ({cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
@@ -799,12 +798,28 @@ function project(change) {
       tBodies:[{rows:[first,second]}], closest:()=>null, querySelector:()=>null, getAttribute:()=>null
     };
     const control={value:"Example",getAttribute:()=>null,querySelector:()=>null,closest:()=>null};
-    const document={querySelectorAll:s=>s==="table"?[grantTable]:s.startsWith("button")?[control]:[]};
+    const document={querySelectorAll:s=>{
+        if (s==="table") return [grantTable];
+        if (control.tagName!=="A") return s.startsWith("button")?[control]:[];
+        const tokens=control.getAttribute("rel").toLowerCase().split(/\s+/);
+        return tokens.some(t=>s.includes('a[rel~="'+t+'" i]'))?[control]:[];
+    }};
     change(grantTable,second,control);
     BODY
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+const link = rel => (_,r,c) => {
+    c.tagName = "A";
+    c.getAttribute = name => name === "rel" ? rel : null;
+};
+for (const rel of ["nofollow NEXT", "PREV\talternate"])
+    if (project(link(rel)) !== "") process.exit(5);
+if (project(link("next-page preview")).length !== 2) process.exit(6);
+"""
+        self.node(harness, body.replace("ACCOUNT_CHECK", ""))
+        body = body.replace("ACCOUNT_CHECK", visible._BUTTONS)
+        harness += r"""
 for (const bad of [
   (_,r)=>r.hidden=true, (_,r)=>r.cells[1].hidden=true, (_,r)=>r.cells[2].rowSpan=2,
   t=>t.tHead.rows[0].cells[2].colSpan=2,
