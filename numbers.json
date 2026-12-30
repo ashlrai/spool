@@ -2,20 +2,20 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "6e1d569a9504bcbb391e08d3aae95a1f9171339e",
- "read_at": "2026-12-30T03:47:06Z",
+ "commit": "3cde0fadf9a8cd44abd956f4bea1948ece05b590",
+ "read_at": "2026-12-30T04:26:42Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 8,
- "changes": 5697,
- "verified": 5544,
+ "changes": 5717,
+ "verified": 5563,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 3792,
  "last_7_days": {
-  "changes": 4417,
-  "verified": 4314
+  "changes": 4386,
+  "verified": 4315
  },
- "merges": 869,
- "verified_merges": 854,
+ "merges": 882,
+ "verified_merges": 867,
  "required_checks": [
   "Verified"
  ],
@@ -69,7 +69,7 @@
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
-   "changes": 44
+   "changes": 60
   },
   {
    "id": "instinct",
@@ -159,16 +159,16 @@
     null
    ],
    [
-    "2026-12-30T03:47:06Z",
-    5697,
-    5544,
+    "2026-12-30T04:26:42Z",
+    5717,
+    5563,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-30T03:47:09Z",
+  "observed_at": "2026-12-30T04:26:45Z",
   "count": 23,
   "rows": [
    [
@@ -200,7 +200,7 @@
     22
    ],
    [
-    "2026-12-30T03:47:09Z",
+    "2026-12-30T04:26:45Z",
     23
    ]
   ]
@@ -2242,25 +2242,217 @@
     1798601400,
     7,
     5
+   ],
+   [
+    1798602300,
+    7,
+    7
+   ],
+   [
+    1798603200,
+    9,
+    9
+   ],
+   [
+    1798604100,
+    4,
+    3
+   ]
+  ]
+ },
+ "red_main": {
+  "kind": "repair_main_issues",
+  "issues": [
+   {
+    "number": 166,
+    "created_at": "2026-12-23T04:30:26Z",
+    "closed_at": "2026-12-23T04:33:54Z"
+   },
+   {
+    "number": 197,
+    "created_at": "2026-12-23T05:12:18Z",
+    "closed_at": "2026-12-23T05:17:24Z"
+   },
+   {
+    "number": 203,
+    "created_at": "2026-12-23T05:20:44Z",
+    "closed_at": "2026-12-23T05:26:23Z"
+   },
+   {
+    "number": 268,
+    "created_at": "2026-12-23T06:46:05Z",
+    "closed_at": "2026-12-23T06:51:43Z"
+   },
+   {
+    "number": 361,
+    "created_at": "2026-12-23T08:32:20Z",
+    "closed_at": "2026-12-23T09:29:22Z"
+   },
+   {
+    "number": 413,
+    "created_at": "2026-12-23T09:39:27Z",
+    "closed_at": "2026-12-23T10:13:12Z"
+   },
+   {
+    "number": 435,
+    "created_at": "2026-12-23T10:29:17Z",
+    "closed_at": "2026-12-23T10:51:17Z"
+   },
+   {
+    "number": 444,
+    "created_at": "2026-12-23T10:55:38Z",
+    "closed_at": "2026-12-23T11:15:28Z"
+   },
+   {
+    "number": 453,
+    "created_at": "2026-12-23T11:24:04Z",
+    "closed_at": "2026-12-23T11:50:34Z"
+   },
+   {
+    "number": 516,
+    "created_at": "2026-12-23T17:19:35Z",
+    "closed_at": "2026-12-23T17:32:56Z"
+   },
+   {
+    "number": 521,
+    "created_at": "2026-12-23T17:52:14Z",
+    "closed_at": "2026-12-23T18:14:55Z"
+   },
+   {
+    "number": 526,
+    "created_at": "2026-12-23T18:15:17Z",
+    "closed_at": "2026-12-23T18:37:50Z"
+   },
+   {
+    "number": 531,
+    "created_at": "2026-12-23T18:44:17Z",
+    "closed_at": "2026-12-23T18:47:14Z"
+   },
+   {
+    "number": 540,
+    "created_at": "2026-12-23T19:10:10Z",
+    "closed_at": "2026-12-23T19:23:13Z"
+   },
+   {
+    "number": 544,
+    "created_at": "2026-12-23T19:23:52Z",
+    "closed_at": "2026-12-23T19:29:41Z"
+   },
+   {
+    "number": 648,
+    "created_at": "2026-12-24T10:34:11Z",
+    "closed_at": "2026-12-24T10:39:54Z"
+   },
+   {
+    "number": 679,
+    "created_at": "2026-12-25T10:33:06Z",
+    "closed_at": "2026-12-25T10:56:43Z"
+   },
+   {
+    "number": 702,
+    "created_at": "2026-12-25T14:53:23Z",
+    "closed_at": "2026-12-25T15:17:50Z"
+   },
+   {
+    "number": 708,
+    "created_at": "2026-12-25T15:24:50Z",
+    "closed_at": "2026-12-25T15:31:52Z"
+   },
+   {
+    "number": 746,
+    "created_at": "2026-12-25T20:31:05Z",
+    "closed_at": "2026-12-25T20:37:51Z"
+   },
+   {
+    "number": 765,
+    "created_at": "2026-12-25T23:28:04Z",
+    "closed_at": "2026-12-26T01:02:32Z"
+   },
+   {
+    "number": 782,
+    "created_at": "2026-12-26T10:15:12Z",
+    "closed_at": "2026-12-26T10:34:40Z"
+   },
+   {
+    "number": 821,
+    "created_at": "2026-12-27T09:45:08Z",
+    "closed_at": "2026-12-27T10:11:56Z"
+   },
+   {
+    "number": 900,
+    "created_at": "2026-12-28T18:07:01Z",
+    "closed_at": "2026-12-28T18:39:30Z"
+   },
+   {
+    "number": 977,
+    "created_at": "2026-12-29T16:56:03Z",
+    "closed_at": "2026-12-29T17:04:07Z"
+   },
+   {
+    "number": 1056,
+    "created_at": "2026-12-30T03:24:47Z",
+    "closed_at": "2026-12-30T03:28:17Z"
+   }
+  ],
+  "days": [
+   [
+    "2026-12-21",
+    0
+   ],
+   [
+    "2026-12-22",
+    0
+   ],
+   [
+    "2026-12-23",
+    15562
+   ],
+   [
+    "2026-12-24",
+    343
+   ],
+   [
+    "2026-12-25",
+    5628
+   ],
+   [
+    "2026-12-26",
+    4920
+   ],
+   [
+    "2026-12-27",
+    1608
+   ],
+   [
+    "2026-12-28",
+    1949
+   ],
+   [
+    "2026-12-29",
+    484
+   ],
+   [
+    "2026-12-30",
+    210
    ]
   ]
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2026-12-30T03:47:12Z",
-  "total": 12876,
+  "observed_at": "2026-12-30T04:26:59Z",
+  "total": 13073,
   "platforms": {
    "macOS": {
-    "app": 443,
-    "cli": 4026
+    "app": 446,
+    "cli": 4089
    },
    "Linux": {
-    "app": 456,
-    "cli": 5080
+    "app": 462,
+    "cli": 5162
    },
    "Windows": {
-    "app": 369,
-    "cli": 2502
+    "app": 373,
+    "cli": 2541
    }
   }
  },
