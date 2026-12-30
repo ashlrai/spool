@@ -4,8 +4,10 @@
 //! and chat state, and any other `.spool` path stay out. Unknown names inside
 //! an allowlisted folder refuse the export rather than travel with it.
 //!
-//! A standby takes it only into a factory without jobs, and as a whole: they all appear
-//! at once, after everything they rely on is there.
+//! A standby takes it into a factory without jobs as a whole: they all appear at once, after
+//! everything they rely on is there. Into the factory that it once came from, and into one
+//! that took an earlier one, only what changed on the other side since.
+use super::common::{self, Common};
 use crate::{
     queue::Queue,
     store::{self, Ledger},
@@ -14,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
@@ -42,13 +44,23 @@ const RUN_FILES: &[&str] = &["record.json"];
 const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
 /// Lists of the plans that are still open. Each computer makes its own from the plans.
 const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
+/// Where `spool queue discover` keeps what each of its campaigns may do.
+pub(super) const CAMPAIGNS: &str = "discovery";
+/// Where a factory keeps what it took from another one last.
+const COMMON: &str = "common.json";
 /// How the names of files begin that are not finished yet. A crash can leave one behind.
 const UNFINISHED: &str = ".tmp";
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     pub version: u8,
+    /// By the clock of this computer.
+    #[serde(default)]
+    pub made_at: u64,
+    /// What the other computer has too, as far as this one knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<Common>,
     pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity: Option<Value>,
@@ -56,6 +68,9 @@ pub struct Checkpoint {
     pub active: Vec<String>,
     pub plans: Vec<Named>,
     pub registered: Vec<Named>,
+    /// What the jobs of each `spool queue discover` were approved for, as a fingerprint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub campaigns: Vec<Named>,
     pub runs: Vec<Run>,
 }
 
@@ -80,6 +95,17 @@ pub struct Named {
     pub body: Value,
 }
 
+impl Checkpoint {
+    /// Each folder of the queue whose files are taken as they are.
+    pub fn named(&self) -> [(&'static str, &Vec<Named>); 3] {
+        [
+            ("plans", &self.plans),
+            ("registered", &self.registered),
+            (CAMPAIGNS, &self.campaigns),
+        ]
+    }
+}
+
 pub fn export(state: &Path) -> Result<Value> {
     Ok(serde_json::to_value(collect(state)?)?)
 }
@@ -95,11 +121,12 @@ pub fn read_file(path: &Path) -> Result<Value> {
     Ok(serde_json::to_value(parse(&bytes)?)?)
 }
 
-/// Put a checkpoint into a factory that has no jobs. After an error it still has none, and
-/// the same checkpoint can be tried again.
+/// Put a checkpoint into a factory that has no jobs, or bring two together that went on
+/// from the same one. After an error the same checkpoint can be tried again.
 pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
     let checkpoint = parse(&bytes)?;
+    let marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
         .capacity
         .clone()
@@ -110,89 +137,179 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let root = state_root(state)?;
     let dir = root.join("queue");
     inspect(&root, &dir)?;
+    fs::create_dir_all(&dir)?;
+    // No shift begins as long as this is held.
+    let shift = store::lock_file(&dir.join("worker.lock"))?;
+    let nobody_works = shift.try_lock().is_ok();
     // Whoever adds a job waits until the ones from the checkpoint are there.
-    let _alone = Queue::new(&root).edit()?;
+    let queue = Queue::new(&root);
+    let _alone = queue.edit()?;
+    // One that was told to hand over keeps its jobs until they end, without that lock.
+    let nobody_works = nobody_works && queue.finishing().is_empty();
     let jobs = dir.join("jobs");
-    ensure!(
-        !exists_dir(&root, &jobs)? || names(&root, &jobs)?.is_empty(),
-        "this factory has jobs of its own, and a checkpoint would hide them. Restore it into \
-         a new one"
-    );
+    let ours = collect(&root)?;
+    let alone = ours.jobs.is_empty();
+    let before = common_of(&root)?;
+    let known: Vec<&Common> = checkpoint.common.iter().chain(&before).collect();
+    if let Some(before) = &before {
+        ensure!(
+            before.made_at <= checkpoint.made_at,
+            "this checkpoint is older than the one that was restored here last"
+        );
+    }
+    if !alone {
+        let shared = |job: &Job| {
+            let key = format!("jobs/{}", job.id);
+            known.iter().any(|c| c.marks.contains_key(&key))
+        };
+        ensure!(
+            ours.jobs.iter().any(shared),
+            "this factory has jobs of its own, and none that it shares with this checkpoint. \
+             Restore it into a new one"
+        );
+        ensure!(
+            nobody_works,
+            "a shift works here and could be at the same jobs. End it with `spool queue stop`"
+        );
+    }
+    let choice = common::choose(&ours, &checkpoint, &known)?;
+    let taken = |job: &&Job| choice.taken.contains(&format!("jobs/{}", job.id));
+    let mine = |id: &str| ours.jobs.iter().any(|job| job.id == id);
+
     let stage = tempfile::tempdir_in(&dir)?;
     let staged = stage.path().join("jobs");
     fs::create_dir(&staged)?;
-    for job in &checkpoint.jobs {
+    let mut beside = BTreeMap::new();
+    let mut runs = BTreeSet::new();
+    for job in checkpoint.jobs.iter().filter(taken) {
         fs::create_dir(staged.join(&job.id))?;
         for (name, text) in &job.files {
             fresh(&staged.join(&job.id).join(name), text)?;
         }
-    }
-    let mut beside = BTreeMap::new();
-    for run in &checkpoint.runs {
+        let id = run_of(&job.files);
+        let Some(run) = checkpoint
+            .runs
+            .iter()
+            .find(|run| Some(&run.id) == id.as_ref())
+        else {
+            continue;
+        };
         for (name, text) in &run.files {
             let path = root.join("runs").join(&run.id).join(name);
-            beside.insert(path, text.clone());
+            beside.insert(path, (text.clone(), mine(&job.id)));
         }
+        runs.insert(&run.id);
     }
-    for (folder, plans) in [
-        ("plans", &checkpoint.plans),
-        ("registered", &checkpoint.registered),
-    ] {
+    for (folder, plans) in checkpoint.named() {
         for plan in plans {
-            let path = dir.join(folder).join(format!("{}.json", plan.id));
-            beside.insert(path, serde_json::to_string_pretty(&plan.body)?);
+            if choice.taken.contains(&format!("{folder}/{}", plan.id)) {
+                let path = dir.join(folder).join(format!("{}.json", plan.id));
+                let text = serde_json::to_string_pretty(&plan.body)?;
+                beside.insert(path, (text, true));
+            }
         }
     }
-    // A restore that was cut off can have left some of them. Nothing else may be there.
+    // A restore that was cut off can have left some of them.
     let mut missing = Vec::new();
-    for (path, text) in &beside {
+    for (path, (text, known)) in &beside {
         match inspect(&root, path)? {
-            None => missing.push((path, text)),
-            Some(_) => ensure!(
-                read_text(&root, path)? == *text,
+            Some(_) if read_text(&root, path)? == *text => {}
+            Some(_) if !known => bail!(
                 "this factory has another {}",
                 path.strip_prefix(&root).unwrap_or(path).display()
             ),
+            _ => missing.push((path, text)),
         }
     }
     if let Some(mut spent) = spent {
         store::change(&root, |here| {
-            // What a person chose on this computer stays.
-            spent.off.extend(here.off.iter().cloned());
-            spent.uses.append(&mut here.uses.clone());
-            ensure!(
-                here.spent.is_empty() && here.pending.is_empty()
-                    || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?,
-                "this factory has already counted calls of its own"
-            );
-            *here = spent;
+            if alone {
+                // What a person chose on this computer stays.
+                spent.off.extend(here.off.iter().cloned());
+                spent.uses.append(&mut here.uses.clone());
+                ensure!(
+                    here.spent.is_empty() && here.pending.is_empty()
+                        || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?,
+                    "this factory has already counted calls of its own"
+                );
+                *here = spent;
+                return Ok(());
+            }
+            // Who is signed in here and what is out of order here says nothing about the
+            // other computer. What an account used does, wherever that was.
+            for (group, units) in &spent.spent {
+                let both = choice.spent.get(group).copied().unwrap_or(0);
+                *here.spent.entry(group.clone()).or_default() += units.saturating_sub(both);
+            }
+            here.usage.join(&spent.usage, &choice.usage, store::now());
+            for (group, until) in &spent.cooldowns {
+                let own = here.cooldowns.entry(group.clone()).or_default();
+                *own = (*own).max(*until);
+            }
+            // Whoever has the job has its open call too. Any other call stays where it is.
+            here.pending.retain(|run, _| !runs.contains(run));
+            spent.pending.retain(|run, _| runs.contains(run));
+            here.pending.append(&mut spent.pending);
             Ok(())
         })?;
     }
+    // From here on the same checkpoint counts nothing twice. What was in common before still
+    // tells which jobs to take, until all of them are here.
+    let halfway = Common {
+        made_at: marks.made_at,
+        marks: before.unwrap_or_default().marks,
+        spent: marks.spent.clone(),
+        usage: marks.usage.clone(),
+    };
+    store::save(&dir.join(COMMON), &halfway)?;
+    // A shift that waits here looks only at the lists of what is open. Whatever stands there
+    // and has no job or plan yet keeps it waiting until this ends. The lists in the checkpoint
+    // can be a moment older than the jobs, and what is missing there would never be done.
+    let open = |job: &&Job| common::receipt(job).map_or(true, |e| e.open());
+    let new = |folder: &'static str, id: &str| choice.taken.contains(&format!("{folder}/{id}"));
+    let plans = checkpoint.registered.iter().map(|plan| &*plan.id);
+    queue.expect(
+        checkpoint
+            .jobs
+            .iter()
+            .filter(taken)
+            .filter(open)
+            .map(|job| &*job.id),
+        plans.filter(|id| new("registered", id)),
+    )?;
     for (path, text) in missing {
         place(path, text)?;
     }
     // Whoever reads a run locks it first, and `queue patch` does not make that file.
-    for run in &checkpoint.runs {
-        store::lock_file(&root.join("runs").join(&run.id).join("lock"))?;
+    for run in &runs {
+        store::lock_file(&root.join("runs").join(run).join("lock"))?;
     }
     // A plan that has not begun relies on this folder, and has nothing in it yet.
     fs::create_dir_all(dir.join("plans"))?;
     if checkpoint.paused {
         place(&dir.join("paused"), "")?;
     }
-    // The next shift makes the list of open jobs anew. The one in the checkpoint can be a
-    // moment older than the jobs, and one that is missing there would never be done.
-    gone(fs::remove_dir_all(dir.join("active")))?;
-    gone(fs::remove_dir(&jobs))?;
-    store::sync_directory(&staged)?;
-    store::rename(&staged, &jobs)?;
-    store::sync_directory(&dir)?;
+    if alone {
+        gone(fs::remove_dir(&jobs))?;
+        store::sync_directory(&staged)?;
+        store::rename(&staged, &jobs)?;
+    } else {
+        for job in checkpoint.jobs.iter().filter(taken) {
+            let path = jobs.join(&job.id);
+            if mine(&job.id) {
+                store::rename(&path, &stage.path().join(format!("before-{}", job.id)))?;
+            }
+            store::rename(&staged.join(&job.id), &path)?;
+        }
+        store::sync_directory(&jobs)?;
+    }
+    store::save(&dir.join(COMMON), &marks)?;
     Ok(json!({
         "version": VERSION,
         "status": "restored",
-        "jobs": checkpoint.jobs.len(),
-        "runs": checkpoint.runs.len(),
+        "jobs": checkpoint.jobs.iter().filter(taken).count(),
+        "runs": runs.len(),
+        "changed_on_both": choice.both,
         "paused": checkpoint.paused,
     }))
 }
@@ -265,12 +382,15 @@ fn collect(state: &Path) -> Result<Checkpoint> {
 
     Ok(Checkpoint {
         version: VERSION,
+        made_at: store::now(),
+        common: common_of(&root)?,
         paused: paused(&root)?,
         capacity: capacity(&root)?,
         jobs,
         active,
         plans: named_json(&root, &root.join("queue").join("plans"))?,
         registered: named_json(&root, &root.join("queue").join("registered"))?,
+        campaigns: named_json(&root, &root.join("queue").join(CAMPAIGNS))?,
         runs,
     })
 }
@@ -293,6 +413,12 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
     }
     for plan in checkpoint.plans.iter().chain(&checkpoint.registered) {
         job_id(&plan.id)?;
+    }
+    for campaign in &checkpoint.campaigns {
+        job_id(&campaign.id)?;
+        let print = campaign.body.as_str().unwrap_or_default();
+        let hex = print.bytes().all(|b| b.is_ascii_hexdigit());
+        ensure!(print.len() == 64 && hex, "invalid campaign");
     }
     for run in &checkpoint.runs {
         run_id(&run.id)?;
@@ -319,6 +445,15 @@ fn state_root(state: &Path) -> Result<PathBuf> {
 fn paused(root: &Path) -> Result<bool> {
     let path = root.join("queue").join("paused");
     Ok(inspect(root, &path)?.is_some_and(|meta| meta.is_file()))
+}
+
+/// What was in the checkpoint that was restored here last.
+fn common_of(root: &Path) -> Result<Option<Common>> {
+    let path = root.join("queue").join(COMMON);
+    match inspect(root, &path)? {
+        Some(_) => Ok(Some(serde_json::from_value(read_json(root, &path)?)?)),
+        None => Ok(None),
+    }
 }
 
 fn capacity(root: &Path) -> Result<Option<Value>> {

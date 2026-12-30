@@ -184,7 +184,8 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   run `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
 - **While agents work** nothing is replaced, because a shift starts its program again for
   every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
-  rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
+  rounds. A shift of more than four hours makes one when an update waits. The calls that run
+  end first, and a job that needs another one gets it afterwards. Then the shift goes on as
   the new version, with the time it had left. `queue stop` still counts during the pause,
   and if you start another shift then, the first one ends. If a new program is put in place
   during a round, each kept command finishes the step it began and starts again on that

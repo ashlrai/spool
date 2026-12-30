@@ -30,6 +30,7 @@ export class Lease extends DurableObject {
     return Response.json(result.ok ? result.book : {error: result.error}, {status: result.status})
   }
 
+  /** Moves the lease, and starts nothing. A job begins only where a program runs it. */
   async alarm() {
     const book = (await this.ctx.storage.get('book')) ?? empty()
     const at = Math.floor(Date.now() / 1000)

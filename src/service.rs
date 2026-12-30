@@ -29,7 +29,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf, absolute},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -498,7 +498,8 @@ fn log(state: &Path, mut row: Value) {
             .and_then(|_| file.read_exact(&mut last))
             .is_ok();
     let prefix = if end && last[0] != b'\n' { "\n" } else { "" };
-    let _ = writeln!(file, "{prefix}{row}");
+    // One write, so that whoever reads along never gets half a row.
+    let _ = file.write_all(format!("{prefix}{row}\n").as_bytes());
 }
 
 pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Result<Value> {
@@ -775,9 +776,17 @@ pub fn await_pool(pool: &Path) -> bool {
     true
 }
 
+static KEPT: AtomicBool = AtomicBool::new(false);
+
+/// Whether this command starts again once its time is up.
+pub(crate) fn goes_on() -> bool {
+    KEPT.load(Ordering::Acquire) && queue::ENDED.load(Ordering::Acquire) == 0
+}
+
 /// Ends this command, and no other, once the supervisor closes its input or is
 /// gone.
 pub fn follow(command: &Typed) {
+    KEPT.store(true, Ordering::Release);
     // These have nothing to finish. Every write of theirs is atomic.
     let endless = matches!(
         command,
@@ -948,6 +957,7 @@ struct Keeper<'a> {
     /// The program that new runs start with.
     program: Stamp,
     handing: bool,
+    cloud_beat: Option<Instant>,
 }
 
 impl<'a> Keeper<'a> {
@@ -964,6 +974,26 @@ impl<'a> Keeper<'a> {
             own: None,
             program: None,
             handing: false,
+            cloud_beat: None,
+        }
+    }
+    /// While the Mac is up, tell the cloud lease. A failed beat does not stop the factory.
+    fn beat_cloud(&mut self) {
+        let due = self
+            .cloud_beat
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(5));
+        if !due {
+            return;
+        }
+        self.cloud_beat = Some(Instant::now());
+        let _ = crate::cloud::post_lease(json!({"op": "beat", "host": "laptop"}));
+        if let Ok(mut checkpoint) = crate::peer::checkpoint_export(self.state)
+            && let Some(map) = checkpoint.as_object_mut()
+        {
+            map.remove("vault");
+            let _ = crate::cloud::post_lease(
+                json!({"op": "save_checkpoint", "checkpoint": checkpoint}),
+            );
         }
     }
     fn log(&self, row: Value) {
@@ -1273,6 +1303,7 @@ impl<'a> Keeper<'a> {
                 handover::clear(self.state);
                 return Ok(true);
             }
+            self.beat_cloud();
             thread::sleep(Duration::from_millis(500));
         }
     }

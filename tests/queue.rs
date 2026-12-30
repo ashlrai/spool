@@ -214,6 +214,10 @@ impl Queue {
 
     /// Send the text on stdin, as the desktop app does.
     fn say(&self, args: &[&str], text: &str, code: i32) -> Value {
+        self.hand(args, &json!({"text":text}), code)
+    }
+
+    fn hand(&self, args: &[&str], input: &Value, code: i32) -> Value {
         let mut child = self
             .command(args)
             .stdin(Stdio::piped())
@@ -221,9 +225,8 @@ impl Queue {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let input = json!({"text":text}).to_string();
         // A refused note can close stdin early.
-        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let _ = write!(child.stdin.take().unwrap(), "{input}");
         let out = child.wait_with_output().unwrap();
         let err = String::from_utf8(out.stderr).unwrap();
         assert_eq!(out.status.code(), Some(code), "{err}");
@@ -3171,6 +3174,21 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     );
     let patch = q.invoke(&["patch", "wide"], 0);
     assert!(patch.contains("ok"), "{patch}");
+    assert_eq!(
+        q.json(&["status", "wide"])["parts"],
+        json!({"wide-join":{"status":"already_passing","units":0},
+            "wide-s1":{"status":"verified","units":1},"wide-s2":{"status":"verified","units":1}})
+    );
+    // Two calls were made, wherever they are counted.
+    assert_eq!(q.json(&["status"])["units"], 2);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(q.root())
+        .args(["--pool", "fleet.json", "analytics"])
+        .output()
+        .unwrap();
+    let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(seen["coverage"]["unreadable"], 0, "{seen}");
+    assert_eq!(seen["coverage"]["records"], 4, "{seen}");
     let calls = q.calls();
     assert_eq!(calls.lines().count(), 2, "{calls}");
     let again = q.json(&["work"]);
@@ -3643,6 +3661,47 @@ fn applied(q: &Queue, id: &str, original: &str) -> String {
     let _ = git.stdin.take().unwrap().write_all(patch.as_bytes());
     assert!(git.wait().unwrap().success());
     fs::read_to_string(dir.path().join("code")).unwrap()
+}
+
+#[test]
+fn notes_on_lines_of_a_change_go_back_with_it() {
+    let q = Queue::new();
+    q.add("repair", &["a"], 3);
+    q.json(&["work"]);
+    let args = ["revise", "repair", "--id", "repair-b"];
+    let note = |side: &str, line: u32, text: &str| json!({"file":"code","side":side,"first":line,"last":line,"text":text});
+    let hand = |text: &str, notes: Value, code| {
+        let sent = q.hand(&args, &json!({"text":text,"notes":notes}), code);
+        sent["error"].as_str().unwrap_or_default().to_owned()
+    };
+
+    // The change has one line, and all that is sent back fits in one comment.
+    let lost = hand("", json!([note("new", 9, "Nowhere.")]), 2);
+    assert!(lost.contains("does not lie on lines of one hunk"), "{lost}");
+    let long = hand(&"a".repeat(1900), json!([note("new", 1, "No room.")]), 2);
+    assert!(long.contains("the comment can have 98 bytes"), "{long}");
+    let odd = hand("", json!([{"line":1}]), 2);
+    assert!(odd.contains("note 1 needs a file"), "{odd}");
+    assert_eq!(q.all().as_array().unwrap().len(), 1);
+
+    // The one on the old line comes first, as in the change.
+    let both = json!([
+        note("new", 1, "PRIVATE_NOTE keep the old name\nas an alias"),
+        note("old", 1, "PRIVATE_NOTE say why it goes"),
+    ]);
+    assert_eq!(hand("PRIVATE_COMMENT", both.clone(), 0), "");
+    // A repeated command must not make the change twice.
+    let again = q.hand(&args, &json!({"text":"PRIVATE_COMMENT","notes":both}), 0);
+    assert_eq!(again["duplicate"], true);
+
+    q.json(&["work"]);
+    q.status("repair-b", "verified", 1);
+    let goal = &q.goals()[1].2;
+    let asked = goal.split_once("\n- PRIVATE_COMMENT\n").unwrap().1;
+    assert!(asked.contains("Notes on the change of repair,"), "{goal}");
+    let lines = "\n  code old 1: PRIVATE_NOTE say why it goes\
+                 \n  code new 1: PRIVATE_NOTE keep the old name\n  as an alias\n";
+    assert!(asked.contains(lines), "{goal}");
 }
 
 #[test]
