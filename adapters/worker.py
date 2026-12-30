@@ -399,8 +399,12 @@ class Steps:
     def flush(self):
         if self.on and self.recount and (used := self.used()) != self.said:
             self.said = used
-            while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
-                used = used[:-1]
+            size = 0
+            for at, row in enumerate(used):
+                size += len(json.dumps(row)) + 2  # The brackets for the first row, comma and space thereafter.
+                if size > 1000:  # The engine drops a longer line.
+                    used = used[:at]
+                    break
             self.write({"used": used})
         self.recount = False
         changed, self.changed = self.changed, []
@@ -2150,7 +2154,10 @@ def project_copy(args, request, room, agent_env):
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
-    commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    try:
+        commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+    except subprocess.CalledProcessError:
+        raise Refusal("Git could not resolve --at to a commit in --project") from None
     source = ["."]
     if trusted:
         # A clone starts a program that looks again at whose folder it is, without these
@@ -2378,7 +2385,7 @@ def filled(program, model=None, effort=None):
     the pool leaves open goes away with the option before it."""
     places, words = {"{model}": model, "{effort}": effort}, []
     for word in program:
-        if places.get(word, word):
+        if word not in places or places[word]:
             words.append(places.get(word, word))
         else:
             words.pop()
@@ -2438,7 +2445,7 @@ def run_any(args, task, room, env, tmp):
         done = False
         try:
             if speaks:
-                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch), None
+                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch, steps=args.steps), None
             else:
                 for _ in lines():
                     pass
@@ -2520,7 +2527,7 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
-def acp_reply(stdin, lines, task, room, scratch):
+def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     """One turn. The agent gets no servers, and no methods for files or
     terminals: it has tools of its own, and those run inside the fence."""
     said, before, calls = "", "", {}
@@ -2555,6 +2562,9 @@ def acp_reply(stdin, lines, task, room, scratch):
             message = decode(line)
             method = message.get("method")
             if method == "session/update":
+                if steps and not steps.on:  # With a trace, follow() counts these already.
+                    with suppress(Exception):
+                        steps.spend(message)
                 update(message["params"]["update"])
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})
@@ -2848,19 +2858,18 @@ def local_inventory(args):
     return "unavailable", "model_missing"
 
 
+def sign_in_output(argv, env):
+    return subprocess.run(
+        argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    ).stdout[:LIMIT]
+
+
 def grok_signed_out(args):
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
     none. A call would then end without an answer. Listing models asks
     none and says so. Only that exact sentence counts."""
-    result = subprocess.run(
-        cli_argv(["grok", "models"]),
-        env=cli_env("grok"),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    said = result.stdout[:LIMIT].decode("utf-8", "replace")
+    result = sign_in_output(cli_argv(["grok", "models"]), cli_env("grok"))
+    said = result.decode("utf-8", "replace")
     rows = re.findall(r"(?m)^[ \t]*[*-][ \t]+(grok-[a-z0-9.-]{1,80})[ \t]*(\(default\))?[ \t]*$", said)
     args.models = {name: {"model": name, "place": place} for place, (name, _) in enumerate(rows)}
     args.models.update({"default": args.models[name] for name, first in rows if first})
@@ -2869,15 +2878,11 @@ def grok_signed_out(args):
 
 def console_signed_out(args):
     """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
-    result = subprocess.run(
+    result = sign_in_output(
         cli_argv(["claude", "auth", "status"]),
         env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
     )
-    said = json.loads(result.stdout[:LIMIT])
+    said = json.loads(result)
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"
 
 

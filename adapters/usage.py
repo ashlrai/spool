@@ -469,8 +469,10 @@ def read_codex(child, *, want_models=True):
             found = {}
             names = set()
             # Spool's worker always goes to OpenAI, whatever the settings name.
-            for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
-                require(len(found) < 800)
+            listing = ask("model/list", 3, {"modelProvider": "openai"})
+            require("error" not in listing)
+            for place, row in enumerate(listing["data"]):
+                require(len(found) < 800 and "error" not in row)
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
                 default = row.get("isDefault", False)
@@ -481,7 +483,8 @@ def read_codex(child, *, want_models=True):
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours. A new model with only those is left out,
                 # and the others are as good as before.
-                if effort in ("ultra", "persistent"):
+                skip = ("ultra", "persistent")
+                if effort in skip:
                     levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
                     if "max" not in levels:
                         require(not default)  # Skipping it could hide a second default.
@@ -491,11 +494,9 @@ def read_codex(child, *, want_models=True):
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
-                seen = set()
+                seen = set(skip)
                 for item in row.get("supportedReasoningEfforts") or ():
                     level = item["reasoningEffort"]
-                    if level in ("ultra", "persistent"):
-                        continue
                     require(isinstance(level, str))
                     if level not in seen:
                         seen.add(level)
@@ -533,8 +534,10 @@ def agy_models(binary, cwd, env, timeout=10):
     """The models in the group that Spool reads the limits of. Others of Antigravity
     draw from a group of their own. The effort is a part of each name."""
     child = spawn([binary, "models"], cwd, env)
+    expired = []
 
     def expire():
+        expired.append(1)
         # A read has no timeout of its own, so after ten seconds end the CLI instead.
         with suppress(OSError):
             if WINDOWS:
@@ -551,6 +554,8 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.cancel()
         timer.join()
         stop(child)
+    # A helper can hold stdout open after the CLI exits successfully.
+    require(not expired)
     models = {}
     for match in _AGY_MODEL.finditer(said):
         # The first character of the label takes at most four UTF-8 bytes.
@@ -751,7 +756,8 @@ def main():
     else:
         result = normalize(data, args.provider, mappings, selected, group, now,
                            require_complete=args.require_complete)
-        if models:
+        # At 41 bytes or more per entry, a full agy list cannot fit in 64 KiB.
+        if models and (args.provider != "agy" or len(models) < _MODEL_ROWS):
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
     if len(wire) + 1 > 65536 and "models" in result:

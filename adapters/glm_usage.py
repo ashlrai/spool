@@ -16,6 +16,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 
 import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import ExitStack
 from decimal import Decimal
 from functools import lru_cache
 import http.client
@@ -111,11 +112,14 @@ def fetch(connections=None, key=None):
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
     if connections is not None:
         connections.append(connection)
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(connection.close)
         connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
+        # With Connection: close, the response owns the socket.
+        cleanup.callback(response.close)
         if response.status != 200:
             refuse(response.status)
         size = response.length
@@ -133,8 +137,6 @@ def fetch(connections=None, key=None):
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
         return raw
-    finally:
-        connection.close()
 
 
 def unique(pairs):
@@ -162,6 +164,7 @@ def constant(_):
     raise QuotaError(INVALID_JSON)
 
 
+@lru_cache(maxsize=32)
 def number(text):
     require(len(text) <= 64)
     value = Decimal(text)
@@ -195,8 +198,10 @@ def limits(raw):
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
     require(success is True)
-    rows = data["data"]["limits"]
-    require(isinstance(rows, list) and len(rows) <= 32)
+    payload = data.get("data")
+    rows = payload.get("limits") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or len(rows) > 32:
+        raise QuotaError("The quota response must contain a data.limits list with at most 32 entries.")
     return rows
 
 
@@ -232,13 +237,11 @@ def readings(rows, now, *, summary=False, mapped=False):
         require(isinstance(kind, str))
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
-        unit = row["unit"]
-        require(type(unit) is int)
+        unit = row.get("unit")
+        # Only a weekly row may omit its count.
+        count = row.get("number", 1 if unit == 6 else None)
         period = None
-        if unit in (3, 6):
-            # Only a weekly row may omit its count.
-            count = row["number"] if unit == 3 else row.get("number", 1)
-            require(type(count) is int)
+        if type(unit) is int and type(count) is int:
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
             raise QuotaError(
@@ -302,6 +305,7 @@ def _parser():
 PARSER = _parser()
 
 
+@lru_cache(maxsize=8)
 def parse_arguments(argv):
     args = PARSER.parse_args(argv)
     mappings = {}
@@ -319,16 +323,11 @@ def parse_arguments(argv):
                 "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
-    args.mappings = mappings
-    return args
-
-
-parse_arguments = lru_cache(maxsize=8)(parse_arguments)
+    return args, mappings
 
 
 def observe(argv):
-    args = parse_arguments(tuple(argv))
-    mappings = args.mappings
+    args, mappings = parse_arguments(tuple(argv))
 
     if args.fetch and (WINDOWS or alarm_in_use()):
         raw = windows_fetch(10)

@@ -646,6 +646,24 @@ class Integrations(unittest.TestCase):
         self.assertEqual(substitute.call_count, 0)
         self.assertEqual(resolved[:4], ["google-drive", "phantom-secrets", "github", None])
 
+    def test_labels_normalize_case_and_separators_in_one_pass(self):
+        passes = []
+
+        class Name(str):
+            def lower(self):
+                passes.append(self)
+                return Name(super().lower())
+
+            def translate(self, table):
+                passes.append(self)
+                return Name(super().translate(table))
+
+        for alias, expected in scan.ALIASES.items():
+            passes.clear()
+            name = Name(alias.upper().replace("-", "_"))
+            self.assertEqual(scan.label(name), expected)
+            self.assertEqual(len(passes), 1, name)
+
     def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
         for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
             self.assertEqual(
@@ -754,6 +772,26 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE.encode(), child.stdin.getvalue())
         requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
         self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
+
+    def test_mcp_skips_rows_when_a_limit_blocks_the_next_page(self):
+        for pages, spare_bytes in [(2, 1024), (3, 0)]:
+            child = wire(
+                response(2, apps=[APP]),
+                response(3, marketplaces=[]),
+                page(4, SERVER, cursor="first"),
+                page(5, *([SERVER] * 160), cursor=PRIVATE),
+            )
+            found = {}
+            with (
+                patch("integrations.MAX_PAGES", pages),
+                patch("integrations.LIMIT", len(child.stdout.getvalue()) + spare_bytes),
+                patch("integrations.mcp", wraps=scan.mcp) as project,
+            ):
+                with self.assertRaises(ValueError):
+                    scan.server(child, found)
+            self.assertEqual(project.call_count, 1)
+            self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+            self.safe(found)
 
     def test_mcp_skips_rows_when_the_cursor_repeats(self):
         child = wire(
@@ -1107,8 +1145,12 @@ class Integrations(unittest.TestCase):
 
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
-            (["--refresh"], "Retry without --refresh"),
-            ([], "Check local environment and retry."),
+            (["--refresh"], "Retry without --refresh to check local SDKs only."),
+            (
+                [],
+                "From the adapters directory, run python3 -I -S integrations.py "
+                "to retry the local SDK check in isolated mode.",
+            ),
         ]:
             out, err = io.StringIO(), io.StringIO()
             with (
@@ -1118,8 +1160,7 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.main(args), 1)
             self.assertNotIn(PRIVATE, err.getvalue())
-            self.assertIn("Integration inventory unavailable.", err.getvalue())
-            self.assertIn(expected, err.getvalue())
+            self.assertEqual(err.getvalue(), f"Integration inventory unavailable. {expected}\n")
             self.assertEqual(out.getvalue(), "")
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})

@@ -372,6 +372,28 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=9876)
 
+    def test_agy_models_at_the_row_limit_skip_encoding(self):
+        models = {
+            f"gemini-{i}": {"model": f"gemini-{i}", "place": i}
+            for i in range(usage._MODEL_ROWS)
+        }
+        data = usage.decode(json.dumps(agy()).encode())
+        encoded = []
+
+        def dumps(report, **options):
+            encoded.append(len(report.get("models", {}).get("agy", {})))
+            return json.dumps(report, **options)
+
+        emit = Mock()
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), *AGY, "--fetch"]), patch.multiple(
+            usage, fetch=Mock(return_value=(data, models)), json=Mock(dumps=dumps), emit=emit
+        ):
+            usage.main()
+        self.assertEqual(encoded, [0])
+        report = json.loads(emit.call_args[0][0])
+        self.assertNotIn("models", report)
+        self.assertEqual(report["windows"], {"short": {"remaining_bps": 9876, "reset_at": RESET}})
+
     def test_oversized_model_list_is_dropped_without_losing_limits(self):
         rows = [f"gemini-model-{i:04d}-{'a' * 40}\tLabel" for i in range(1000)]
         self.fake_cli("agy", """
@@ -405,6 +427,16 @@ print(json.dumps(%r))
         with _DIRECT, patch.object(usage, "Timer", soon):
             with tempfile.TemporaryDirectory() as cwd, self.assertRaises(ValueError):
                 usage.agy_models(str(home / "agy"), cwd, {"HOME": str(home), "PATH": str(home)})
+
+    def test_agy_models_rejects_a_timeout_even_when_the_cli_exits_cleanly(self):
+        child = Mock(pid=1234, wait=Mock(return_value=0))
+        child.stdout.read.return_value = b"gemini-4-neon-low\tGemini Neon (Low)\n"
+        with _DIRECT, patch.multiple(
+            usage, WINDOWS=False, os=Mock(), signal=Mock(),
+            spawn=Mock(return_value=child), stop=Mock(),
+            Timer=lambda seconds, expire: Mock(start=expire),
+        ), self.assertRaises(ValueError):
+            usage.agy_models("agy", ".", {})
 
     def test_agy_models_ends_a_descendant_holding_stdout_open(self):
         # The descendant inherits stdout, so ending only the CLI leaves the read open.
@@ -1888,6 +1920,22 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models, {})
         self.assertLessEqual(checked, 800)
+
+    def test_read_codex_keeps_limits_when_the_model_list_reports_an_error(self):
+        limits = {"rateLimits": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
+        for listing in ({"data": [valid], "error": PRIVATE}, {"data": [valid, failed]}):
+            ask = Mock(side_effect=[{}, limits, listing])
+            with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+                usage, "rpc_client", return_value=(Mock(), ask)
+            ):
+                self.assertEqual(usage.read_codex(Mock()), (limits, {}))
 
     def test_read_codex_rejects_more_than_one_default_model(self):
         valid = {
