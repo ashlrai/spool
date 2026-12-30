@@ -559,6 +559,25 @@ class SlackTests(unittest.TestCase):
                 bus.publish(local, TOKEN, "issue", packet["expect"], USER)
             api.assert_not_called()
 
+    def test_publish_keys_the_sender_once_for_claim_and_receipt(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        sent = dict(user=USER, ts="1700000000.000001", text=BODY)
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+        claimed = []
+
+        def call(action, msg, digest=None, data=None, **kw):
+            if action == "claim":
+                claimed.append(kw["sender_sha256"])
+            return data if action == "deliver" else packet
+
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api", return_value=response), \
+                patch.object(bus, "sender_key", wraps=bus.sender_key) as keys:
+            receipt = bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
+        self.assertEqual(keys.call_count, 1)
+        self.assertEqual(claimed, [bus.sender_key(packet, USER)])
+        self.assertEqual(receipt["sender_sha256"], claimed[0])
+
     def test_publish_escapes_post_text_only_once(self):
         text = "PRIVATE_<HANDOFF>"
         escaped = "PRIVATE_&lt;HANDOFF&gt;"

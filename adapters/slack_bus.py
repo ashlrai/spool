@@ -342,8 +342,9 @@ def publish(local, token, msg, digest, sender):
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True, expected=sender)
     check(user == sender, "different_sender")
+    key = sender_key(preview, user)
     # From here on no error permits a second post. Recovery uses a readback.
-    packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
+    packet = local.call("claim", msg, digest, sender_sha256=key, service_time=floor)
     try:
         check(packet == preview, "preview_changed")
         body = {
@@ -356,7 +357,8 @@ def publish(local, token, msg, digest, sender):
         sent = response.get("message")
         check(response.get("channel") == packet["target"] and isinstance(sent, dict)
               and sent.get("ts") == response.get("ts") and sent.get("user") == user)
-        return local.call("deliver", msg, digest, proof(packet, sent, escaped=text))
+        receipt = proof(packet, sent, senders={user: key}, escaped=text)
+        return local.call("deliver", msg, digest, receipt)
     except Hold as err:
         err.details["next"] = "reconcile"
         raise
