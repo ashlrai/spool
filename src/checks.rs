@@ -1936,9 +1936,18 @@ fn plan_checks<'a>(
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
+        // What nobody names but the list itself, such as `pyproject.toml`, is read by the
+        // program that runs the tests. Without it they would pass on other settings.
+        let settings = group.needs.iter().filter(|file| {
+            let named =
+                |(from, near): (&&str, &BTreeSet<&str>)| from != file && near.contains(&***file);
+            every.contains_key(*file) && varying(each, file).is_none() && !links.iter().any(named)
+        });
+        let settings: Vec<_> = settings.collect();
         for (path, name) in names {
             // Also what the command itself names, such as its settings.
-            let named = group.run.iter().filter_map(|a| every.get_key_value(a));
+            let named = group.run.iter().chain(settings.iter().copied());
+            let named = named.filter_map(|a| every.get_key_value(a));
             let few = named.flat_map(|(p, _)| follow(p, &links));
             let few: Files = few
                 .chain(follow(path, &links))

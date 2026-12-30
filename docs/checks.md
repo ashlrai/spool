@@ -176,8 +176,10 @@ The first list has one check for each command. Only you know what your tests loo
 for by themselves, so splitting them is up to you.
 
 - **One file at a time.** With `each`, a check first gets only the files that its own
-  file leads to: those it names or imports, and what they name in turn. If it fails
-  with these, it gets all of `needs`. So a change to one module does not run every
+  file leads to: those it names or imports, and what they name in turn. Settings that only
+  the program behind the tests reads, such as `pyproject.toml`, reach each of them if
+  `needs` names the file in full and no other file there does. If it fails with these, it
+  gets all of `needs`. So a change to one module does not run every
   test. It goes by the names of files, so all that are called `types.ts` count as
   one. A pattern such as `glob("cases/*.json")` leads to every file with that ending.
   Keep tests that look for files in another way, as with `os.listdir("cases")`, in a

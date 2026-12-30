@@ -2090,6 +2090,41 @@ fn a_test_also_gets_what_the_command_names_and_what_python_reads_on_the_way() {
 }
 
 #[test]
+fn a_test_gets_the_settings_that_only_its_runner_reads() {
+    // The runner takes what it finds, as pytest does with `pyproject.toml`.
+    let run = "import sys; from pathlib import Path; own = Path('pyproject.toml')\n\
+        sys.exit(own.exists() and 'strict' in own.read_text())";
+    let group = json!([{"id":"t","each":"test_{name}.py","run":["python3","-c",run,"test_{name}.py"],
+        "needs":["**/*.py","pyproject.toml","base.toml","other.toml"]}]);
+    let repo = Repo::new(
+        group,
+        &[
+            ("test_a.py", "import a\n"),
+            ("test_b.py", ""),
+            ("a.py", "OTHER = 'other.toml'\n"),
+            ("pyproject.toml", "extend = 'base.toml'\n"),
+            ("base.toml", ""),
+            ("other.toml", ""),
+        ],
+    );
+    let all = ["t/a", "t/b"];
+    assert!(repo.check(&[]).0);
+    // What a file names is found through that one, and belongs only to whoever leads to it.
+    assert_eq!(repo.after("other.toml", "# new\n"), ["t/a"]);
+    assert_eq!(repo.after("test_b.py", "# new\n"), all);
+    assert!(repo.check(&[]).0);
+    // Settings can name others, and these come along.
+    assert_eq!(repo.after("base.toml", "# new\n"), all);
+    assert!(repo.check(&[]).0);
+    assert_eq!(repo.after("pyproject.toml", "strict = true\n"), all);
+    let (ok, said) = repo.check(&[]);
+    assert!(
+        !ok && said["failed"].as_array().unwrap().len() == 2,
+        "{said}"
+    );
+}
+
+#[test]
 fn a_check_creates_files_as_the_person_would() {
     let repo = Repo::new(
         json!([{"id":"a","run":["sh","-c","umask; exit 1"],"needs":["*.sh"]}]),
