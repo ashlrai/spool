@@ -17,7 +17,7 @@ impl Bridge {
     ) -> Result<Value> {
         ws.trusted()?;
         ensure!(answer.is_some() != text.is_some(), "Choose one answer");
-        let policy = ids.starts_with("policy-");
+        let approved = ids.starts_with("policy-") && answer.as_deref() == Some("approve");
         let (engine, file) = (self.engine.clone(), ws.file.clone());
         let (done, answered) = mpsc::channel();
         thread::spawn(move || {
@@ -29,7 +29,7 @@ impl Bridge {
         });
         let answered = answered.recv_timeout(Duration::from_secs(20));
         let said = answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))?;
-        if policy {
+        if approved {
             // What this person approved here again, the app may do again.
             let status = self
                 .engine
