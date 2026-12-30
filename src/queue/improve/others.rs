@@ -69,3 +69,55 @@ impl Others {
         Ok(branches)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_branch_files_keep_their_exact_names() -> Result<()> {
+        let room = tempfile::tempdir()?;
+        let repo = room.path();
+        let git = |args: &[&str]| -> Result<()> {
+            let out = transport::project_git(repo, args, &[], None)?;
+            ensure!(out.success, "git {args:?} failed");
+            Ok(())
+        };
+        git(&["init", "-b", "main"])?;
+        fs::create_dir(repo.join("src"))?;
+        fs::write(repo.join("src/old.rs"), "old\n")?;
+        git(&["add", "src/old.rs"])?;
+        git(&["commit", "-m", "base"])?;
+        git(&["clone", "--bare", ".", "remote.git"])?;
+
+        git(&["checkout", "-b", "other"])?;
+        git(&["mv", "src/old.rs", "src/new.rs"])?;
+        fs::write(repo.join("src/café.rs"), "coffee\n")?;
+        git(&["add", "src/café.rs"])?;
+        git(&["commit", "-m", "rename and add"])?;
+        // A branch with no merge base makes the three-dot diff fail.
+        git(&["checkout", "--orphan", "unrelated"])?;
+        git(&["commit", "-m", "unrelated"])?;
+        git(&["push", "remote.git", "other", "unrelated"])?;
+
+        let ship: Ship = serde_json::from_value(json!({
+            "remote": repo.join("remote.git"), "into": "main"
+        }))?;
+        Tree::detached(repo, "HEAD", |tree| {
+            let mut others = Others::default();
+            others.look(tree, &ship);
+            let area = |file: &str| -> Result<Area> {
+                Ok(serde_json::from_value(json!({
+                    "id": "code", "files": [file], "tests": ["tests/code.rs"],
+                    "test": ["cargo", "test"]
+                }))?)
+            };
+            for file in ["src/café.rs", "src/old.rs", "src/new.rs"] {
+                assert!(others.have(&area(file)?), "missed {file}");
+            }
+            assert!(!others.have(&area("src/untouched.rs")?));
+            assert!(!others.branches.contains_key(&tree.head()?));
+            Ok(())
+        })
+    }
+}
