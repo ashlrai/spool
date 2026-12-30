@@ -168,9 +168,16 @@ spool queue work --all-in --live
 - What was done stays done, and a job that waited is next.
 - A call that was under way keeps its place until its time is over. Then its job is asked
   for again.
-- A [plan](advance.md) goes on only with the same `pool.json`, and with its files in the
-  same place.
+- A [plan](advance.md) and what a [check of yours](discovery.md) found go on only with the
+  same `pool.json`. A plan also needs its files in the same place.
 - What the laptop did after the file was written is not in it.
+
+Back at the laptop, do the same the other way round: end the shift on the other computer,
+write a checkpoint there, and restore it on the laptop. Of each job it takes what changed on
+the other side, and what came to the laptop meanwhile stays. If both did the same job, the
+one that passed stays, and `changed_on_both` names it. Every call counts, wherever it was
+made. You can go on like this, back and forth, and also bring a standby up to date again
+while the laptop still works.
 
 Start only one of the two, or both do the same jobs. While they share the work,
 `spool lease status` says who may write. A blip does not move that lease.

@@ -9,8 +9,9 @@ together with tracker, ID, title, state and link. For each open task that
 carries --label, a draft mission is written to the --out folder from an
 owner-written --template mission: only `goal` gains the task's title and
 text, quoted and bounded, and a relative `root` is adjusted so it still
-names the same project. Nothing is added to the queue and nothing is
-changed in either tracker. Repeating a run writes the same job IDs and
+names the same project. What the task is goes into a file of the same name in
+the folder "from" beside it. Nothing is added to the queue and nothing is
+changed in either tracker: `spool requests` asks the owner about each draft. Repeating a run writes the same job IDs and
 never overwrites a different existing draft.
 """
 
@@ -25,6 +26,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 INPUT_LIMIT = 32 * 1024 * 1024
 TASK_LIMIT = 8192
@@ -71,7 +77,7 @@ def request_json(url, headers, payload):
     req = urllib.request.Request(url, data=body, headers=headers,
                                  method="POST" if body is not None else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as reply:
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=trust()) as reply:
             raw = reply.read(INPUT_LIMIT + 1)
     except urllib.error.HTTPError as exc:  # The response can echo secrets; its number cannot.
         raise Refused(f"fetch failed with HTTP {exc.code}") from exc
@@ -335,6 +341,14 @@ def adjusted_root(mission, template_dir, out_dir):
         return project.as_posix()
 
 
+def origin(task):
+    """What the task is, for whoever decides about its draft."""
+    row = {"version": 1, "kind": "tracker_request",
+           "place": f"{task['tracker'].capitalize()} {task['id']}", "link": task["link"],
+           "request": clean(" ".join(task["title"].split()), TITLE_LIMIT)[0]}
+    return (json.dumps(row, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+
+
 def write_drafts(tasks, args, label):
     template_path = Path(args.template).resolve()
     try:
@@ -359,9 +373,12 @@ def write_drafts(tasks, args, label):
         if file.exists():
             task["status"] = "unchanged" if file.read_bytes() == blob else "conflict"
         else:
-            file.write_bytes(blob)
-            if os.name != "nt":
-                file.chmod(0o600)
+            (out / "from").mkdir(exist_ok=True)
+            # The draft comes last, so none is ever there without its origin.
+            for path, raw in ((out / "from" / file.name, origin(task)), (file, blob)):
+                path.write_bytes(raw)
+                if os.name != "nt":
+                    path.chmod(0o600)
             task["status"] = "written"
     return tasks
 

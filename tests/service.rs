@@ -9,7 +9,8 @@ use std::{
     fs::{self, File},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -173,6 +174,10 @@ esac
 exec "$here/real" "$@"
 "#;
 
+/// Whoever waits for longer than this waits for nothing. It has to be over before the
+/// check itself is, because that one cannot say what it was.
+const LONG: Duration = Duration::from_secs(120);
+
 struct Place(tempfile::TempDir);
 
 impl Place {
@@ -240,8 +245,37 @@ impl Place {
             .args(args);
         command
     }
-    fn run(&self, args: &[&str]) -> std::process::Output {
-        self.command(&self.program(), args).output().unwrap()
+    /// What it said, or all that is known about this place if it does not end.
+    fn output(&self, mut command: Command) -> Output {
+        command.stdin(Stdio::null()).stdout(Stdio::piped());
+        let child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let (pid, (done, ended)) = (child.id().try_into().unwrap(), mpsc::channel());
+        let late = thread::spawn(move || ended.recv_timeout(LONG).is_err() && kill(pid, 9));
+        let out = child.wait_with_output().unwrap();
+        let _ = done.send(());
+        let late = late.join().unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(!late, "{args:?} did not end\n{}", self.known());
+        out
+    }
+    /// One line for each file that says how things stand.
+    fn known(&self) -> String {
+        let (root, own) = (self.0.path(), self.at(".spool"));
+        let jobs = fs::read_dir(root.join("jobs")).into_iter().flatten();
+        let files = jobs.map(|job| job.unwrap().path()).chain([
+            root.join("said"),
+            root.join("ended"),
+            own.join("service.json"),
+            own.join("service.log"),
+        ]);
+        let line = |file: PathBuf| {
+            let name = file.file_name().unwrap().display();
+            format!("{name}: {:?}", fs::read_to_string(&file))
+        };
+        files.map(line).collect::<Vec<_>>().join("\n")
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        self.output(self.command(&self.program(), args))
     }
     fn json(&self, args: &[&str]) -> Value {
         let out = self.run(args);
@@ -274,7 +308,7 @@ impl Place {
     /// What the system does when nobody asks it.
     fn system(&self, what: &str) {
         let tool = self.0.path().join("bin/launchctl");
-        let out = self.command(&tool, &[what]).output().unwrap();
+        let out = self.output(self.command(&tool, &[what]));
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{what}: {err}");
     }
@@ -318,10 +352,9 @@ impl Place {
         fs::read_to_string(self.0.path().join("ended")).unwrap_or_default()
     }
     fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(300);
+        let end = Instant::now() + LONG;
         while !done() {
-            let log = || fs::read_to_string(self.at(".spool/service.log"));
-            assert!(Instant::now() < end, "no {what}: {:?}", log());
+            assert!(Instant::now() < end, "no {what}\n{}", self.known());
             thread::sleep(Duration::from_millis(50));
         }
     }
@@ -707,6 +740,52 @@ fn whoever_stops_the_queue_means_it() {
 }
 
 #[test]
+fn a_round_ends_after_the_call_that_runs_and_the_next_one_goes_on_with_the_job() {
+    let place = Place::new();
+    // The first answer does not pass the check. Each one waits until the test wants it.
+    executable(
+        &place.0.path().join("agents/helper"),
+        &HELPER
+            .replace(
+                "json.load(sys.stdin)",
+                "json.load(sys.stdin)\nturn = len(list(root.glob('call-*'))) + 1",
+            )
+            .replace(r#"(root / "started")"#, r#"(root / f"call-{turn}")"#)
+            .replace(
+                r#"(root / "hold").exists()"#,
+                r#"not (root / f"go-{turn}").exists()"#,
+            )
+            .replace(r#""fixed\n""#, r#""fixed\n" if turn > 1 else "worse\n""#),
+    );
+    let mission = fs::read(place.at("m.json")).unwrap();
+    let mut mission: Value = serde_json::from_slice(&mission).unwrap();
+    mission["attempts"] = json!(2);
+    fs::write(place.at("m.json"), mission.to_string()).unwrap();
+    place.json(&["queue", "add", "m.json", "--id", "job"]);
+    place.start("queue work --live --for-seconds 5");
+    let starts = || {
+        let row = &place.status()["commands"]["queue"];
+        row["starts"].as_u64().unwrap()
+    };
+    place.until("the first call", || place.at("call-1").exists());
+    let first = starts();
+    // By now the time of that round is over.
+    thread::sleep(Duration::from_secs(6));
+    fs::write(place.at("go-1"), "").unwrap();
+    place.until("the second call", || place.at("call-2").exists());
+    assert!(
+        starts() > first,
+        "all other places waited for the whole job"
+    );
+    let row = &place.status()["commands"]["queue"];
+    assert!(row["failed_at"].is_null(), "{row}");
+    fs::write(place.at("go-2"), "").unwrap();
+    place.until("the job", || place.job() == "verified");
+    assert!(!place.at("call-3").exists(), "it began anew");
+    place.end();
+}
+
+#[test]
 fn there_is_never_a_second_supervisor() {
     let place = Place::new();
     let start = |name| {
@@ -878,6 +957,23 @@ fn only_what_can_run_for_long_is_kept() {
     let out = usual.env("TMPDIR", place.0.path()).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("temporary files"));
     assert!(place.entries().is_empty() && !place.at(".spool/service.json").exists());
+}
+
+#[test]
+fn what_people_ask_for_elsewhere_is_looked_for_again() {
+    let place = Place::new();
+    let asked = place.0.path().join("asked");
+    let gh = "#!/bin/sh\necho \"$*\" >> \"$HOME/../asked\"\necho '[]'\n";
+    executable(&place.0.path().join("bin/gh"), gh);
+    // A path of the person begins in the folder where they typed it.
+    place.start("--name wishes requests github o/r --mention m.json");
+    place.until("a look at GitHub", || asked.exists());
+    let row = place.status()["commands"]["wishes"].take();
+    assert_eq!(
+        row["command"], "spool requests github o/r --mention m.json",
+        "{row}"
+    );
+    place.json(&["service", "stop"]);
 }
 
 #[test]

@@ -376,7 +376,7 @@ class Site(unittest.TestCase):
                     self.assertTrue(not part or part in ids, f"{twin}: {link}")
         self.assertLess(len(lists), 50_000)
         self.assertRegex(lists, r"^# Spool\n\n> ")
-        self.assertIn(f"{round(len(full) / 1000)} KB", lists)
+        self.assertIn(f"{round(len(full.encode()) / 1000)} KB", lists)
         for link in re.findall(r"https://[^\s)>\"'`]+", lists):
             self.leads_somewhere(link.rstrip(".,"), HOME)
 
@@ -702,13 +702,16 @@ class Site(unittest.TestCase):
         self.assertEqual(config["functions"]["api/billing/webhook.mjs"]["maxDuration"], 15)
         self.assertEqual(set(config["functions"]), {
             "api/latest-numbers.mjs", "api/latest-stars.mjs", "api/contact.mjs",
-            "api/auth/github.mjs", "api/auth/callback.mjs", "api/auth/signout.mjs",
+            "api/auth/github.mjs", "api/auth/callback.mjs", "api/auth/session.mjs", "api/auth/signout.mjs",
             "api/auth/device/start.mjs", "api/auth/device/poll.mjs", "api/auth/device/approve.mjs",
             "api/account.mjs", "api/account/entitlements.mjs", "api/account/quota.mjs",
             "api/billing/checkout.mjs", "api/billing/portal.mjs", "api/billing/webhook.mjs",
             "api/cloud/device.mjs", "api/cloud/link.mjs", "api/cloud/status.mjs",
             "api/cloud/heartbeat.mjs", "api/cloud/lease.mjs", "api/cloud/checkpoint.mjs",
+            "api/cloud/grants.mjs", "api/cloud/device/token.mjs", "api/cloud/device/confirm.mjs",
         })
+        self.assertEqual(config["functions"]["api/cloud/status.mjs"]["includeFiles"], "cloud/{schema,auth}.sql")
+        self.assertEqual(config["functions"]["api/auth/github.mjs"]["includeFiles"], "cloud/{schema,auth}.sql")
 
         def applies(part, host, accept, query):
             value = {"host": host, "header": accept, "query": query.get(part.get("key"))}[part["type"]]

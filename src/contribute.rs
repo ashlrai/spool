@@ -107,7 +107,7 @@ fn percent(text: &str) -> Result<u8, String> {
     number.ok_or_else(|| "expected a percentage from 1 to 100".into())
 }
 
-fn repository(text: &str) -> Result<String, String> {
+pub(crate) fn repository(text: &str) -> Result<String, String> {
     let part = |name: &str| {
         !matches!(name, "" | "." | "..")
             && !name.starts_with('-')

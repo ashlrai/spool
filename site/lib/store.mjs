@@ -1,5 +1,6 @@
-/** Account store. Production talks to Neon over HTTPS. Tests use memory. */
+/** Account store: any Postgres, and Neon over HTTPS. Tests use memory. */
 import { readFileSync } from 'node:fs'
+import { postgres } from './postgres.mjs'
 
 // Vercel gives a function only the files whose names it can read here. With a name that
 // a loop puts together, no function would start.
@@ -16,10 +17,9 @@ function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
   const oauth = new Map(), codes = new Map(), byUserCode = new Map()
   const entitlements = new Map(), billing = new Map(), factories = new Map(), events = new Set(), limits = new Map()
-  const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map()
+  const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map(), grants = new Map()
   const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
   return {
-    kind: 'memory',
     async ready() {},
     async userByGithub(githubId) { return byGithub.get(String(githubId)) ?? null },
     async userById(id) { return users.get(id) ?? null },
@@ -90,6 +90,7 @@ function memory() {
       if (name === 'factories') return (await this.factories(userId)).length
       return 0
     },
+    async hasEvent(id) { return events.has(id) },
     async takeEvent(id) {
       if (events.has(id)) return false
       events.add(id)
@@ -106,6 +107,9 @@ function memory() {
     },
     async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
     async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
+    async checkpointOf(userId, factoryId) { return checkpoints.get(userId + ':' + factoryId) ?? null },
+    async saveGrant(row) { grants.set(row.grant_id, row) },
+    async grants(userId) { return [...grants.values()].filter(row => row.user_id === userId) },
   }
 }
 
@@ -117,8 +121,7 @@ function neonUrl(databaseUrl) {
 
 function neon(databaseUrl, fetcher) {
   const endpoint = neonUrl(databaseUrl)
-  let ready
-  async function query(text, params = []) {
+  return async (text, params = []) => {
     const response = await fetcher(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': databaseUrl },
@@ -128,10 +131,16 @@ function neon(databaseUrl, fetcher) {
     const body = await response.json()
     return body.rows ?? []
   }
+}
+
+/** Only Neon answers over HTTPS. All others, such as the pooled URL of Supabase, speak Postgres. */
+const isNeon = databaseUrl => new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname.endsWith('.neon.tech')
+
+function tables(query) {
+  let ready
   const one = async (text, params) => (await query(text, params))[0] ?? null
   const seconds = now => Math.floor(now / 1000)
   return {
-    kind: 'neon',
     /** Make the tables that are missing. A new process asks once, and most find them all. */
     async ready() {
       ready ??= (async () => {
@@ -238,6 +247,7 @@ function neon(databaseUrl, fetcher) {
       const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
       return row?.n ?? 0
     },
+    hasEvent: async id => Boolean(await one('SELECT id FROM webhook_events WHERE id = $1', [id])),
     async takeEvent(id) {
       const rows = await query(
         'INSERT INTO webhook_events (id, received_at) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id',
@@ -272,6 +282,15 @@ function neon(databaseUrl, fetcher) {
        ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body`,
       [row.user_id, row.factory_id, row.body],
     ),
+    checkpointOf: (userId, factoryId) => one(
+      'SELECT user_id, factory_id, body FROM checkpoints WHERE user_id = $1 AND factory_id = $2',
+      [userId, factoryId],
+    ),
+    saveGrant: row => query(
+      'INSERT INTO grants (user_id, grant_id, ciphertext, scope) VALUES ($1, $2, $3, $4)',
+      [row.user_id, row.grant_id, row.ciphertext, row.scope],
+    ),
+    grants: userId => query('SELECT user_id, grant_id, ciphertext, scope FROM grants WHERE user_id = $1 ORDER BY grant_id', [userId]),
   }
 }
 
@@ -281,11 +300,12 @@ const opened = new WeakMap()
 export function openStore({ env = process.env, fetcher = fetch, store } = {}) {
   if (store) return store
   if (env.SPOOL_TEST_STORE === 'memory') return memory()
-  if (typeof env.DATABASE_URL !== 'string' || !/^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return null
+  const url = env.DATABASE_URL
+  if (typeof url !== 'string' || !/^postgres(ql)?:\/\//.test(url)) return null
   const known = opened.get(fetcher) ?? new Map()
   opened.set(fetcher, known)
-  if (!known.has(env.DATABASE_URL)) known.set(env.DATABASE_URL, neon(env.DATABASE_URL, fetcher))
-  return known.get(env.DATABASE_URL)
+  if (!known.has(url)) known.set(url, tables(isNeon(url) ? neon(url, fetcher) : postgres(url, { ca: env.DATABASE_CA })))
+  return known.get(url)
 }
 
 export { memory as memoryStore }

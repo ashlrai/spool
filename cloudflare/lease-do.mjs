@@ -1,5 +1,6 @@
 /** One writer lease per factory. A second holder is refused. */
 import {DurableObject} from 'cloudflare:workers'
+import {accept} from './checkpoint.mjs'
 import {apply, empty} from './lease.mjs'
 
 export class Lease extends DurableObject {
@@ -10,6 +11,16 @@ export class Lease extends DurableObject {
     } catch {
       return Response.json({error: 'body'}, {status: 400})
     }
+    if (body.op === 'save_checkpoint') {
+      const checked = accept(body.checkpoint)
+      if (!checked.ok) return Response.json({error: checked.error, key: checked.key}, {status: checked.status})
+      await this.ctx.storage.put('checkpoint', checked.body)
+      return Response.json({stored: true})
+    }
+    if (body.op === 'load_checkpoint') {
+      const checkpoint = (await this.ctx.storage.get('checkpoint')) ?? null
+      return Response.json({checkpoint})
+    }
     const book = (await this.ctx.storage.get('book')) ?? empty()
     const at = Number.isInteger(body.at) ? body.at : Math.floor(Date.now() / 1000)
     const result = apply(book, body, at)
@@ -19,6 +30,7 @@ export class Lease extends DurableObject {
     return Response.json(result.ok ? result.book : {error: result.error}, {status: result.status})
   }
 
+  /** Moves the lease, and starts nothing. A job begins only where a program runs it. */
   async alarm() {
     const book = (await this.ctx.storage.get('book')) ?? empty()
     const at = Math.floor(Date.now() / 1000)
