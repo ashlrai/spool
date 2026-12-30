@@ -446,9 +446,11 @@ class SourceBuild:
                 with package.open("rb") as stream:
                     checksum = hashlib.file_digest(stream, "sha256").hexdigest()
                 sums = checked / "SHA256SUMS"
-                cls.check(sums.is_file() and not sums.is_symlink()
-                          and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
-                          "digest_mismatch")
+                cls.check(sums.is_file() and not sums.is_symlink(), "digest_mismatch")
+                expected = f"{checksum}  Spool.app.zip\n".encode("ascii")
+                with sums.open("rb") as stream:
+                    # One extra byte catches trailing data without reading the rest.
+                    cls.check(stream.read(len(expected) + 1) == expected, "digest_mismatch")
             except OSError as error:
                 raise SourceError("source_build_failed") from error
             staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")

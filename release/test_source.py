@@ -487,7 +487,21 @@ class SourceTests(unittest.TestCase):
     @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
     def test_a_missing_or_corrupt_checksum_file_is_reported_as_a_digest_mismatch(self):
         self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
-        for body in (None, b"\xff"):
+        line = hashlib.sha256(b"package").hexdigest().encode("ascii") + b"  Spool.app.zip\n"
+        opening, reads = Path.open, []
+
+        class CountedSums(io.BufferedReader):
+            def read(self, size=-1):
+                data = super().read(size)
+                reads.append(len(data))
+                return data
+
+        def count_sums(file, mode="r", *args, **kwargs):
+            if file.name == "SHA256SUMS" and mode == "rb":
+                return CountedSums(io.FileIO(file, mode))
+            return opening(file, mode, *args, **kwargs)
+
+        for body in (None, b"\xff", line * 1024):
             def simulate(root, env, argv, reason, timeout, body=body):
                 if "tests/desktop_bundle.py" in argv:
                     folder = Path(argv[-1])
@@ -495,10 +509,12 @@ class SourceTests(unittest.TestCase):
                     (folder / "Spool.app.zip").write_bytes(b"package")
                     if body is not None:
                         (folder / "SHA256SUMS").write_bytes(body)
-            with self.subTest(body=body), patch.object(source.sys, "platform", "darwin"), \
+            with self.subTest(size=len(body) if body is not None else None), \
+                    patch.object(source.sys, "platform", "darwin"), patch.object(Path, "open", count_sums), \
                     patch.object(Builder, "preflight"), patch.object(Builder, "run", side_effect=simulate), \
                     self.assertRaisesRegex(Stop, "digest_mismatch"):
                 Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(reads, [1, len(line) + 1])
         self.assertFalse(self.output.exists())
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
