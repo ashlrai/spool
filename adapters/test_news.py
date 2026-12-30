@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -1054,6 +1055,7 @@ class RequirementsRepairTests(unittest.TestCase):
             patch.object(news, "osv_matches", side_effect=lambda pins, _: [
                 {"PYSEC-fixture"} if pin in self.affected else set() for pin in pins]),
             patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}),
+            patch.object(news, "fetch", side_effect=self.files),
         ):
             mock.start()
             self.addCleanup(mock.stop)
@@ -1066,6 +1068,14 @@ class RequirementsRepairTests(unittest.TestCase):
                                                     "commit", "-qm", "Fixture"]):
             subprocess.run(["git", *args], cwd=self.root, check=True)
 
+    @staticmethod
+    def digest(name, version, kind="whl"):
+        return hashlib.sha256(f"{name}-{version}.{kind}".encode()).hexdigest()
+
+    def files(self, url):
+        name, version = re.fullmatch("https://pypi.org/pypi/([a-z]+)/([0-9.]+)/json", url).groups()
+        return json.dumps({"urls": [{"digests": {"sha256": self.digest(name, version, kind)}} for kind in ("whl", "tar.gz")]})
+
     def pip(self, root, args, **options):
         if args[0] == "git":
             return self.command(root, args, **options)
@@ -1074,7 +1084,9 @@ class RequirementsRepairTests(unittest.TestCase):
         self.assertEqual("-I" in args, args[2] not in ("pytest", "unittest"))
         args = [arg for arg in args if arg != "-I"]
         if args[2] == "venv":
-            (Path(args[3]) / "bin").mkdir(parents=True)
+            self.assertEqual("--clear" in args, Path(args[-1]).exists())
+            shutil.rmtree(args[-1], ignore_errors=True)
+            (Path(args[-1]) / "bin").mkdir(parents=True)
             return subprocess.CompletedProcess(args, 0)
         venv = Path(args[0]).parent.parent
         self.assertEqual(venv.parent, Path(options["env"]["HOME"]))
@@ -1094,6 +1106,15 @@ class RequirementsRepairTests(unittest.TestCase):
                     for name, want in asked for version in self.registry[name] if UvRepairTests.fits(want, version)
                     for need, range_ in self.registry[name][version].items()]
             return subprocess.CompletedProcess(args, 1, ("The conflict is caused by:\n" + "\n".join(said) + "\n").encode())
+        text = "".join((root / file).read_text(encoding="utf-8") for file in args[5::2])
+        for name, version in chosen.items() if "--hash=" in text else ():
+            row = re.search(rf"(?m)^{name}==.*?(?=^\S|\Z)", text, re.S)
+            if not row:
+                return subprocess.CompletedProcess(args, 1, (
+                    "ERROR: In --require-hashes mode, all requirements must have their versions pinned with ==. These do not:\n"
+                    f"    {name}>=1 from https://files.example.invalid/{name}.whl (from direct==2.0.1->-r requirements.txt (line 1))\n").encode())
+            if self.digest(name, version) not in row[0]:
+                return subprocess.CompletedProcess(args, 1, b"ERROR: THESE PACKAGES DO NOT MATCH THE HASHES\n")
         for name, version in chosen.items():
             if name in self.elsewhere:
                 continue
@@ -1147,9 +1168,32 @@ class RequirementsRepairTests(unittest.TestCase):
         self.project("deep==1.0.0\nmiddle==1.0.0\n", **{"requirements.in": "middle<2  # not ready for it\n"})
         repair, = self.repairs()
         self.assertEqual(repair["attempts"][0]["reason"], "requirements.in leaves the fixed version out: middle<2")
-        self.project("deep==1.0.0 \\\n    --hash=sha256:00\n")
+
+    def hashed(self, name, version, note=""):
+        """A requirement as pip-compile and uv write it, with a hash of each file."""
+        return f"{name}=={version}{note} \\\n    --hash=" + " \\\n    --hash=".join(
+            sorted(f"sha256:{self.digest(name, version, kind)}" for kind in ("whl", "tar.gz"))) + "\n"
+
+    def test_a_file_with_hashes_gets_those_of_the_fixed_version(self):
+        text = "middle==1.0.0 --hash=sha256:%s  # one line\n" % self.digest("middle", "1.0.0") + "%s    # via middle\n" + self.hashed("helper", "0.5.0")
+        note = ' ; python_version > "3"'
+        self.project(text % self.hashed("deep", "1.0.0", note))
         repair, = self.repairs()
-        self.assertEqual(repair["attempts"][0]["reason"], "a requirements file with hashes is not supported yet")
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", "1.0.1"))
+        self.assertEqual(news.requirements_file(self.applied(repair)).decode(), text % self.hashed("deep", "1.0.1", note))
+
+    def test_a_package_that_moves_with_the_fix_gets_new_hashes_too_and_a_new_one_is_named(self):
+        self.fixes["deep"] = ["2.0.0"]
+        self.project(self.hashed("deep", "1.0.0") + self.hashed("middle", "1.0.0"))
+        repair, = self.repairs()
+        self.assertEqual((repair["status"], repair["also_changed"]),
+                         ("tested", [{"package": "middle", "from": ["1.0.0"], "to": ["2.0.0"]}]))
+        self.assertEqual(news.requirements_file(self.applied(repair)).decode(), self.hashed("deep", "2.0.0") + self.hashed("middle", "2.0.0"))
+        self.fixes["direct"] = ["2.0.1"]
+        self.project(self.hashed("direct", "1.0.0"))
+        repair, = self.repairs()
+        self.assertEqual(repair["attempts"][0]["reason"],
+                         "the fixed version needs a package that requirements.txt does not name: helper")
 
     def test_a_project_without_pytest_is_tested_with_unittest(self):
         self.project("direct==1.0.0\n", **{"requirements-dev": ""})

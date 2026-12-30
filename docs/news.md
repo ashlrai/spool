@@ -275,7 +275,9 @@ the fixed version, that one moves too, to the newest version that fits. The chec
 new virtual environment with the Python that runs Spool's own scripts. It gets
 `requirements.txt` and, if there is one, `requirements-dev.txt`, `requirements-test.txt` or
 `dev-requirements.txt`. If pytest is among them, Spool runs `python -m pytest`, otherwise
-`python -m unittest discover`. A file with hashes is not repaired yet. If a
+`python -m unittest discover`. In a file with hashes, each version that moves gets the
+hashes of all its files from PyPI, and pip checks them before the tests. If the fixed
+version needs a package that such a file does not name, the report says which. If a
 `requirements.in` leaves the fixed version out, the report says so, because
 `pip-compile` would take the repair back.
 

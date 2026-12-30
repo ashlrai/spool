@@ -3383,6 +3383,8 @@ def uv_project(root):
 
 REQUIREMENT = re.compile(r"""[ \t]*(?P<name>[a-zA-Z0-9](?:[\w.-]*[a-zA-Z0-9])?)[ \t]*(?:\[[^\]]*\][ \t]*)?==[ \t]*"""
                          r"""(?P<version>[^\s;#,*\\]+)[ \t]*(?:;[^#]*?)?(?:--hash=\S+[ \t]*)*(?:(?<=\s)#.*|\\)?[ \t]*""", re.ASCII)
+# The hashes of a requirement, each behind a space or in a line of its own.
+REQUIREMENT_HASHES = re.compile(r"(?:([ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)(?:(?:[ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)*")
 REQUIREMENTS_FOR_TESTS = re.compile(r"(?:(?:dev|tests?)[-_]requirements|requirements[-_](?:dev|tests?))\.txt")
 
 
@@ -3486,8 +3488,11 @@ def requirements_fix(root, workspace, name, version, fixed):
     """Asks for the fixed version and installs it. Only what does not fit together with it moves too."""
     path, raw = root / "requirements.txt", requirements_file(root)
     text, pins, *_ = requirement_pins(raw)
-    if "--hash=" in text:
-        raise ValueError("a requirements file with hashes is not supported yet")
+    whole, every, hashed = text, pins, "--hash=" in text
+    if hashed:
+        # What fits together is found without them. In the end pip checks each one.
+        text, pins, *_ = requirement_pins(REQUIREMENT_HASHES.sub("", text).encode("utf-8"))
+    mark = raw[:len(raw) - len(whole.encode("utf-8"))]
     locked = {row[0]: row[1] for row in pins}
     sources = {file.name: file.read_text(encoding="utf-8") for file in sorted(root.glob("requirements*.in"))}
     tests = sorted(file.name for file in root.iterdir() if REQUIREMENTS_FOR_TESTS.fullmatch(file.name))
@@ -3500,11 +3505,16 @@ def requirements_fix(root, workspace, name, version, fixed):
                 new = new[:sign] + ">=" + new[sign + 2:]
             elif other in versions and (other != name or was == version):
                 new = new[:at] + versions[other] + new[at + len(was):]
-        path.write_bytes(raw[:len(raw) - len(text.encode("utf-8"))] + new.encode("utf-8"))
+        path.write_bytes(mark + new.encode("utf-8"))
 
     def install():
         files = [arg for file in ("requirements.txt", *tests) for arg in ("-r", file)]
-        return pip_command(workspace, root, ["pip", "install", *files], capture=True, errors=True, check=False)
+        # Where one file has hashes, pip wants them of every package that it installs with it.
+        for part in [files] if not hashed else [files[at:at + 2] for at in range(0, len(files), 2)]:
+            result = pip_command(workspace, root, ["pip", "install", *part], capture=True, errors=True, check=False)
+            if result.returncode:
+                break
+        return result
 
     repair_command(root, [sys.executable, "-I", "-m", "venv", str(workspace / "venv")])
     loose = set()
@@ -3536,8 +3546,24 @@ def requirements_fix(root, workspace, name, version, fixed):
             other, want = pypi_name(asked[1]), asked[2].strip()
             if other in moved and want and not pypi_allows(want, moved[other]):
                 raise ValueError(f"{file} leaves the fixed version out: {other}{want}")
-    if loose and (result := install()).returncode:
-        raise ValueError(f"pip install exited {result.returncode}")
+    if hashed:
+        for other, was, at in reversed(every):
+            if other not in moved or other == name and was != version:
+                continue
+            end = at + len(was)
+            row = REQUIREMENT_HASHES.search(whole, end)
+            if row and "\n" not in whole[end:row.start()]:
+                files = json.loads(fetch(f"https://pypi.org/pypi/{other}/{moved[other]}/json"))["urls"]
+                hashes = sorted({file["digests"]["sha256"] for file in files})
+                whole = whole[:row.start()] + "".join(f"{row[1]}--hash=sha256:{one}" for one in hashes) + whole[row.end():]
+            whole = whole[:at] + moved[other] + whole[end:]
+        path.write_bytes(mark + whole.encode("utf-8"))
+        # pip does not check what is there already.
+        repair_command(root, [sys.executable, "-I", "-m", "venv", "--clear", str(workspace / "venv")])
+    if (loose or hashed) and (result := install()).returncode:
+        new = re.search(rb"must have their versions pinned with ==[^:]*:\s*([\w.-]+)", result.stdout)
+        raise ValueError(f"the fixed version needs a package that requirements.txt does not name: {pypi_name(new[1].decode('ascii'))}"
+                         if new else f"pip install exited {result.returncode}")
     pins = [requirements_versions(file)[0] for file in (raw, path.read_bytes())]
     no_step_back(*pins, "PyPI")
     if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "PyPI"):
