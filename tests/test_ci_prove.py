@@ -126,6 +126,22 @@ class ProveTests(unittest.TestCase):
             with self.subTest(path):
                 self.assertEqual(ci_prove.check_of(path, GROUPS), check)
 
+    def test_a_test_that_names_a_helper_can_be_the_check_of_another_group(self):
+        groups = [dict(id=name, each="t/{name}.spec.ts", naming=naming, run=["true"])
+                  for name, naming in (("page", "!t/server.ts"), ("whole", "t/server.ts"))]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "t").mkdir()
+            for text, check in {
+                "import { calm } from './tools'\n// The server\nserver()\n": "page/look",
+                "import { calm } from './tools'\nimport { start } from './server'\n": "whole/look",
+                "import { start } from './server.ts'\n": "whole/look",
+                "import { start } from './server-tools'\n": "page/look",
+                "open('t/server.ts')\n": "whole/look",
+            }.items():
+                with self.subTest(text):
+                    (Path(folder) / "t/look.spec.ts").write_text(text, encoding="utf-8")
+                    self.assertEqual(ci_prove.check_of("t/look.spec.ts", groups, Path(folder)), check)
+
 
 if __name__ == "__main__":
     unittest.main()

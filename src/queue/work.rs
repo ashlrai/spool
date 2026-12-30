@@ -692,9 +692,13 @@ fn prepare(
                 next.why = Some(BUSY.into());
                 queue.replace(e, &next, None, None)?;
             }
-            cache
-                .blocked
-                .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
+            let mut blocked = Blocked::new(&engine, ledger, at, at + 30);
+            let away = |(id, seen): &(&String, &health::Observation)| {
+                !seen.ready() && engine.allowed(id).is_ok()
+            };
+            let away = cache.live.iter().filter(away);
+            blocked.away = away.map(|(id, _)| id.clone()).collect();
+            cache.blocked.insert(e.id.clone(), blocked);
             return Ok(None);
         };
         let (history, desk) = (&cache.history, &mut cache.desk);
@@ -790,12 +794,27 @@ struct Checks {
     desk: Desk,
 }
 
+impl Checks {
+    /// Whoever nobody could take without a worker that this round sees ready again is
+    /// looked at anew. Returns those that the round has already passed by.
+    fn wake(&mut self, passed: &mut Vec<Entry>) -> Vec<Entry> {
+        self.blocked
+            .retain(|_, wait| !health::back(&wait.away, &self.live));
+        let still = |e: &Entry| self.blocked.contains_key(&e.id);
+        let (rest, woken) = std::mem::take(passed).into_iter().partition(still);
+        *passed = rest;
+        woken
+    }
+}
+
 // For unclaimed work, only changes to a possible recipient can lift a block.
 // Include projected debits and slots. An already-passing peer releases its
 // slot without changing the durable ledger at all.
 struct Blocked {
     /// Set when the job could start, but waits for a better agent.
     waits: Option<Waits>,
+    /// Who may take it, but was signed out or out of reach when nobody could.
+    away: BTreeSet<String>,
     until: u64,
     off: BTreeSet<String>,
     uses: crate::share::Choices,
@@ -857,6 +876,7 @@ impl Blocked {
             .fold(latest, u64::min);
         Self {
             waits: None,
+            away: BTreeSet::new(),
             until,
             off: ledger.off.clone(),
             uses: ledger.uses.clone(),
@@ -1855,6 +1875,7 @@ fn consume(
                             || queue.stopping()?)
                     };
                     let mut jobs = jobs.into_iter();
+                    let mut passed = Vec::new();
                     while let Some(e) = jobs.next() {
                         if room(&active) == 0 || interrupted()? {
                             break;
@@ -1906,6 +1927,7 @@ fn consume(
                             if let Some(Waits { group, work, .. }) = &wait.waits {
                                 *cache.desk.waiting.entry(group.clone()).or_default() += work;
                             }
+                            passed.push(e);
                             continue;
                         }
                         if e.status == Status::Paused
@@ -1933,9 +1955,23 @@ fn consume(
                             && e.units == 0
                             && e.binding.is_none()
                             && e.identity.revises.is_none();
-                        let Some(task) =
-                            prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?
-                        else {
+                        let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
+                        // This job made the round ask a worker. Those before it that
+                        // waited for the answer go first.
+                        let woken = cache.wake(&mut passed);
+                        let task = if woken.is_empty() {
+                            task
+                        } else {
+                            let again = task.is_some().then(|| e.clone());
+                            jobs = woken
+                                .into_iter()
+                                .chain(again)
+                                .chain(jobs)
+                                .collect::<Vec<_>>()
+                                .into_iter();
+                            None
+                        };
+                        let Some(task) = task else {
                             // A stale blocked or paused input can release its
                             // discovery path without freeing a backlog slot.
                             // Rechecking an unchanged block must not wake a scan.
