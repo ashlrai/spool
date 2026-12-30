@@ -118,6 +118,8 @@ export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
   may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
+  /** Why each idle place stands idle, by the key in `src/flow/places.rs`. Working places are left out. */
+  idle_why?:Record<string,string>
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; away?:Job[]; awake?:Awake

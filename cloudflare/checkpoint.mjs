@@ -8,8 +8,8 @@ const known = /^(head|(jobs|runs|plans|registered)\/[\w.-]{1,200})$/
 const PIECE = 500_000
 /** One call to the storage takes 128 keys. */
 const KEYS = 128
-/** About how much one answer holds. */
-const MUCH = 4_000_000
+/** About how much one answer holds. The site passes on 4.5 MB, and a text can get longer on its way. */
+const MUCH = 2_000_000
 
 const refuse = (status, error, more) => ({status, body: {error, ...more}})
 const keysOf = ([hash, pieces]) => Array.from({length: pieces}, (_, at) => `part:${hash}:${at}`)

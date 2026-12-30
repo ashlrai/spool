@@ -177,8 +177,12 @@ def stamp(value):
     return int(seconds), int(micros)
 
 
-def pages(token, method, params):
-    """Every page of one read method, following each next_cursor at most once."""
+def pages(token, method, params, most=None):
+    """Every page of one read method, following each next_cursor at most once.
+
+    With `most` it is enough once that many are there. Without it, more than
+    4096 are refused.
+    """
     rows, seen, cursor = [], set(), ""
     while cursor not in seen:
         seen.add(cursor)
@@ -195,7 +199,7 @@ def pages(token, method, params):
         nxt = (meta or {}).get("next_cursor")
         check((nxt in (None, "") or isinstance(nxt, str))
               and data.get("has_more") in (None, True, False))
-        if data.get("has_more") is not True:
+        if data.get("has_more") is not True or most and len(rows) >= most:
             break
         check(nxt and nxt not in seen and len(rows) <= 4096, "too_many_messages")
         cursor = nxt
@@ -204,13 +208,16 @@ def pages(token, method, params):
 
 
 def fetch(token, workspace, channel, state):
-    """The channel's new messages and the new replies of every thread it knows."""
+    """The channel's new messages, the new replies of every thread it knows, and
+    from where to go on."""
     user = connect(token, workspace, channel)
     cursor = state["cursor"]
     call = {"channel": channel, "limit": 100}
     if cursor is not None:
         call.update(oldest=cursor, inclusive="false")
-    rows = pages(token, "conversations.history", call)
+    # Slack gives the newest first. The first look begins there, and one after a
+    # long pause ends somewhere, or a busy channel could never be read at all.
+    rows = pages(token, "conversations.history", call, 4000 if cursor else 100)
     threads = set(state["threads"])
     for row in rows:
         ts = row.get("ts")
@@ -233,7 +240,10 @@ def fetch(token, workspace, channel, state):
                 found.append(reply)
     for row in found:
         row["channel"] = channel
-    return user, found, threads
+    # Not from the newest reply: whoever wrote in the channel while the threads were
+    # read is older than that one. A reply that is read twice gives one draft.
+    latest = max([row["ts"] for row in rows] + [cursor or "0.0"], key=stamp)
+    return user, found, threads, latest if latest != "0.0" else None
 
 
 ESCAPED = {"&lt;": "<", "&gt;": ">", "&amp;": "&"}
@@ -356,7 +366,7 @@ def root_from(template, here, drafts):
         return root
     project = (here / root).resolve()
     try:
-        return Path(os.path.relpath(project, drafts)).as_posix()
+        return Path(os.path.relpath(project, drafts.resolve())).as_posix()
     except ValueError:  # Another drive on Windows.
         return project.as_posix()
 
@@ -448,16 +458,12 @@ def main(argv=None):
         state = load_state(cfg.state)
         if args.fetch:
             token = os.getenv("SPOOL_SLACK_TOKEN")
-            user, rows, threads = fetch(token, cfg.workspace, cfg.channel, state)
+            user, rows, threads, state["cursor"] = fetch(token, cfg.workspace, cfg.channel, state)
             if cfg.bot is None:
                 cfg.bot = user
             else:
                 check(cfg.bot == user, "different_sender")
             state["threads"] = sorted(threads, key=stamp, reverse=True)[:THREAD_LIMIT]
-            latest = max((row["ts"] for row in rows), key=stamp, default=None)
-            if latest is not None and (state["cursor"] is None
-                                       or stamp(latest) > stamp(state["cursor"])):
-                state["cursor"] = latest
         else:
             rows = stdin_rows()
         report = process(rows, cfg, state, cfg.drafts)

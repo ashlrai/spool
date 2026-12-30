@@ -153,7 +153,15 @@ fn the_parts_of_a_checkpoint_follow_every_change() -> Result<()> {
     };
     let old = |name: &str| {
         let hour = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        fs::File::open(state.join(name)).and_then(|folder| folder.set_modified(hour))
+        let mut folder = fs::File::options();
+        folder.read(true);
+        // Windows opens a folder only with FILE_FLAG_BACKUP_SEMANTICS, and then needs write
+        // access to set its time.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(folder.write(true), 0x0200_0000);
+        folder
+            .open(state.join(name))
+            .and_then(|folder| folder.set_modified(hour))
     };
     for id in ["one", "two"] {
         write(&format!("queue/jobs/{id}/mission.json"), "{}")?;

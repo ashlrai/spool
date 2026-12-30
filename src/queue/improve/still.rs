@@ -17,6 +17,13 @@ pub(crate) fn any(state: &Path) -> bool {
     folders.flatten().any(|folder| running(&folder.path()))
 }
 
+/// How many open issues with the label of a loop wait for a worker.
+pub(crate) fn waiting_issues(state: &Path) -> usize {
+    let mut loops = Loops::default();
+    let _ = loops.look(state);
+    loops.issues()
+}
+
 /// How many changes landed since then, of all loops here.
 pub(super) fn landed(state: &Path, since: u64) -> usize {
     let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
@@ -82,7 +89,7 @@ impl Loops {
             rows.push(row((ROUND, round)));
             if let Some((_, progress)) = self.0.get(&dir) {
                 rows.extend(landing(progress).map(|found| row((LANDING, found))));
-                rows.extend(ship::still(&progress.delivery).map(row));
+                rows.extend(ship::still(&progress.delivery).into_iter().map(row));
             }
         }
         rows

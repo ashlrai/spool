@@ -23,7 +23,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
-pub(crate) use keep::{asks, begin, go_on, off, pause, program, text};
+pub(crate) use keep::{asks, begin, go_on, lasting, off, pause, program, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -684,16 +684,16 @@ fn maintain(
             for (id, from, to, row) in rows {
                 let left = |status: &str| json!({"status":status,"tool":id,"host":host});
                 let result = if busy {
-                    left("deferred")
+                    Ok(left("deferred"))
                 } else {
                     tools::apply(state, pool, host, id, [from, to], Some(row), false)
-                        .unwrap_or_else(|_| left("held"))
                 };
-                let stop = matches!(
-                    result["status"].as_str(),
-                    Some("held" | "failed" | "unknown")
-                );
-                actions.push(result);
+                // What went wrong just now can go wrong for the next one too. One that is held
+                // since an earlier pass was not touched, and would stop the others for good.
+                let stop = result.as_ref().map_or(true, |done| {
+                    matches!(done["status"].as_str(), Some("failed" | "unknown"))
+                });
+                actions.push(result.unwrap_or_else(|_| left("held")));
                 if stop {
                     break;
                 }

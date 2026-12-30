@@ -347,7 +347,9 @@ never printed again.
 2. The person signs in on the website if needed and confirms `user_code`.
 3. The CLI polls until the API returns a `device_token` or the code expires.
 4. Linking a factory sends the token, a factory id the CLI creates, and the
-   pool hash. The API records the link. It does not receive the vault.
+   pool hash. The API records the link. It does not receive the vault. The
+   factory stays with the account that linked it first, and the API answers
+   `taken` to every other one.
 5. Status reports the user, the entitlement, whether this factory is linked,
    who holds the lease, and the last heartbeat.
 
@@ -365,6 +367,7 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `GET` | `/api/cloud/status` | device token | user, entitlement, link, lease |
 | `POST` | `/api/cloud/heartbeat` | device token | refresh this host's beat |
 | `POST` | `/api/cloud/lease` | device token | claim or renew the writer lease |
+| `POST` | `/api/cloud/writer` | device token | pass a beat or checkpoint to the cloud lease |
 | `POST` | `/api/cloud/checkpoint` | device token | store an allowlisted checkpoint |
 | `GET` | `/api/billing/usage` | session cookie | live meters, cap, projection |
 | `POST` | `/api/billing/checkout` | session cookie | Checkout URL for a plan or pack |
@@ -450,9 +453,11 @@ standby URL` gives the factory a name and keeps the address and the token in
 the Spool home, because a service that starts with the system has no
 variables. With `--for NAME` a second computer joins as the standby. Each side
 then beats every 5 seconds, and [takes turns](three-macs.md#let-that-happen-by-itself)
-with the commands that work on the queue. Without that, `SPOOL_LEASE_URL` and
-`SPOOL_LEASE_TOKEN` say the same for one run, with the factory id from `spool
-cloud login`. The `spool lease` commands ask the same lease, and only that lease
+with the commands that work on the queue. Without that, a computer that
+is signed in with `spool cloud login` is the laptop of its factory. It asks the
+site, which passes each question to the lease, so it needs no token of the lease.
+`SPOOL_LEASE_URL` and `SPOOL_LEASE_TOKEN` talk to the Worker directly for one
+run. The `spool lease` commands ask the same lease, and only that lease
 decides then, by its own clock. While it does not answer, they start nothing.
 
 The lease keeps the checkpoint of its holder in parts, one for each job, run and

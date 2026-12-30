@@ -819,6 +819,7 @@ SERVICES = dict(telegram=Telegram, discord=Discord, slack=Slack, email=Email)
 
 
 def deliver(link, row, ended):
+    """Whether a reply arrived. None if there was none, or if nobody can know."""
     if "ack" in row:
         confirm = getattr(link, "confirm", None)
         if confirm:
@@ -828,8 +829,10 @@ def deliver(link, row, ended):
     for attempt in range(3):
         try:
             if row.get("typing"):
-                return link.typing(row["chat"])
-            return link.send(row["chat"], text, row.get("reply") or "")
+                link.typing(row["chat"])
+                return None
+            link.send(row["chat"], text, row.get("reply") or "")
+            return True
         except Trouble as e:
             # Sending twice is worse than not sending, so only a service
             # that said "later" is asked again.
@@ -838,7 +841,7 @@ def deliver(link, row, ended):
                 return None
             if state != "slow_down" or attempt == 2:
                 say(event="trouble", state=state)
-                return None
+                return False
             if ended.wait(e.wait):
                 return None
             # Parts that already arrived are not sent again.
@@ -852,6 +855,16 @@ def serve(setup):
     link = SERVICES[setup["service"]](setup)
     outbox, ended = queue.Queue(), threading.Event()
     opened, failed = threading.Event(), False
+    # Which way does not work right now, and what it said when it opened.
+    down, about = set(), {}
+
+    def works(way):
+        # Without this somebody would read of an old trouble until the next start.
+        if way in down:
+            down.discard(way)
+            if not down:
+                # The chat was greeted already.
+                say(event="ready", **dict(about, chat=None))
 
     def listen():
         for line in sys.stdin:
@@ -882,7 +895,11 @@ def serve(setup):
             opened.wait()
             if failed:
                 return
-            deliver(link, row, ended)
+            arrived = deliver(link, row, ended)
+            if arrived:
+                works("send")
+            elif arrived is False:
+                down.add("send")
 
     if not setup.get("check"):
         poster = threading.Thread(target=post, daemon=True)
@@ -895,7 +912,8 @@ def serve(setup):
             try:
                 tried = True
                 if not opened.is_set():
-                    about = link.open()
+                    about.update(link.open())
+                    down.discard("read")
                     say(event="ready", **about)
                     if setup.get("check"):
                         return
@@ -905,14 +923,17 @@ def serve(setup):
                         say(event="cursor", cursor=row["cursor"])
                     else:
                         say(event="message", **dict(row, text=row["text"][:TEXT]))
+                works("read")
                 ended.wait(link.pause)
             except Trouble as e:
                 say(event="trouble", state=str(e))
+                down.add("read")
                 if setup.get("check") or str(e) in ("bad_secret", "bad_person"):
                     return
                 ended.wait(e.wait)
             except STRANGE:
                 say(event="trouble", state="unexpected_reply")
+                down.add("read")
                 if setup.get("check"):
                     return
                 ended.wait(30)

@@ -18,8 +18,11 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// How long the service takes the code of a sign-in.
+const CODE: Duration = Duration::from_secs(600);
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -55,9 +58,12 @@ enum Action {
 pub(crate) struct Lease {
     url: String,
     token: String,
-    factory: String,
+    pub factory: String,
     /// Which of the two this computer is.
     pub host: String,
+    /// It is asked through the site, by an account that is signed in.
+    #[serde(skip)]
+    pub site: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -220,6 +226,9 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
 
 fn login() -> Result<Value> {
     let start = call("POST", "/api/cloud/device", None, Some(&json!({})))?;
+    if start["error"] == "slow_down" {
+        bail!("Spool Cloud gets many sign-ins just now. Try again in a minute");
+    }
     let device = start["device_code"]
         .as_str()
         .context("the cloud API gave no device code")?;
@@ -228,13 +237,21 @@ fn login() -> Result<Value> {
     let interval = start["interval"].as_u64().unwrap_or(1).max(1);
     // The person needs the short code. The device code stays off the reply.
     eprintln!("Open {page} and confirm {user}");
-    for _ in 0..60 {
-        let answer = call(
-            "POST",
-            "/api/cloud/device/token",
-            None,
-            Some(&json!({"device_code": device})),
-        )?;
+    let end = Instant::now() + CODE;
+    let mut lost = None;
+    while Instant::now() < end {
+        let body = json!({"device_code": device});
+        // The person confirms it in a browser meanwhile. One answer that is lost, on a
+        // train for example, does not undo that.
+        let answer = match call("POST", "/api/cloud/device/token", None, Some(&body)) {
+            Ok(answer) => answer,
+            Err(error) => {
+                lost = Some(error);
+                thread::sleep(Duration::from_secs(interval));
+                continue;
+            }
+        };
+        lost = None;
         if let Some(token) = answer["device_token"].as_str() {
             let mut saved = load().unwrap_or_default();
             saved.token = token.to_owned();
@@ -246,31 +263,44 @@ fn login() -> Result<Value> {
         if error == "expired" {
             bail!("the device code expired; run spool cloud login again");
         }
+        // It gets too many questions, or its database is away for a moment. That passes.
+        let waits = ["", "authorization_pending", "slow_down", "unavailable"];
         ensure!(
-            error == "authorization_pending" || error.is_empty(),
+            waits.contains(&error),
             "the cloud API refused the device login"
         );
         thread::sleep(Duration::from_secs(interval));
     }
-    bail!("the device login was not confirmed")
+    match lost {
+        Some(error) => Err(error),
+        None => bail!("the device login was not confirmed"),
+    }
+}
+
+/// What a signed-in computer asks for. The service says no with a word.
+fn ask(method: &str, path: &str, saved: &Saved, body: Option<&Value>) -> Result<Value> {
+    let answer = call(method, path, Some(&saved.token), body)?;
+    match answer["error"].as_str() {
+        None => Ok(answer),
+        Some("signed_out") => bail!(
+            "Spool Cloud does not know this computer any more. Sign in again with spool cloud login"
+        ),
+        Some(error) => bail!("Spool Cloud refused that: {error}"),
+    }
 }
 
 fn link(pool: &Pool) -> Result<Value> {
     let mut saved = load()?;
     let id = factory_id(&mut saved)?;
     keep(&saved)?;
-    let answer = call(
-        "POST",
-        "/api/cloud/link",
-        Some(&saved.token),
-        Some(&json!({"factory_id": id, "pool_sha256": hash(pool)?})),
-    )?;
+    let body = json!({"factory_id": id, "pool_sha256": hash(pool)?});
+    let answer = ask("POST", "/api/cloud/link", &saved, Some(&body))?;
     Ok(without_token(answer))
 }
 
 fn status() -> Result<Value> {
     let saved = load()?;
-    let answer = call("GET", "/api/cloud/status", Some(&saved.token), None)?;
+    let answer = ask("GET", "/api/cloud/status", &saved, None)?;
     let clean = without_token(answer);
     let text = clean.to_string();
     ensure!(
@@ -326,6 +356,7 @@ fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Va
         token,
         factory,
         host,
+        site: false,
     };
     // Better to hear now that it is out of reach than from the service later.
     let book = lease.ask(&json!({"op": "status"}))?;
@@ -351,36 +382,44 @@ fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Va
 }
 
 impl Lease {
-    /// What was kept for this factory, or what the variables say.
+    /// What the variables say, or what was kept for this factory. Without either, an account
+    /// that is signed in has a lease at the site.
     pub(crate) fn load(state: &Path) -> Result<Option<Self>> {
-        let Some(url) = env::var("SPOOL_LEASE_URL")
-            .ok()
-            .filter(|url| !url.is_empty())
-        else {
-            // Without a home folder nothing was kept.
-            let Ok(path) = lease_path(state) else {
-                return Ok(None);
-            };
-            return match fs::read(path) {
-                Ok(raw) => serde_json::from_slice(&raw)
-                    .context("what is kept about the cloud lease is unreadable")
-                    .map(Some),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(err) => Err(err.into()),
-            };
+        let url = env::var("SPOOL_LEASE_URL").unwrap_or_default();
+        let direct = !url.is_empty();
+        // Without a home folder nothing was kept.
+        if !direct && let Ok(path) = lease_path(state) {
+            match fs::read(path) {
+                Ok(raw) => {
+                    return serde_json::from_slice(&raw)
+                        .context("what is kept about the cloud lease is unreadable")
+                        .map(Some);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let mut saved = match load() {
+            Err(_) if !direct => return Ok(None),
+            saved => saved?,
         };
-        let token = env::var("SPOOL_LEASE_TOKEN")
-            .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
-        let mut saved = load()?;
         if saved.factory_id.is_empty() {
             factory_id(&mut saved)?;
             keep(&saved)?;
         }
+        let (url, token) = if direct {
+            let token = env::var("SPOOL_LEASE_TOKEN")
+                .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
+            (url, token)
+        } else {
+            (origin(), saved.token)
+        };
         Ok(Some(Self {
             url,
             token,
             factory: saved.factory_id,
             host: HOSTS[0].into(),
+            site: !direct,
         }))
     }
 
@@ -397,11 +436,14 @@ pub(crate) struct Line(Option<(Child, BufReader<ChildStdout>)>);
 
 impl Line {
     pub(crate) fn ask(&mut self, lease: &Lease, action: &Value) -> Result<Value> {
-        let url = format!(
-            "{}/lease/{}",
-            lease.url.trim_end_matches('/'),
-            lease.factory
-        );
+        let base = lease.url.trim_end_matches('/');
+        let mut action = action.clone();
+        let url = if lease.site {
+            action["factory_id"] = json!(lease.factory);
+            format!("{base}/api/cloud/writer")
+        } else {
+            format!("{base}/lease/{}", lease.factory)
+        };
         let raw = if url.starts_with("https://") {
             let asked = json!({"url": url, "token": lease.token, "body": action});
             let said = self.pass(&asked);
@@ -410,7 +452,7 @@ impl Line {
             }
             said?
         } else {
-            http("POST", &url, Some(&lease.token), Some(action))?
+            http("POST", &url, Some(&lease.token), Some(&action))?
         };
         let value: Value =
             serde_json::from_str(&raw).context("the cloud lease did not answer with JSON")?;
@@ -419,9 +461,16 @@ impl Line {
             "the cloud lease reply must not print the lease token"
         );
         match value.get("error").and_then(Value::as_str) {
+            Some("signed_out") if lease.site => {
+                bail!("nobody is signed in any more. Sign in again with spool cloud login")
+            }
             Some("signed_out") => bail!("the cloud lease does not take this token"),
+            Some("unavailable") => bail!("the cloud has no lease now"),
+            Some("lease_timeout") => bail!("the cloud lease did not answer"),
+            Some("unlinked") => bail!("this factory is not linked yet. Say spool cloud link"),
             Some(error) => bail!("{error}"),
-            None => Ok(value),
+            None if value.is_object() => Ok(value),
+            None => bail!("the cloud lease gave a broken answer"),
         }
     }
 
@@ -491,9 +540,44 @@ for asked in sys.stdin:
     print(json.dumps(ask(json.loads(asked))), flush=True)
 "#;
 
-/// Post one lease action to the Cloudflare Worker, if this computer shares a lease.
-/// The device token is not used here, and the token of the lease is never printed.
+/// One question to the lease in the cloud, if this computer has one. No token is ever printed.
 pub fn post_lease(state: &Path, action: Value) -> Result<Option<Value>> {
     let lease = Lease::load(state)?;
     lease.map(|lease| lease.ask(&action)).transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn what_the_service_says_with_an_error_status_is_an_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // The same program talks to both. A certificate is all that is missing here.
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        let service = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let head = BufReader::new(stream.try_clone().unwrap()).lines();
+            let asked: Vec<_> = head
+                .map_while(Result::ok)
+                .take_while(|l| !l.is_empty())
+                .collect();
+            let body = r#"{"error":"authorization_pending"}"#;
+            let size = body.len();
+            let head = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: ";
+            write!(stream, "{head}{size}\r\n\r\n{body}").unwrap();
+            asked
+        });
+        let said = https("GET", &url, Some("abc"), None).unwrap();
+        assert_eq!(said, r#"{"error":"authorization_pending"}"#);
+        let asked = service.join().unwrap();
+        assert!(
+            asked.contains(&"Authorization: Bearer abc".into()),
+            "{asked:?}"
+        );
+    }
 }

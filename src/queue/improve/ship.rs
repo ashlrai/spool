@@ -265,6 +265,9 @@ pub struct Delivery {
     /// A merged commit whose follow-up has not finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     then: Option<String>,
+    /// That follow-up failed when it ran last. `why` is about the open request, if there is one.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    fails: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     released: Option<String>,
     /// The last merge with nothing left to do, and when that was so.
@@ -351,21 +354,22 @@ impl Delivery {
     }
 }
 
-/// What of a delivery can stand still.
-pub fn still(d: &Delivery) -> Option<(&'static str, crate::still::Event)> {
+/// What of a delivery can stand still: what follows a merge, and the open request.
+pub fn still(d: &Delivery) -> Vec<(&'static str, crate::still::Event)> {
     use crate::still::{Event, RELEASE, REQUEST, known};
-    if d.then.is_some() {
-        // The rest of it is where its log is.
-        let failed = d.why.as_ref().is_some_and(|why| why.starts_with(FOLLOW_UP));
-        return failed.then(|| {
-            let does = "Spool runs it again every five minutes.";
-            let commit = json!(d.then);
-            let event = Event {
-                evidence: known([("commit", commit)]),
-                ..Event::new("the command in `then` failed", does)
-            };
-            (RELEASE, event)
-        });
+    let mut rows = vec![];
+    // That names a log on this computer. The rest is about the request.
+    let (follow_up, why_open) = match d.why.as_deref() {
+        Some(why) if why.starts_with(FOLLOW_UP) => (true, None),
+        why => (false, why),
+    };
+    if d.then.is_some() && (d.fails || follow_up) {
+        let does = "Spool runs it again every five minutes.";
+        let event = Event {
+            evidence: known([("commit", json!(d.then))]),
+            ..Event::new("the command in `then` failed", does)
+        };
+        rows.push((RELEASE, event));
     }
     let (why, does) = match d.stage {
         Stage::Checking => (
@@ -376,15 +380,16 @@ pub fn still(d: &Delivery) -> Option<(&'static str, crate::still::Event)> {
             "a check fails there",
             "Spool asked for a repair of what fails there.",
         ),
-        Stage::Idle | Stage::Closed => return None,
+        Stage::Idle | Stage::Closed => return rows,
     };
     let key = d.number.map(|number| format!("-{number}"));
     let row = Event {
         key: key.unwrap_or_default(),
         evidence: known([("request", json!(d.number)), ("stage", json!(d.stage))]),
-        ..Event::new(why, does).said("GitHub", d.why.as_deref())
+        ..Event::new(why, does).said("GitHub", why_open)
     };
-    Some((REQUEST, row))
+    rows.push((REQUEST, row));
+    rows
 }
 
 /// What only this process knows.
@@ -1145,7 +1150,13 @@ impl<'a> Hub<'a> {
                 let found = self.tree.test_change(said, &range, own())?;
                 let found = match found {
                     Some(found) => Some(found),
-                    None => self.tree.pointed(said, &head, own())?,
+                    None => {
+                        let since = self
+                            .tree
+                            .text(&["merge-base", &base, &head])
+                            .unwrap_or_else(|_| base.to_owned());
+                        self.tree.pointed(said, &head, &since, own())?
+                    }
                 };
                 if let Some(change) = found {
                     d.exclude(Out {
@@ -1455,7 +1466,7 @@ impl<'a> Hub<'a> {
         for check in bad {
             for (id, said) in self.faults(check) {
                 let made = made.iter().map(|(c, _)| c);
-                if let Some(change) = self.tree.pointed(&said, &d.commit, made)? {
+                if let Some(change) = self.tree.pointed(&said, &d.commit, &base, made)? {
                     out.push(Out {
                         change: change.clone(),
                         why: why(named(check), &said),
@@ -2056,9 +2067,11 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         d.released = Some(commit.clone());
         d.last = Some((commit, store::now()));
         d.why = None;
+        d.fails = false;
     } else {
         let log = dir.join("shipped.log");
         d.why = Some(format!("{FOLLOW_UP}: see {}", log.display()));
+        d.fails = true;
         watch.next = Some(Instant::now() + RETRY);
     }
 }

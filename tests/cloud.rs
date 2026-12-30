@@ -158,6 +158,16 @@ fn serve(seen: Arc<Mutex<Vec<Value>>>) -> String {
                 )
             } else if text.starts_with("POST /api/cloud/link") {
                 (200, json!({"linked": true}))
+            } else if text.starts_with("POST /api/cloud/writer") {
+                if text.contains(&format!("Bearer {TOKEN}")) {
+                    (
+                        200,
+                        json!({"holder": "laptop", "epoch": 1, "checkpoint": false, "at": 100,
+                            "last_beat": 100, "other": 0, "stored": true}),
+                    )
+                } else {
+                    (401, json!({"error": "signed_out"}))
+                }
             } else {
                 (
                     200,
@@ -408,4 +418,150 @@ fn a_laptop_beat_reaches_the_cloud_lease_and_hides_the_token() {
             .any(|body| body["op"] == "beat" && body["host"] == "laptop"),
         "{bodies:?}"
     );
+}
+
+#[test]
+fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() {
+    let factory = Factory::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let url = serve(seen.clone());
+    let login = login_after_confirm(&factory, &url, Some(COOKIE));
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let pool = factory.dir.path().join("pool.json");
+    let state = factory.dir.path().join(".spool");
+    fs::create_dir_all(state.join("queue")).unwrap();
+    let book = json!({
+        "version": 1,
+        "program": SPOOL,
+        "commands": {
+            "usage": {
+                "args": ["usage", "--watch", "60"],
+                "seconds": 0,
+                "folder": factory.dir.path(),
+                "pool": pool,
+                "turn": 1
+            }
+        }
+    });
+    fs::write(state.join("service.json"), book.to_string()).unwrap();
+    let mut service = Command::new(SPOOL)
+        .arg("--pool")
+        .arg(&pool)
+        .args(["service", "run"])
+        .env("SPOOL_CLOUD_URL", &url)
+        .env_remove("SPOOL_LEASE_URL")
+        .env_remove("SPOOL_LEASE_TOKEN")
+        .env("XDG_CONFIG_HOME", factory.home.path())
+        .env("HOME", factory.home.path())
+        .current_dir(factory.dir.path())
+        .spawn()
+        .unwrap();
+    let mut beat = false;
+    for _ in 0..40 {
+        let rows = seen.lock().unwrap();
+        if rows
+            .iter()
+            .any(|body| body["op"] == "beat" && body["host"] == "laptop")
+            && rows.iter().any(|body| {
+                let records = body["records"].as_object();
+                body["op"] == "save_checkpoint"
+                    && body["factory_id"].is_string()
+                    && records.is_some_and(|records| records.contains_key("head"))
+            })
+        {
+            beat = true;
+            break;
+        }
+        drop(rows);
+        thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let _ = service.kill();
+    let _ = service.wait();
+    assert!(
+        beat,
+        "a signed-in service never beat the cloud lease or stored the checkpoint"
+    );
+}
+
+/// Gives these answers one after the other. Without one it only hangs up.
+fn answers(all: Vec<Option<(u16, Value)>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for answer in all {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut long) = (String::new(), 0);
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(size) = line.strip_prefix("Content-Length: ") {
+                    long = size.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            reader.read_exact(&mut vec![0; long]).unwrap();
+            if let Some((status, body)) = answer {
+                let body = body.to_string();
+                let size = body.len();
+                let head = format!("HTTP/1.1 {status} Said\r\nContent-Length: {size}\r\n\r\n");
+                stream.write_all((head + &body).as_bytes()).unwrap();
+            }
+        }
+    });
+    url
+}
+
+fn started() -> Option<(u16, Value)> {
+    Some((
+        200,
+        json!({"device_code":"dev","user_code":"ABCD","verification_uri":"page","interval":1}),
+    ))
+}
+
+#[test]
+fn a_token_that_no_longer_counts_is_an_error_that_says_what_to_do() {
+    let factory = Factory::new();
+    fs::create_dir_all(factory.home.path().join("spool")).unwrap();
+    let saved = json!({"token":TOKEN,"factory_id":"abc"});
+    let file = factory.home.path().join("spool/cloud.json");
+    fs::write(file, saved.to_string()).unwrap();
+    for command in ["link", "status"] {
+        let url = answers(vec![Some((401, json!({"error":"signed_out"})))]);
+        let out = factory.spool(&url, &[command]);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{command}: {error}");
+        assert!(error.contains("spool cloud login"), "{command}: {error}");
+    }
+    let url = answers(vec![Some((400, json!({"error":"missing"})))]);
+    let out = factory.spool(&url, &["link"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("missing"), "{error}");
+}
+
+#[test]
+fn a_login_waits_for_the_person_also_when_an_answer_is_lost() {
+    let factory = Factory::new();
+    let pending = || Some((400, json!({"error":"authorization_pending"})));
+    let busy = Some((429, json!({"error":"slow_down"})));
+    let away = Some((503, json!({"error":"unavailable"})));
+    let token = Some((200, json!({"device_token":TOKEN})));
+    let url = answers(vec![started(), pending(), None, busy, away, token]);
+    let out = factory.spool(&url, &["login"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(factory.home.path().join("spool/cloud.json").is_file());
+
+    // The service can be asked too often, before there is any code.
+    let url = answers(vec![Some((429, json!({"error":"slow_down"})))]);
+    let out = factory.spool(&url, &["login"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("in a minute"), "{error}");
 }

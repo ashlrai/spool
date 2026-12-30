@@ -30,8 +30,8 @@ const THERE: u64 = 15;
 /// A laptop that sleeps can wake up for a moment to look for news. Only one that is there for this
 /// long gets its work back.
 const BACK: u64 = 30;
-/// About how much is sent at once.
-const MUCH: usize = 4_000_000;
+/// About how much is sent at once. The site takes 4.5 MB, and a text can get longer on its way.
+const MUCH: usize = 2_000_000;
 const FILE: &str = "turns.json";
 
 /// Tests cannot wait that long. The stand-in for the lease has a clock that is as quick.
@@ -45,6 +45,8 @@ fn pace() -> u32 {
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Kept {
+    /// The lease that all of this is about.
+    factory: String,
     /// The turn whose checkpoint is in this queue.
     epoch: u64,
     /// A second computer was there once. Without one, nobody has to wait for the lease.
@@ -84,10 +86,21 @@ pub(super) struct Turns {
 }
 
 impl Turns {
-    /// Nothing starts before the lease has answered.
+    /// Nothing starts before the lease has answered. Somebody who only signed in, and never had
+    /// a second computer, waits just a moment for it.
     pub fn begin(state: &Path, lease: Lease, wanted: bool) -> Self {
+        let mut kept = Kept::load(state);
+        if kept.factory != lease.factory {
+            kept = Kept {
+                factory: lease.factory.clone(),
+                ..Kept::default()
+            };
+        }
+        let alone = lease.site && !kept.shared;
         let shared = Shared {
             wanted,
+            from: now() + 3,
+            until: if alone { u64::MAX } else { 0 },
             ..Shared::default()
         };
         let turns = Self {
@@ -97,7 +110,7 @@ impl Turns {
         let mut side = Side {
             state: state.to_owned(),
             turns: turns.clone(),
-            kept: Kept::load(state),
+            kept,
             line: Line::default(),
             parts: Parts::default(),
             back: None,
@@ -157,11 +170,13 @@ impl Side {
     fn run(&mut self) {
         while !self.turns.lock().ended {
             if let Err(err) = self.step() {
+                let mut works = self.kept.works;
                 if !self.kept.shared {
                     // Nobody else is there as far as this computer knows.
                     self.allow();
+                    works = self.turns.lock().wanted;
                 }
-                self.say(self.kept.works, format!("{err:#}"));
+                self.say(works, format!("{err:#}"));
             }
             thread::sleep(Duration::from_secs(BEAT) / pace());
         }
@@ -312,9 +327,9 @@ impl Side {
     /// Takes over what the other computer did. One that left without a word sleeps or has no
     /// network, and so do the agents it had at work.
     fn take(&mut self, epoch: &Value, left: bool) -> Result<()> {
-        let mut checkpoint = self.ask("load_checkpoint", epoch, json!({}))?["checkpoint"].take();
+        let checkpoint = self.ask("load_checkpoint", epoch, json!({}))?["checkpoint"].take();
         let names: BTreeMap<String, String> =
-            serde_json::from_value(checkpoint["records"].take()).unwrap_or_default();
+            serde_json::from_value(checkpoint["records"].clone()).unwrap_or_default();
         let own = checkpoint["host"] == self.turns.lease.host.as_str();
         let some = names.keys().any(|name| name.starts_with("jobs/"));
         let jobs = fs::read_dir(self.state.join("queue/jobs"));

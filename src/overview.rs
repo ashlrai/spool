@@ -376,6 +376,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "updates":upkeep::tools::waiting(state, pool),"teammates":team,
         "again":again::today(state),
         "idle":idle(state),
+        "idle_why":places::told(pool, state, &ledger, p).unwrap_or_default(),
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
