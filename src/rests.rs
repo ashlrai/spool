@@ -17,6 +17,9 @@ pub(crate) const CALLS: u32 = 3;
 /// Whoever ends within so many milliseconds has not read what it was asked. So that
 /// says nothing about the job, only about the worker or the way to it.
 pub(crate) const UNREAD_MS: u64 = 5000;
+/// A worker that usually begins at once still has so many milliseconds for it. A busy
+/// computer, or one that has just started, can need seconds to load a program.
+const BEGIN_MS: u64 = 5000;
 /// Base rest in seconds, doubled after each failed probe up to the longest.
 const FIRST: u64 = 10 * 60;
 const LONGEST: u64 = 2 * 60 * 60;
@@ -77,8 +80,15 @@ impl Calls {
         let (revision, recent) = self.first_steps.get(id)?;
         // Allow for slow starts, not just a typical one. A worker has to show
         // how it starts more than once before silence can tell us anything.
-        (revision == worker && recent.len() >= 3)
-            .then(|| recent.iter().copied().max().unwrap_or(1).saturating_mul(8))
+        (revision == worker && recent.len() >= 3).then(|| {
+            recent
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(1)
+                .saturating_mul(8)
+                .max(BEGIN_MS)
+        })
     }
 
     pub(crate) fn first_step(&mut self, id: &str, worker: String, ms: u64) {
@@ -267,7 +277,7 @@ mod tests {
         for _ in 0..8 {
             calls.first_step("one", "before".into(), 50);
         }
-        assert_eq!(calls.silence_ms("one", "before"), Some(400));
+        assert_eq!(calls.silence_ms("one", "before"), Some(BEGIN_MS));
         calls.first_step("one", "after".into(), 500);
         assert_eq!(calls.silence_ms("one", "after"), None);
     }
