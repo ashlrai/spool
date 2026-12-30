@@ -439,6 +439,9 @@ to `SPOOL_LEASE_URL` when `SPOOL_LEASE_TOKEN` is set, using the factory id
 from `spool cloud login`. A running `spool service` posts the same beat
 every 5 seconds. If the laptop stays quiet for 25 seconds, the
 Durable Object alarm claims the lease for the standby and keeps beating.
+While the standby holds the lease, that alarm also runs each queued job
+from the stored checkpoint once. A cron trigger every minute keeps the
+Worker awake.
 `adapters/cloud_brain_loop.py` is one turn of that brain. It loads the
 checkpoint from `SPOOL_CHECKPOINT` or from the Durable Object, starts each
 queued job once, and runs it. The Durable Object keeps that checkpoint and
