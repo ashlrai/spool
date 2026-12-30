@@ -657,6 +657,7 @@ fn a_standby_goes_on_where_a_lost_computer_stopped() {
     assert_eq!(status_of(&report, "next"), "verified");
     // Nobody can know whether that call still counts, so it keeps its place until it has to be over.
     assert_eq!(status_of(&report, "asked"), "uncertain");
+    assert_eq!(report["counts"], json!({"verified":2,"uncertain":1}));
     assert_eq!(calls(standby), 1, "only the job that waited was asked for");
 }
 

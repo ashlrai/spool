@@ -177,10 +177,9 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     if checkpoint.paused {
         place(&dir.join("paused"), "")?;
     }
-    // The next shift makes both anew from the jobs. What the checkpoint says of them can be
-    // a moment older, and a job that is missing there would never be done.
+    // The next shift makes the list of open jobs anew. The one in the checkpoint can be a
+    // moment older than the jobs, and one that is missing there would never be done.
     gone(fs::remove_dir_all(dir.join("active")))?;
-    gone(fs::remove_file(dir.join("counts.json")))?;
     gone(fs::remove_dir(&jobs))?;
     store::sync_directory(&staged)?;
     store::rename(&staged, &jobs)?;
