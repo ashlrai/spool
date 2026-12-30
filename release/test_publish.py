@@ -1097,6 +1097,17 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_an_extra_file_does_not_make_a_draft_complete(self):
+        tag = f"v{self.now}"
+        for name in (publish.names(tag, "x86_64-pc-windows-msvc")[0], "SHA256SUMS"):
+            with self.subTest(name=name):
+                draft = self.draft(tag)
+                next(asset for asset in draft["assets"] if asset["name"] == name)["name"] = "extra"
+                self.rows, self.tags = [draft], {tag: NEW}
+                with self.assertRaisesRegex(publish.ReleaseError, re.escape(name)):
+                    self.run_all()
+                self.assertEqual(self.out, [])
+
     def test_a_draft_targeting_the_wrong_commit_says_to_delete_it_and_run_again(self):
         tag = f"v{self.now}"
         self.runs = [dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
