@@ -589,6 +589,7 @@ pathlib.Path('new.py').write_text('x')
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
+        given["SPOOL_PROJECT"] = str(self.home / "other")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
         env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
