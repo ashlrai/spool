@@ -455,7 +455,9 @@ print(json.dumps(%r))
             seen.append(timeout)
             return {}
 
-        for elapsed, expected in ((2.5, [2.5]), (5.0, [])):
+        for elapsed, want_models, expected in (
+            (2.5, True, [2.5]), (5.0, True, []), (5.5, False, [])
+        ):
             seen.clear()
             times = iter([100.0, 100.0 + elapsed, 100.0 + elapsed])
             with self.subTest(elapsed=elapsed), _DIRECT, patch.multiple(
@@ -469,7 +471,11 @@ print(json.dumps(%r))
                 agy_models=fake_models,
                 time=Mock(monotonic=lambda: next(times)),
             ):
-                usage.fetch("agy", 5)
+                if elapsed >= 5:
+                    with self.assertRaises(TimeoutError):
+                        usage.fetch("agy", 5, want_models=want_models)
+                else:
+                    usage.fetch("agy", 5, want_models=want_models)
             self.assertEqual(seen, expected)
 
     def test_model_list_ended_at_the_deadline_is_late_before_the_alarm_fires(self):

@@ -669,9 +669,6 @@ def fetch(provider, timeout, *, want_models=True):
                     with suppress(Exception):  # The limits count without it.
                         with tempfile.TemporaryDirectory(prefix="spool-usage-") as model_cwd:
                             models = agy_models(command[0], model_cwd, env, min(10, remaining))
-                    # Its timer can end the list at the deadline before the alarm fires.
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError()
             return result, models
         except (Reason, TimeoutError):
             raise
@@ -685,9 +682,10 @@ def fetch(provider, timeout, *, want_models=True):
                 timer.join()
             else:
                 signal.alarm(0)
+            # The timer may fire late, or a model list may swallow its error.
+            late = time.monotonic() >= deadline
             stop(child)
-            # A model list may swallow the deadline's error. Late is still late.
-            if expired:
+            if expired or late:
                 raise TimeoutError()
 
 
