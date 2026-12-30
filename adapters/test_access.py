@@ -717,6 +717,24 @@ class Readiness(unittest.TestCase):
             self.assertEqual(entries(self.root), {"codex", "claude"})
         self.assertEqual(len(seen), 2)
 
+    def test_empty_path_listings_skip_program_and_shim_lookups(self):
+        checked = []
+
+        class Listing(set):
+            def __contains__(self, name):
+                checked.append(name)
+                return super().__contains__(name)
+
+        def entries(parent):
+            return None if parent == self.root else Listing()
+
+        folders = [self.root / f"folder{i}" for i in range(10)]
+        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", [*folders, self.root]), \
+                patch.object(access.PATH_LISTINGS, "current", entries, create=True):
+            exe = self.stub("codex")
+            self.assertEqual(access.executable("codex"), exe)
+        self.assertEqual(len(checked), 0)
+
     def test_unlisted_programs_need_no_candidate_paths(self):
         entries = access.path_listings()
         with patch.object(access.PATH_LISTINGS, "current", entries, create=True), \

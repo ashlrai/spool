@@ -124,6 +124,8 @@ def executable(name):
     shims = (name + ".cmd", name + ".bat") if WINDOWS else ()
     for parent in SEARCH:
         listed = entries(parent) if entries else None
+        if listed is not None and not listed:
+            continue
         if listed is None or program in listed:
             candidate = parent / program
             # Path.is_file can raise on an unreadable PATH entry and end the search.
