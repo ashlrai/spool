@@ -1737,9 +1737,11 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", return_value=raw),
             patch.object(u, "Path", wraps=Path) as path,
+            patch.object(u.re, "fullmatch", wraps=u.re.fullmatch) as match,
         ):
             u.quiet(bot, self.root, False)
         self.assertEqual(path.call_count, 0)
+        self.assertEqual([call.args[1] for call in match.call_args_list], ["02-01:00:00", "01:00:00"])
 
     def test_quiet_normalizes_duplicate_process_images_once(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")

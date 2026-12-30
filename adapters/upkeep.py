@@ -638,14 +638,19 @@ def quiet(install, cwd, now):
     rows = {}
     children = {}
     seen = {}
-    for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
-        pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
+
+    @cache
+    def is_young(age):
         # ps reports [[days-]hours:]minutes:seconds.
         elapsed = re.fullmatch(r"(?:(?:([0-9]{1,9})-)?([0-9]{1,2}):)?([0-9]{1,2}):([0-9]{2})", age)
         require(elapsed, "process_state_unavailable")
         days, hours, minutes, seconds = map(int, elapsed.groups("0"))
         require(hours < 24 and minutes < 60 and seconds < 60, "process_state_unavailable")
-        young = not days and not hours and minutes < PROCESS_AGE_MINUTES
+        return not days and not hours and minutes < PROCESS_AGE_MINUTES
+
+    for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
+        pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
+        young = is_young(age)
         own = seen.get(image)
         if own is None:
             norm = path_key(image)
