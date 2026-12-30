@@ -134,28 +134,25 @@ struct Reader {
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
         let parts = try children(item)
         let labels = parts.filter { role($0) == "AXStaticText" }
-        if pinned {
-            // A pinned tile has no conversation preview. Some tiles expose
-            // their name as the prefix of the accessible button label.
-            if parts.isEmpty, let text = pinnedLabel(item), let end = text.range(of: " · ") {
-                let name = String(text[..<end.lowerBound])
-                result.record(name.contains(", ") ? nil : name)
-                return
-            }
-            guard labels.count == 1 else { result.incomplete = true; return }
-            let label = frame(labels[0])
-            guard label.height >= 10, label.width > 1 else { result.clipped = true; return }
-            guard label.minY >= box.midY else { result.incomplete = true; return }
-            result.record(caption(labels[0]))
+        // A pinned tile has no conversation preview. Some tiles expose
+        // their name as the prefix of the accessible button label.
+        if pinned, parts.isEmpty, let text = pinnedLabel(item), let end = text.range(of: " · ") {
+            let name = String(text[..<end.lowerBound])
+            result.record(name.contains(", ") ? nil : name)
             return
         }
-        // A normal row has a name header above a separate preview. Do not
-        // fetch the button description or the lower text node's value.
-        guard labels.count == 2 else { result.incomplete = true; return }
+        guard labels.count == (pinned ? 1 : 2) else { result.incomplete = true; return }
         let first = frame(labels[0])
-        guard first.height >= 10, first.width > 1, first.minY >= box.minY,
-              first.maxY <= box.midY + 1, frame(labels[1]).minY >= box.midY else {
-            result.clipped = true; return
+        guard first.height >= 10, first.width > 1 else { result.clipped = true; return }
+        if pinned {
+            guard first.minY >= box.midY else { result.incomplete = true; return }
+        } else {
+            // A normal row has a name header above a separate preview. Do not
+            // fetch the button description or the lower text node's value.
+            guard first.minY >= box.minY, first.maxY <= box.midY + 1,
+                  frame(labels[1]).minY >= box.midY else {
+                result.clipped = true; return
+            }
         }
         result.record(caption(labels[0]))
     }
