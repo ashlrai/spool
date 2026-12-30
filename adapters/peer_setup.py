@@ -191,7 +191,7 @@ def setup(worker_sha256, expected, payload_hex):
             and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older)))
     if install:
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
-        require(payload_hex is not None or expected == worker_sha256)
+        require(payload_hex is not None or (sha256 and expected == worker_sha256))
         payload = unhex(payload_hex, worker_sha256) if payload_hex is not None else None
         fence_data = unhex(fence_hex, sha256) if sha256 else None
 
