@@ -589,18 +589,6 @@ fn prepare(
             return Ok(None);
         }
     };
-    if e.binding.is_none()
-        && super::split::watch(
-            queue,
-            pool,
-            &opts.permissions,
-            opts.learn,
-            &task.entry,
-            &binding,
-        )?
-    {
-        return Ok(None);
-    }
     if e.binding.is_none() {
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
@@ -1321,7 +1309,7 @@ fn look(
     queue: &Queue,
     pool: &Pool,
     opts: &Options,
-    (active, full): (&[Slot], bool),
+    (active, full, over): (&[Slot], bool, Option<&'static str>),
     cache: &Checks,
     disks: &Keeper,
     issues: usize,
@@ -1375,6 +1363,7 @@ fn look(
         waiting: waiting.collect(),
         issues,
         paused: queue.paused()?,
+        over,
         full,
     }))
 }
@@ -1594,6 +1583,9 @@ fn consume(
             let new =
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
+            // Every place waits for the last job, so each stops after the call that runs.
+            // The next version goes on with it.
+            queue.changing.store(pause, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
                 stopping = true;
@@ -1721,6 +1713,20 @@ fn consume(
                         if producers.len() == MAX_PRODUCERS {
                             break;
                         }
+                    }
+                    while producers.len() < MAX_PRODUCERS {
+                        let Some(id) = queue.unrouted().pop_first() else {
+                            break;
+                        };
+                        let last = id.clone();
+                        producers.push((
+                            id,
+                            scope.spawn(move || {
+                                let _notice = Completion(signal);
+                                let permissions = &opts.permissions;
+                                super::split::check_without_route(queue, pool, permissions, &last)
+                            }),
+                        ));
                     }
                 }
                 // Skip incompatible work before any provider account is polled.
@@ -1890,6 +1896,11 @@ fn consume(
                     while let Some(e) = jobs.next() {
                         if room(&active) == 0 || interrupted()? {
                             break;
+                        }
+                        // What becomes of a split job depends on its parts alone.
+                        let mode = (&opts.permissions, opts.learn);
+                        if e.binding.is_none() && super::split::watch(queue, pool, mode, &e)? {
+                            continue;
                         }
                         if refresh {
                             // Cache resource IDs only. prepare() revalidates the
@@ -2090,13 +2101,18 @@ fn consume(
             }
             if record.due() || started {
                 // A look that fails now must not end the shift.
-                let jobs = (&active[..], room(&active) == 0);
+                let over = match pause {
+                    true => Some(places::NEW_VERSION),
+                    false if stopping || timed && Instant::now() >= end => Some(places::SHIFT_ENDS),
+                    false => None,
+                };
+                let jobs = (&active[..], room(&active) == 0, over);
                 let (disks, issues) = (&beside.disks, looker.issues());
                 let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.
-            let splitting = queue.split_busy();
+            let splitting = queue.split_busy() && !queue.paused()?;
             let over = if timed {
                 Instant::now() >= end
             } else {

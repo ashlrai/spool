@@ -434,10 +434,16 @@ and `CLOUDFLARE_API_TOKEN` from the environment, and the Worker refuses a
 request that does not carry `SPOOL_LEASE_TOKEN`. The hosted brain in
 `adapters/cloud_brain.py` pulls queued jobs from a checkpoint and starts
 each job only while the standby holds that lease. A laptop that is still
-beating keeps the lease. If the laptop stays quiet for 25 seconds, the
+beating keeps the lease. `spool lease beat --host laptop` posts that beat
+to `SPOOL_LEASE_URL` when `SPOOL_LEASE_TOKEN` is set, using the factory id
+from `spool cloud login`. A running `spool service` posts the same beat
+every 5 seconds. If the laptop stays quiet for 25 seconds, the
 Durable Object alarm claims the lease for the standby and keeps beating.
-`adapters/cloud_brain_loop.py` is one turn of that brain. Containers need
-the Workers Paid plan; the lease Worker does not.
+`adapters/cloud_brain_loop.py` is one turn of that brain. It loads the
+checkpoint from `SPOOL_CHECKPOINT` or from the Durable Object, starts each
+queued job once, and runs it. The Durable Object keeps that checkpoint and
+refuses a vault. Containers need the Workers Paid plan; the lease Worker
+does not.
 
 Provider keys the person allowed are stored as ciphertext. The laptop vault
 is not uploaded. The person adds a cloud grant for each key the standby may
@@ -534,7 +540,8 @@ Nothing below belongs in git.
 
 | Variable | Used by |
 | --- | --- |
-| `DATABASE_URL` | Supabase pooled Postgres URL |
+| `DATABASE_URL` | Supabase pooled Postgres URL. Any other Postgres works too |
+| `DATABASE_CA` | the certificate to trust, as text, where the database has an authority of its own. Supabase does: **Download certificate** in its database settings |
 | `GITHUB_CLIENT_ID` | GitHub OAuth app |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth app |
 | `SESSION_SECRET` | mixed into session hashing |
@@ -566,6 +573,10 @@ Nothing below belongs in git.
 | `SPOOL_CLOUD_KMS_KEY` | 32-byte key, base64, wraps per-user grant keys |
 | `SPOOL_CLOUD_URL` | CLI and standby; default `https://spoolsf.com` |
 | `SENTRY_DSN` | optional error tracking |
+
+If sign-in says that it is unavailable, the log of that function names why the database
+did not answer: `28P01` is a wrong password, `SELF_SIGNED_CERT_IN_CHAIN` a missing
+`DATABASE_CA`, `ENOTFOUND` a wrong address, and `time` no answer within 8 seconds.
 
 Also needed, outside env vars: a GitHub OAuth app with callback
 `https://spoolsf.com/api/auth/callback`, a GitHub App for repository access
