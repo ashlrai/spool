@@ -2147,6 +2147,15 @@ time.sleep(60)"""
             # The process can exit before its command line is read.
             u.ensure_stopped(gemini, self.root)
 
+    def test_a_failed_node_scan_blocks_when_the_signal_check_is_denied(self):
+        with (
+            patch.object(u, "command", side_effect=[b"22 node", u.Refusal("command_failed")]),
+            patch.object(os, "kill", side_effect=PermissionError("PRIVATE")) as probe,
+            self.assertRaisesRegex(u.Refusal, "process_state_unavailable"),
+        ):
+            u.process_images(self.root)
+        probe.assert_called_once_with(22, 0)
+
     def test_a_failed_node_scan_is_ignored_only_if_all_nodes_exited(self):
         gemini = u.Install("gemini", "0.74.0", "npm", self.brew / "bin/gemini", self.brew)
         rows = b"22 node\n33 /usr/bin/node"

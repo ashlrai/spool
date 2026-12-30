@@ -575,6 +575,8 @@ def alive(pid):
         return True
     except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
 
 
 def macos_key(value):
