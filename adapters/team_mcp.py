@@ -51,7 +51,7 @@ FIELDS = {
     "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
     "reply_to": dict(type="string", pattern=KEY, description="ID of the handoff being answered, never this call's own id."),
     "text": dict(type="string", minLength=1, maxLength=4096, description="Plain text up to 4096 UTF-8 bytes."),
-    "expect": dict(type="string", pattern=DIGEST, description="Required prior content SHA-256 for an edit."),
+    "expect": dict(type="string", pattern=DIGEST, description="Edits need `sha256` from spool_team_brief."),
     "find": dict(type="string", minLength=1, maxLength=256, description="A question, such as: use two accounts"),
     "page": dict(type="string", maxLength=128, pattern=r"^[a-z][a-z-]*(\.md)?(#[a-z0-9_-]+)?$"),
     "version": dict(type="string", pattern=r"^v?[0-9]{1,4}(\.[0-9]{1,4}){2}$"),
