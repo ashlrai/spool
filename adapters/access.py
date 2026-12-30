@@ -462,6 +462,8 @@ if __name__ == "__main__":
             elif re.search(r"[\\/]", sys.argv[invalid]):
                 reason = ("looks like a path. Add the program's folder to PATH using an absolute path. "
                           "Pass only the program name, such as codex.")
+            elif "," in sys.argv[invalid]:
+                reason = "contains a comma. Separate program names with spaces, as in access.py codex claude."
             else:
                 reason = ("is not a valid program name. "
                           "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.")

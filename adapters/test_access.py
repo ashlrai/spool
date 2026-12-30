@@ -1328,6 +1328,15 @@ class Readiness(unittest.TestCase):
         self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
+    def test_commas_explain_how_to_separate_program_names(self):
+        for args in (("codex,claude",), ("codex,", "claude")):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, *args],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"argument 1 contains a comma", proc.stderr)
+            self.assertIn(b"Separate program names with spaces, as in access.py codex claude", proc.stderr)
+
     def test_program_paths_explain_how_to_check_a_program_by_name(self):
         for path in ("/PRIVATE/bin/codex", r"C:\PRIVATE\codex.exe"):
             proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "claude", path],
