@@ -2202,11 +2202,13 @@ impl Round<'_> {
         let base = self.tree.head()?;
         let (open, over) = channel::<()>();
         let (tree, at) = (self.tree.clone(), base.clone());
+        let areas = self.program.areas.clone();
         let trial = spawn(move || {
             let _open = open;
             let tree = tree.beside("landing", &at)?;
             if tree.elsewhere {
-                return Ok((tree.glance(&at, &patches)?, Trial::Passed));
+                let tests = |files: &BTreeSet<String>| areas::tests_of(&areas, files);
+                return Ok((tree.glance(&at, &patches, &tests)?, Trial::Passed));
             }
             let made = tree.stack(&at, &patches, true)?;
             let trial = tree.trial(&at, &made)?;
