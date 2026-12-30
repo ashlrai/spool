@@ -813,6 +813,16 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *MAPS, expected=expected)
         self.assertEqual(parse_args.call_count, 1)
 
+    def test_repeated_observations_validate_each_window_name_once(self):
+        glm_usage.parse_arguments.cache_clear()
+        names = self.mock("glm_usage.WINDOW_NAME", wraps=glm_usage.WINDOW_NAME)
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        for used in range(10):
+            data = envelope(dict(SHORT, percentage=used), WEEK)
+            short = {"remaining_bps": 10000 - used * 100, "reset_at": NOW + 600}
+            self.invoke(data, *MAPS, expected={"short": short, "week": week})
+        self.assertEqual(names.fullmatch.call_count, 2)
+
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):

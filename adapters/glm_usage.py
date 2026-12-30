@@ -292,14 +292,7 @@ PARSER = _parser()
 
 
 def parse_arguments(argv):
-    return PARSER.parse_args(argv)
-
-
-parse_arguments = lru_cache(maxsize=8)(parse_arguments)
-
-
-def observe(argv):
-    args = parse_arguments(tuple(argv))
+    args = PARSER.parse_args(argv)
     mappings = {}
     for mapping in args.map:
         period, _, target = mapping.partition("=")
@@ -315,6 +308,16 @@ def observe(argv):
                 "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
+    args.mappings = mappings
+    return args
+
+
+parse_arguments = lru_cache(maxsize=8)(parse_arguments)
+
+
+def observe(argv):
+    args = parse_arguments(tuple(argv))
+    mappings = args.mappings
 
     if args.fetch and (WINDOWS or alarm_in_use()):
         raw = windows_fetch(10)
