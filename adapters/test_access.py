@@ -1157,6 +1157,19 @@ class Readiness(unittest.TestCase):
                 (0, "Logged in using ChatGPT"),
             )
 
+    def test_missing_stdout_stops_before_checking_programs(self):
+        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
+        for args, kind in (([], "report"), (["--help"], "usage")):
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", [access.__file__, *args]), \
+                    patch.object(sys, "stdout", None), patch.object(sys, "stderr", stderr), \
+                    patch.dict(os.environ, PATH=str(self.root)), patch.object(os, "scandir") as scan:
+                with self.assertRaises(SystemExit) as ended:
+                    exec(source, {"__name__": "__main__"})
+            self.assertEqual(ended.exception.code, 1)
+            self.assertIn(f"could not write its {kind}: standard output is closed.", stderr.getvalue())
+            scan.assert_not_called()
+
     def test_a_closed_report_pipe_says_the_report_could_not_be_written(self):
         class Closed(io.StringIO):
             def flush(self):

@@ -425,13 +425,17 @@ if __name__ == "__main__":
         with suppress(OSError):
             print(f"access.py could not write its {kind}: standard output is closed. "
                   "Retry without the pipe or redirect output to a file.", file=sys.stderr)
-        with suppress(OSError):
-            sys.stdout.close()
+        if sys.stdout is not None:
+            with suppress(OSError):
+                sys.stdout.close()
         raise SystemExit(1)
 
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    # With stdout closed at startup, print silently discards its output.
+    if sys.stdout is None and (helping or invalid is None):
+        closed_pipe("usage" if helping else "report")
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
