@@ -369,7 +369,7 @@ impl Queue<'_> {
             );
         }
         let entry = self.get(job)?;
-        if let Some(whole) = entry.piece_of() {
+        if let Some(whole) = split::whole_of(self, &entry) {
             bail!(
                 "{job} is one piece of {whole}, and only the whole change can land. Send {whole} back"
             );

@@ -2865,6 +2865,20 @@ fn an_idea_that_nobody_answered_goes_out_again() {
     assert_eq!(f.pass()["waiting"], 0);
 }
 
+/// 0.1.59 and those before it kept the words of a person only in the job that they made of them.
+#[test]
+fn an_idea_that_an_older_version_gave_out_goes_out_again() {
+    let f = wanted_skip();
+    let job = f.pass()["open"][0]["job"].as_str().unwrap().to_owned();
+    edit(&f.root().join(".spool/improve/main/progress.json"), |all| {
+        let idea = all["log"][0].as_object_mut().unwrap().remove("idea");
+        assert_eq!(idea.unwrap()["text"], SKIP);
+    });
+    f.ends(&job, "paused", "requires_original_mode");
+    f.pass();
+    assert_eq!(asked_to_skip(&f), 2);
+}
+
 #[test]
 fn an_idea_that_was_refused_or_whose_job_was_cancelled_is_not_asked_again() {
     let f = wanted_skip();

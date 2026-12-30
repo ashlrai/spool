@@ -4137,10 +4137,24 @@ fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
     shift_ends(&q);
     q.status("wide-s1", "verified", 1);
     q.status("wide-s2", "verified", 1);
-    let landed = q.json(&["land", "wide-s1,wide-s2"]);
-    assert_eq!(landed["landed"], json!([]), "{landed}");
-    let why = landed["left_out"][0]["reason"].as_str().unwrap();
-    assert!(why.ends_with("Land wide"), "{why}");
+    let refused = || {
+        let landed = q.json(&["land", "wide-s1,wide-s2"]);
+        assert_eq!(landed["landed"], json!([]), "{landed}");
+        let why = landed["left_out"][0]["reason"].as_str().unwrap();
+        assert!(why.ends_with("Land wide"), "{why}");
+    };
+    refused();
+    // An older Spool did not write beside a smaller job what it is a piece of.
+    let receipt = q.root().join(".spool/queue/jobs/wide-s1/receipt.json");
+    let kept = fs::read(&receipt).unwrap();
+    let mut old: Value = serde_json::from_slice(&kept).unwrap();
+    let piece = old.as_object_mut().unwrap().remove("piece");
+    assert_eq!(piece.unwrap()["of"], "wide");
+    fs::write(&receipt, old.to_string()).unwrap();
+    refused();
+    let back = q.revise("wide-s1", "more", "Write more.", 2).to_string();
+    assert!(back.contains("Send wide back"), "{back}");
+    fs::write(&receipt, kept).unwrap();
     let map = || {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(q.root())
