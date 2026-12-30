@@ -1095,6 +1095,11 @@ mod tests {
         assert!(crate::store::held(&new_shift.lock_path));
 
         drop(old_lock);
+        // A program that another test starts right now holds a copy of it for a moment.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::store::held(&old_lock_path) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(
             queue.finishing(),
             Inventory::Known(BTreeSet::from(["new-job".into()]))

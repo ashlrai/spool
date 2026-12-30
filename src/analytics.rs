@@ -132,6 +132,15 @@ struct Detail {
     worker_units: Map<u32>,
 }
 
+impl Detail {
+    /// What the call took, also one whose answer was no use. The parts say it best.
+    fn all_tokens(&self) -> Option<u64> {
+        let parts = self.used.iter().filter_map(|used| used.clone().clean());
+        let told = parts.map(|used| used.tokens()).reduce(u64::saturating_add);
+        told.or(self.tokens.map(u64::from))
+    }
+}
+
 fn digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -158,7 +167,7 @@ struct Call {
     handoff: bool,
     source: Option<Route>,
     outcome: Option<Outcome>,
-    tokens: Option<u32>,
+    tokens: Option<u64>,
     elapsed: Option<u32>,
     previous: bool,
     verified: bool,
@@ -356,10 +365,10 @@ impl Receipt {
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
                     call.route.model = d.model.as_deref().and_then(models::name::id);
+                    call.tokens = d.all_tokens();
                     call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
-                            call.tokens = d.tokens;
                             call.elapsed = d.elapsed_ms;
                             Outcome::Reply
                         }
@@ -482,7 +491,7 @@ impl Stats {
         self.previous_calls += u64::from(c.previous);
         if let Some(tokens) = c.tokens {
             self.token_samples += 1;
-            self.tokens += u64::from(tokens);
+            self.tokens += tokens;
         }
         if let Some(ms) = c.elapsed {
             self.samples.push(ms);

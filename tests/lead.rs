@@ -1251,7 +1251,9 @@ fn with_all_in_the_leader_still_asks_the_person_and_not_itself() {
         .iter()
         .map(|e| &e["ask"])
         .collect();
-    assert_eq!(asks, ["Should Windows go? I would drop it."], "{entries}");
+    // The question of the other program waits for the agents. This one waits for the person.
+    let expected = ["Start the agents?", "Should Windows go? I would drop it."];
+    assert_eq!(asks, expected, "{entries}");
 }
 
 #[test]
