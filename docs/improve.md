@@ -361,6 +361,8 @@ The loop builds a commit from the branch named in `ship` after its checks pass,
 when the program's source has changed. The build runs in a clean copy beside the
 loop's other work. `program` is the path to what the build makes, inside that
 copy. If the file is the same as the one running, nothing restarts.
+If GitHub does not answer or a build fails, Spool looks again after ten minutes, and a
+commit that fails twice is left out.
 
 First the new program reads a copy of the factory's state and runs a job with a
 made-up agent in its own folder. The former program must still be able to read

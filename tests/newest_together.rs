@@ -245,12 +245,18 @@ fn a_new_version_that_ends_gives_its_place_back_and_one_that_cannot_read_gets_no
     fs::write(f.root().join("app/src/sum.py"), "total = 2\n").unwrap();
     f.git(&["commit", "-qam", "Break it"]);
     f.git(&["push", "-q", "origin", "main"]);
-    let mut record = f.record();
-    record["looked"] = json!(1);
-    f.write(&record);
-    f.until("refused", || {
-        f.record()["bad"].as_array().unwrap().len() == 2
-    });
+    // It gets a second try, because the first can have gone wrong by chance.
+    for bad in [1, 2] {
+        let mut record = f.record();
+        record["looked"] = json!(1);
+        f.write(&record);
+        f.until("refused", || {
+            let record = f.record();
+            record["bad"].as_array().unwrap().len() == bad
+                && record["failed"] != ""
+                && record["looked"] != 1
+        });
+    }
     let record = f.record();
     let why = record["why"].as_str().unwrap();
     assert!(why.contains("failed: this state is too old"), "{why}");

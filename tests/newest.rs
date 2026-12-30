@@ -698,24 +698,29 @@ fn failed_update_build_looks_for_another_green_commit_sooner() {
     f.save("improve.json", config);
     f.json(&["improve", "continue"]);
 
-    // The first commit has the build script but no program to copy.
+    // The first commit has the build script but no program to copy. A download can break
+    // off once, so it gets a second try.
     let failed = f.git(&["rev-parse", "main^"]);
     f.git(&["push", "origin", "main^:refs/heads/updates"]);
-    let began = now();
-    success(f.run("20"));
-    let record = f.read(".spool/newest/record.json");
-    assert_eq!(record["bad"], json!([failed]));
-    assert_eq!(
-        record["why"],
-        "its build failed: see newest.log beside the progress of the loop"
-    );
-    let looked = record["looked"].as_u64().unwrap();
-    let due = looked + 6 * 3600;
-    assert!(
-        (began + 600..=now() + 600).contains(&due),
-        "next look due in {} seconds",
-        due.saturating_sub(now())
-    );
+    let mut looked = 0;
+    for bad in [json!([]), json!([failed])] {
+        let began = now();
+        success(f.run("20"));
+        let record = f.read(".spool/newest/record.json");
+        assert_eq!(record["bad"], bad);
+        assert_eq!(
+            record["why"],
+            "its build failed: see newest.log beside the progress of the loop"
+        );
+        looked = record["looked"].as_u64().unwrap();
+        let due = looked + 6 * 3600;
+        assert!(
+            (began + 600..=now() + 600).contains(&due),
+            "next look due in {} seconds",
+            due.saturating_sub(now())
+        );
+        f.change(|row| row["looked"] = json!(looked - 600));
+    }
 
     f.git(&["push", "origin", "main:updates"]);
     f.change(|row| row["looked"] = json!(looked - 600));
@@ -727,6 +732,37 @@ fn failed_update_build_looks_for_another_green_commit_sooner() {
     assert_eq!(record["bad"], json!([failed]));
     assert!(record["why"].is_null());
     assert!((began..=now()).contains(&record["looked"].as_u64().unwrap()));
+}
+
+#[test]
+fn a_failed_call_of_gh_is_told_and_puts_off_the_next_look_by_ten_minutes() {
+    let f = Factory::new();
+    f.config(true);
+    let mut config = f.read("improve.json");
+    config["newest"]["every_hours"] = json!(6);
+    f.save("improve.json", config);
+    executable(&f.root().join("bin/gh"), "#!/bin/sh\nexit 1\n");
+    let began = now();
+    success(f.run("2"));
+    let record = f.read(".spool/newest/record.json");
+    assert_eq!(record["trouble"], "`gh api` failed");
+    let due = record["looked"].as_u64().unwrap() + 6 * 3600;
+    assert!((began + 600..=now() + 600).contains(&due), "{record}");
+    let status = f.words(&["improve", "status"]);
+    let status = status.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        status.contains("The last look for a newer commit failed: `gh api` failed."),
+        "{status}"
+    );
+
+    executable(&f.root().join("bin/gh"), GH);
+    f.change(|row| row["looked"] = json!(0));
+    f.run_until_built();
+    let record = f.newest();
+    assert_eq!(
+        (&record["stage"], &record["trouble"]),
+        (&json!("ready"), &Value::Null)
+    );
 }
 
 #[test]

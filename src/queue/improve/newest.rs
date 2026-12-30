@@ -194,6 +194,11 @@ struct Record {
     id: String,
     /// Commits that were not good enough.
     bad: BTreeSet<String>,
+    /// The commit that could not be built or tried the last time. A download can break off,
+    /// so only the second time counts.
+    failed: String,
+    /// Why the last look for a newer commit came to nothing.
+    trouble: Option<String>,
     /// Each time that it went back, the last one at the end.
     returns: Vec<Return>,
 }
@@ -393,7 +398,7 @@ pub(super) fn view(state: &Path) -> Option<Value> {
     (record.looked > 0).then(|| {
         json!({"stage":record.stage, "since":record.since, "looked":record.looked,
             "commit":record.commit, "before":record.before, "after":record.after,
-            "why":record.why, "measured":record.measured, "former_commit":record.former_commit,
+            "why":record.why, "trouble":record.trouble, "measured":record.measured, "former_commit":record.former_commit,
             "shift_since":record.shift_since, "loop_since":record.loop_since,
             "returns":record.returns})
     })
@@ -442,6 +447,11 @@ pub(crate) fn text(report: &Value) -> String {
     };
     if let Some(why) = record["why"].as_str() {
         out += &format!("\nReason: {why}.");
+    }
+    if let Some(trouble) = record["trouble"].as_str() {
+        out += &format!(
+            "\nThe last look for a newer commit failed: {trouble}. Spool looks again within ten minutes."
+        );
     }
     let hour = |key: &str| {
         let count = |name| record[key][name].as_u64().unwrap_or_default();
@@ -543,39 +553,52 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     if watch.0.is_some() || !(open || stuck) || off || record.looked + every > now() {
         return Ok(());
     }
-    // Whatever goes wrong now is tried again next time.
-    change(state, |record| record.looked = now())?;
-    let own = own()?;
-    let runs = if stuck || own == record.to {
-        &*record.commit
-    } else {
-        ""
-    };
-    let hub = Hub::new(ship, &p.tree, &p.dir);
-    hub.fetch_target()?;
-    let new = |commit: &str| commit != runs && !record.bad.contains(commit);
-    let Some(commit) = hub.green(new)? else {
-        return change(state, |record| record.looked = soon(every));
-    };
-    if !runs.is_empty() {
-        let compare = ["diff", "--quiet", runs, &commit, "--"];
-        let compare = p.tree.git(&[&compare[..], &PARTS].concat(), &[])?;
-        if compare.success {
-            return Ok(());
+    // Whatever goes wrong now is tried again soon.
+    let mut looked = soon(every);
+    change(state, |record| record.looked = looked)?;
+    let find = || {
+        let own = own()?;
+        let runs = if stuck || own == record.to {
+            &*record.commit
+        } else {
+            ""
+        };
+        let hub = Hub::new(ship, &p.tree, &p.dir);
+        hub.fetch_target()?;
+        let new = |commit: &str| commit != runs && !record.bad.contains(commit);
+        let Some(commit) = hub.green(new)? else {
+            return Ok(None);
+        };
+        if !runs.is_empty() {
+            let compare = ["diff", "--quiet", runs, &commit, "--"];
+            let compare = p.tree.git(&[&compare[..], &PARTS].concat(), &[])?;
+            if compare.success {
+                looked = now();
+                return Ok(None);
+            }
         }
-    }
-    let work = Work {
-        copy: hub.copy(&commit, FOLDER)?,
-        log: p.dir.join("newest.log"),
-        switch: switch.clone(),
-        to: folder(state).join(format!("spool-{}", &commit[..8])),
-        own,
-        pool: serde_json::to_value(p.pool)?,
-        state: state.to_owned(),
-        id: name.into(),
+        let work = Work {
+            copy: hub.copy(&commit, FOLDER)?,
+            log: p.dir.join("newest.log"),
+            switch: switch.clone(),
+            to: folder(state).join(format!("spool-{}", &commit[..8])),
+            own,
+            pool: serde_json::to_value(p.pool)?,
+            state: state.to_owned(),
+            id: name.into(),
+        };
+        // It counts once this is built.
+        looked = record.looked;
+        Ok(Some((commit, work)))
     };
-    change(state, |current| current.looked = record.looked)?;
-    watch.0 = Some((commit, thread::spawn(move || work.run())));
+    let found = find();
+    change(state, |record| {
+        let why = |error: &anyhow::Error| super::line(&format!("{error:#}"), 400);
+        (record.looked, record.trouble) = (looked, found.as_ref().err().map(why));
+    })?;
+    if let Some((commit, work)) = found? {
+        watch.0 = Some((commit, thread::spawn(move || work.run())));
+    }
     Ok(())
 }
 
@@ -615,7 +638,11 @@ impl Record {
             // It is the program that runs already.
             Ok(None) => (self.commit, self.to) = (commit, own),
             Err(why) => {
-                self.bad.insert(commit);
+                if self.failed == commit {
+                    self.bad.insert(commit);
+                } else {
+                    self.failed = commit;
+                }
                 self.why = Some(format!("{why:#}"));
             }
         }
