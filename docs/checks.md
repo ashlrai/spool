@@ -19,7 +19,8 @@ It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
 these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
 it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
-the requirements or a test ask for it. Then it tries each one:
+the requirements or a test ask for it. Where nothing at the top runs tests of Node, it
+looks at the `test` scripts of the packages below it. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
