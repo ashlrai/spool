@@ -101,19 +101,18 @@ def refuse(status):
     raise QuotaError(NO_READING)
 
 
-def plan_key(key=None):
+def plan_key():
+    return os.environ.get("ZAI_CODING_PLAN_KEY", "")
+
+
+def fetch(connections=None, key=None):
     if key is None:
-        key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+        key = plan_key()
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
             "ZAI_CODING_PLAN_KEY is missing or invalid. Use the personal Coding Plan key "
             "(1 to 1024 printable ASCII characters) without a prefix, spaces or line breaks."
         )
-    return key
-
-
-def fetch(connections=None, key=None):
-    key = plan_key(key)
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
