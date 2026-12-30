@@ -770,7 +770,7 @@ def discover(tool, cwd):
     name = "cursor-agent" if tool == "cursor-cli" else tool
     windows = PLATFORM == "windows"
     local = HOME / ".local/bin"
-    prefixes = (*BREW_ROOTS, Path("/usr"), HOME / ".local")
+    prefixes = (*BREW_ROOTS, Path("/usr"))
     bins = [local, *(root / "bin" for root in prefixes), HOME / ".lmstudio/bin", HOME / ".grok/bin"]
     if windows:
         bins = [local, HOME / "AppData/Roaming/npm"]

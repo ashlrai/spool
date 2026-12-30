@@ -582,6 +582,18 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(u.apply(self.claude, "2.1.354")["detail"], "plan_changed")
         launch.assert_not_called()
 
+    def test_missing_tools_check_the_local_bin_once_each(self):
+        calls = []
+
+        def missing(path):
+            calls.append(path)
+            return False
+
+        with patch("shutil.which", return_value=None), patch.object(Path, "is_file", missing):
+            for install in (self.claude, self.grok):
+                self.assertIsNone(u.discover(install.tool, self.root))
+                self.assertEqual(calls.count(install.path), 1)
+
     def test_unrecognized_cli_location_is_never_run(self):
         with (
             patch("shutil.which", return_value=str(self.root / "PRIVATE/bin/claude")),
