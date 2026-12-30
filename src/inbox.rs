@@ -1648,6 +1648,15 @@ impl Question {
         &self.text
     }
 
+    /// Whether it said that it would take this one of its choices.
+    fn takes(&self, choice: &str) -> bool {
+        let said = self.text.to_lowercase();
+        let taken = format!("i would take {}", choice.to_lowercase());
+        let ends = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-');
+        said.match_indices(&taken)
+            .any(|(at, _)| ends(&said[at + taken.len()..]))
+    }
+
     /// What a persistent agent reads. It wrote its question hours ago, perhaps.
     fn told(&self, answer: &str) -> String {
         let read = match &self.passed {
@@ -1820,7 +1829,10 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         };
         out["ask"] = clean(entry, "ask");
         out["why"] = clean(entry, "why");
-        out["answers"] = rows(entry, "answers").iter().map(answer).collect();
+        // A phone leaves out the names of files, so it cannot say which one changed.
+        let shows = |a: &&Value| entry["kind"] != "changed" || a["id"] != "open";
+        let answers = rows(entry, "answers");
+        out["answers"] = answers.iter().filter(shows).map(answer).collect();
         if reviewed && entry["text"].is_object() {
             out["text"] = show::pick(&entry["text"], &["label", "then"]);
         }
