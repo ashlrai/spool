@@ -191,9 +191,14 @@ fn a_pull_request_repair_gets_the_owners_check_hint() {
     let hint = "Rebuild the wheel for Linux.";
     let contents = json!({"version":1,"checks":{"build":hint}}).to_string();
     fs::write(&hints, &contents).unwrap();
-    revise("hinted", 0);
+    let hinted = revise("hinted", 0);
+    assert!(hinted["pull"].get("hints_left_out").is_none());
     place.run(&["work", "--live", "--allow-sleep"], 0);
     let goal = place.last_goal();
+    assert!(
+        goal.contains("this change: build.\n  \n  Pull request #12 has failed required checks on commit abc1234."),
+        "{goal}"
+    );
     assert!(goal.contains(hint), "{goal}");
 
     fs::remove_file(hints).unwrap();
@@ -203,4 +208,48 @@ fn a_pull_request_repair_gets_the_owners_check_hint() {
     let goal = place.last_goal();
     assert!(goal.contains("this change: build."), "{goal}");
     assert!(!goal.contains(hint), "{goal}");
+}
+
+#[test]
+fn check_hints_need_a_matching_failure_and_room_for_the_whole_draft() {
+    let place = Place::new();
+    let hints = place.queue().join("check-hints.json");
+    fs::write(&hints, "{").unwrap();
+    place.pull(json!([]), json!([]));
+    let error = place.run(&["revise", "made", "--id", "empty", "--pull", "12"], 2);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("asks for nothing"),
+        "{error}"
+    );
+
+    place.pull(
+        json!([{"name":"build","conclusion":"FAILURE"}, {"context":"tests","state":"ERROR"},
+            {"name":"lint","conclusion":"SUCCESS"}]),
+        json!([]),
+    );
+    let revise = |id: &str, words: &str| {
+        let sent = place.run(&["revise", "made", "--id", id, "--pull", "12", words], 0);
+        place.run(&["work", "--live", "--allow-sleep"], 0);
+        let goal = place.last_goal();
+        assert!(
+            goal.contains(words) && goal.contains("this change: build, tests."),
+            "{goal}"
+        );
+        assert!(!goal.contains("Pull request #12"), "{goal}");
+        sent
+    };
+    fs::write(
+        &hints,
+        r#"{"version":1,"checks":{"build":null,"tests":"","lint":"Fix lint."}}"#,
+    )
+    .unwrap();
+    let sent = revise("unmatched", "Keep the name.");
+    assert!(sent["pull"].get("hints_left_out").is_none());
+
+    fs::write(&hints, r#"{"version":1,"checks":{"build":"Rebuild."}}"#).unwrap();
+    let sent = revise("full", &"é".repeat(900));
+    assert_eq!(sent["pull"]["hints_left_out"], true);
 }
