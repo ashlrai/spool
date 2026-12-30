@@ -6,6 +6,10 @@ account/rateLimits/read result, agy usage --json output, or the usage/refresh
 result of muse serve. Feed fresh events directly. These formats do not establish when a saved copy was
 captured. Every mapping is required. By default read stdin only. With
 --fetch use a trusted, already signed-in Codex, Antigravity or Muse Code.
+
+Reset times must be in the future. Claude Code (resets_at) and Codex
+(resetsAt) use Unix seconds. Muse Code (resetsAtMs) uses Unix milliseconds.
+Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset.
 """
 
 import argparse

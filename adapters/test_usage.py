@@ -1463,6 +1463,15 @@ print(json.dumps(%r))
         buckets[-1]["disabled"] = True
         self.reject(data, *AGY)
 
+    def test_help_says_how_to_check_reset_times(self):
+        result = self.invoke({}, *CODEX, "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_text = b" ".join(result.stdout.split())
+        self.assertIn(b"Reset times must be in the future", help_text)
+        self.assertIn(b"Claude Code (resets_at) and Codex (resetsAt) use Unix seconds", help_text)
+        self.assertIn(b"Muse Code (resetsAtMs) uses Unix milliseconds", help_text)
+        self.assertIn(b"Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset", help_text)
+
     def test_unknown_cannot_become_available(self):
         for invalid in (True, None, "0", -0.1, 100.1, float("inf"), float("nan")):
             self.reject(
