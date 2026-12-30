@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cloud_runtime import Refused, Runtime
+from cloud_runtime import Refused, Runtime, required
 
 
 class Fake:
@@ -79,6 +79,19 @@ class CloudRuntimeTests(unittest.TestCase):
         self.clock.now = 30
         self.assertTrue(self.runtime.stop_idle("factory"))
         self.assertEqual(self.api.containers["factory"]["state"], "stopped")
+
+    def test_a_deploy_names_each_missing_secret(self):
+        with self.assertRaises(RuntimeError) as caught:
+            required({})
+        self.assertEqual(
+            str(caught.exception),
+            "missing CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, SPOOL_LEASE_TOKEN",
+        )
+        required({
+            "CLOUDFLARE_API_TOKEN": "token",
+            "CLOUDFLARE_ACCOUNT_ID": "account",
+            "SPOOL_LEASE_TOKEN": "lease",
+        })
 
     def test_a_held_lease_keeps_the_container_up(self):
         self.runtime.claim("factory", "standby")
