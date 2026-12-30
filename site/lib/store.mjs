@@ -1,0 +1,235 @@
+/** Account store. Production talks to Neon over HTTPS. Tests use memory. */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const statements = ['../cloud/schema.sql', '../cloud/auth.sql'].flatMap(file =>
+  readFileSync(join(here, file), 'utf8').split(/;\s*(?:\n|$)/).map(part => part.replace(/--.*$/gm, '').trim()).filter(Boolean),
+)
+
+function memory() {
+  const users = new Map(), byGithub = new Map(), sessions = new Map()
+  const oauth = new Map(), codes = new Map(), byUserCode = new Map()
+  const entitlements = new Map(), billing = new Map(), factories = new Map(), events = new Set(), limits = new Map()
+  const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
+  return {
+    kind: 'memory',
+    async ready() {},
+    async userByGithub(githubId) { return byGithub.get(String(githubId)) ?? null },
+    async userById(id) { return users.get(id) ?? null },
+    async upsertUser(user) {
+      const found = byGithub.get(String(user.github_id))
+      const row = found
+        ? { ...found, login: user.login, name: user.name }
+        : { user_id: user.user_id, github_id: String(user.github_id), login: user.login, name: user.name }
+      users.set(row.user_id, row); byGithub.set(row.github_id, row)
+      return row
+    },
+    async createSession(row) { sessions.set(row.session_hash, row) },
+    async sessionByHash(hash, now) {
+      const row = sessions.get(hash)
+      if (!alive(row, now)) { sessions.delete(hash); return null }
+      return row
+    },
+    async deleteSession(hash) { sessions.delete(hash) },
+    async saveOauth(row) { oauth.set(row.state, row) },
+    async takeOauth(state, now) {
+      const row = oauth.get(state)
+      oauth.delete(state)
+      return alive(row, now) ? row : null
+    },
+    async createDevice(row) { codes.set(row.device_hash, row); byUserCode.set(row.user_code, row.device_hash) },
+    async deviceByHash(hash, now) {
+      const row = codes.get(hash)
+      return alive(row, now) ? row : null
+    },
+    async deviceByUserCode(code, now) {
+      const hash = byUserCode.get(code)
+      return hash ? this.deviceByHash(hash, now) : null
+    },
+    async approveDevice(hash, userId) {
+      const row = codes.get(hash)
+      if (!row || row.status !== 'pending') return false
+      row.status = 'approved'; row.user_id = userId
+      return true
+    },
+    async consumeDevice(hash) {
+      const row = codes.get(hash)
+      if (!row || row.status !== 'approved') return null
+      row.status = 'consumed'
+      return row
+    },
+    async hitLimit(bucket, windowStart) {
+      const key = bucket + ':' + windowStart
+      const count = (limits.get(key) ?? 0) + 1
+      limits.set(key, count)
+      return count
+    },
+    async entitlement(userId) {
+      const row = entitlements.get(userId)
+      const pay = billing.get(userId) ?? {}
+      return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'inactive', ...pay } : null)
+    },
+    async saveEntitlement(row) {
+      entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '' })
+      billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
+    },
+    async entitlementByCustomer(customerId) {
+      const userId = [...billing.entries()].find(([, row]) => row.stripe_customer_id === customerId)?.[0]
+      return userId ? this.entitlement(userId) : null
+    },
+    async factories(userId) { return [...factories.values()].filter(row => row.user_id === userId) },
+    async addFactory(row) { factories.set(row.user_id + ':' + row.factory_id, row) },
+    async usage(userId, name) {
+      if (name === 'factories') return (await this.factories(userId)).length
+      return 0
+    },
+    async takeEvent(id) {
+      if (events.has(id)) return false
+      events.add(id)
+      return true
+    },
+  }
+}
+
+function neonUrl(databaseUrl) {
+  const host = new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname
+  const api = host.startsWith('api.') ? host : host.replace(/^[^.]+/, 'api.')
+  return `https://${api}/sql`
+}
+
+function neon(databaseUrl, fetcher) {
+  const endpoint = neonUrl(databaseUrl)
+  let ready
+  async function query(text, params = []) {
+    const response = await fetcher(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': databaseUrl },
+      body: JSON.stringify({ query: text, params }),
+    })
+    if (!response.ok) throw new Error('store')
+    const body = await response.json()
+    return body.rows ?? []
+  }
+  const one = async (text, params) => (await query(text, params))[0] ?? null
+  const seconds = now => Math.floor(now / 1000)
+  return {
+    kind: 'neon',
+    async ready() {
+      ready ??= (async () => { for (const statement of statements) await query(statement) })()
+      await ready
+    },
+    userByGithub: githubId => one('SELECT * FROM users WHERE github_id = $1', [githubId]),
+    userById: id => one('SELECT * FROM users WHERE user_id = $1', [id]),
+    async upsertUser(user) {
+      await query(
+        `INSERT INTO users (user_id, github_id, login, name) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (github_id) DO UPDATE SET login = EXCLUDED.login, name = EXCLUDED.name`,
+        [user.user_id, user.github_id, user.login, user.name],
+      )
+      return this.userByGithub(user.github_id)
+    },
+    createSession: row => query(
+      'INSERT INTO sessions (user_id, session_hash, expires_at) VALUES ($1, $2, $3)',
+      [row.user_id, row.session_hash, row.expires_at],
+    ),
+    sessionByHash: (hash, now) => one(
+      'SELECT * FROM sessions WHERE session_hash = $1 AND expires_at > $2',
+      [hash, seconds(now)],
+    ),
+    deleteSession: hash => query('DELETE FROM sessions WHERE session_hash = $1', [hash]),
+    saveOauth: row => query(
+      'INSERT INTO oauth_states (state, verifier, next, expires_at) VALUES ($1, $2, $3, $4)',
+      [row.state, row.verifier, row.next, row.expires_at],
+    ),
+    takeOauth: (state, now) => one(
+      'DELETE FROM oauth_states WHERE state = $1 AND expires_at > $2 RETURNING *',
+      [state, seconds(now)],
+    ),
+    createDevice: row => query(
+      'INSERT INTO login_codes (device_hash, user_code, status, expires_at) VALUES ($1, $2, $3, $4)',
+      [row.device_hash, row.user_code, row.status, row.expires_at],
+    ),
+    deviceByHash: (hash, now) => one(
+      'SELECT * FROM login_codes WHERE device_hash = $1 AND expires_at > $2',
+      [hash, seconds(now)],
+    ),
+    deviceByUserCode: (code, now) => one(
+      'SELECT * FROM login_codes WHERE user_code = $1 AND expires_at > $2',
+      [code, seconds(now)],
+    ),
+    async approveDevice(hash, userId) {
+      const rows = await query(
+        `UPDATE login_codes SET status = 'approved', user_id = $2
+         WHERE device_hash = $1 AND status = 'pending' RETURNING device_hash`,
+        [hash, userId],
+      )
+      return rows.length === 1
+    },
+    consumeDevice: hash => one(
+      `UPDATE login_codes SET status = 'consumed' WHERE device_hash = $1 AND status = 'approved' RETURNING *`,
+      [hash],
+    ),
+    async hitLimit(bucket, windowStart) {
+      const row = await one(
+        `INSERT INTO rate_limits (bucket, window_start, count) VALUES ($1, $2, 1)
+         ON CONFLICT (bucket, window_start) DO UPDATE SET count = rate_limits.count + 1
+         RETURNING count`,
+        [bucket, windowStart],
+      )
+      return row.count
+    },
+    async entitlement(userId) {
+      const row = await one('SELECT * FROM entitlements WHERE user_id = $1', [userId])
+      const pay = await one('SELECT * FROM billing_customers WHERE user_id = $1', [userId])
+      return row || pay ? { user_id: userId, plan: '', status: 'inactive', ...row, ...pay } : null
+    },
+    async saveEntitlement(row) {
+      await query(
+        `INSERT INTO entitlements (user_id, plan, status, until_at, interval)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id) DO UPDATE SET plan = EXCLUDED.plan, status = EXCLUDED.status,
+           until_at = EXCLUDED.until_at, interval = EXCLUDED.interval`,
+        [row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? ''],
+      )
+      await query(
+        `INSERT INTO billing_customers (user_id, stripe_customer_id, stripe_subscription_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id,
+           stripe_subscription_id = EXCLUDED.stripe_subscription_id`,
+        [row.user_id, row.stripe_customer_id, row.stripe_subscription_id],
+      )
+    },
+    async entitlementByCustomer(customerId) {
+      const pay = await one('SELECT * FROM billing_customers WHERE stripe_customer_id = $1', [customerId])
+      return pay ? this.entitlement(pay.user_id) : null
+    },
+    factories: userId => query('SELECT factory_id, pool_sha256 FROM factories WHERE user_id = $1', [userId]),
+    addFactory: row => query(
+      'INSERT INTO factories (user_id, factory_id, pool_sha256) VALUES ($1, $2, $3)',
+      [row.user_id, row.factory_id, row.pool_sha256 ?? ''],
+    ),
+    async usage(userId, name) {
+      if (name !== 'factories') return 0
+      const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
+      return row?.n ?? 0
+    },
+    async takeEvent(id) {
+      const rows = await query(
+        'INSERT INTO webhook_events (id, received_at) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id',
+        [id, Math.floor(Date.now() / 1000)],
+      )
+      return rows.length === 1
+    },
+  }
+}
+
+export function openStore({ env = process.env, fetcher = fetch, store } = {}) {
+  if (store) return store
+  if (env.SPOOL_TEST_STORE === 'memory') return memory()
+  if (typeof env.DATABASE_URL === 'string' && /^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return neon(env.DATABASE_URL, fetcher)
+  return null
+}
+
+export { memory as memoryStore }

@@ -87,6 +87,35 @@ fn parent(queue: &Queue, last: &str) -> Option<String> {
     own.cloned()
 }
 
+/// The smaller jobs are only for the job they came from. So they are cancelled and tried again
+/// together with it. Says for each what became of it. Somebody has to hold the edit lock.
+pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>> {
+    let mut told = Map::new();
+    let Ok(plan) = read::<Plan>(&queue.path(id).join(PLAN)) else {
+        return Ok(told);
+    };
+    for part in plan.children.into_iter().chain([plan.join]) {
+        if !queue.has_job(&part)? {
+            continue;
+        }
+        let now = queue.get(&part)?;
+        let meant = if retry {
+            now.status == Status::Cancelled && can_return(queue.state, &part)
+        } else {
+            now.open()
+        };
+        if meant {
+            let now = match queue.control_one(&part, retry) {
+                Ok(mut now) if now["cancels"].is_string() => now["cancels"].take(),
+                Ok(mut now) => now["status"].take(),
+                Err(why) => json!(why.to_string()),
+            };
+            told.insert(part, now);
+        }
+    }
+    Ok(told)
+}
+
 /// Keep a split parent off the dispatch path. Finish it when the last job has
 /// run the original checks.
 pub(super) fn watch(
@@ -219,6 +248,8 @@ fn fail(queue: &Queue, parent: &Entry, why: &str) -> Result<()> {
         return Ok(());
     }
     queue.defer(parent, Status::Failed, "split_failed", Some(why.into()))?;
+    let _lock = queue.edit()?;
+    control(queue, &parent.id, false)?;
     Ok(())
 }
 
