@@ -1117,6 +1117,8 @@ class Import(unittest.TestCase):
             (lambda row: row["mapping"][MESSAGE].pop("parent"), "unsupported_format"),
             (lambda row: row["mapping"][MESSAGE]["message"].pop("author"), "visible_text_only"),
             (lambda row: row["mapping"][MESSAGE]["message"].update(content=None), "visible_text_only"),
+            (lambda row: row["mapping"][MESSAGE]["message"].update(attachments=[{}]), "visible_text_only"),
+            (lambda row: row["mapping"][MESSAGE]["message"].update(tool_calls=[{}]), "visible_text_only"),
         ):
             row = conversation()
             mutate(row)
