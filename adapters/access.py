@@ -37,7 +37,8 @@ COMMANDS = {
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
                              if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
-SEARCH = tuple(dict.fromkeys(Path(os.path.realpath(p)) for p in SEARCH))
+# A link target can contain a separator that adds directories to a probe's PATH.
+SEARCH = tuple(dict.fromkeys(Path(p) for p in map(os.path.realpath, SEARCH) if os.pathsep not in p))
 PATH_LISTINGS = local()
 
 

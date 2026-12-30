@@ -694,6 +694,18 @@ class Readiness(unittest.TestCase):
                          [str(real), str(other)])
 
     @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_a_path_link_cannot_add_directories_to_a_probe_path(self):
+        target, link = self.root / "bin:extra", self.root / "link"
+        target.mkdir()
+        link.symlink_to(target)
+        spec = importlib.util.spec_from_file_location("split_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, PATH=os.pathsep.join(map(str, [link, self.root]))):
+            spec.loader.exec_module(fresh)
+        self.assertEqual(fresh.SEARCH, (self.root,))
+        self.assertEqual(fresh.environment(self.root, False)["PATH"], str(self.root))
+
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
     def test_a_retargeted_path_link_cannot_choose_another_command(self):
         real, other = self.root / "real", self.root / "other"
         link = self.root / "link"
