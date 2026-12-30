@@ -367,6 +367,26 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(len(json.dumps(lines[0]["used"])), 1000)
         self.assertEqual(steps.said, rows)
 
+    def test_the_trace_does_not_copy_earlier_text_for_each_chunk(self):
+        class Chunk(str):
+            copied = 0
+
+            def __radd__(self, before):
+                Chunk.copied += len(before)
+                return before + str(self)
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.talks, steps.write = True, True, lines.append
+        for _ in range(100):
+            steps.say("text", Chunk("ab"))
+        steps.say("thought", "why")
+        steps.say("text", "done")
+        steps.flush()
+        self.assertEqual(Chunk.copied, 0)
+        self.assertEqual(lines, [dict(text="ab" * 80), dict(text="ab" * 20), dict(thought="why"), dict(text="done")])
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
