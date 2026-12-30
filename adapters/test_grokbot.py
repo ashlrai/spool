@@ -101,6 +101,15 @@ precondition(opaqueID("\u{1F469}\u{200D}\u{1F4BB}") != nil && opaqueID("a\u{200C
 precondition(opaqueID("a\u{202E}b") == nil)
 let data = String(decoding: try! JSONSerialization.data(withJSONObject: packet(good.state, good)), as: UTF8.self)
 precondition(!data.contains("Synthetic") && !data.contains("PRIVATE") && data.contains("unknown"))
+let upper = button("Upper Display")
+for node in [upper] + upper.items { node.rect.origin.y -= 54 }
+list.items.append(upper)
+precondition(read()!.ids.count == 5)
+upper.items[1].rect = .zero
+upper.items[0].canRead = false
+let missingPreview = read()!
+precondition(missingPreview.clipped && missingPreview.state == "partial" && missingPreview.ids == good.ids)
+list.items.removeLast()
 let tileSize = tile.rect.size
 tile.canRead = false
 for size in [CGSize(width: 1, height: tileSize.height), CGSize(width: tileSize.width, height: 1)] {

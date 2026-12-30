@@ -155,8 +155,12 @@ struct Reader {
         } else {
             // A normal row has a name header above a separate preview. Do not
             // fetch the button description or the lower text node's value.
-            guard first.minY >= box.minY, first.maxY <= box.midY + 1,
-                  frame(labels[1]).minY >= box.midY else {
+            guard first.minY >= box.minY, first.maxY <= box.midY + 1 else {
+                result.clipped = true; return
+            }
+            // A failed frame read returns .zero, below rows on an upper display.
+            let preview = frame(labels[1])
+            guard preview != .zero, preview.minY >= box.midY else {
                 result.clipped = true; return
             }
         }
