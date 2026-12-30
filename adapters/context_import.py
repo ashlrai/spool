@@ -301,7 +301,8 @@ def chatgpt(raw, args):
 
 def section(lines, title):
     require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
-    headings = []
+    matches = []
+    end, depth = None, 0
     fence = None
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
@@ -322,26 +323,31 @@ def section(lines, title):
         if fence is not None:
             continue
         if stripped.startswith("#"):
+            # Outside the section, look only for the title and its duplicates.
+            if not depth and title not in stripped:
+                continue
             match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
                 label = (match[2] or "").strip()
                 if label.endswith("#"):
                     label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip()
-                headings.append((i, len(match[1]), label or None))
-        elif i and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
+                if label == title:
+                    matches.append(i)
+                    depth = len(match[1])
+                elif len(match[1]) <= depth:
+                    end, depth = i, 0
+        elif depth and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
             text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3,}[^`]*$|~{3})[^ \t]"
-            if underline and re.match(text, lines[i - 1]):
+            if underline and (depth >= 2 or underline[1][0] == "=") and re.match(text, lines[i - 1]):
                 first = i - 1
                 while first and re.match(text, lines[first - 1]):
                     first -= 1
-                headings.append((first, 1 if underline[1][0] == "=" else 2, None))
-    matches = [(i, depth) for i, depth, label in headings if label == title]
+                end, depth = first, 0
     require(matches, "select_one_heading")
-    start, depth = only(matches, "duplicate_heading_use_lines")
-    end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
+    start = only(matches, "duplicate_heading_use_lines")
     return lines[start:end]
 
 
