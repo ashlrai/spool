@@ -647,6 +647,14 @@ impl View {
         self.lines.iter().any(|l| l.part.role == role)
     }
 
+    /// How many windows the app shows. A talk needs exactly one.
+    pub fn windows(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|l| l.depth == 0 && l.part.role == "Window")
+            .count()
+    }
+
     /// The first window, and whether another process draws something in it or
     /// puts a window of its own into the app.
     pub fn window(&self) -> Option<(&Part, bool)> {

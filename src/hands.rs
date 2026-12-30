@@ -31,6 +31,7 @@ mod folder;
 #[cfg(target_os = "macos")]
 mod mac;
 mod serve;
+mod teammates;
 #[cfg(all(test, unix))]
 mod tests;
 mod view;
@@ -140,6 +141,16 @@ enum Command {
     Resume,
     /// Show what macOS allows and which apps each worker may use.
     Status(Scope),
+    /// Write to a teammate in an allowed app, read the answer, and keep it as a job.
+    Talk {
+        /// The teammate in the pool, in one word.
+        teammate: String,
+        /// The app that worker may use, by the name in its list.
+        app: String,
+        /// What to write. It is sent once.
+        #[arg(allow_hyphen_values = true)]
+        message: String,
+    },
 }
 
 #[derive(Args)]
@@ -1247,6 +1258,17 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
         (_, Some(_)) => bail!("An agent can only see, press, type, open, wait, picture and close."),
         (Command::CheckPath { app, names }, None) => {
             Hands::new(&options, pool, state)?.check_path(app, names)
+        }
+        (
+            Command::Talk {
+                teammate,
+                app,
+                message,
+            },
+            None,
+        ) => {
+            let mut hands = Hands::new(&options, pool, state)?;
+            teammates::talk(&mut hands, pool, state, teammate, app, message)
         }
         (Command::Stop(_), None) => {
             stop_on(&shared)?;
