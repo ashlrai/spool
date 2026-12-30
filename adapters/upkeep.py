@@ -175,6 +175,8 @@ def read_feed(host, path):
 
 
 def read_metadata(response):
+    # HTTPResponse counts down the declared length as the body is read.
+    require(not isinstance(response.length, int) or response.length <= LIMIT, "release_unavailable")
     raw = online(read_upto, response, LIMIT)
     require(len(raw) <= LIMIT, "release_unavailable")
     require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")

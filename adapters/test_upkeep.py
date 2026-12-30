@@ -328,6 +328,19 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.probed("claude", self.claude.path, self.root)
 
+    def test_metadata_skips_a_body_known_to_exceed_the_limit(self):
+        class Response(io.BytesIO):
+            @property
+            def length(self):
+                return self.getbuffer().nbytes - self.tell()
+
+        data = b"x" * u.LIMIT
+        self.assertEqual(u.read_metadata(Response(data)), data)
+        response = Response(data + b"x")
+        with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+            u.read_metadata(response)
+        self.assertEqual(response.tell(), 0)
+
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
