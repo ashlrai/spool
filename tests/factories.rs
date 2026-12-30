@@ -232,6 +232,24 @@ fn a_factory_that_is_gone_or_only_for_practice_is_not_listed() {
     assert_eq!(here.records(), 1);
 }
 
+#[test]
+fn a_factory_keeps_its_name_while_its_disk_is_away() {
+    let here = Computer::new();
+    let (disk, away) = (here.factory("disk"), here.path("away"));
+    here.run(&disk, &["factories", "--name", "Night shift"]);
+    fs::rename(&disk, &away).unwrap();
+    assert!(here.list().is_empty());
+    assert_eq!(here.records(), 1);
+    // The folder for a disk can be there without the disk.
+    fs::create_dir(&disk).unwrap();
+    assert!(here.list().is_empty());
+    assert_eq!(here.records(), 1);
+    fs::remove_dir(&disk).unwrap();
+    fs::rename(&away, &disk).unwrap();
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "Night shift", "{row}");
+}
+
 #[cfg(unix)]
 #[test]
 fn names_come_without_a_look_into_any_folder() {
