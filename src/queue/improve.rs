@@ -3140,10 +3140,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     p.progress.trials.follow(p.program.trial);
     if opts.plan {
         // It asks nobody, and it still says what would stop the loop at once.
-        ensure!(
-            p.tree.elsewhere || p.tree.text(&["cat-file", "-e", "HEAD:checks.json"]).is_ok(),
-            "this repository has no checks.json. Write one with `spool check --write`, then commit it"
-        );
+        if !p.tree.elsewhere {
+            let checks = p.tree.git(&["show", "HEAD:checks.json"], &[])?;
+            ensure!(
+                checks.success,
+                "this repository has no checks.json. Write one with `spool check --write`, then commit it"
+            );
+            checks::readable(&checks.stdout)?;
+        }
         p.take_ideas(true)?;
         p.keep_ideas()?;
         let mut next = vec![];

@@ -141,7 +141,7 @@ function Details({s,id}:{s:Stats;id:string}){
     <strong>{id}</strong>
     <dl>{summary.map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
     <p>{count(s.calls,'call')} in {count(s.runs,'job')}. Half of the answers came before the usual one, and 19 of 20 before the slow one.
-      {s.replies>0&&' '+formatNum(s.token_samples)+' of '+count(s.replies,'answer')+' told their tokens.'}
+      {s.calls>0&&' '+formatNum(s.token_samples)+' of '+count(s.calls,'call')+' told their tokens.'}
       {s.previous_calls>0&&' '+count(s.previous_calls,'call')+' ran before the pool changed.'}</p>
   </div>
 }
