@@ -368,7 +368,8 @@ paused queue, plans that are used up or a GitHub standstill, the next hour count
 instead. A commit that Spool went back from is not tried again.
 
 `spool improve status` shows which commit runs, when the shift and loop changed,
-and the landed changes, calls and failed calls in the hours before and after.
+and the landed changes, calls and failed calls in the hours before and after. It
+also names the latest 20 commits that Spool went back from, with when and why.
 Going back also appears in `spool status` and becomes an idea for the loop.
 
 Only this factory changes programs. It does not replace an installed Spool or

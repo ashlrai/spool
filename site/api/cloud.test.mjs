@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
+import {readFileSync} from 'node:fs'
 import {handler as device, POST as devicePost} from './cloud/device.mjs'
 import {POST as tokenPost} from './cloud/device/token.mjs'
 import {POST as confirmPost} from './cloud/device/confirm.mjs'
@@ -244,5 +245,12 @@ test('checkpoint rejects vault, pairing books and auth', async () => {
       body: {factory_id: 'fac_1', [key]: {secret: 'no'}},
     })
     assert.equal(out.status, 400, key)
+  }
+})
+
+test('functions that open the store bundle the schema files', () => {
+  const functions = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url))).functions
+  for (const name of ['api/cloud/status.mjs', 'api/auth/github.mjs', 'api/billing/webhook.mjs']) {
+    assert.equal(functions[name].includeFiles, 'cloud/{schema,auth}.sql', name)
   }
 })
