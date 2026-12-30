@@ -276,9 +276,11 @@ def help_fields(text, usage):
         if not line or line.isspace():
             section = False
         elif not line[0].isspace():
-            # Cobra and the like qualify the table, e.g. "Available Commands:".
+            # A list of "Unsupported Commands:" must never trigger a probe.
             heading = line.strip().lower()
-            section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
+            section = (heading in ("commands:", "subcommands:",
+                                   "available commands:", "available subcommands:",
+                                   "additional commands:", "additional subcommands:")
                        or (usage == "devin" and heading == "sessions:"))
         elif section and not line[:5].isspace():
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
