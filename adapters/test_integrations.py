@@ -1164,6 +1164,22 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_missing_stderr_keeps_stdout_for_json(self):
+        out = io.StringIO()
+        with (
+            redirect_stdout(out),
+            redirect_stderr(None),
+            patch("integrations.inventory", return_value={}) as inventory,
+        ):
+            self.assertEqual(scan.main([PRIVATE]), 2)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(scan.main(["--refresh"]), 0)
+            with patch.object(out, "write", side_effect=OSError(PRIVATE)):
+                self.assertEqual(scan.main([]), 1)
+            inventory.side_effect = RuntimeError(PRIVATE)
+            self.assertEqual(scan.main([]), 1)
+        self.assertEqual(out.getvalue(), "{}\n")
+
     def test_missing_stdout_skips_the_inventory(self):
         err = io.StringIO()
         with (
