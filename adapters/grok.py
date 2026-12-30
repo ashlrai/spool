@@ -435,7 +435,7 @@ def cloud():
             require(isinstance(row, dict))
             model = row.get("id")
             require(isinstance(model, str))
-            if model not in seen:
+            if model.startswith(("grok-", "composer-")) and model not in seen:
                 seen.add(model)
                 if re.fullmatch(MODEL, model):
                     found.add(model)
