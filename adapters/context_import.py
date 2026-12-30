@@ -131,14 +131,13 @@ def resolve_exact(path, reason):
         raise Refused(reason)
 
 
-def open_source(path, limit):
+def source_file(path, limit, member=None):
     resolve_exact(path, "source_path")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
-    require(0 < info.st_size <= limit, "source_size")
+    require(0 < info.st_size <= (ARCHIVE_LIMIT if member else limit), "source_size")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    stream = os.fdopen(os.open(path, flags), "rb")
-    try:
+    with os.fdopen(os.open(path, flags), "rb") as stream:
         current = os.fstat(stream.fileno())
         # On Windows, path stat can expose creation time as ctime while
         # descriptor stat exposes change time. Compare creation time at
@@ -149,19 +148,10 @@ def open_source(path, limit):
                 and info.st_mtime_ns == current.st_mtime_ns
                 and getattr(info, stamp, info.st_ctime_ns) == getattr(current, stamp, current.st_ctime_ns),
                 "source_changed")
-    except BaseException:
-        stream.close()
-        raise
-    return stream, current
-
-
-def source_file(path, limit, member=None):
-    stream, info = open_source(path, ARCHIVE_LIMIT if member else limit)
-    with stream:
         raw = archive_member(stream, member, limit) if member else stream.read(limit + 1)
         after = os.fstat(stream.fileno())
-    require((member or len(raw) == info.st_size) and info.st_size == after.st_size
-            and info.st_mtime_ns == after.st_mtime_ns and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
+    require((member or len(raw) == current.st_size) and current.st_size == after.st_size
+            and current.st_mtime_ns == after.st_mtime_ns and current.st_ctime_ns == after.st_ctime_ns, "source_changed")
     return raw
 
 
