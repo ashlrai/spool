@@ -126,7 +126,8 @@ def number(n, low=0, high=2**63 - 1):
 
 def plain(text, new=True):
     # Hebrew has marks for its direction. One in a saved note must not close the whole page.
-    return (isinstance(text, str) and 0 < len(text.encode("utf8")) <= 4096 and not text.isspace()
+    return (isinstance(text, str) and 0 < len(text if text.isascii() else text.encode("utf8")) <= 4096
+            and not text.isspace()
             and not re.search(f"[{CONTROL}{TURNS}]|\r(?!\n)" if new else f"[{CONTROL}]", text))
 
 
@@ -355,8 +356,8 @@ class Native:
                         child.stdin.write(body)
                     raw = child.stdout.read(OUTPUT_LIMIT + 1)
                     if len(raw) <= OUTPUT_LIMIT:
-                        output.append(raw if child.wait(timeout=1) == 0 else None)
-            except (OSError, subprocess.TimeoutExpired):
+                        output.append(raw if child.wait() == 0 else None)
+            except OSError:
                 pass
 
         thread = threading.Thread(target=exchange, daemon=True)
@@ -558,11 +559,13 @@ class Server:
                 raw = source.readline(FRAME_LIMIT + 1)
                 if not raw:
                     break
-                if len(raw) > FRAME_LIMIT or not raw.endswith(b"\n"):
+                oversized = len(raw) > FRAME_LIMIT
+                if oversized or not raw.endswith(b"\n"):
+                    why = f"Message exceeds {FRAME_LIMIT} bytes including newline" if oversized else "Missing newline"
                     while raw and not raw.endswith(b"\n"):
                         raw = source.readline(FRAME_LIMIT + 1)
                     with self.lock:
-                        self.write(error(None, -32700, "Invalid message framing"))
+                        self.write(error(None, -32700, why))
                     continue
                 with self.lock:
                     if self.disconnected:

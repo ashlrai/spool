@@ -35,7 +35,7 @@ LENT = re.compile(r"<!-- spool-contribution -->\n(?:.*?^Agent: ([\w.-]{1,40})\s*
 REQUESTS = """query($owner: String!, $name: String!, $after: String) {repository(owner: $owner, name: $name) {
   pullRequests(states: MERGED, first: 50, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
     pageInfo {hasNextPage endCursor} nodes {number updatedAt mergedAt body author {login} mergeCommit {oid} commits(last: 1) {nodes {commit {oid
-      statusCheckRollup {contexts(first: 100) {nodes {
+      statusCheckRollup {contexts(first: 100) {pageInfo {hasNextPage} nodes {
         ... on CheckRun {name conclusion completedAt checkSuite {workflowRun {databaseId}}}
         ... on StatusContext {context state createdAt}}}}}}}}}}}"""
 
@@ -203,6 +203,8 @@ def passed(request, required):
     when it was merged. Those that the project requires decide. Where there is none of them,
     every workflow of the project does that ran."""
     rollup = request["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+    if rollup and rollup["contexts"]["pageInfo"]["hasNextPage"]:
+        return []  # One of those that were not read can have failed.
     checks = [(one.get("name") or one.get("context"), one.get("conclusion") or one.get("state"),
                one.get("completedAt") or one.get("createdAt"), (one.get("checkSuite") or {}).get("workflowRun"))
               for one in (rollup["contexts"]["nodes"] if rollup else [])]
@@ -517,7 +519,8 @@ def count(repo, options, agents, now):
         if downloads:
             numbers["downloads"] = downloads
     if options.topic:
-        (found,) = github(f"search/repositories?q=topic:{options.topic}&per_page=1")
+        # Not all pages, since each of them has the total again.
+        found = json.loads(call("gh", "api", f"search/repositories?q=topic:{options.topic}&per_page=1"))
         numbers |= {"topic": options.topic, "projects_with_topic": found["total_count"]}
     return numbers, "\n".join([HEAD, *sorted(rows.values(), key=lambda row: row.split("\t")[2::-1])]) + "\n"
 

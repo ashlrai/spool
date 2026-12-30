@@ -5,7 +5,9 @@
     python3 -I -S upkeep.py --check --tool codex --tool claude
     python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 
-No model calls, login, app launches, or restarts. See
+No model calls or login. Use --check without --apply to preview updates.
+If --check reports restart_to_update, the Mac app has downloaded an update.
+When the app is idle, --apply can quit and reopen it without --now. See
 docs/integrations.md for the supported managers and update boundaries.
 """
 
@@ -348,7 +350,6 @@ def mac_app(tool):
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)
-                return Install(tool, current, "app", path)
     return Install(tool, current, "app", path)
 
 
@@ -368,13 +369,15 @@ def downloaded(install):
         require(
             all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
         )
-        app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
+        urls = [urlsplit(said[key]) for key in ("updateBundleURL", "targetBundleURL")]
+        require(all(url.scheme == "file" and url.netloc.lower() in ("", "localhost") for url in urls))
+        app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
             and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
         ):
             apps.append((app, order, order.parent))
-    ready = []
+    ready = {}
     roots = {}
     installed = None
     with suppress(Exception):
@@ -389,8 +392,16 @@ def downloaded(install):
             _, new = bundle_info(app, install.tool)
             newer = number(new)
             if installed is not None and newer > installed:
-                ready.append((newer, new, int(mark.stat().st_mtime)))
-    return max(ready)[1:] if ready else None
+                ready.setdefault((newer, new), []).append(mark)
+    # An update can disappear. Among copies of the same version, keep the latest.
+    for key in sorted(ready, reverse=True):
+        stamps = []
+        for mark in ready[key]:
+            with suppress(Exception):
+                stamps.append(int(mark.stat().st_mtime))
+        if stamps:
+            return key[1], max(stamps)
+    return None
 
 
 def https_feed(url):
@@ -437,8 +448,10 @@ def named_feed(install):
     found = https_feed(info.get("SUFeedURL"))
     if found:
         return found
+    if (root / "Resources").is_symlink():
+        return None
     yml = root / "Resources/app-update.yml"
-    if yml.is_file() and not yml.is_symlink():
+    if not yml.is_symlink() and yml.is_file():
         fields = yml_fields(bounded(yml))
         base = https_feed(fields.get("url"))
         if base:
@@ -447,7 +460,7 @@ def named_feed(install):
                 path = path.rstrip("/") + "/latest-mac.yml"
             return host, path
     for product in (root / "Resources/app/product.json", root / "Resources/product.json"):
-        if not product.is_file() or product.is_symlink():
+        if product.parent.is_symlink() or product.is_symlink() or not product.is_file():
             continue
         meta = decode(bounded(product))
         base = https_feed(meta.get("updateUrl"))
@@ -757,7 +770,7 @@ def discover(tool, cwd):
     name = "cursor-agent" if tool == "cursor-cli" else tool
     windows = PLATFORM == "windows"
     local = HOME / ".local/bin"
-    prefixes = (*BREW_ROOTS, Path("/usr"), HOME / ".local")
+    prefixes = (*BREW_ROOTS, Path("/usr"))
     bins = [local, *(root / "bin" for root in prefixes), HOME / ".lmstudio/bin", HOME / ".grok/bin"]
     if windows:
         bins = [local, HOME / "AppData/Roaming/npm"]
@@ -951,8 +964,8 @@ def node_script(words, resolve=os.path.realpath):
     for word in words:
         if word in {"-r", "--require", "--import", "--loader"}:
             next(words, None)
-        elif word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
-            # Inline code and its arguments can look like paths.
+        elif word == "-" or word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
+            # Inline code and scripts read from stdin have no script path.
             return []
         elif not word.startswith("-"):
             return [resolve(word)] if os.path.isabs(word) else []
@@ -1134,10 +1147,8 @@ def npm_load(argv, cwd):
 
 
 def validate_npm_plan(plan, root, package, current, target):
-    require(
-        set(plan) <= {"add", "added", "change", "changed", "remove", "removed", "audited", "funding"},
-        "unsupported_plan",
-    )
+    counts = {"add": "added", "remove": "removed", "change": "changed"}
+    require(set(plan) <= {*counts, *counts.values(), "audited", "funding"}, "unsupported_plan")
 
     def location(row):
         path = Path(row["path"])
@@ -1148,9 +1159,8 @@ def validate_npm_plan(plan, root, package, current, target):
         return path
 
     matched = 0
-    for label in ("add", "remove", "change"):
-        rows = plan.get(label)
-        count = plan.get({"add": "added", "remove": "removed", "change": "changed"}[label])
+    for label, count_key in counts.items():
+        rows, count = plan.get(label), plan.get(count_key)
         require(isinstance(rows, list) and type(count) is int and len(rows) == count, "unsupported_plan")
         for item in rows:
             if label == "change":
