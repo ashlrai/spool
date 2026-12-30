@@ -145,7 +145,8 @@ finish first, and if they pass, the job is done after all.
 A job that was too large for every worker can have been split into smaller ones, such as
 `ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
 as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
-that nothing counts twice.
+that nothing counts twice. The check of a smaller one only
+says that it changed something. So `spool queue land` takes the whole job, never one of these.
 
 ### Take over a local queue
 
