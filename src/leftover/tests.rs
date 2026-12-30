@@ -444,6 +444,31 @@ fn limits_are_called_what_people_call_them() {
 }
 
 #[test]
+fn a_plan_is_not_used_up_while_a_limit_of_your_own_gives_nothing() {
+    let mut pool = pool();
+    let own = json!({"kind":"periodic","limit":40,"seconds":7 * DAY});
+    let own = serde_json::from_value(own).unwrap();
+    pool.windows.remove("google-short");
+    pool.windows.insert("google-own".into(), own);
+    let google = pool.groups.get_mut("google").unwrap();
+    google.windows = vec!["google-week".into(), "google-own".into()];
+    let forecast = |opens: u64| {
+        let week = steady(30, 200, 3000, NOW + 60 * HOUR);
+        let own = steady(30, 150, 0, NOW + opens * HOUR);
+        let all = history(vec![("google-week", week), ("google-own", own)]);
+        told(&pool, all)["windows"]["google-week"]["forecast"].take()
+    };
+    // At two percent an hour it is gone after 15, and these begin in 40.
+    let week = forecast(40);
+    assert_eq!(week["used_up_at"], NOW + 55 * HOUR, "{week}");
+    // Only the last five hours are left for it, and the rest is lost.
+    let week = forecast(55);
+    assert_eq!(week["used_up_at"], json!(null), "{week}");
+    assert_eq!(week["left_bps"], 3000 - 5 * 200);
+    assert_eq!(week["held_by"], "google-own");
+}
+
+#[test]
 fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
     let pool = pool();
     let google = |short, week| {
