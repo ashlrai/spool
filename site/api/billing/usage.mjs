@@ -106,19 +106,25 @@ function summary(pricing, plan, entitlement, totals, now, month, format, withCap
   const fee = annual === null ? subscription : Math.round(annual / 12)
   const lines = [{ kind: 'plan', amount_cents: fee }]
   const rates = plan.id === 'payg' ? pricing.payg_usd : pricing.overage_usd
+  const year = now.getUTCFullYear(), index = now.getUTCMonth()
+  const start = Date.UTC(year, index), end = Date.UTC(year, index + 1)
+  const elapsed = month.past || format === 'csv' ? 0 : now - start
   const usage = {}, alerts = []
-  let overage = 0
+  let overage = 0, projectedOverage = 0
   for (const meter of meters) {
     const used = totals[meter] ?? 0
     const allowance = meter === 'verified_outcome' ? null : plan.included?.[meter + 's']
     if (!count(used) || (allowance !== null && !count(allowance))) return unavailable()
     const included = allowance === null ? null : allowance * seats
     const extra = included === null ? 0 : Math.max(0, used - included)
-    const rate = extra && plan.billing?.usage !== false ? rates?.[meter] : 0
+    // The allowance covers the whole month, even when usage is still below it.
+    const projectedExtra = elapsed && included !== null ? Math.max(0, used * (end - start) / elapsed - included) : 0
+    const rate = (extra || projectedExtra) && plan.billing?.usage !== false ? rates?.[meter] : 0
     if (!amount(rate)) return unavailable()
     // Pay as you go can cost a fraction of a cent per minute.
     const cents = extra * rate * 100
     overage += cents
+    projectedOverage += projectedExtra * rate * 100
     usage[meter] = { used, included, extra, overage_cents: Math.round(cents) }
     if (meter !== 'verified_outcome') lines.push({ kind: 'overage', meter, amount_cents: usage[meter].overage_cents })
     for (const percent of pricing.alert_percents ?? [50, 80, 100]) {
@@ -132,14 +138,8 @@ function summary(pricing, plan, entitlement, totals, now, month, format, withCap
   lines.push({ kind: 'outcome', meter: 'verified_outcome', amount_cents: outcome.billable_cents })
   const total = cents => fee === null ? null : fee + cents + outcome.billable_cents
   const overageCents = Math.round(overage)
-  let projection = null
-  if (!month.past) {
-    const year = now.getUTCFullYear(), index = now.getUTCMonth()
-    const start = Date.UTC(year, index), end = Date.UTC(year, index + 1)
-    const elapsed = now - start
-    const projected = elapsed ? Math.round(overage * (end - start) / elapsed) : 0
-    projection = { is_projection: true, overage_cents: projected, total_cents: total(projected) }
-  }
+  const projected = Math.round(projectedOverage)
+  const projection = month.past ? null : { is_projection: true, overage_cents: projected, total_cents: total(projected) }
   return json({
     ...month, plan: plan.id, seats, seats_estimated: plan.per_seat === true && !known,
     meters: usage, overage_cents: overageCents, alerts,

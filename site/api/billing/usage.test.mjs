@@ -50,7 +50,7 @@ test('a retry counts once, and only the signed-in customer sees this month’s u
   assert.equal(usage.overage_cents, 600)
   assert.deepEqual(usage.alerts, [50, 80, 100].map(percent => ({ kind: 'included', meter: 'agent_run', percent })))
   assert.equal(usage.projection.is_projection, true)
-  assert.equal(usage.projection.total_cents, 2900 + 1200)
+  assert.equal(usage.projection.total_cents, 2900 + 300 * 12)
 
   const separate = await (await get(other, '?user_id=u1')).json()
   assert.ok(Object.values(separate.meters).every(meter => meter.used === 0))
@@ -117,7 +117,7 @@ test('Team uses its minimum seats and reports outcomes without pricing them', as
   assert.equal(meters.verified_outcome.used, 30)
   assert.equal(meters.verified_outcome.overage_cents, 0)
   assert.equal(overage_cents, 8)
-  assert.equal(projection.total_cents, 3900 * 2 + 16)
+  assert.equal(projection.total_cents, 3900 * 2 + 1462 * 8 + 480 * 12)
 })
 
 test('pay as you go keeps fractional cents until totaling and unlimited usage has no extra units', async () => {
