@@ -1194,6 +1194,36 @@ fn a_job_begun_with_a_worker_goes_on_before_a_new_one_once_it_is_ready_again() {
 }
 
 #[test]
+fn a_job_begun_in_an_earlier_shift_waits_for_its_worker_and_holds_up_nobody() {
+    let q = Queue::new();
+    let away = q.root().join("a.offline");
+    q.add_retry();
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    q.shift(&["--live"], || {
+        q.wait("checkpoint-retry.started");
+        fs::write(&away, "").unwrap();
+        fs::write(q.root().join("release"), "").unwrap();
+        q.until("pause", || {
+            q.json(&["status", "checkpoint-retry"])["status"] == "paused"
+        });
+    });
+    q.shift(&["--live"], || {
+        for id in ["other", "another"] {
+            q.add(id, &["b"], 0);
+            q.until(id, || q.json(&["status", id])["status"] == "verified");
+        }
+        fs::remove_file(&away).unwrap();
+        q.add("last", &["a"], 0);
+        q.until("five calls", || q.calls().lines().count() == 5);
+    });
+    let begun = "checkpoint-retry a\n";
+    assert_eq!(
+        q.calls(),
+        format!("{begun}other b\nanother b\n{begun}last a\n")
+    );
+}
+
+#[test]
 fn unrelated_completions_do_not_repeat_offline_probes() {
     let q = Queue::new();
     fs::write(q.root().join("b.offline"), "").unwrap();

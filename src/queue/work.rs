@@ -800,10 +800,11 @@ impl Checks {
     fn wake(&mut self, checked: &Map<Wait>, passed: &mut Vec<Entry>) -> Vec<Entry> {
         let back = |away: &BTreeSet<String>| health::back(away, &self.live);
         self.blocked.retain(|_, wait| !back(&wait.away));
-        let still = |e: &Entry| match e.status {
-            Status::Paused => checked.get(&e.id).is_some_and(|wait| !back(&wait.away)),
-            _ => self.blocked.contains_key(&e.id),
+        let paused = |e: &Entry| {
+            let wait = checked.get(&e.id);
+            e.status == Status::Paused && wait.is_some_and(|wait| !back(&wait.away))
         };
+        let still = |e: &Entry| self.blocked.contains_key(&e.id) || paused(e);
         let (rest, woken) = std::mem::take(passed).into_iter().partition(still);
         *passed = rest;
         woken
