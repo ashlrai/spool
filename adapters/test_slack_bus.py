@@ -495,7 +495,8 @@ class SlackTests(unittest.TestCase):
         for text in ("answer\x1b[2J", "answer\u202eops", "answer\ufeff"):
             with self.subTest(text=text), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.proof(packet, dict(base, text=text), True)
-        for text in ("line one\nline two", "\tindented"):
+        # No-break, narrow and full-width spaces are text, not controls.
+        for text in ("line one\nline two", "\tindented", "100\xa0MB", "10:30\u202fAM", "a\u3000b"):
             self.assertEqual(bus.proof(packet, dict(base, text=text), True)["text"], text)
 
     def test_posts_escape_control_characters_and_receipts_keep_the_original_text(self):

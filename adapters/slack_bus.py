@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from urllib.parse import urlencode
 
 
@@ -273,7 +274,9 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
     if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
     check(isinstance(message, str) and message.strip()
-          and all(sign.isprintable() or sign in "\n\t" for sign in message)
+          # isprintable() also refuses ordinary spaces beyond ASCII, such as a no-break space.
+          and all(sign.isprintable() or sign in "\n\t" or unicodedata.category(sign) == "Zs"
+                  for sign in message)
           and len(message.encode("utf8")) <= 4096)
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
