@@ -986,6 +986,80 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(left.wait(5))
         self.assertLessEqual(link.opens, 1)
 
+    def run_until(self, link, done):
+        """Serve this link until it did enough. Then the engine closes the input."""
+        left = chat.threading.Event()
+
+        class Engine:
+            def reconfigure(self, **_):
+                pass
+
+            def readline(self):
+                return '{"service": "fake"}\n'
+
+            def __iter__(self):
+                yield from getattr(link, "asks", [])
+                done.wait(5)
+
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", Engine()), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say") as said:
+            chat.main()
+            done.set()
+            self.assertTrue(left.wait(5))
+        return [call.kwargs for call in said.call_args_list]
+
+    def test_a_link_that_works_again_says_so_once(self):
+        done = chat.threading.Event()
+
+        class Fake:
+            pause, reads = 0.01, 0
+
+            def open(self):
+                return dict(name="spool", link="", chat="7")
+
+            def read(self):
+                self.reads += 1
+                if self.reads in (2, 3):
+                    raise chat.Trouble("offline", 0)
+                if self.reads == 6:
+                    done.set()
+                return []
+
+        said = self.run_until(Fake(), done)
+        # The chat was greeted when the link opened, so it is not named again.
+        self.assertEqual(said, [
+            dict(event="ready", name="spool", link="", chat="7"),
+            dict(event="trouble", state="offline"),
+            dict(event="trouble", state="offline"),
+            dict(event="ready", name="spool", link="", chat=None)])
+
+    def test_a_reply_that_arrives_ends_the_trouble_of_the_one_before(self):
+        done = chat.threading.Event()
+
+        class Fake:
+            pause, sent = 0.01, 0
+            asks = ['{"chat": "1", "text": "one"}\n', '{"chat": "1", "text": "two"}\n',
+                    '{"chat": "1", "text": "three"}\n']
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                return []
+
+            def send(self, *_):
+                self.sent += 1
+                if self.sent == 1:
+                    raise chat.Trouble("offline")
+                if self.sent == 3:
+                    done.set()
+
+        said = self.run_until(Fake(), done)
+        self.assertEqual([(row["event"], row.get("state")) for row in said],
+                         [("ready", None), ("trouble", "offline"), ("ready", None)])
+
     def test_input_waits_until_the_link_is_open(self):
         calls, sent, left = [], chat.threading.Event(), chat.threading.Event()
 

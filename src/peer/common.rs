@@ -1,17 +1,18 @@
 //! What two factories have in common. After one took a checkpoint of the other, both go on.
 //! When they come together again, this tells what changed on which side since.
-use super::checkpoint::Checkpoint;
+use super::checkpoint::{CAMPAIGNS, Checkpoint, Job};
 use crate::{
     queue::{Entry, Status},
+    quota::Usage,
     spec::hash,
+    store::Ledger,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The marks of a checkpoint that was taken, by what they are of, such as `jobs/ID`.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Common {
     /// By the clock of the computer that wrote it.
@@ -19,6 +20,9 @@ pub struct Common {
     pub marks: BTreeMap<String, String>,
     /// What each account had spent.
     pub spent: BTreeMap<String, u64>,
+    /// What was used of each limit.
+    #[serde(default, skip_serializing_if = "Usage::is_empty")]
+    pub usage: Usage,
 }
 
 impl Common {
@@ -35,12 +39,15 @@ impl Common {
                 marks.insert(format!("{folder}/{}", one.id), hash(&one.body)?);
             }
         }
-        let spent = checkpoint.capacity.as_ref().map(|all| all["spent"].clone());
+        let ledger = checkpoint.capacity.clone();
+        let ledger: Ledger = ledger
+            .map_or_else(|| Ok(<_>::default()), serde_json::from_value)
+            .context("invalid checkpoint")?;
         Ok(Self {
             made_at: checkpoint.made_at,
             marks,
-            spent: serde_json::from_value(spent.unwrap_or_else(|| Value::Object(<_>::default())))
-                .context("invalid checkpoint")?,
+            spent: ledger.spent,
+            usage: ledger.usage,
         })
     }
 }
@@ -52,6 +59,8 @@ pub struct Choice {
     pub both: Vec<String>,
     /// What both had spent when they last had the same.
     pub spent: BTreeMap<String, u64>,
+    /// What both had used of each limit then.
+    pub usage: Usage,
 }
 
 /// `known` are the marks that both once had. What changed on one side only is taken from there.
@@ -64,6 +73,8 @@ pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Resu
         let better = match here.marks.get(key) {
             None => true,
             Some(own) if own == new => false,
+            // Its jobs were approved for what it says, on either side.
+            Some(_) if key.starts_with(CAMPAIGNS) => bail!("{key} is another campaign here"),
             Some(own) if old(key, own) => true,
             Some(_) if old(key, new) => false,
             Some(_) => match key.strip_prefix("jobs/") {
@@ -84,17 +95,30 @@ pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Resu
         let most: &mut u64 = spent.entry(group.clone()).or_default();
         *most = (*most).max(*units);
     }
-    Ok(Choice { taken, both, spent })
+    // Of what they had in common more than once the last one counts, and that has the most calls.
+    let calls = |c: &&&Common| c.spent.values().sum::<u64>();
+    let usage = known.iter().max_by_key(calls);
+    let usage = usage.map_or_else(Usage::default, |c| c.usage.clone());
+    Ok(Choice {
+        taken,
+        both,
+        spent,
+        usage,
+    })
+}
+
+pub fn receipt(job: &Job) -> Result<Entry> {
+    let text = job.files.get("receipt.json").context("missing receipt")?;
+    serde_json::from_str(text).context("invalid receipt")
 }
 
 /// Whether a job that both worked on has the better end there.
 fn further(id: &str, ours: &Checkpoint, theirs: &Checkpoint) -> Result<bool> {
-    let entry = |from: &Checkpoint| -> Result<Entry> {
+    let job = |from: &Checkpoint| {
         let job = from.jobs.iter().find(|job| job.id == id);
-        let text = job.and_then(|job| job.files.get("receipt.json"));
-        serde_json::from_str(text.context("missing receipt")?).context("invalid receipt")
+        receipt(job.context("missing job")?)
     };
-    let (own, new) = (entry(ours)?, entry(theirs)?);
+    let (own, new) = (job(ours)?, job(theirs)?);
     ensure!(
         own.identity.input_sha256 == new.identity.input_sha256,
         "both have a job called {id}, and they are not the same. Restore this checkpoint into a \

@@ -62,7 +62,7 @@ pub(super) fn marked(entry: &Entry) -> bool {
 /// a person or a larger route holds no shift open, like any other job.
 pub(super) fn busy(queue: &Queue, id: &str) -> Result<bool> {
     let path = queue.path(id).join(PLAN);
-    if !path.is_file() || queue.get(id)?.status.finished() {
+    if !path.is_file() || queue.get(id)?.status != Status::Blocked {
         return Ok(false);
     }
     let plan: Plan = read(&path)?;
@@ -76,8 +76,9 @@ pub(super) fn busy(queue: &Queue, id: &str) -> Result<bool> {
     if waits || !queue.has_job(&plan.join)? {
         return Ok(!waits);
     }
+    // Once that has ended, the next look finishes the whole.
     let join = queue.get(&plan.join)?.status;
-    Ok(matches!(join, Status::Queued | Status::Running))
+    Ok(matches!(join, Status::Queued | Status::Running) || join.finished())
 }
 
 /// The job that was split, if this is its last one. That has all the files again, so a split of
@@ -118,6 +119,23 @@ pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>
         }
     }
     Ok(told)
+}
+
+/// What became of the smaller jobs of a split one, and what each has used.
+pub(super) fn parts(queue: &Queue, id: &str) -> Result<Option<Map<Value>>> {
+    let path = queue.path(id).join(PLAN);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let plan: Plan = read(&path)?;
+    let mut rows = Map::new();
+    for part in plan.children.into_iter().chain([plan.join]) {
+        if queue.has_job(&part)? {
+            let now = queue.get(&part)?;
+            rows.insert(part, json!({"status":now.status,"units":now.units}));
+        }
+    }
+    Ok(Some(rows))
 }
 
 /// Keep a split parent off the dispatch path. Finish it when the last job has
@@ -270,10 +288,8 @@ pub(super) fn begin(
 fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
     let queue = cx.queue;
     let plan: Plan = read(&queue.path(&parent.id).join(PLAN))?;
-    let mut units = 0;
     for id in &plan.children {
         let child = queue.get(id)?;
-        units += child.units;
         if child.status == Status::Verified || child.status == Status::AlreadyPassing {
             continue;
         }
@@ -286,10 +302,8 @@ fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
         publish_join(queue, cx.pool, parent, &plan)?;
         return Ok(());
     }
-    let join = queue.get(&plan.join)?;
-    units += join.units;
-    match join.status {
-        Status::Verified | Status::AlreadyPassing => finish(cx, parent, &plan, binding, units),
+    match queue.get(&plan.join)?.status {
+        Status::Verified | Status::AlreadyPassing => finish(cx, parent, &plan, binding),
         status if status.finished() => fail(queue, parent, "the original checks did not pass"),
         _ => Ok(()),
     }
@@ -305,7 +319,7 @@ fn fail(queue: &Queue, parent: &Entry, why: &str) -> Result<()> {
     Ok(())
 }
 
-fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Result<()> {
+fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
     let queue = cx.queue;
     if parent.status == Status::Verified {
         return Ok(());
@@ -332,7 +346,8 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Re
             action: "split".into(),
             live: cx.permissions.live,
             status: "verified".into(),
-            units,
+            // Its smaller jobs have what they used. Nobody was asked in this run.
+            units: 0,
             events: vec![],
             candidate_sha256: Some(sha.clone()),
             replies: Map::new(),
@@ -342,7 +357,8 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Re
         // Saved with the last event alone, so nobody finds it without the files.
         rec.note(
             "plan",
-            json!({"action":"split","why":"smaller jobs with the same checks"}),
+            json!({"action":"split","why":"smaller jobs with the same checks",
+                "pool_sha256":rec.pool_sha256,"input_sha256":rec.input_sha256}),
         );
         rec.note(
             "baseline",
@@ -381,7 +397,7 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Re
     next.set(Status::Verified, None);
     next.binding = Some(binding.into());
     next.candidate_sha256 = Some(sha);
-    next.units = units;
+    next.units = 0;
     next.action = join.action.or(Some("split".into()));
     next.writer = join.writer;
     next.why = None;

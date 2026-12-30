@@ -21,6 +21,8 @@ use std::{
 /// So long can a message be, the same as a line to a persistent agent.
 const LONG: usize = 4000;
 const TICK: Duration = Duration::from_millis(100);
+/// An answer that has not changed for so long is whole. Many write it bit by bit.
+const WHOLE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
 const FILE: &str = "hands-talks.json";
 const LOCK: &str = "hands-talks.lock";
 
@@ -38,6 +40,9 @@ struct Job {
     /// Whether the message went out. Nothing means that nobody knows.
     #[serde(default)]
     sent: Option<bool>,
+    /// What the window said before the message went out, for as long as there is no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,6 +50,28 @@ struct Job {
 }
 
 type Talks = BTreeMap<String, Job>;
+
+/// Whether this message was sent, if Spool tried. Nothing inside means that nobody knows.
+pub(crate) fn went_out(
+    state: &Path,
+    teammate: &str,
+    app: &str,
+    message: &str,
+) -> Option<Option<bool>> {
+    let all = talks(state).ok()?;
+    all.get(&job_id(teammate, app, message)).map(|job| job.sent)
+}
+
+/// Whoever writes to a teammate keeps what went out, so the same words are a new message.
+pub(super) fn forget(state: &Path, teammate: &str, app: &str, message: &str) -> Result<()> {
+    fs::create_dir_all(state)?;
+    let _lock = lock(&state.join(LOCK))?;
+    let mut all = talks(state)?;
+    match all.remove(&job_id(teammate, app, message)) {
+        Some(_) => save(&state.join(FILE), &all),
+        None => Ok(()),
+    }
+}
 
 fn talks(state: &Path) -> Result<Talks> {
     let path = state.join(FILE);
@@ -79,14 +106,14 @@ fn texts(view: &super::View) -> Vec<String> {
         .collect()
 }
 
+/// What is new in the window. Words that stood there before can be an answer again.
 fn reply_of(before: &[String], after: &super::View, message: &str) -> String {
-    let mut seen = BTreeMap::<String, ()>::new();
+    let mut old = before.to_vec();
     let mut lines = Vec::new();
     for text in texts(after) {
-        if text == message || before.iter().any(|old| old == &text) {
-            continue;
-        }
-        if seen.insert(text.clone(), ()).is_none() {
+        if let Some(at) = old.iter().position(|old| *old == text) {
+            old.swap_remove(at);
+        } else if text != message && !lines.contains(&text) {
             lines.push(text);
         }
     }
@@ -239,11 +266,10 @@ pub(super) fn talk(
         worker: hands.worker.clone(),
         updated_at: now(),
         sent: Some(false),
+        before: None,
         reply: None,
         why: None,
     });
-
-    let before = texts(&view);
 
     if job.sent != Some(true) {
         ensure!(
@@ -258,42 +284,44 @@ pub(super) fn talk(
         })?;
         let typed = look(hands)?;
         one_window(&typed)?;
+        // Whatever can still refuse comes before that, or it could never be sent again.
+        let target = match send_button(&typed)? {
+            Some(send) => send,
+            None => field(&typed)?,
+        };
+        hands.free(typed.front, &listed)?;
+        job.before = Some(texts(&typed));
         job.sent = None;
         job.updated_at = now();
         all.insert(id.clone(), job.clone());
         save(&state.join(FILE), &all)?;
-        match send_button(&typed)? {
-            Some(send) => {
-                hands.call(&Verb::Press {
-                    app: app.into(),
-                    target: send,
-                    item: None,
-                })?;
-            }
-            None => {
-                hands.call(&Verb::Press {
-                    app: app.into(),
-                    target: field(&typed)?,
-                    item: None,
-                })?;
-            }
-        }
+        hands.call(&Verb::Press {
+            app: app.into(),
+            target,
+            item: None,
+        })?;
         job.sent = Some(true);
         job.updated_at = now();
         all.insert(id.clone(), job.clone());
         save(&state.join(FILE), &all)?;
     }
 
-    let end = Instant::now() + Duration::from_secs(LONGEST_WAIT);
-    let reply = loop {
+    let before = job.before.clone().unwrap_or_else(|| texts(&view));
+    let end = Instant::now() + Duration::from_secs(if cfg!(test) { 1 } else { LONGEST_WAIT });
+    let (mut reply, mut since) = (String::new(), Instant::now());
+    loop {
         hands.running()?;
         let view = look(hands)?;
         one_window(&view)?;
-        let reply = reply_of(&before, &view, message);
-        if !reply.is_empty() {
-            break reply;
+        let new = reply_of(&before, &view, message);
+        if new != reply {
+            (reply, since) = (new, Instant::now());
         }
-        if Instant::now() >= end {
+        let over = Instant::now() >= end;
+        if !reply.is_empty() && (over || since.elapsed() >= WHOLE) {
+            break;
+        }
+        if over {
             job.status = "held".into();
             job.why = Some("The teammate did not answer.".into());
             job.updated_at = now();
@@ -302,11 +330,11 @@ pub(super) fn talk(
             bail!("The teammate did not answer.");
         }
         sleep(TICK * 2);
-    };
+    }
 
     job.status = "verified".into();
     job.reply = Some(reply);
-    job.why = None;
+    (job.before, job.why) = (None, None);
     job.updated_at = now();
     all.insert(id, job.clone());
     save(&state.join(FILE), &all)?;
@@ -334,6 +362,8 @@ mod tests {
         keys: usize,
         reply: String,
         twice: bool,
+        /// What the last text becomes, one with each look.
+        later: Vec<&'static str>,
     }
 
     #[derive(Clone)]
@@ -378,6 +408,10 @@ mod tests {
         }
         fn look(&mut self, _: Read) -> Result<Look> {
             let app = &mut *self.0.lock().unwrap();
+            if app.log.iter().any(|did| did == "Press Send") && !app.later.is_empty() {
+                let text = app.later.remove(0);
+                app.windows[0].kids.last_mut().unwrap().value = Some(text.into());
+            }
             give_keys(&mut app.windows, &mut app.keys);
             let mut look = Look {
                 windows: app.windows.clone(),
@@ -420,10 +454,12 @@ mod tests {
                             value: Some(said),
                             ..part("StaticText", "", &[])
                         });
-                        window.kids.push(Part {
-                            value: Some(app.reply.clone()),
-                            ..part("StaticText", "", &[])
-                        });
+                        if !app.reply.is_empty() {
+                            window.kids.push(Part {
+                                value: Some(app.reply.clone()),
+                                ..part("StaticText", "", &[])
+                            });
+                        }
                         if app.twice {
                             window.kids.push(Part {
                                 value: Some(app.reply.clone()),
@@ -519,6 +555,7 @@ mod tests {
                 keys: 0,
                 reply: "On it.".into(),
                 twice: false,
+                later: vec![],
             })));
             let options = Options {
                 worker: Some("w".into()),
@@ -596,11 +633,66 @@ mod tests {
     }
 
     #[test]
+    fn a_message_without_an_answer_went_out_all_the_same() {
+        let mut room = Room::new(Room::chat());
+        room.app.0.lock().unwrap().reply = String::new();
+        let message = "Please look at the check.";
+        let went = |room: &Room, app| went_out(&room.state, "duet", app, message);
+        assert_eq!(went(&room, "Chat"), None);
+        let error = room.talk("Chat", message).unwrap_err();
+        assert_eq!(error.to_string(), "The teammate did not answer.");
+        assert_eq!(went(&room, "Chat"), Some(Some(true)));
+        assert_eq!(went(&room, "Other"), None);
+        assert_eq!(room.log().len(), 2);
+    }
+
+    #[test]
     fn a_reply_that_appears_twice_is_kept_once() {
         let mut room = Room::new(Room::chat());
         room.app.0.lock().unwrap().twice = true;
         let job = room.talk("Chat", "Hello.").unwrap();
         assert_eq!(job["reply"], "On it.");
+    }
+
+    #[test]
+    fn an_answer_in_words_that_stood_there_before_is_heard() {
+        let mut room = Room::new(Room::chat());
+        assert_eq!(room.talk("Chat", "One.").unwrap()["reply"], "On it.");
+        assert_eq!(room.talk("Chat", "Two.").unwrap()["reply"], "On it.");
+    }
+
+    #[test]
+    fn an_answer_that_came_too_late_is_read_the_next_time() {
+        let mut room = Room::new(Room::chat());
+        room.app.0.lock().unwrap().reply = String::new();
+        let error = room.talk("Chat", "One.").unwrap_err();
+        assert_eq!(error.to_string(), "The teammate did not answer.");
+        let answer = Part {
+            value: Some("Done.".into()),
+            ..part("StaticText", "", &[])
+        };
+        room.app.0.lock().unwrap().windows[0].kids.push(answer);
+        assert_eq!(room.talk("Chat", "One.").unwrap()["reply"], "Done.");
+        assert_eq!(room.log(), ["Text Message: One.", "Press Send"]);
+    }
+
+    #[test]
+    fn an_answer_that_is_still_written_is_read_to_its_end() {
+        let mut room = Room::new(Room::chat());
+        room.app.0.lock().unwrap().later = vec!["Thinking…", "Thinking…", "The", "The check."];
+        assert_eq!(room.talk("Chat", "Why?").unwrap()["reply"], "The check.");
+    }
+
+    #[test]
+    fn a_message_that_was_not_sent_can_be_sent_later() {
+        let mut windows = Room::chat();
+        let send = part("Button", "Send", &["Press"]);
+        windows[0].kids.push(send);
+        let mut room = Room::new(windows);
+        let error = room.talk("Chat", "Hello.").unwrap_err().to_string();
+        assert!(error.contains("more than one Send button"), "{error}");
+        room.app.0.lock().unwrap().windows[0].kids.pop();
+        assert_eq!(room.talk("Chat", "Hello.").unwrap()["reply"], "On it.");
     }
 
     #[test]

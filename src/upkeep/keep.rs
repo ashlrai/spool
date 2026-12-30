@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     awake::Awake,
+    docs::number,
     factories, fleet,
     report::countdown,
     spec::{Map, Pool},
@@ -119,12 +120,32 @@ impl Record {
     }
     /// The program that runs here, or the app that it belongs to.
     fn here(&self) -> Option<&Place> {
+        self.path().and_then(|path| self.places.get(&path))
+    }
+    fn path(&self) -> Option<String> {
         let program = program().ok()?.canonicalize().ok()?;
-        self.places.iter().find_map(|(path, place)| {
-            let path = Path::new(path).canonicalize().ok()?;
+        self.places.iter().find_map(|(name, place)| {
+            let path = Path::new(name).canonicalize().ok()?;
             let beside = place.kind == "desktop" && program.parent() == path.parent();
-            (program.starts_with(&path) || beside).then_some(place)
+            (program.starts_with(&path) || beside).then(|| name.clone())
         })
+    }
+    /// Take what somebody did since the last look for done, such as `brew upgrade spool`.
+    fn settle(&mut self) {
+        // Homebrew has another folder for the next version.
+        self.places.retain(|path, _| Path::new(path).exists());
+        let Some(place) = self.path().and_then(|path| self.places.get_mut(&path)) else {
+            return;
+        };
+        let reached = |to: &String| number(to).is_some_and(|to| number(VERSION) >= Some(to));
+        if place.to.as_ref().is_some_and(reached) {
+            *place = Place {
+                kind: std::mem::take(&mut place.kind),
+                version: VERSION.into(),
+                state: "current".into(),
+                ..Place::default()
+            };
+        }
     }
 }
 
@@ -230,6 +251,26 @@ pub fn program() -> Result<PathBuf> {
     // Linux says so when the file of a running program was replaced.
     let path = this.to_str().and_then(|p| p.strip_suffix(" (deleted)"));
     Ok(path.map(Into::into).unwrap_or(this))
+}
+
+/// The path of this program for what outlives it. Homebrew has a folder for each version
+/// and deletes the one before. Only its links stay, and Linux follows them at the start.
+pub fn lasting(program: PathBuf) -> PathBuf {
+    let link = || {
+        // PREFIX/Cellar/NAME/VERSION/bin/spool
+        let cellar = program.ancestors().nth(4)?;
+        let name = program.ancestors().nth(3)?.file_name()?;
+        let prefix = cellar.parent().filter(|_| cellar.ends_with("Cellar"))?;
+        let file = Path::new("bin").join(program.file_name()?);
+        let real = program.canonicalize().ok()?;
+        let links = [
+            prefix.join(&file),
+            prefix.join("opt").join(name).join(&file),
+        ];
+        let same = |link: &PathBuf| link.canonicalize().is_ok_and(|there| there == real);
+        links.into_iter().find(same)
+    };
+    link().unwrap_or(program)
 }
 
 /// On Windows, let a copy do this and end. Without one, what this program is
@@ -597,6 +638,7 @@ pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     let base = folder();
     let on = base.as_ref().map(|base| !base.join("off").exists());
     let mut record = base.as_deref().map(Record::load).unwrap_or_default();
+    record.settle();
     // This can change at any moment, so the record does not say it.
     let works = record.waits()
         && factories::registered()

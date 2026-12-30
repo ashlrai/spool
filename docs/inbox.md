@@ -46,8 +46,8 @@ In the app, the same looks like this:
 </picture>
 
 What is too late within an hour comes first, then what stops the whole factory, such as a
-red `main` or a full disk, and then what most jobs wait for. A thing that is settled in
-another way goes from the list by itself.
+full disk or a pull request of the loop whose checks fail, and then what most jobs wait
+for. A thing that is settled in another way goes from the list by itself.
 
 | Where | How |
 | --- | --- |
@@ -178,7 +178,7 @@ a button in the notification itself. An iPhone shows no such button.
 
 - Something new waits a minute for more to come, and then nothing follows for ten minutes.
 - You hear of each thing once. On a Mac the notification goes once nothing of it waits any
-  more, on a phone when you open the page.
+  more or you open another factory, on a phone when you open the page.
 - **Only what a job waits for** leaves out the rest.
 - In **Quiet hours** you hear nothing. What still waits afterwards is told then.
 
