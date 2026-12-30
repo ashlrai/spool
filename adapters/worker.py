@@ -1893,9 +1893,9 @@ def stream_reply(provider, output, reading=None):
                 said = event["item"]["text"]
             elif kind == "result":
                 finished = event["subtype"] == "success" and event["is_error"] is False
-                if finished:
+                if finished and (provider == "claude" or not said):
                     # Grok repeats everything it said on the way here.
-                    said = event["result"] if provider == "claude" else said or event.get("result")
+                    said = event.get("result")
             elif kind in ("turn.completed", "turn.failed"):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
     if reading is not None:

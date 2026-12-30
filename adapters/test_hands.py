@@ -544,6 +544,15 @@ sys.exit()
 """
         self.assertEqual(self.work(do, role="reader"), (0, dict(brief="Last", edits={})))
 
+    def test_claude_can_finish_without_a_result_field(self):
+        def finish(failed):
+            event = dict(type="result", subtype="success", is_error=failed, usage=dict(input_tokens=5, output_tokens=2))
+            return self.work(f"pathlib.Path('new.py').write_text('x'); print({json.dumps(event)!r}); sys.exit()", "claude")
+
+        reply = dict(brief="The agent said nothing about its changes.", edits={"new.py": "x"}, tokens=7)
+        self.assertEqual(finish(False), (0, reply))
+        self.assertEqual(finish(True)[0], 68)
+
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
             with self.subTest(agent):
