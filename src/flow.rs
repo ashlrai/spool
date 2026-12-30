@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -195,11 +195,51 @@ fn load(state: &Path, since: u64) -> Vec<Arrival> {
     all
 }
 
+/// Nearest rank among sorted durations in seconds.
+fn percentile_ms(sorted: &[u64], p: usize) -> u64 {
+    sorted[(sorted.len() * p).div_ceil(100) - 1] * 1000
+}
+
 /// The middle and the worst tenth, in milliseconds like every time in a report.
 fn spread(mut all: Vec<u64>) -> (u64, u64) {
     all.sort_unstable();
-    let rank = |p: usize| all[(all.len() * p).div_ceil(100) - 1] * 1000;
-    (rank(50), rank(90))
+    (percentile_ms(&all, 50), percentile_ms(&all, 90))
+}
+
+fn whole(a: &Arrival) -> u64 {
+    a.took.values().sum()
+}
+
+/// The ten areas where changes spent the most time altogether.
+fn areas(all: &[Arrival]) -> Vec<Value> {
+    let mut groups: BTreeMap<_, (u64, Vec<_>)> = BTreeMap::new();
+    for a in all {
+        let (total, changes) = groups.entry(&a.area).or_default();
+        *total += whole(a);
+        changes.push(a);
+    }
+    // A stable sort leaves areas with equal totals in name order.
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, (total, _))| Reverse(*total));
+    let mut rows = vec![];
+    for (area, (total, changes)) in groups.into_iter().take(10) {
+        let mut times: Vec<_> = changes.iter().map(|a| whole(a)).collect();
+        times.sort_unstable();
+        let (mut longest, mut most) = (None, 0);
+        for (part, _) in PARTS {
+            let seconds: u64 = changes.iter().filter_map(|a| a.took.get(part)).sum();
+            if seconds > most {
+                longest = Some(part);
+                most = seconds;
+            }
+        }
+        rows.push(json!({
+            "area":area, "changes":changes.len(), "total_ms":total * 1000,
+            "mean_ms":total * 1000 / changes.len() as u64,
+            "p95_ms":percentile_ms(&times, 95), "longest":longest,
+        }));
+    }
+    rows
 }
 
 /// Each part of the way of these changes. The averages add up to the whole.
@@ -208,7 +248,6 @@ fn day(all: &[Arrival]) -> Value {
         return Value::Null;
     }
     let many = all.len() as u64;
-    let whole = |a: &Arrival| a.took.values().sum::<u64>();
     let sum: u64 = all.iter().map(whole).sum();
     let mut rows = vec![];
     for (part, what) in PARTS {
@@ -232,7 +271,7 @@ fn day(all: &[Arrival]) -> Value {
     let (p50, p90) = spread(all.iter().map(whole).collect());
     let longest = rows.iter().max_by_key(|row| row["mean_ms"].as_u64());
     json!({"changes":many, "mean_ms":sum * 1000 / many, "p50_ms":p50, "p90_ms":p90,
-        "longest":longest.map(|row| row["part"].clone()), "parts":rows})
+        "longest":longest.map(|row| row["part"].clone()), "parts":rows, "areas":areas(all)})
 }
 
 /// So many seconds a landed change has to be taken back or undone to count.
@@ -400,6 +439,11 @@ mod tests {
             json!({"job":"two", "area":"docs", "ms":1_200_000})
         );
         assert_eq!(said["day_before"]["longest"], "sending");
+        assert_eq!(
+            said["day_before"]["areas"],
+            json!([{"area":"docs", "changes":1, "total_ms":7_260_000, "mean_ms":7_260_000,
+                "p95_ms":7_260_000, "longest":"sending"}])
+        );
     }
 
     #[test]
@@ -435,6 +479,33 @@ mod tests {
     }
 
     #[test]
+    fn areas_rank_whole_changes_and_break_ties_by_part_order_and_area_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir(state.join("queue")).unwrap();
+        let at = now();
+        let line = |job: &str, area: &str, took: Value| {
+            json!({"job":job, "area":area, "to":"main", "at":at, "took":took}).to_string()
+        };
+        // The first 19 changes together spent as long in agent as the last did in github.
+        let mut lines: Vec<_> = (1..=19)
+            .map(|i| line(&format!("job-{i}"), "docs", json!({"agent":i})))
+            .collect();
+        lines.push(line("last", "docs", json!({"github":190})));
+        for name in ["j", "i", "h", "g", "f", "e", "d", "c", "b", "a"] {
+            lines.push(line(name, name, json!({"proof":1})));
+        }
+        std::fs::write(state.join(FILE), lines.join("\n")).unwrap();
+        let said = report(state);
+        let areas = said["areas"].as_array().unwrap();
+        assert_eq!(areas.len(), 10);
+        assert_eq!(areas[0]["longest"], "agent");
+        assert_eq!(areas[0]["p95_ms"], 19_000);
+        assert_eq!(areas[1]["area"], "a");
+        assert_eq!(areas[9]["area"], "i");
+    }
+
+    #[test]
     fn a_change_that_arrived_within_a_second_has_a_sentence_too() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("queue")).unwrap();
@@ -443,6 +514,12 @@ mod tests {
         let said = report(dir.path());
         assert_eq!(said["changes"], 1);
         assert_eq!(said["says"], "A change takes 0 ms from the idea to main.");
+        assert_eq!(
+            said["areas"],
+            json!([{"area":"code", "changes":1, "total_ms":0, "mean_ms":0,
+                "p95_ms":0, "longest":null}])
+        );
+        assert_eq!(said["day_before"], Value::Null);
     }
 
     #[test]
