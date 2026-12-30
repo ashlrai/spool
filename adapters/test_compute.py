@@ -1985,6 +1985,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("API Keyboard"), "API Keyboard")
 
+    def test_label_drops_token_assignments(self):
+        for text in ("Token: private", "Model X (TOKEN = private)", "GITHUB_TOKEN=private"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Security Token Reader"), "Security Token Reader")
+
     def test_label_drops_email_addresses(self):
         for text in ("alex@example.org", "Model X (Alex+work@lab.example.COM)"):
             self.assertIsNone(m.label(text), text)
