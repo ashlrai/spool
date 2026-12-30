@@ -6,8 +6,10 @@ import { Brand } from './brands'
 import { absolute, count, formatNum, ms, workerName } from './model'
 import type { Spending } from './Spend'
 import type { Snapshot } from './types'
-import { Empty, IconButton, MetricBar, Spin, useMore, WorkerLabel } from './ui'
+import { openTrace } from './Trace'
+import { Empty, IconButton, JobName, MetricBar, Spin, useMore, WorkerLabel } from './ui'
 import { useKept } from './useReport'
+import type { App } from './useSpool'
 
 type Stats = {
   runs:number; reader_runs:number; writer_runs:number; calls:number; writer_calls:number; reader_calls:number
@@ -22,12 +24,17 @@ export type AnalyticsReport = {
   workers:Record<string,Stats>; groups:Record<string,Stats>; models:Record<string,Stats>
   coverage:{records:number; unreadable:number; truncated:boolean; ungrouped_calls:number; unmodeled_calls:number; unattributed_units:number}
   spend?:Spending
+  way?:WayReport|null
+  places?:PlacesReport|null
 }
+type WayPart = {part:string; what:string; share_bps:number; mean_ms:number; slowest:{job:string; ms:number}[]}
+export type WayReport = {says:string; does?:string; from:string; longest:string; parts:WayPart[]}
+export type PlacesReport = {says:string}
 export type ReportProps = {
   data:AnalyticsReport|null; snapshot:Snapshot; busy:boolean; days:number
   onDays:(n:number)=>void; onRefresh:()=>void
 }
-type Props = ReportProps & {children?:ReactNode; onWorker:(id:string)=>void}
+type Props = ReportProps & {children?:ReactNode; onWorker:(id:string)=>void; app:App}
 type Dimension = 'workers'|'groups'|'models'
 type Column = 'name'|'verified'|'rate'|'cost'|'p50_ms'
 const dimensions = {workers:'Workers',groups:'Accounts',models:'Models'}
@@ -221,6 +228,33 @@ function Compare({report,snapshot,onWorker}:Loaded){
   </section>
 }
 
+const capital=(text:string)=>text?text[0].toUpperCase()+text.slice(1):text
+const partShare=(part:WayPart)=>part.share_bps<100?'<1%':Math.round(part.share_bps/100)+'%'
+/** How long a change takes, what of it takes longest, and the jobs that waited there. */
+function Way({way,places,app}:{way:WayReport|null|undefined; places:PlacesReport|null|undefined; app:App}){
+  const [shown,more]=useMore(4,4,'way')
+  if(!way?.parts.length)return null
+  const longest=[...way.parts].sort((a,b)=>b.mean_ms-a.mean_ms)
+  return <section className="anWay">
+    <div className="sectionHead"><h2>How long a change takes</h2></div>
+    <p className="anWaySays">{way.says}</p>
+    {way.does&&<p>{way.does}</p>}
+    {/* In the order of the way. Only the longest has a color, so it is what one sees. */}
+    <div className="anWayBar" role="img" aria-label={way.parts.map(p=>capital(p.what)+' '+ms(p.mean_ms)).join('. ')}>
+      {way.parts.map(p=><i key={p.part} className={p.part===way.longest?'anWayMost':undefined}
+        title={capital(p.what)+' '+ms(p.mean_ms)+', '+partShare(p)} style={{flexGrow:Math.max(p.mean_ms,1)}}/>)}
+    </div>
+    <div className="anWayParts">{longest.slice(0,shown).map(p=><details key={p.part}>
+      <summary><ChevronRight size={16}/><b>{capital(p.what)}</b><span>{partShare(p)}</span><time>{ms(p.mean_ms)}</time></summary>
+      <ul aria-label="Waited longest">{p.slowest.map(one=><li key={one.job}>
+        <button type="button" className="link" title={one.job} onClick={()=>openTrace(app,'q-'+one.job)}><JobName id={one.job}/></button>
+        <time>{ms(one.ms)}</time></li>)}</ul>
+    </details>)}</div>
+    {more(longest.length)}
+    <p className="caption">{way.from}.{places?.says?' '+places.says:''}</p>
+  </section>
+}
+
 function Coverage({report:r}:{report:AnalyticsReport}){
   const c=r.coverage
   const rows:[string,Stats][]=[['With the pool as it is now',r.current],['Before the pool changed',r.previous],['Chats with the leader',r.lead]]
@@ -264,9 +298,10 @@ export function ReportPage({name,head,data,snapshot,busy,days,onDays,onRefresh,c
   </div>
 }
 
-export function Analytics({children,onWorker,...page}:Props){
+export function Analytics({children,onWorker,app,...page}:Props){
   return <ReportPage {...page} name="Analytics" head={r=>r&&<Answer report={r}/>}>
     {r=><>
+      <Way way={r.way} places={r.places} app={app}/>
       {r.workload.calls>0?<>
         <Results report={r} key={r.days}/>
         <Compare report={r} snapshot={page.snapshot} onWorker={onWorker}/>

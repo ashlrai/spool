@@ -27,6 +27,7 @@ test('a first day says what came out, without a chart that repeats it',async({pa
   await expect(costs.locator('.figure')).toHaveText('1unit')
   await expect(page.getByRole('slider')).toHaveCount(0)
   await expect(page.locator('.anCompare')).toContainText('Local model brought 1 of 1 job through the check.')
+  await expect(page.locator('.anWay')).toHaveCount(0)
   await page.getByLabel('Period').selectOption('1')
   await expect(page.locator('.intro')).toContainText('Choose a longer period to see whether it gets better.')
 })
@@ -125,6 +126,38 @@ test('the page stays while another period loads',async({page,native})=>{
   go()
   await expect(page.locator('.analytics')).toHaveAttribute('aria-busy','false')
   await expect(rows).toHaveCount(1)
+})
+
+test('one look tells how long a change takes and what of it takes longest',async({page,native})=>{
+  await job(native)
+  const says='A change takes 4 min from the idea to main. The longest part is waiting for an agent with room, 2 min.'
+  const places='The places of the agents were at work for 37% of the last day. Most of the rest, 31%: no job was waiting.'
+  await native.load(page,async(request,said)=>{
+    if(request.op!=='analytics')return said
+    return {...said as AnalyticsReport,way:{says,from:'The average of 12 changes in the last day',longest:'place',parts:[
+      {part:'idea',what:'waiting for its turn',share_bps:2500,mean_ms:60_000,slowest:[{job:'one',ms:90_000}]},
+      {part:'place',what:'waiting for an agent with room',share_bps:5000,mean_ms:120_000,slowest:[{job:'one',ms:180_000}]},
+      {part:'agent',what:'the work of its agent',share_bps:2500,mean_ms:60_000,slowest:[{job:'one',ms:80_000}]},
+    ]},places:{says:places}}
+  })
+  await visit(page,'Analytics')
+  const way=page.locator('.anWay')
+  await expect(way.getByRole('heading',{name:'How long a change takes'})).toBeVisible()
+  await expect(way.locator('.anWaySays')).toHaveText(says)
+  await expect(way.locator('.caption')).toContainText('The average of 12 changes in the last day.')
+  await expect(way.locator('.caption')).toContainText(places)
+  const bar=way.locator('.anWayBar i')
+  await expect(bar).toHaveCount(3)
+  await expect(way.locator('.anWayBar .anWayMost')).toHaveCount(1)
+  const colors=await bar.evaluateAll(all=>all.map(e=>getComputedStyle(e).backgroundColor))
+  expect(colors[1]).not.toBe(colors[0])
+  expect(colors[0]).toBe(colors[2])
+  await expect(way.locator('details').first()).toContainText('Waiting for an agent with room')
+  await way.locator('summary').first().click()
+  await expect(way.getByRole('list',{name:'Waited longest'})).toContainText('3m')
+  await way.getByRole('button',{name:/One|one/}).click()
+  const sheet=page.getByRole('dialog')
+  await expect(sheet.getByRole('button',{name:'Trace'})).toHaveAttribute('aria-pressed','true')
 })
 
 test('where time goes says who lost the most of it, whatever a worker is called',async({page,native})=>{

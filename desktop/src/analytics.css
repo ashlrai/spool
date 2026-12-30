@@ -33,6 +33,23 @@
 .anDetails p,.anCoverage p{font-size:12px}
 .anCompare>.btn{align-self:start}
 
+.anWay{display:flex;flex-direction:column;gap:8px;min-width:0}
+.anWay .sectionHead{margin-bottom:0}
+.anWaySays{color:var(--ink);font-weight:550}
+.anWayBar{display:flex;gap:2px;height:16px;margin-top:8px;border-radius:4px;overflow:hidden}
+.anWayBar i{flex:1 1 0;min-width:2px;background:var(--rule)}
+.anWayBar .anWayMost{background:var(--brand)}
+.anWayParts summary{display:grid;grid-template-columns:16px minmax(0,1fr) 48px 72px;align-items:center;gap:8px;min-height:32px;cursor:pointer;list-style:none;color:var(--soft);font-variant-numeric:tabular-nums}
+.anWayParts summary::-webkit-details-marker{display:none}
+.anWayParts summary b{font-weight:550;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.anWayParts summary span,.anWayParts time{text-align:right}
+.anWayParts details[open] summary svg{transform:rotate(90deg)}
+.anWayParts details+details{border-top:1px solid var(--rule)}
+.anWayParts ul{margin:0;padding:0 0 8px 24px;list-style:none;font-size:12px;color:var(--soft)}
+.anWayParts li{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
+.anWayParts li .link{min-width:0;min-height:28px;overflow:hidden}
+.anWay>.btn{align-self:start}
+
 .anCoverage{border-top:1px solid var(--rule);color:var(--soft);font-size:12px}
 .anCoverage summary{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer;list-style:none}
 .anCoverage[open] summary svg{transform:rotate(90deg)}
