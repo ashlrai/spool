@@ -29,11 +29,13 @@ home = os.environ["HOME"]
 with open(home + "/called", "a") as f:
     print(json.dumps(dict(argv=sys.argv[1:], said=sys.stdin.read())), file=f)
 how = open(home + "/how").read()
-if how != "starts":
+if how not in ("starts", "breaks"):
     sys.exit(how)
 print("Starting", file=sys.stderr)
 for kind in ("thread.started", "turn.started"):
     print(json.dumps(dict(type=kind, thread_id="0199-synthetic")), flush=True)
+if how == "breaks":
+    sys.exit("stream disconnected before completion")
 while not os.path.exists(home + "/finish"):
     time.sleep(0.05)
 print(json.dumps(dict(type="turn.completed")))
@@ -50,6 +52,10 @@ class CodexTests(unittest.TestCase):
         file = self.root / "codex"
         file.write_text(f"#!{sys.executable} -IS\n{CODEX}")
         file.chmod(0o700)
+        # Those that stand in for Codex without a process of their own.
+        when = patch.object(hosted, "began", return_value="once")
+        when.start()
+        self.addCleanup(when.stop)
         self.env = dict(HOME=str(self.root), PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}")
         self.job = dict(job="offer-main-tree-12", title="tree: Repair it", task="Repair it.", commit="dc" * 20,
                         remote="https://keeper:secret@github.com/ashlrai/spool.git", folder=str(self.root / "cloud"))
@@ -90,6 +96,7 @@ class CodexTests(unittest.TestCase):
         noise = (b"x" * 1023 + b"\n") * 1024
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -251,6 +258,29 @@ class CodexTests(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended", failed=True, why=why))
 
+    def test_a_codex_that_ended_without_a_last_word_works_no_more(self):
+        codex = ["codex", "--environment", ENVIRONMENT]
+        self.assertEqual(self.say("breaks", *codex, "start")["state"], "started")
+        self.job["id"], end = "0199-synthetic", time.monotonic() + 20
+        while (said := self.say("breaks", *codex, "look")) == dict(state="working") and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(said, dict(state="ended"))
+
+        # After a restart another process can have its number.
+        self.job["job"] = "offer-main-tree-13"
+        self.say("starts", *codex, "start")
+        self.assertEqual(self.say("starts", *codex, "look"), dict(state="working"))
+        note = hosted.codex_note(hosted.codex_log(self.job))
+        pid, _ = json.loads(note.read_text())
+        note.write_text(json.dumps([pid, "another time"]))
+        self.assertEqual(self.say("starts", *codex, "look"), dict(state="ended"))
+
+        # One that an older Spool started has no such note.
+        self.job["job"] = "offer-main-tree-14"
+        self.say("breaks", *codex, "start")
+        hosted.codex_note(hosted.codex_log(self.job)).unlink()
+        self.assertEqual(self.say("breaks", *codex, "look"), dict(state="working"))
+
     def test_codex_look_waits_for_a_completion_line_to_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -332,6 +362,7 @@ class CodexTests(unittest.TestCase):
             return file
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -372,6 +403,7 @@ class CodexTests(unittest.TestCase):
             return file
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: 1)
 
@@ -429,6 +461,7 @@ class CodexTests(unittest.TestCase):
         environments = []
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -461,6 +494,7 @@ class CodexTests(unittest.TestCase):
                                          seconds=10, routine=None, organization=None, most_acus=None, model=None)
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -502,6 +536,7 @@ class CodexTests(unittest.TestCase):
         now, real = [0.0], Path.open
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -540,6 +575,7 @@ class CodexTests(unittest.TestCase):
         now = [0.0]
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -561,6 +597,7 @@ class CodexTests(unittest.TestCase):
         now, polls = [0.0], [0]
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
 
             def poll(self):
@@ -586,6 +623,7 @@ class CodexTests(unittest.TestCase):
         now, sleeps = [0.0], []
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 

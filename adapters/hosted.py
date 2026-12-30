@@ -67,6 +67,32 @@ def codex_thread(path):
     return path.with_name(path.name + ".thread")
 
 
+def codex_note(path):
+    return path.with_name(path.name + ".process")
+
+
+def began(pid):
+    """When this process began, in words that only this computer understands. None if it is gone."""
+    if sys.platform == "linux":
+        try:
+            state, *rest = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        return None if state in "ZX" else rest[18]
+    said = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], env=dict(LC_ALL="C", TZ="UTC"),
+                          stdout=subprocess.PIPE, timeout=20).stdout.decode().split()
+    return None if not said or said[0].startswith("Z") else " ".join(said[1:])
+
+
+def codex_gone(path):
+    """Whether nobody writes the log any more. Its number alone can belong to another process by now."""
+    try:
+        pid, at = json.loads(codex_note(path).read_text())
+        return began(pid) != at
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+
+
 def codex_note_thread(path, event):
     thread = identity(event["thread_id"])
     try:
@@ -124,6 +150,10 @@ def codex_start(args, job):
         path.unlink(missing_ok=True)
         raise Refused(f"`codex` could not be started: {run.strerror or run}.") from None
     try:
+        codex_note(path).write_text(json.dumps([run.pid, began(run.pid)]))
+    except (OSError, subprocess.SubprocessError):
+        pass  # Then only the log says when it ends.
+    try:
         run.stdin.write(job["task"].encode())
         run.stdin.close()
     except BrokenPipeError:
@@ -165,6 +195,7 @@ def codex_start(args, job):
             delay = min(5.0, delay * 2)
     if over:
         path.unlink()
+        codex_note(path).unlink(missing_ok=True)
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
                       f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
                       "published, with this project in it: https://chatgpt.com/codex/settings/environments")
@@ -194,8 +225,10 @@ def codex_look(args, job):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
+    # Asked before the log is read, since its last line can come in between.
+    gone = codex_gone(path)
     size, more = path.stat().st_size, {}
-    if size == seen:
+    if size == seen and not gone:
         return dict(state="working")
     if seen is None or seen > size or size - at > (1 << 16):
         at = seen = max(0, size - (1 << 16))
@@ -219,6 +252,9 @@ def codex_look(args, job):
             error = last.get("error")
             more = failure(error.get("message") if isinstance(error, dict) else None)
         at += len(data)
+    # A restart or a broken line ends the program without a last word. What the session did
+    # still shows in Git, so this is no failure.
+    ended = ended or gone
     try:
         mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh), more=more)))
     except OSError:
