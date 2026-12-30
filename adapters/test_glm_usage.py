@@ -320,6 +320,22 @@ class GlmTests(unittest.TestCase):
         for percent in (0.001, 1, 100):
             self.invoke(envelope(dict(rested, percentage=percent), week), *MAPS, reason="future reset")
 
+    def test_reset_exactly_five_hours_away_between_whole_seconds(self):
+        glm_usage.time.time.return_value = NOW + 0.5
+        end = NOW + 5 * 3600
+        row = dict(SHORT, nextResetTime=end * 1000 + 500)
+        data = envelope(row, dict(WEEK, percentage=0, nextResetTime=None))
+        self.invoke(
+            data,
+            *MAPS,
+            expected={
+                "short": {"remaining_bps": 8765, "reset_at": end},
+                "week": {"remaining_bps": 10000, "reset_at": NOW + 300},
+            },
+        )
+        row["nextResetTime"] += 1
+        self.invoke(data, *MAPS, reason="future reset")
+
     def test_reset_beyond_period_by_part_of_a_second_is_not_admitted(self):
         row = dict(SHORT, nextResetTime=(NOW + 5 * 3600) * 1000 + 1)
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}

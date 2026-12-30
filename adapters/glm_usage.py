@@ -253,10 +253,10 @@ def readings(rows, now, *, summary=False, mapped=False):
             # Keep this. Z.ai names a reset only after the first use. Without a reading Spool
             # gives the plan no job, so nothing uses it, and no reading would ever come.
             # It claims no reset. It stands in until the next reading.
-            reset = now + 300
+            reset = int(now) + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, used, reset, now, period)
+            windows[period]["state"] = summary_state(row, used, reset, int(now), period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
@@ -359,9 +359,9 @@ def observe(argv):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
             raise QuotaError(problem + suffix)
-    now = int(time.time())
+    now = time.time()  # Keep milliseconds when checking the end of the window.
     windows = readings(limits(raw), now, summary=args.summary, mapped=bool(mappings))
-    sample = {"version": 1, "observed_at": now}
+    sample = {"version": 1, "observed_at": int(now)}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.
         return dict(sample, source="glm-coding-plan", periods=windows)
