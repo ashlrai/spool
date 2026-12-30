@@ -1442,6 +1442,29 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling does not understand its arguments. "
                                          "Run it with no arguments, or with --disk-only for only disk data.\n")
 
+    def test_missing_cpu_thread_count_skips_snapshots_but_still_checks_memory(self):
+        host = m.Linux.__new__(m.Linux)
+        host.threads, host.selected, host.page = None, None, 4096
+        files = {"stat": ["cpu 1 2 3 4\n"],
+                 "vmstat": [f"nr_pages_{n} 0\n" for n in range(100)] + ["pswpin 4\n", "pswpout 12\n"],
+                 "meminfo": ["MemTotal: 100 kB\n", "MemAvailable: 4 kB\n",
+                             "SwapTotal: 0 kB\n", "SwapFree: 0 kB\n"]}
+        read = []
+
+        def lines(name):
+            for line in files[name]:
+                read.append(name)
+                yield line
+
+        with patch.object(m, "proc", side_effect=lines), patch.object(m.time, "sleep") as sleep, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(m.ReportedValueError):
+                m.sample(host)
+        self.assertEqual(read, ["meminfo"] * 4)
+        sleep.assert_not_called()
+        self.assertIn("CPU thread count", err.getvalue())
+        self.assertNotIn("total memory", err.getvalue())
+
     def test_main_reports_a_missing_cpu_thread_count_only_once(self):
         host = Fixture()
         host.threads = 0
@@ -1648,6 +1671,11 @@ class ComputeTests(unittest.TestCase):
             said = host.identity()
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
+
+    def test_label_drops_abbreviated_serial_numbers(self):
+        for text in ("S/N: AB1234", "Model X (s/n AB1234)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Graphics/Network Adapter"), "Graphics/Network Adapter")
 
     def test_label_drops_formatted_mac_addresses(self):
         for address in ("02:AB:cd:12:34:56", "02-AB-cd-12-34-56", "02AB.cd12.3456"):

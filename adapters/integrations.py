@@ -11,6 +11,7 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
 from functools import cache
+import io
 import json
 import os
 from pathlib import Path
@@ -470,9 +471,17 @@ def run_cli(command, cwd, env, deadline, found=None):
             if found is not None:
                 with child.stdin:
                     return server(child, found)
-            raw = child.stdout.read(LIMIT + 1)
-            require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
-            return raw
+            # Buffered reads reserve the requested size even for short help text.
+            output, budget = io.BytesIO(), LIMIT
+            while True:
+                raw = child.stdout.read(min(64 * 1024, budget + 1))
+                if not raw:
+                    break
+                budget -= len(raw)
+                require(budget >= 0)
+                output.write(raw)
+            require(exited.result(timeout=1) == 0)
+            return output.getvalue()
 
     def kill():
         with suppress(OSError):
@@ -540,7 +549,7 @@ def scan(cli, binary, keys, deadline, path=None):
                     # --json from a broken one. Each start of the CLI is the slow step.
                     help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
                     if not re.search(
-                        rb"(?m)^[ \t]+(?:-[a-zA-Z],[ \t]+)?--json(?:[ \t,]|\r?$)", help_text
+                        rb"(?m)^[ \t]+(?:-[a-zA-Z],[ \t]*)?--json(?:[ \t,]|\r?$)", help_text
                     ):
                         raise Unsupported()
                     raise
@@ -558,6 +567,13 @@ def scan(cli, binary, keys, deadline, path=None):
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
     path = search_path()
+
+    def probe(cli, keys):
+        binary = executable(cli, path)
+        if refresh and binary:
+            return scan(cli, binary, keys, deadline, path)
+        return {key: source("offline" if binary else "missing") for key in keys}
+
     sources = {}
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
@@ -567,16 +583,7 @@ def inventory(refresh):
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        try:
-            binary = executable(cli, path)
-        except OSError:
-            sources.update({key: source("failed") for key in keys})
-            continue
-        if refresh and binary:
-            jobs[keys] = background(scan, cli, binary, keys, deadline, path)
-        else:
-            for key in keys:
-                sources[key] = source("offline" if binary else "missing")
+        jobs[keys] = background(probe, cli, keys)
 
     wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
     for keys, job in jobs.items():

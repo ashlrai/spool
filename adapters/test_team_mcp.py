@@ -498,6 +498,18 @@ print(json.dumps(packet))
         server.serve(io.BytesIO(frames(request(1, "ping"))))
         self.assertTrue(server.disconnected)
 
+    def test_input_failure_drains_calls_and_keeps_exception_details_private(self):
+        argv = ["team_mcp.py", "--spool", "spool", "--pool", "pool", "--actor", "alice", "--expect-pool", SCOPE]
+        for problem in (ConnectionResetError("PRIVATE"), ValueError("PRIVATE")):
+            source, stream, errors = Mock(), io.BytesIO(), io.StringIO()
+            source.readline.side_effect = [frames(call(1, "inbox")), problem]
+            with patch.object(m, "Native", return_value=self.native), patch.multiple(
+                    sys, argv=argv, stdin=SimpleNamespace(buffer=source), stdout=SimpleNamespace(buffer=stream),
+                    stderr=errors):
+                self.assertEqual(m.main(), 1)
+            self.assertEqual(errors.getvalue(), "Cannot read MCP input.\n")
+            self.assertFalse(json.loads(stream.getvalue())["result"]["isError"])
+
     def test_eof_drains_queued_calls_before_closing(self):
         def slow_call(name, fields, cancelled, checked=None):
             if cancelled.wait(timeout=0.05):
