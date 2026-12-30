@@ -128,6 +128,7 @@ def executable(name):
     aliases = ("agy", "antigravity") if name == "agy" else (name,)
     suffix = ".exe" if WINDOWS else ""
     blocked = set()
+    fallback = None
     for parent in SEARCH:
         listed = entries(parent) if entries else None
         if listed is not None and not listed:
@@ -140,16 +141,21 @@ def executable(name):
                 candidate = parent / program
                 # Path.is_file can raise on an unreadable PATH entry and end the search.
                 if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                    return candidate
+                    if alias == name:
+                        return candidate
+                    # Keep the first antigravity and look only for agy.
+                    fallback = candidate
+                    aliases = (name,)
+                    break
             shims = (alias + ".cmd", alias + ".bat") if WINDOWS else ()
             if shims and any((listed is None or shim in listed)
                              and os.path.isfile(parent / shim) for shim in shims):
                 blocked.add(alias)
         if len(blocked) == len(aliases):
-            raise Unavailable()
-    if blocked:
+            break
+    if blocked and fallback is None:
         raise Unavailable()
-    return None
+    return fallback
 
 
 def background(fn, *args):
