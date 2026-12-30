@@ -183,6 +183,9 @@ def environment(folder, status):
     # Windows network shares are absolute too.
     for path in (folder, home) if status else (folder,):
         require(path.is_absolute() and (not path.drive or re.fullmatch(r"[A-Za-z]:", path.drive)))
+    # inspect resolves the working folder. Check the profile's target too.
+    if status and home.drive:
+        require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(str(home))))
     env = dict(PATH=join_search_path(SEARCH), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",

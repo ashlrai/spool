@@ -466,7 +466,7 @@ def read_codex(child, *, want_models=True):
     client = {"name": "spool", "title": "Spool", "version": "1"}
     checked_record(ask("initialize", 1, {"clientInfo": client}))
     send("initialized")
-    limits, models = ask("account/rateLimits/read", 2, {}), {}
+    limits, models = checked_record(ask("account/rateLimits/read", 2, {})), {}
     if want_models and os.environ.get("SPOOL_MODELS") == "1":
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
