@@ -1,7 +1,9 @@
 //! Agents that live on a computer of their own, such as a bot in a chat. Spool
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
+mod seen;
 mod talk;
+use seen::{Seen, Sign};
 pub(crate) use talk::{TAKEN_BACK, claims, stops};
 
 use crate::{
@@ -34,6 +36,8 @@ const LIVE_FOR: u64 = 120;
 /// How a comment begins that takes an issue, and one that needs a person.
 const TAKES: &str = "taking this";
 const WAITS: &str = "waiting for";
+/// What a commit is said to be. Whoever writes one chooses its time.
+const PUSHED: &str = "Pushed to ";
 const FAILED: &str =
     "GitHub did not answer. `gh auth status` says whether somebody is signed in there.";
 
@@ -180,66 +184,6 @@ impl Teammate {
     }
 }
 
-/// Something it did itself.
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Sign {
-    at: u64,
-    what: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
-    /// What it waits for, in its own words.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    asks: Option<String>,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct Seen {
-    /// Whose signs these are. They say nothing about one that is declared otherwise.
-    of: Teammate,
-    #[serde(default)]
-    last: Option<Sign>,
-    /// The pull requests and issues it works on.
-    #[serde(default)]
-    open: Vec<Value>,
-    #[serde(default)]
-    checked_at: Option<u64>,
-    #[serde(default)]
-    failed: Option<String>,
-    /// Whether macOS did not let Spool read its answers.
-    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
-    closed: bool,
-}
-
-impl Seen {
-    fn heard(&mut self, signs: impl IntoIterator<Item = Sign>) {
-        let signs = signs.into_iter().chain(self.last.take());
-        // Whoever writes a commit chooses its time.
-        let signs = signs.map(|sign| Sign {
-            at: sign.at.min(now()),
-            ..sign
-        });
-        self.last = signs.max_by_key(|sign| sign.at);
-        self.checked_at = Some(now());
-        self.failed = None;
-    }
-
-    /// Verified is whoever left something in the last week. Nothing else counts.
-    fn state(&self, at: u64) -> &'static str {
-        let since = |age| self.last.as_ref().is_some_and(|sign| sign.at + age > at);
-        match &self.last {
-            _ if !since(WEEK) => "unseen",
-            Some(sign) if sign.asks.is_some() => "waits",
-            _ if !self.open.is_empty() && since(DAY) => "working",
-            _ => "idle",
-        }
-    }
-
-    /// It left a sign once, and none for a day. One that never reported is not this.
-    fn quiet(&self, at: u64) -> bool {
-        self.last.as_ref().is_some_and(|sign| sign.at + DAY <= at)
-    }
-}
-
 /// The seconds of a time as GitHub writes it, such as 2026-01-02T08:00:00Z.
 pub fn seconds(time: &Value) -> Option<u64> {
     let part = |at: usize, long: usize| time.as_str()?.get(at..at + long)?.parse::<u64>().ok();
@@ -322,6 +266,7 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
     let mut sign = |at: &Value, what: String, url: &str, asks: Option<String>| {
         signs.extend(seconds(at).map(|at| Sign {
             at,
+            chosen: what.starts_with(PUSHED),
             what,
             url: Some(url.into()),
             asks,
@@ -334,7 +279,7 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
             let whole = format!("{branch}/{}", text(row, "name"));
             let url = format!("https://github.com/{project}/tree/{whole}");
             let at = &row["target"]["committedDate"];
-            sign(at, format!("Pushed to {whole}"), &url, None);
+            sign(at, format!("{PUSHED}{whole}"), &url, None);
         }
     }
     for pull in nodes(&found["pullRequests"]) {
@@ -350,7 +295,7 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
         let single = |c: &&Value| c["commit"]["parents"]["totalCount"].as_u64() < Some(2);
         if let Some(last) = nodes(&pull["commits"]).filter(single).last() {
             let at = &last["commit"]["committedDate"];
-            sign(at, format!("Pushed to #{number}"), &url, None);
+            sign(at, format!("{PUSHED}#{number}"), &url, None);
         }
         let mut work = work(pull);
         // Then it is somebody else's turn.
@@ -561,6 +506,11 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         let of = pool.teammates.get(name);
         of.is_some_and(|of| of.leaves() == seen.of.leaves())
     });
+    let before = all
+        .iter()
+        .map(|(name, seen)| (name.clone(), seen.checked_at));
+    let before: Map<_> = before.collect();
+    let looked = |name: &String| before.get(name).copied().flatten().unwrap_or(0);
     let heard = talk::hear(pool, state).unwrap_or_default();
     let mut projects = Map::<Vec<&String>>::new();
     for (name, of) in &pool.teammates {
@@ -571,12 +521,13 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         // Without an answer to this one, GitHub still counts.
         seen.closed = heard.closed && of.answers;
         if let Some(last) = heard.last.get(name) {
-            seen.heard([Sign {
+            let sign = Sign {
                 at: last.at,
                 what: format!("Answered in {}", last.place),
                 asks: last.asks.clone(),
                 ..Sign::default()
-            }]);
+            };
+            seen.heard(looked(name), [sign]);
         }
         if let Some(project) = &of.project {
             projects.entry(project.clone()).or_default().push(name);
@@ -584,11 +535,13 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         let written = of.file.as_ref().and_then(|file| saved(file));
         let written = written.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         if let Some(at) = written {
-            seen.heard([Sign {
+            let sign = Sign {
                 at: at.as_secs(),
                 what: "Wrote in its file".into(),
+                chosen: true,
                 ..Sign::default()
-            }]);
+            };
+            seen.heard(looked(name), [sign]);
         }
     }
     for (project, names) in projects {
@@ -605,7 +558,7 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
             match &found {
                 Ok(found) => {
                     let (signs, open) = signs(found, &project, name, &pool.teammates[name]);
-                    seen.heard(signs);
+                    seen.heard(looked(name), signs);
                     seen.open = open;
                 }
                 Err(error) => seen.failed = Some(error.to_string()),
