@@ -281,7 +281,7 @@ def command_step(text, room, nested=False):
 
 def grok_piece(event):
     """A part of what Grok says. All of it follows once more as one message."""
-    return event["type"] == "assistant" and "timestamp_ms" in event and "model_call_id" not in event
+    return event.get("type") == "assistant" and "timestamp_ms" in event and "model_call_id" not in event
 
 
 # What the makers call the same count, and which of these are a part of the input.

@@ -474,6 +474,12 @@ sys.exit(1)
 """
         self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
 
+    def test_a_json_notice_without_a_type_does_not_hide_a_finished_turn(self):
+        do = "print(json.dumps(dict(notice='ready'))); pathlib.Path('new.py').write_text('x')"
+        code, reply = self.work(do, "codex")
+        self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
+        self.assertEqual(self.work(do + "; 'FAIL'", "codex")[0], 68)
+
     def test_a_list_of_messages_can_start_with_whitespace(self):
         do = """
 messages = [dict(role="assistant", content="First"), dict(role="user", content=said), dict(role="assistant", content="Last")]
