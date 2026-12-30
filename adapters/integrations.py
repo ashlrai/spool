@@ -82,7 +82,7 @@ ALIASES.update(
 )
 ALIASES.update(
     ("google" + name, "google-" + name)
-    for name in "calendar contacts docs drive sheets slides workspace".split()
+    for name in "calendar contacts docs drive maps sheets slides workspace".split()
 )
 NORMALIZE = str.maketrans(" _", "--")
 PYTHON = {

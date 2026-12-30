@@ -80,6 +80,7 @@ class Integrations(unittest.TestCase):
             ("phantom_secrets_mcp", "phantom-secrets"),
             ("Ashlr Lexicon", "lexicon"),
             ("Frontend Design", "frontend-design"),
+            ("GoogleMaps", "google-maps"),
         ]:
             self.assertEqual(scan.label(alias), expected)
 
