@@ -1281,7 +1281,10 @@ sys.stdin.read()"""
         hub, cache = self.target("app/models"), self.target("cache")
         kept = [self.file(folder / "models--org--name/snapshots/1/model.safetensors") for folder in (hub, cache / "deep")]
         build = self.target("cache/build")
+        for path in kept:  # Even with a tag of its own.
+            self.file(path.parents[2] / storage.TAG, SIGNED)
         self.assertEqual(self.models(), {})
+        self.assertEqual(self.sweep()["kinds"]["caches"]["items"], 1, "what holds only models is no cache")
         self.assertEqual(self.freed("--free", "all"), {"caches"})
         self.assertFalse(build.exists(), "what lies beside a model still goes")
         self.assertTrue(all(path.exists() for path in kept))
