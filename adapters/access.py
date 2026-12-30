@@ -396,7 +396,7 @@ if __name__ == "__main__":
     def closed_pipe(kind):
         with suppress(OSError):
             print(f"access.py could not write its {kind}: standard output is closed.", file=sys.stderr)
-        with suppress(OSError):
+        with suppress(AttributeError, OSError):
             sys.stdout.close()
         raise SystemExit(1)
 
@@ -406,6 +406,9 @@ if __name__ == "__main__":
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
                  "It prints the sign-in status of each as JSON.")
         if helping:
+            # A closed standard output can be None, and print() then silently does nothing.
+            if sys.stdout is None:
+                closed_pipe("usage")
             try:
                 print(usage, flush=True)
             except BrokenPipeError:
@@ -416,6 +419,8 @@ if __name__ == "__main__":
                   file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
+    if sys.stdout is None:
+        closed_pipe("report")
     try:
         print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
     except BrokenPipeError:
