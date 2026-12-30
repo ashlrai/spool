@@ -203,7 +203,9 @@ pub(super) fn pass(
         };
         let report = match checkout.zip(into) {
             Some((tree, target)) => scan_target(tree, repo, target, scan),
-            None => scan(repo),
+            None => into
+                .map_or(Ok(()), |target| deliverable(repo, target))
+                .and_then(|()| scan(repo)),
         }
         .and_then(|report| finish(repo, ecosystem, area, &folder, into, report, stopped));
         let name = match folder.as_str() {
@@ -234,6 +236,16 @@ pub(super) fn pass(
         1 => reports.pop().unwrap().1,
         _ => Ok(combine(reports)),
     }
+}
+
+/// Say what keeps the pull requests from being opened before the long test and not after it.
+fn deliverable(repo: &Path, target: &str) -> Result<()> {
+    let ship = ship::Ship::repair_prs(target);
+    Tree::detached(repo, "HEAD", |tree| {
+        let base = tree.text(&["rev-parse", "HEAD"])?;
+        ship::Hub::new(&ship, tree, repo).repair_repo(&base)?;
+        Ok(())
+    })
 }
 
 fn scan_target(
@@ -356,7 +368,7 @@ fn propose(
                     ecosystem,
                     (area, folder),
                     repair,
-                    hub.as_ref().zip(forge.as_deref()),
+                    hub.as_ref().zip(forge.as_ref()),
                     stopped,
                 )
                 .unwrap_or_else(|error| {
@@ -377,7 +389,7 @@ fn proposal(
     ecosystem: Ecosystem,
     (area, folder): (&str, &str),
     repair: &Value,
-    delivery: Option<(&ship::Hub<'_>, &str)>,
+    delivery: Option<(&ship::Hub<'_>, &(String, String))>,
     stopped: &dyn Fn() -> Result<bool>,
 ) -> Result<Value> {
     let name = ecosystem.name();
@@ -422,11 +434,21 @@ fn proposal(
         let name = Path::new(&file).strip_prefix(folder).ok()?;
         Some(name.to_str()?.to_owned())
     };
-    let files: Option<Vec<_>> = tree.files(&commit)?.into_iter().map(inside).collect();
+    let changed = tree.files(&commit)?;
+    let files: Option<Vec<_>> = changed.iter().cloned().map(inside).collect();
     ensure!(
         files.is_some_and(|files| ecosystem.accepts(&files)),
         "{name} repair changed files outside its area"
     );
+    if let Some((_, (_, tip))) = delivery {
+        for file in &changed {
+            let at = |commit| tree.git(&["rev-parse", &format!("{commit}:{file}")], &[]);
+            ensure!(
+                at(base)?.stdout == at(tip)?.stdout,
+                "`{file}` changed on GitHub while this was tested. The next look tests it again"
+            );
+        }
+    }
     let created = !known
         && tree
             .git(&["update-ref", &reference, &commit, ""], &[])?
@@ -439,7 +461,7 @@ fn proposal(
     } else {
         bail!("cannot create {name} repair proposal {branch}");
     }
-    if let Some((hub, repo)) = delivery {
+    if let Some((hub, (repo, _))) = delivery {
         let on = tree.text(&["rev-parse", "--verify", &reference])?;
         if on != commit {
             let expected = tree.text(&["rev-parse", &format!("{commit}^{{tree}}")])?;
@@ -754,6 +776,39 @@ esac
         assert_eq!(mixed["status"], "error");
         assert_eq!(branch_count()?, 5);
 
+        // Others merge while the repairs are tested. Only the same files are in the way.
+        for (target, file, opened) in [("busy", "README.md", 2), ("clash", "package-lock.json", 0)]
+        {
+            git(&["push", "-q", "origin", &format!("HEAD:{target}")])?;
+            config["npm_repair_prs"] = json!(target);
+            save(&program, &config)?;
+            let moved = prepare(&program, |repo| {
+                fs::write(root.join(file), "merged by somebody else\n")?;
+                git(&["add", "--", file])?;
+                git(&["commit", "-qm", "Merged meanwhile"])?;
+                git(&["push", "-q", "origin", &format!("HEAD:{target}")])?;
+                git(&["reset", "-q", "--hard", newer.as_str()])?;
+                against_other(repo)
+            })?;
+            assert_eq!(moved["opened"], opened, "{moved}");
+            let clash = moved["proposals"][0]["reason"].as_str().unwrap_or_default();
+            assert_eq!(
+                clash.contains("`package-lock.json` changed"),
+                opened == 0,
+                "{moved}"
+            );
+        }
+        // What stands in the way of a pull request is said before the long test.
+        config["npm_repair_prs"] = json!("nowhere");
+        save(&program, &config)?;
+        let refused = prepare(&program, |_| panic!("tested for nothing"));
+        let refused = refused.unwrap_err().to_string();
+        assert!(
+            refused.contains("needs the tested baseline at origin/nowhere"),
+            "{refused}"
+        );
+        assert_eq!(branch_count()?, 7);
+
         git(&["push", "-q", "origin", "HEAD:retry"])?;
         config["npm_repair_prs"] = json!("retry");
         save(&program, &config)?;
@@ -762,7 +817,7 @@ esac
         assert_eq!(failed["opened"], 0);
         assert_eq!(failed["status"], "error");
         assert_eq!(failed["proposals"][0]["reason"], "`gh pr` failed");
-        assert_eq!(branch_count()?, 7);
+        assert_eq!(branch_count()?, 9);
         fs::remove_file(root.join("retry.fail"))?;
         git(&["commit", "--allow-empty", "-qm", "New retry baseline"])?;
         git(&["push", "-q", "origin", "HEAD:retry"])?;
@@ -774,7 +829,7 @@ esac
         })?;
         assert_eq!(retry["opened"], 2, "{retry}");
         assert_ne!(retry["status"], "error");
-        assert_eq!(branch_count()?, 7);
+        assert_eq!(branch_count()?, 9);
 
         let go_mod = "module example.org/project\n\nrequire (\n\texample.org/a v1.0.0\n\texample.org/b v1.0.0\n)\n";
         fs::write(root.join("go.mod"), go_mod)?;

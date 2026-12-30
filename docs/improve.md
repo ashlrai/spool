@@ -203,7 +203,8 @@ separate pull request, add:
 "npm_repair_prs": "main"
 ```
 
-Name the target branch on `origin` and run from its exact committed tip. Sign in
+Name the target branch on `origin` and run from a commit that is on it. Others may
+merge while the repairs are tested, as long as they leave the same files alone. Sign in
 to GitHub with `gh` before running the command. Each pull request lists the
 advisories, the fixed version, the test result, and the static import evidence.
 Package import evidence does not prove that the vulnerable code runs.
