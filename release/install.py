@@ -58,6 +58,8 @@ DESKTOP = {**dict.fromkeys(MAC_CPU, ".app.zip"), **dict.fromkeys(DEB_ARCH, ".deb
 DEVELOPER_ID = ("=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
                 " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists")
 MIB = 1024 * 1024
+# No room on the disk, none left for this person, or none for a file of this size.
+FULL = (errno.ENOSPC, errno.EDQUOT, errno.EFBIG)
 SLOTS = ("installed", "previous", "staged")
 APPLICATIONS = Path("/Applications")
 # Files that another computer has checked and sent, in place of GitHub.
@@ -211,7 +213,7 @@ def fetch(url, limit, file=None):
             return None
         raise Stop("rate_limited" if error.code in (403, 429) else "network_error") from error
     except (URLError, TimeoutError, OSError, http.client.HTTPException) as error:
-        raise Stop("network_error") from error
+        raise Stop("disk_full" if getattr(error, "errno", None) in FULL else "network_error") from error
     return parse(body) if file is None else total
 
 
@@ -1174,7 +1176,8 @@ class Installer:
                 execute(["/usr/bin/ditto", "-x", "-k", asset, folder], "invalid_app")
             else:
                 shutil.copy2(asset, candidate)
-                candidate.chmod(0o700)
+                # Whoever could start the old one can start the new one. Nobody else may write to it.
+                candidate.chmod(0o700 | (path.stat().st_mode & 0o055 if old else 0))
                 sync_file(candidate)
                 require(digest(candidate) == row["asset"], "digest_mismatch")
                 if old:
@@ -1356,7 +1359,7 @@ def because(error):
     if isinstance(error, Stop):
         return str(error)
     return ("destination_busy" if isinstance(error, PermissionError)
-            else "disk_full" if error.errno == errno.ENOSPC else "invalid_or_unavailable")
+            else "disk_full" if error.errno in FULL else "invalid_or_unavailable")
 
 
 def registry_identity(info):
@@ -1631,7 +1634,10 @@ class Keeper:
                     # Its day begins again, too, or the next pass would forget what follows.
                     row.pop("tries", None)
                     row.pop("since", None)
-                self.data.update(held=None, held_for=None)
+                # A person who only looks has not taken back that they left a version. One that did
+                # not open was nobody's choice, so then looking is trying again.
+                if when == "now" or self.data.get("held_for"):
+                    self.data.update(held=None, held_for=None)
             # GitHub is asked again before every exchange, but not twice in a row.
             asked = 0 <= now - self.data.get("checked_at", 0) < 900
             self.fresh = waits and asked and when in ("due", "pause", "finish")
