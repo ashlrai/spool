@@ -33,7 +33,7 @@ class StandbyHeartbeatTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         return json.loads(result.stdout)
 
-    def test_only_twenty_seconds_of_silence_recommends_takeover(self):
+    def test_silence_becomes_suspect_at_ten_seconds_and_offline_at_twenty(self):
         for now, status in [(0, "healthy"), (9.99, "healthy"), (10, "suspect"),
                             (19.99, "suspect"), (20, "offline"), (90, "offline")]:
             with self.subTest(now=now):
@@ -43,6 +43,20 @@ class StandbyHeartbeatTests(unittest.TestCase):
                     recommendation=(dict(action="takeover", host="b", epoch=8)
                                     if status == "offline" else None),
                 ))
+
+    def test_fractional_seconds_do_not_round_across_a_threshold(self):
+        for now, at, status in [
+            (16.4, 6.4, "suspect"),
+            (32.3, 12.3, "offline"),
+            (20, 1e-16, "suspect"),
+            (20, 1e-30, "suspect"),
+        ]:
+            with self.subTest(now=now, at=at):
+                result = self.report(beat(1, at), now=now)
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["last_heartbeat_at"], at)
+                if status == "suspect":
+                    self.assertIsNone(result["recommendation"])
 
     def test_replays_and_other_coordinators_cannot_hide_an_outage(self):
         result = self.report(beat(4, 80), beat(4, 99), beat(3, 100),
@@ -57,8 +71,9 @@ class StandbyHeartbeatTests(unittest.TestCase):
         self.assertIsNone(result["recommendation"])
 
     def test_a_fresh_heartbeat_after_a_gap_clears_suspicion(self):
-        result = self.report(beat(1, 70), beat(99, 101), beat(2, 99.5))
-        self.assertEqual(result["invalid"], [dict(index=1, reason="future")])
+        result = self.report(beat(1, 70), beat(90, 60), beat(91, 80, epoch=6),
+                             beat(92, 80, host="b"), beat(99, 101), beat(2, 99.5))
+        self.assertEqual(result["invalid"], [dict(index=4, reason="future")])
         self.assertEqual(result["last_heartbeat_at"], 99.5)
         self.assertEqual(result["status"], "healthy")
         self.assertIsNone(result["recommendation"])
@@ -76,21 +91,30 @@ class StandbyHeartbeatTests(unittest.TestCase):
                 self.assertIsNone(result["recommendation"])
                 self.assertEqual(result["invalid"], invalid)
 
-    def test_same_input_gives_the_same_bytes(self):
-        raw = json.dumps(request(beat(1, 20), beat(2, 101))).encode()
+    def test_same_input_gives_the_same_advice_even_with_future_heartbeats(self):
+        data = dict(request(beat(1, 20, epoch=0), beat(2, 101, epoch=0),
+                            beat(3, 102, epoch=0)), standby="c", epoch=0)
+        raw = json.dumps(data).encode()
         first = self.invoke(raw)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(self.invoke(raw).stdout, first.stdout)
+        result = json.loads(first.stdout)
+        self.assertEqual(result["recommendation"], dict(action="takeover", host="c", epoch=1))
+        self.assertEqual(result["invalid"], [dict(index=1, reason="future"),
+                                             dict(index=2, reason="future")])
 
     def test_bad_input_never_prints_a_partial_recommendation(self):
         data = request(beat(1, 20))
         duplicate = b'{"now":0,' + json.dumps(data).encode()[1:]
-        for bad in [b"{", b"[]", b"{}", duplicate, b"\xff",
-                    dict(data, now=True), dict(data, now=float("nan")),
-                    dict(data, epoch=-1), dict(data, primary=" "), dict(data, standby="a"),
-                    dict(data, heartbeats={}), request(beat(1, 20), None),
-                    request(beat(1, 20), {"host": "a"}), request(beat(False, 1)),
-                    request(beat(1, "0")), request(beat(1, 0, epoch=7.0))]:
+        for bad in [
+            b"{", b"[]", b"{}", duplicate, b"\xff",
+            dict(data, now=True), dict(data, now=float("nan")), dict(data, extra=float("inf")),
+            dict(data, epoch=-1), dict(data, primary=" "), dict(data, standby="a"),
+            dict(data, standby="a "), request(beat(1, 20, host="")),
+            dict(data, heartbeats={}), request(beat(1, 20), None),
+            request(beat(1, 20), {"host": "a"}), request(beat(False, 1)),
+            request(beat(1, "0")), request(beat(1, -1)), request(beat(1, 0, epoch=7.0)),
+        ]:
             with self.subTest(bad=bad):
                 raw = bad if isinstance(bad, bytes) else json.dumps(bad).encode()
                 result = self.invoke(raw)

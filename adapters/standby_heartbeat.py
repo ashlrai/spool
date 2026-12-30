@@ -6,18 +6,21 @@ Read one JSON object from standard input, with heartbeats in arrival order.
     {"now": 100, "primary": "a", "standby": "b", "epoch": 7,
      "heartbeats": [{"host": "a", "epoch": 7, "seq": 4, "at": 80}]}
 
-Host names are nonempty strings. The primary and standby must differ.
+Host names are nonempty strings without surrounding spaces. The primary
+and standby must differ.
 Times are nonnegative seconds on the same clock. Epochs and sequence
 numbers are nonnegative integers. Sequence numbers must increase and
 times may stay the same or increase.
 
-The JSON report lists future heartbeats by zero-based input index in
-`invalid`. Without an accepted heartbeat, `last_heartbeat_at` is null and
-the status is unknown. Silence becomes suspect at 10 seconds and offline
-at 20. Only an offline report recommends takeover. It grants no authority
-to dispatch work.
+Only the primary's current epoch counts. The JSON report lists future
+heartbeats by zero-based input index in `invalid`. Without an accepted
+heartbeat, `last_heartbeat_at` is null and the status is unknown. Silence
+becomes suspect at 10 seconds and offline at 20. The recommendation is
+null unless offline, when it names the standby and next epoch. It grants
+no authority to dispatch work.
 """
 
+from decimal import Context, Decimal, ROUND_DOWN
 import json
 import math
 import sys
@@ -30,9 +33,16 @@ def unique(pairs):
     return obj
 
 
+def finite_number(text):
+    value = Decimal(text)
+    if not math.isfinite(value):
+        raise ValueError("expected a finite JSON number")
+    return value
+
+
 def host(value, field):
-    if not isinstance(value, str) or not value.isprintable() or not value.strip():
-        raise ValueError(f"{field} must be a nonempty host name")
+    if not isinstance(value, str) or not value or not value.isprintable() or value != value.strip():
+        raise ValueError(f"{field} must be a nonempty host name without surrounding spaces")
     return value
 
 
@@ -43,7 +53,7 @@ def counter(value, field):
 
 
 def seconds(value, field):
-    if type(value) not in (int, float) or not 0 <= value < math.inf:
+    if type(value) not in (int, Decimal) or value < 0:
         raise ValueError(f"{field} must be a finite, nonnegative time in seconds")
     return value
 
@@ -66,15 +76,15 @@ def report(data):
         if not isinstance(beat, dict):
             raise ValueError(f"{field} must be an object")
         source = host(beat.get("host"), f"{field}.host")
-        term = counter(beat.get("epoch"), f"{field}.epoch")
+        beat_epoch = counter(beat.get("epoch"), f"{field}.epoch")
         seq = counter(beat.get("seq"), f"{field}.seq")
         at = seconds(beat.get("at"), f"{field}.at")
-        if source != primary or term != epoch:
+        if source != primary or beat_epoch != epoch:
             continue
         if at > now:
             invalid.append(dict(index=index, reason="future"))
             continue
-        # Only an accepted beat can advance either clock.
+        # An ignored sequence number must not block the next valid heartbeat.
         if seq <= last_seq or (last_at is not None and at < last_at):
             continue
         last_seq, last_at = seq, at
@@ -82,7 +92,8 @@ def report(data):
     status = "unknown"
     recommendation = None
     if last_at is not None:
-        age = now - last_at
+        # Never round a gap just short of 20 seconds up to a takeover.
+        age = Context(rounding=ROUND_DOWN).subtract(now, last_at)
         if age >= 20:
             status = "offline"
             recommendation = dict(action="takeover", host=standby, epoch=epoch + 1)
@@ -96,9 +107,11 @@ def report(data):
 
 def main():
     try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8"), object_pairs_hook=unique)
-        output = json.dumps(report(data), sort_keys=True, allow_nan=False, separators=(",", ":"))
-    except (ValueError, OverflowError, RecursionError) as error:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"), object_pairs_hook=unique,
+                          parse_float=finite_number, parse_constant=finite_number)
+        output = json.dumps(report(data), sort_keys=True, allow_nan=False,
+                            default=float, separators=(",", ":"))
+    except (ValueError, ArithmeticError, RecursionError) as error:
         print(f"invalid input: {error}", file=sys.stderr)
         return 2
     print(output)
