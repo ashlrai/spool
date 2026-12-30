@@ -407,6 +407,8 @@ pub struct Choice {
     /// Who does best at this kind of job alone. Each try after a failed check goes
     /// there first. Kept with the plan, so that a resume decides the same.
     pub best: Option<String>,
+    /// And who comes next in that, for a job at which the best one failed.
+    pub second: Option<String>,
     /// Nobody did this kind of job well yet, so such a try goes to who had none.
     pub unproven: bool,
     pub next_reset: Option<u64>,
@@ -996,18 +998,19 @@ impl Engine<'_> {
         }
     }
 
-    /// Who needs the least time for each good result of this kind of job, alone. It
-    /// is no paid API and no model that is spare.
-    pub(crate) fn best(&self, costs: &Costs) -> Option<String> {
+    /// Who needs the least time for each good result of this kind of job, alone, and who
+    /// comes after that. Neither is a paid API or a model that is spare.
+    pub(crate) fn best(&self, costs: &Costs) -> [Option<String>; 2] {
         let solo = self.pool.actions.iter().filter(|(id, a)| {
             a.readers.is_empty()
                 && self.plan(a)
                 && costs.delivers(id)
                 && self.allowed(&a.writer).is_ok()
         });
-        solo.map(|(id, _)| (costs.ms[id], id))
-            .min()
-            .map(|(_, id)| id.clone())
+        let mut solo: Vec<_> = solo.map(|(id, _)| (costs.ms[id], id)).collect();
+        solo.sort_unstable();
+        let mut solo = solo.into_iter().map(|(_, id)| id.clone());
+        [solo.next(), solo.next()]
     }
 
     /// An action that lately needed more than twice as long as the best for
@@ -1439,6 +1442,7 @@ impl Engine<'_> {
             placement: None,
             learning: None,
             best: None,
+            second: None,
             unproven: false,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
@@ -2303,6 +2307,9 @@ impl Engine<'_> {
         if let Some(best) = c.best {
             plan["best"] = json!(best);
         }
+        if let Some(second) = c.second {
+            plan["second"] = json!(second);
+        }
         if c.unproven {
             plan["unproven"] = json!(true);
         }
@@ -2534,7 +2541,7 @@ impl Engine<'_> {
             // The change that was sent back passes the checks. It is still not
             // what the operator asked for, whichever agent makes it again.
             let revision = self.mission.revision.as_ref();
-            let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
+            let same = revision.is_some_and(|r| r.candidate_sha256 == sha && !r.answers());
             let changed = files != self.files && !same;
             let broke = rec
                 .events

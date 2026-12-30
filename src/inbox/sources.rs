@@ -178,13 +178,13 @@ impl<'a> See<'a> {
                 // Its question is an entry of its own.
                 ("held", "asked") if self.asks(id) => continue,
                 ("held", _) => entry(HELD, vec![retry, cancel]),
-                ("paused", "requires_original_mode") => entry(
-                    "mode",
-                    vec![
-                        Answer::open("", "work", &["queue", "work", "--help"]),
-                        cancel,
-                    ],
-                ),
+                ("paused", "requires_original_mode") => {
+                    let first = queue::first_options(self.state, id);
+                    let first = first.unwrap_or_else(|| words(&["--help"]));
+                    let run = [words(&["queue", "work"]), first].concat();
+                    let run: Vec<_> = run.iter().map(String::as_str).collect();
+                    entry("mode", vec![Answer::open("", "work", &run), cancel])
+                }
                 ("failed" | "verified", _) if self.over(row) => continue,
                 // The whole job says what came of it.
                 ("failed" | "verified", _) if whole.is_some() => continue,
@@ -324,6 +324,7 @@ impl<'a> See<'a> {
             run: vec![],
         };
         let (mut waiting, mut ended, mut case) = (0, false, "question.elsewhere");
+        let mut kept = false;
         let why = if let Some(job) = &q.job {
             let path = self.state.join("queue/jobs").join(job);
             let row: Value = read(&path.join("receipt.json")).ok()?;
@@ -335,6 +336,7 @@ impl<'a> See<'a> {
                  request."
             } else if matches!(status, "verified" | "failed") {
                 (ended, case) = (true, "question.ended");
+                kept = status == "verified";
                 field = self.again(&row, field.label);
                 "Its job has ended. With an answer, an agent does it again."
             } else if matches!(status, "cancelled" | "abandoned" | "already_passing")
@@ -366,7 +368,12 @@ impl<'a> See<'a> {
             true => Answer::go("Leave it as it is"),
             false => Answer::yourself(&field),
         };
-        let answers = q.answers(&field, last);
+        let mut answers = q.answers(&field, last);
+        // What it wanted to do is in its change, so nobody has to do that again.
+        let took = |a: &&mut Answer| a.says.as_deref().is_some_and(|choice| q.takes(choice));
+        if let Some(taken) = answers.iter_mut().find(took).filter(|_| kept) {
+            (taken.id, taken.run) = ("agreed".into(), vec![]);
+        }
         if q.choices.is_empty() {
             field.label = "Answer";
         }

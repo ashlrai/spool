@@ -218,7 +218,9 @@ Ask the operator: Which name should the option get? I would take quiet.
 ```
 
 An agent that gave no change along with its question gets the job again once you
-answered. With a change, its job goes on, and your answer comes with the next attempt.
+answered. With a change, its job goes on, and your answer comes with the next attempt. Once
+that job is done, an answer starts it again, unless you choose what the agent said it would
+take. Then it is done already.
 Behind the first words there has to be a question. "None" or "No questions" asks nothing.
 
 ```sh

@@ -385,6 +385,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
+| `paused` with `requires_original_mode` | It began in a shift that had other permissions | Start `queue work` with those. `spool queue status ID` names them. `--learn` makes no difference |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
 | `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
@@ -538,7 +539,8 @@ each agent it asked. With `--learn`, this decides who gets the next one:
   nobody waits for it. A plan or credit with room takes it at once, if at least half of its
   lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
-  jobs alone gets the next attempt, if a call costs no more than one of the first agent.
+  jobs alone gets the next attempt, if a call costs no more than one of the first agent. If
+  that was who failed, the next best gets it.
   While nobody is known to be good at them, somebody who had no attempt at this job gets it.
 - **An agent goes on with the model that did best.** This holds for one whose command names
   no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the

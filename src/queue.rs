@@ -2015,6 +2015,11 @@ pub(crate) fn is_first(state: &Path, id: &str) -> bool {
     job.is_ok_and(|entry| entry.first.is_some())
 }
 
+/// The options of the shift in which a job began, if that is known.
+pub(crate) fn first_options(state: &Path, id: &str) -> Option<Vec<String>> {
+    work::began_with(&Queue::new(state).get(id).ok()?)
+}
+
 /// A job that was queued for an answer waits for the person again.
 pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
     let queue = Queue::new(state);

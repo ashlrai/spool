@@ -373,7 +373,7 @@ fn a_question_beside_a_change_stops_nothing() {
         (&again["status"], &again["revises"]),
         (&json!("queued"), &json!("name"))
     );
-    f.says(&[json!({"brief":"edit","edits":{"code":"fixed\n"}})]);
+    f.says(&[json!({"brief":"edit","edits":{"code":"fixed"}})]);
     f.work();
     let calls = f.calls();
     let goal = calls[1]["goal"].as_str().unwrap();
@@ -381,6 +381,30 @@ fn a_question_beside_a_change_stops_nothing() {
         goal.contains("The operator answers: Neither. Take calm."),
         "{goal}"
     );
+    // The change was that way already, so the same one again is right.
+    assert!(goal.contains("make the same change"), "{goal}");
+    assert_eq!(f.job("name-r2")["status"], "verified");
+    assert_eq!(f.calls().len(), 2);
+}
+
+#[test]
+fn whoever_agrees_with_what_an_agent_did_starts_nobody() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    f.work();
+    // It said that it would take quiet, and so it did.
+    let entry = f.entry("question");
+    let then = |n: usize| entry["answers"][n]["then"].as_str().unwrap();
+    assert_eq!(
+        then(0),
+        "It did it this way already, so nobody starts again."
+    );
+    assert_eq!(then(1), "An agent does the job again with this.");
+    let told = f.answer(&entry, "quiet");
+    assert_eq!(told["says"], "You agree with what the job brought.");
+    assert_eq!(f.kinds(), [""; 0]);
+    assert!(!f.root().join(".spool/queue/jobs/name-r2").exists());
 }
 
 #[test]

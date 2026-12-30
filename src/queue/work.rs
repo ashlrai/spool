@@ -142,8 +142,52 @@ impl Options {
     }
 }
 
+/// What ties a job to the options that it began with. To learn from results gives an agent
+/// no more rights, so a job goes on with it and without it.
 pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<String> {
-    let (all_in, live, grants, learn) = mode(p, learn);
+    let mine = bound(e, mode(p, learn))?;
+    if e.binding.as_ref().is_some_and(|first| *first != mine) {
+        let other = bound(e, mode(p, !learn))?;
+        if e.binding.as_ref() == Some(&other) {
+            return Ok(other);
+        }
+    }
+    Ok(mine)
+}
+
+/// The permissions that a job began with, the way somebody types them. Its receipt has only
+/// their hash, and there are few enough to try all.
+pub(crate) fn began_with(e: &Entry) -> Option<Vec<String>> {
+    const KINDS: [&str; 4] = ["api", "credit", "ssh", "subscription"];
+    for some in 0..1 << KINDS.len() {
+        let grants = (0..KINDS.len()).filter(|n| some >> n & 1 == 1);
+        let grants: Vec<_> = grants.map(|n| KINDS[n].to_owned()).collect();
+        for (all_in, live) in [(true, true), (true, false), (false, true), (false, false)] {
+            let first = Permissions {
+                all_in,
+                live,
+                allow: grants.clone(),
+            };
+            let same = job_binding(e, &first, false).ok();
+            if e.binding.is_some() && e.binding == same {
+                let flags = [(all_in, "--all-in"), (live, "--live")];
+                let flags = flags
+                    .into_iter()
+                    .filter_map(|(on, flag)| on.then_some(flag));
+                let mut words: Vec<_> = flags.map(String::from).collect();
+                if !grants.is_empty() {
+                    words.extend(["--allow".into(), grants.join(",")]);
+                }
+                return Some(words);
+            }
+        }
+    }
+    None
+}
+
+type Mode<'a> = (bool, bool, BTreeSet<&'a String>, bool);
+
+fn bound(e: &Entry, (all_in, live, grants, learn): Mode) -> Result<String> {
     let binding = hash(&(
         "queue-v1",
         &e.identity,
@@ -161,7 +205,7 @@ pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<Str
     }
 }
 
-fn mode(p: &Permissions, learn: bool) -> (bool, bool, BTreeSet<&String>, bool) {
+fn mode(p: &Permissions, learn: bool) -> Mode<'_> {
     (p.all_in, p.live, p.allow.iter().collect(), learn)
 }
 
@@ -720,7 +764,8 @@ fn prepare(
         {
             tried = pool;
             engine.pool = &tried;
-            choice.best = known(&tried).and_then(|costs| engine.best(&costs));
+            let best = known(&tried).map(|costs| engine.best(&costs));
+            [choice.best, choice.second] = best.unwrap_or_default();
             choice.learning = Some(json!({"default_action":choice.action,"preferred":action}));
             choice.why = why;
             engine.update_choice(&mut choice, action, ledger, at);
@@ -728,7 +773,7 @@ fn prepare(
             let costs = known(&picked);
             if let Some(costs) = &costs {
                 engine.rank_queue_choice(&mut choice, costs, unhurried, ledger, at)?;
-                choice.best = engine.best(costs);
+                [choice.best, choice.second] = engine.best(costs);
             }
             let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
             choice.why += &more.unwrap_or_default();
@@ -1857,12 +1902,15 @@ fn consume(
                     } else if e.binding.is_some()
                         && (other.is_some() || e.status == Status::Running)
                     {
-                        e = queue.defer(
-                            &e,
-                            Status::Paused,
-                            other.unwrap_or("interrupted"),
-                            None,
-                        )?;
+                        let options = other.and_then(|_| began_with(&e));
+                        let why = options.map(|words| {
+                            let command = [&["spool queue work".into()], &words[..]].concat();
+                            format!(
+                                "It goes on in a shift that may do the same as the first one: {}",
+                                command.join(" ")
+                            )
+                        });
+                        e = queue.defer(&e, Status::Paused, other.unwrap_or("interrupted"), why)?;
                     }
                     let Some(why) = other else {
                         jobs.push(e);

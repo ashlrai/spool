@@ -178,6 +178,7 @@ pub(super) const WORDS: &[Words] = &[
         ask: "", why: "",
         answers: &[
             way("*", "", "An agent does the job again with this.", "An agent does the job again with your answer."),
+            way("agreed", "", "It did it this way already, so nobody starts again.", "You agree with what the job brought."),
             way("go", "", "What the job brought stays.", "You left it as it is."),
             way("text", "", "An agent does the job again with your words.", "An agent does the job again with your answer."),
         ],
