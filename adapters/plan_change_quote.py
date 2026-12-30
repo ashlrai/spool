@@ -5,7 +5,10 @@
 
 Read one JSON object from standard input:
 
-    {"pricing": {"currency": "usd", "plans": [...]},      # site/pricing.json shape
+    {"pricing": {"currency": "usd", "plans": [
+        {"id": "pro", "monthly_usd": 29, "checkout": true},
+        {"id": "team", "monthly_usd": 39, "per_seat": true, "min_seats": 2,
+         "checkout": true}]},
      "current":   {"plan": "pro",  "interval": "month", "seats": 1},
      "requested": {"plan": "team", "interval": "month", "seats": 2},
      "period_start": 1000, "period_end": 2000, "now": 1500}
