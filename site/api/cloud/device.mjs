@@ -1,16 +1,21 @@
 import {createHash, randomBytes} from 'node:crypto'
-import {openStore} from '../../lib/store.mjs'
+import {currentSession} from '../../lib/account.mjs'
 import {sha256} from '../../lib/cloud.mjs'
+import {memoryStore, openStore} from '../../lib/store.mjs'
+import {resetState, standIn, useStore} from './state.mjs'
+
+export {standIn, useStore}
 
 const store = {
   logins: new Map(),
   tokens: new Map(),
-  sessions: new Map([['sess_test', {id: 'usr_test', login: 'octocat', name: 'The Octocat'}]]),
   factories: new Map(),
   leases: new Map(),
   beats: new Map(),
   checkpoints: new Map(),
 }
+
+let accounts = memoryStore()
 
 export function reset() {
   store.logins.clear()
@@ -19,10 +24,23 @@ export function reset() {
   store.leases.clear()
   store.beats.clear()
   store.checkpoints.clear()
+  accounts = memoryStore()
+  resetState()
 }
 
 export function memory() {
   return store
+}
+
+export function forget() {
+  store.factories.clear()
+  store.leases.clear()
+  store.beats.clear()
+  store.checkpoints.clear()
+}
+
+export function accountStore() {
+  return live() ? openStore() : accounts
 }
 
 export function hash(value) {
@@ -69,15 +87,14 @@ export async function bearer(request) {
 }
 
 export async function session(request) {
-  const cookie = request.headers.get('cookie') ?? ''
-  const match = cookie.match(/(?:^|;\s*)spool_session=([^;]+)/)
-  if (!match) return undefined
-  if (!live()) return store.sessions.get(match[1])
-  const opened = await db()
-  const row = opened ? await opened.sessionByHash(sha256(match[1]), Date.now()) : null
-  if (!row) return undefined
-  const user = await opened.userById(row.user_id)
-  return user ? {id: user.user_id, login: user.login, name: user.name} : undefined
+  const opened = live() ? await db() : accounts
+  const secret = process.env.SESSION_SECRET
+  if (!opened || !secret) return undefined
+  await opened.ready()
+  const current = await currentSession(request, opened, Date.now(), secret)
+  if (!current) return undefined
+  const user = current.user
+  return {id: user.user_id ?? user.id, login: user.login, name: user.name}
 }
 
 function code() {
@@ -93,6 +110,10 @@ async function limited(bucket) {
 }
 function requestIp() {
   return 'cloud'
+}
+
+function issued(login) {
+  return login.status === 'consumed' || Boolean(login.token_hash)
 }
 
 export async function handler(request) {
@@ -116,7 +137,7 @@ export async function handler(request) {
     }
     const device_code = code() + code()
     const user_code = code().slice(0, 8)
-    store.logins.set(device_code, {user_code, status: 'pending', user: null, token: null})
+    store.logins.set(device_code, {user_code, status: 'pending', user: null, token_hash: null})
     return json({
       device_code,
       user_code,
@@ -146,23 +167,26 @@ export async function handler(request) {
       const opened = await db()
       const login = body.device_code ? await opened.deviceByHash(sha256(body.device_code), Date.now()) : null
       if (!login) return json({error: 'expired'}, 400)
-      if (login.status !== 'approved' && login.status !== 'consumed') return json({error: 'authorization_pending'}, 400)
+      if (login.status === 'consumed') return json({error: 'expired'}, 400)
+      if (login.status !== 'approved') return json({error: 'authorization_pending'}, 400)
       if (!login.user_id) return json({error: 'expired'}, 400)
+      const taken = await opened.consumeDevice(login.device_hash)
+      if (!taken) return json({error: 'expired'}, 400)
       const device_token = randomBytes(16).toString('hex')
       await opened.saveInstallation({
         user_id: login.user_id, installation_id: body.device_code, token_hash: sha256(device_token),
       })
-      if (login.status === 'approved') await opened.consumeDevice(login.device_hash)
       return json({device_token})
     }
     const login = store.logins.get(body.device_code)
     if (!login) return json({error: 'expired'}, 400)
+    if (issued(login)) return json({error: 'expired'}, 400)
     if (login.status !== 'confirmed') return json({error: 'authorization_pending'}, 400)
-    if (!login.token) {
-      login.token = randomBytes(16).toString('hex')
-      store.tokens.set(hash(login.token), {user: login.user, installation: body.device_code})
-    }
-    return json({device_token: login.token})
+    const device_token = randomBytes(16).toString('hex')
+    login.token_hash = hash(device_token)
+    login.status = 'consumed'
+    store.tokens.set(login.token_hash, {user: login.user, installation: body.device_code})
+    return json({device_token})
   }
   return json({error: 'not_found'}, 404)
 }

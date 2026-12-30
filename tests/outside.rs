@@ -45,7 +45,7 @@ print((root / f"{name}.{action}").read_text())
 /// are closed before that shows in the list. With `queue` it holds there what it
 /// shall merge, until a test does it.
 const GH: &str = r#"#!/usr/bin/env python3
-import json, subprocess, sys
+import json, re, subprocess, sys
 from pathlib import Path
 root = Path(sys.argv[0]).parent.parent
 argv = sys.argv[1:]
@@ -90,13 +90,36 @@ elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
 elif what == "api" and any("isInMergeQueue" in a for a in argv):
     print(json.dumps(dict(isInMergeQueue=int(next(a[7:] for a in argv if a.startswith("number="))) in load("queue", []), autoMergeRequest=None)))
+elif what == "api" and verb == "graphql" and any("pullRequest(number:" in a or "issue(number:" in a for a in argv):
+    query = next(a[6:] for a in argv if a.startswith("query="))
+    repo, ci = {}, load("ci", [dict(name="Linux", conclusion="SUCCESS")])
+    shut = (root / "shut").exists()
+    for alias, kind, number in re.findall(r"(\w+):\s*(pullRequest|issue)\(number:\s*(\d+)\)", query):
+        n = int(number)
+        if kind == "pullRequest":
+            pull = pulls.get(str(n))
+            repo[alias] = None if pull is None else dict(state=pull["state"], headRefOid=pull["headRefOid"],
+                                                         mergeCommit=pull.get("mergeCommit"), statusCheckRollup=ci)
+        else:
+            here = [i for i in issues if i["number"] == n and not shut]
+            repo[alias] = dict(state="OPEN", labels=dict(nodes=here[0]["labels"]["nodes"])) if here else dict(state="CLOSED", labels=dict(nodes=[]))
+    print(json.dumps(dict(data=dict(repository=repo))))
 elif what == "api":
     label = next(a[6:] for a in argv if a.startswith("label="))
     shown = [i for i in issues if dict(name=label) in i["labels"]["nodes"]]
     print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="acme/app", issues=dict(nodes=shown))))))
 elif verb == "list":
     asked = after("--json").split(",")
-    print(json.dumps([{key: p[key] for key in asked} for p in pulls.values() if p["state"] == "OPEN"]))
+    ci = load("ci", [dict(name="Linux", conclusion="SUCCESS")])
+    rows = []
+    for p in pulls.values():
+        if p["state"] != "OPEN":
+            continue
+        row = {key: p[key] for key in asked if key != "statusCheckRollup"}
+        if "statusCheckRollup" in asked:
+            row["statusCheckRollup"] = ci
+        rows.append(row)
+    print(json.dumps(rows))
 elif verb == "view":
     pull = dict(pulls[argv[2]], statusCheckRollup=load("ci", [dict(name="Linux", conclusion="SUCCESS")]))
     print(json.dumps({key: pull[key] for key in after("--json").split(",")}))
