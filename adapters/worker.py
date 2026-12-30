@@ -391,7 +391,8 @@ class Steps:
                 row = {k: v for k, v in row.items() if k not in ("output", "thinking")}
             self.record(message.get("id"), row)
         elif change.get("usage"):
-            self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
+            index = change.get("step_index")
+            self.record(index if index is not None else object(), counts(change["usage"], model=change.get("model")))
 
     def add_usage(self, row):
         sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})

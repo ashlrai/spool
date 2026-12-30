@@ -334,6 +334,15 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(names.items.call_count, 1)
         self.assertEqual(steps.used(), [dict(input=5, output=2)])
 
+    def test_numbered_and_unnumbered_steps_keep_their_own_counts(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        steps.spend(dict(step_update=dict(usage=dict(input_tokens=1))))
+        for n in (1, 2):
+            steps.spend(dict(step_update=dict(step_index=None, usage=dict(input_tokens=1))))
+            steps.spend(dict(step_update=dict(step_index=0, usage=dict(output_tokens=n))))
+            self.assertEqual(steps.used(), [dict(input=1 + n, output=n)])
+
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
             scans = 0
