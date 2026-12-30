@@ -1759,6 +1759,8 @@ class Keeper:
         if brew or other:
             # Homebrew replaces what it brought, and no release for this chip is an update of one for another.
             self.plan(row, old, now)
+            if self.peers and not other:
+                self.compare(row, old, path)
             reason = "homebrew" if brew else "other_chip"
             return {**row, "state": "manual", "reason": reason} if "to" in row else {**row, "state": "current"}
         packaged = kind == "desktop" and self.target not in MAC_CPU
@@ -1800,6 +1802,15 @@ class Keeper:
             if tries >= 2 and now - since >= 86400:
                 since, tries = now, 0
             row.update(to=latest, since=since, tries=tries)
+
+    def compare(self, row, old, path):
+        """Whether Homebrew's copy is the one of the release. Only then it renews other computers."""
+        with contextlib.suppress(Stop, OSError):  # The next look asks again.
+            payload = digest(path)
+            if old.get("compared") != payload:
+                release = published("cli", self.target, "v" + row["version"])
+                old = {"exact": bool(release) and release["asset"] == payload}
+            row.update(compared=payload, exact=old["exact"])
 
     def exact(self, app, path, found):
         """Whether a release brought this, so that the next one may replace it."""

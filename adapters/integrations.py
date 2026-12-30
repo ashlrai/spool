@@ -87,7 +87,7 @@ ALIASES.update(
     for name in LABELS
     if name.startswith(("google-", "microsoft-"))
 )
-NORMALIZE = str.maketrans(" _", "--")
+NORMALIZE = str.maketrans(" _ABCDEFGHIJKLMNOPQRSTUVWXYZ", "--abcdefghijklmnopqrstuvwxyz")
 PYTHON = {
     "anthropic": "anthropic",
     "claude_agent_sdk": "claude-agent",
@@ -140,7 +140,7 @@ def decode(raw):
 def label(name):
     if not isinstance(name, str) or not name.isascii() or len(name) > MAX_LABEL_LENGTH:
         return None
-    return ALIASES.get(name) or ALIASES.get(name.lower().translate(NORMALIZE))
+    return ALIASES.get(name) or ALIASES.get(name.translate(NORMALIZE))
 
 
 def item(key, *, enabled=None, reachable=None, callable=None, auth="unknown", tools=None):
@@ -440,6 +440,9 @@ def server(child, found):
         require(total <= MAX_ROWS)
         cursor = page["nextCursor"]
         if cursor is not None:
+            # Each earlier page supplied one distinct cursor.
+            if not budget or len(seen) + 1 == MAX_PAGES:
+                break
             require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         # One bad row fails the whole listing, so check before asking for more.
         for row in page["data"]:
@@ -608,7 +611,8 @@ def main(args):
         hint = (
             "Retry without --refresh to check local SDKs only."
             if args
-            else "Check local environment and retry."
+            else "From the adapters directory, run python3 -I -S integrations.py "
+            "to retry the local SDK check in isolated mode."
         )
         print("Integration inventory unavailable. " + hint, file=sys.stderr)
         return 1

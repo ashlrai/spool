@@ -51,6 +51,8 @@ spool map jobs --failed --since 1h --by codex
 | `--area AREA` | jobs and changes in this area |
 | `--limit N` | the first so many, instead of 20 |
 
+If nothing is in the state that you name, the answer lists the states that there are.
+
 A failed job says why it failed: the check that its change did not pass, or what
 stopped the call.
 
