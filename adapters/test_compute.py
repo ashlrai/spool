@@ -1057,6 +1057,16 @@ class ComputeTests(unittest.TestCase):
         # A handle is as wide as a pointer. By default ctypes would cut it off.
         self.assertIs(open_process.restype, c.c_void_p)
 
+        # Only the copy of node.exe under .lmstudio is a server.
+        studio, other = paths[3], paths[5]
+        paths = {1: studio, 2: studio}
+        paths.update({pid: other for pid in range(3, 23)})
+        with patch.object(m, "SERVER", wraps=m.SERVER) as server:
+            rows = list(host.running())
+        self.assertEqual(server.match.call_count, 2)
+        self.assertEqual(rows, [(m.GIB, 1.5, "/.lmstudio/"), (2 * m.GIB, 1.5, "/.lmstudio/")])
+        self.assertEqual(still_open, [])
+
     def test_windows_running_skips_memory_and_time_calls_for_other_programs(self):
         paths = {1: "C:\\Program Files\\Ollama\\ollama.exe"}
         paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(2, 22)})

@@ -694,6 +694,7 @@ class Windows:
         made, ended, kernel, user = U64(), U64(), U64(), U64()
         length_ref, memory_ref = c.byref(length), c.byref(memory)
         time_refs = tuple(map(c.byref, (made, ended, kernel, user)))
+        previous = match = None
         for pid in ids[:size.value // c.sizeof(UINT)]:
             # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
             program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
@@ -702,9 +703,13 @@ class Windows:
             try:
                 length.value = 1024
                 if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, length_ref):
-                    folder, _, name = path.value.rpartition("\\")
-                    command = "/.lmstudio/" if ".lmstudio" in folder.lower().split("\\") else name
-                    if SERVER.match(command) \
+                    image = path.value
+                    if image != previous:
+                        previous = image
+                        folder, _, name = image.rpartition("\\")
+                        command = "/.lmstudio/" if ".lmstudio" in folder.lower().split("\\") else name
+                        match = SERVER.match(command)
+                    if match \
                             and self.kernel.K32GetProcessMemoryInfo(program, memory_ref, memory.cb) \
                             and self.kernel.GetProcessTimes(program, *time_refs):
                         yield memory.used, (kernel.value + user.value) / 1e7, command
