@@ -244,6 +244,8 @@ def agy_groups(data, wanted=None):
     require("error" not in command["data"])
     groups = command["data"]["groups"]
     require(isinstance(groups, list))
+    if wanted is None:  # Only inventory has a group limit.
+        require(1 <= len(groups) <= 32)
     # Select by exact name only after ruling out ambiguous labels.
     names = set()
     selected = None
@@ -301,7 +303,6 @@ _GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}")
 
 def agy_inventory(data, now):
     groups = agy_groups(data)
-    require(1 <= len(groups) <= 32)
     rows = []
     for group in groups:
         name = group["name"]

@@ -1246,6 +1246,10 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data = agy()
         rows = Rows(data["command"]["data"]["groups"])
         data["command"]["data"]["groups"] = rows
+        rows.extend(dict(rows[0], name=f"Group {i}") for i in range(len(rows), 33))
+        with self.assertRaises(ValueError):
+            usage.agy_inventory(data, RESET - 60)
+        self.assertEqual(scans, [])
         self.assertIn("5h", usage.agy_limits(data, "Gemini Models"))
         self.assertEqual(scans, [1])
 
