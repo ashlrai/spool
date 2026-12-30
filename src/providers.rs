@@ -399,8 +399,47 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "grok_build":{"configured":present("GROK_BUILD_API_KEY")}
     });
     Ok(
-        json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,"accounts":accounts,"settings":settings}),
+        json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,"accounts":accounts,"settings":settings,"sessions":sessions(pool)}),
     )
+}
+
+/// Cloud session routes, and whether each is set up. Jules is left out.
+const ROUTES: [(&str, &[&str]); 6] = [
+    ("codex", &["codex"]),
+    ("claude", &["claude", "claude-console"]),
+    ("devin", &["devin"]),
+    ("grok", &["grok"]),
+    ("antigravity", &["agy", "antigravity"]),
+    ("gemini", &["gemini"]),
+];
+
+/// Read the pool. Starts no session and runs no worker.
+fn sessions(pool: &Pool) -> Map<&'static str> {
+    ROUTES
+        .into_iter()
+        .map(|(name, ids)| (name.to_owned(), route(pool, ids)))
+        .collect()
+}
+
+fn route(pool: &Pool, ids: &[&str]) -> &'static str {
+    let hosted = pool.resources.values().any(|r| {
+        r.target.as_ref().is_some_and(|t| {
+            t.kind == crate::topology::Environment::HostedSession
+                && ids.contains(&t.provider.as_str())
+        })
+    });
+    if hosted {
+        return "hosted_session";
+    }
+    let local = pool.resources.values().any(|r| {
+        if r.target.is_some() {
+            return false;
+        }
+        crate::integrations::adapter(r, &pool.groups[&r.group].billing)
+            .1
+            .is_some_and(|id| ids.contains(&id))
+    });
+    if local { "local" } else { "none" }
 }
 
 #[cfg(test)]
