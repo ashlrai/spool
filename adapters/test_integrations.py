@@ -1175,6 +1175,24 @@ class Integrations(unittest.TestCase):
         inventory.assert_not_called()
         self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
 
+    def test_missing_stderr_never_writes_errors_to_stdout(self):
+        out = io.StringIO()
+        with (
+            patch("integrations.inventory", side_effect=RuntimeError(PRIVATE)),
+            redirect_stderr(None),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(scan.main([PRIVATE]), 2)
+            self.assertEqual(scan.main([]), 1)
+        self.assertEqual(out.getvalue(), "")
+        with (
+            patch("integrations.inventory", return_value={}),
+            patch.object(out, "write", side_effect=OSError(PRIVATE)),
+            redirect_stderr(None),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(scan.main([]), 1)
+
     def test_inventory_output_errors_suggest_a_writable_destination(self):
         for method in ("write", "flush"):
             out, err = io.StringIO(), io.StringIO()
