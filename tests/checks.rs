@@ -2847,7 +2847,7 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
         (".npmrc", "\n"),
         ("vendor/tool", "x\n"),
         ("lib/a.js", "a\n"),
-        ("test/a.sh", "grep -q a lib/a.js && test -e made/tool\n"),
+        ("test/a.sh", "grep -q a lib/a.js && test -e made/tool.md\n"),
         ("test/b.sh", "test -d node_modules/tool\n"),
         ("unit.sh", "exit 1\n"),
         (
@@ -2855,7 +2855,7 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
             "#!/bin/sh\ntouch ../deployed\nsh hack/more.sh\n",
         ),
         ("hack/more.sh", "gh release list\n"),
-        ("made/tool", "x\n"),
+        ("made/tool.md", "x\n"),
         ("README.md", "# A\n"),
         (
             ".github/workflows/ci.yml",
@@ -3167,6 +3167,74 @@ fn a_first_plan_leaves_no_test_of_python_unseen() {
     assert_eq!(look(&deep), (unittest.clone(), vec![left.to_owned()]));
     let package = [&deep[..], &[("tests/unit/__init__.py", "")]].concat();
     assert_eq!(look(&package), (unittest, vec![]));
+}
+
+#[test]
+fn a_first_plan_takes_no_test_of_an_installed_copy_and_tries_what_else_is_usual() {
+    let repo = Repo::plain(&[
+        ("src/rows.py", "def total(rows): return sum(rows)\n"),
+        (
+            "tests/test_rows.py",
+            "import unittest, rows\nclass T(unittest.TestCase):\n    \
+             def test_a(self): self.assertEqual(rows.total([1, 2]), 3)\n",
+        ),
+        ("go.mod", "module a\n"),
+        ("main.go", "package main\n"),
+        ("data/a.txt", "1\n"),
+        ("site/a.md", "1\n"),
+    ]);
+    // As after `pip install -e .`, the tests find the code in the folder of the person.
+    let make = format!(
+        "test:\n\tPYTHONPATH={}/src python3 -B -m unittest discover -s tests\n",
+        repo.root().display()
+    );
+    repo.write("Makefile", &make);
+    repo.git(&["add", "-A"]);
+    repo.program(
+        "go",
+        "#!/bin/sh\ncat main.go go.mod >/dev/null\necho \"?  a [no test files]\"\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert!(left(&said, "make test").contains("without opening any of the code"));
+    let run = "python3 -m unittest discover -s tests";
+    assert!(left(&said, run).contains("fails here"), "it needs the path");
+    assert_eq!(ids(&said), ["go-test"]);
+    let note = said["checks"][0]["note"].as_str().unwrap();
+    assert!(note.contains("no test here"), "{note}");
+    // A test can look for data by its folder. Prose is for people.
+    assert_eq!(repo.after("data/b.txt", "2\n"), ["go-test"]);
+    assert!(repo.check(&[]).0);
+    assert_eq!(repo.after("site/a.md", "2\n"), [""; 0]);
+}
+
+#[test]
+fn a_first_plan_installs_the_packages_of_a_folder_there() {
+    let repo = Repo::plain(&[
+        (
+            "front/package.json",
+            r#"{"scripts":{"test":"tool a.js"},"devDependencies":{"tool":"1"}}"#,
+        ),
+        ("front/package-lock.json", "{}"),
+        ("front/a.js", "1\n"),
+        ("back/a.py", "1\n"),
+    ]);
+    repo.program(
+        "npm",
+        "#!/bin/sh\ncase \"$*\" in\n'ci --prefix front') cat front/package.json front/package-lock.json > /dev/null\n\
+         mkdir -p front/node_modules/tool ;;\n'--prefix front run test') cat front/package.json front/a.js > /dev/null\n\
+         test -d front/node_modules/tool ;;\n*) exit 1 ;;\nesac\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["npm-front-test"]);
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    assert!(
+        plan.contains("\"keep\": [\"front/node_modules\"]"),
+        "{plan}"
+    );
+    assert!(plan.contains("\"front/package-lock.json\""), "{plan}");
+    // It works in its own folder.
+    assert_eq!(repo.after("back/a.py", "2\n"), [""; 0]);
+    assert_eq!(repo.after("front/a.js", "2\n"), ["npm-front-test"]);
 }
 
 #[test]

@@ -38,6 +38,7 @@ const NOTE: &str = ".spool-first";
 /// These can be used in another folder than the one they were installed in. A
 /// Python environment, for one, cannot.
 const PACKAGES: &str = "node_modules";
+const MODULES: &str = "No check gets the files of a submodule, only its commit counts";
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -2665,7 +2666,7 @@ fn run_on(
         .map(|(p, _)| p.as_str());
     let modules = Vec::from_iter(modules.collect::<BTreeSet<_>>()).join(", ");
     if !modules.is_empty() && hear.is_none() {
-        eprintln!("No check gets the files of a submodule, only its commit counts: {modules}");
+        eprintln!("{MODULES}: {modules}");
     }
 
     // Longest first, so nothing long is left for the end. New ones count as long.
