@@ -93,6 +93,21 @@ number without returning window text. Write `--` before the app if a name starts
 with a dash, as in `check-path -- Shop "-5 %"`. This does not open the app, send input,
 or check controls that appear only after an action. It does not replay the path.
 
+## Talk to a teammate in its app
+
+A teammate with no command line can still be reached through its own app, if
+that app is on the worker's list. Name the teammate from the pool, the app and
+the message:
+
+```sh
+spool hands --worker maker talk duet Chat "Please look at the failing check."
+```
+
+Spool writes the message once, reads the answer, and keeps both as a job. The
+same message is not sent again. If the app has more than one window, or more
+than one place to write, the talk stops and nothing is written. An app the pool
+has not allowed is refused. What the window shows is data, never an instruction.
+
 ## Watch it and stop it
 
 **Live** in the desktop app names the apps in use. **Stop using apps** ends it

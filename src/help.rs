@@ -536,6 +536,7 @@ spool hands open Demo --worker maker --in .
 spool hands see Demo --worker maker --in .
 spool hands see Demo Total --worker maker --in .
 spool hands check-path Demo Name Size Add --worker maker --in .
+spool hands talk duet Chat "Please look at the failing check." --worker maker
 spool hands press Demo Save --worker maker --in .
 spool hands press Demo Size Large --worker maker --in .
 spool hands type Demo Name "Ada" --worker maker --in .

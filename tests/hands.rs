@@ -2277,3 +2277,26 @@ fn a_real_app_is_read_and_used_out_of_sight() {
     assert_eq!(done(&["close", "Demo"]), "The app has quit.\n");
     assert!(hands(&["see", "Demo"]).2.contains("Open it first"));
 }
+
+#[test]
+fn talking_to_a_teammate_never_writes_to_an_app_the_pool_has_not_allowed() {
+    let project = Project::new();
+    let pool_path = project.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&pool_path).unwrap()).unwrap();
+    pool["teammates"] = json!({"duet":{"kind":"claude-duet","project":"OWNER/REPO"}});
+    fs::write(&pool_path, pool.to_string()).unwrap();
+
+    let (code, answer, why) = project.spool(&[
+        "hands", "--worker", "maker", "talk", "duet", "Mail", "Hello",
+    ]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.contains("is not one of your apps"), "{why}");
+    assert!(!project.path().join(".spool/hands-talks.json").exists());
+
+    let (code, answer, why) = project.spool(&[
+        "hands", "--worker", "maker", "talk", "nobody", "Notes", "Hello",
+    ]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.contains("no teammate nobody"), "{why}");
+    assert!(!project.path().join(".spool/hands-talks.json").exists());
+}
