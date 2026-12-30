@@ -515,6 +515,12 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertFalse([d for d in self.did if "workflow" in d or "git tag" in d])
 
+    def test_resuming_a_draft_reads_the_changelog_entry_once(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}
+        with patch.object(publish, "entry_for", wraps=publish.entry_for) as read:
+            self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertEqual(read.call_count, 1)
+
     def test_a_tagged_draft_on_an_older_commit_is_published_without_a_build_record(self):
         tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
         self.rows, self.tags = [self.draft(tag)], {tag: OLD}
