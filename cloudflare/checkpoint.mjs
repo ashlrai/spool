@@ -1,5 +1,5 @@
 /** Allowlisted checkpoint kept beside the lease. Vault and pairing stay out. */
-const allowed = new Set(['factory_id', 'jobs', 'queue', 'receipts', 'runs', 'plans'])
+const allowed = new Set(['factory_id', 'jobs', 'queue', 'receipts', 'runs', 'plans', 'version', 'paused', 'active', 'registered', 'capacity'])
 const refused = new Set(['vault', 'pairing', 'auth', 'config', 'push', 'chat'])
 
 export function accept(body) {

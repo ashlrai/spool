@@ -457,6 +457,9 @@ fn a_running_service_beats_the_cloud_lease_while_the_mac_is_up() {
             .unwrap()
             .iter()
             .any(|body| body["op"] == "beat" && body["host"] == "laptop")
+            && seen.lock().unwrap().iter().any(|body| {
+                body["op"] == "save_checkpoint" && body["checkpoint"].get("vault").is_none()
+            })
         {
             beat = true;
             break;
@@ -466,4 +469,8 @@ fn a_running_service_beats_the_cloud_lease_while_the_mac_is_up() {
     let _ = service.kill();
     let _ = service.wait();
     assert!(beat, "the service never beat the cloud lease");
+    assert!(
+        seen.lock().unwrap().iter().any(|body| body["op"] == "save_checkpoint"),
+        "the service never stored the checkpoint"
+    );
 }

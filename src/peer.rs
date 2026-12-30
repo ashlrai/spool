@@ -428,6 +428,11 @@ fn process(
     Ok(json!(report))
 }
 
+/// The allowlisted queue checkpoint a standby can resume. No vault.
+pub fn checkpoint_export(state: &Path) -> Result<Value> {
+    checkpoint::export(state)
+}
+
 pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Value> {
     if opts.checkpoint {
         if let Some(file) = opts.read_checkpoint.as_deref() {
