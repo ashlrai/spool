@@ -1,6 +1,7 @@
 import ast
 import contextlib
 import datetime
+import errno
 from fractions import Fraction
 import io
 import json
@@ -1498,6 +1499,14 @@ class Dashboard(unittest.TestCase):
             finally:
                 os.dup2(saved, fd)
                 os.close(saved)
+
+    def test_discard_output_stops_if_saving_an_open_descriptor_fails(self):
+        error = OSError(errno.EPERM, "cannot duplicate output descriptor")
+        with mock.patch.object(D["fcntl"], "fcntl", side_effect=error), \
+                self.assertRaises(OSError) as raised:
+            with D["discard_output"]():
+                self.fail("page reader ran with unredirected output")
+        self.assertIs(raised.exception, error)
 
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
