@@ -175,8 +175,8 @@ and in your [inbox](inbox.md). The newest version comes from a catalog. Devin an
 Cursor have no catalog entry, so Spool reads only a feed that the app itself names
 on disk, and no web pages.
 
-If you [let it happen by itself](#let-it-happen-by-itself), Spool restarts such an app on
-this Mac in a quiet moment:
+If you [let it happen by itself](#let-it-happen-by-itself), Spool restarts such an app in
+a quiet moment:
 
 - Nobody has used the Mac for 5 minutes, and the app is not in front.
 - Nothing in the app has started a program for 15 minutes. An agent at work starts some.
@@ -185,8 +185,11 @@ this Mac in a quiet moment:
 It ends the app as **Quit** in its menu does and never forces it. Then it waits for the new
 version, checks that the same maker signed it and opens it again behind your windows. An app
 that waits for a day, or stays as it was, comes into your [inbox](inbox.md). **Restart it**
-there does not wait for a quiet moment, and neither does `spool upkeep apply --now`. On
-other computers you still quit the app yourself.
+there does not wait for a quiet moment, and neither does `spool upkeep apply --now`.
+
+The same goes for your other Macs that you name with `--host` or `--fleet`, if Spool can see
+over SSH when somebody last typed there. If it cannot, the app stays until you quit it, or
+until a Spool on that Mac restarts it.
 
 ### Windows and Linux
 
@@ -228,7 +231,7 @@ to decide whether a Windows or Linux app is current.
 | `current` | Nothing. |
 | `missing` | It is not installed. Nothing, unless you want it. |
 | `available` | Apply it. An app that has it ready waits for a restart. |
-| `running` | Finish what you do in that program, then try again. |
+| `running` | Finish what you do in that program, then try again. Gemini CLI runs in Node.js, so for each `node` Spool looks at which program it runs. |
 | `manual` | Update it the way you installed it. |
 | `blocked`, `unknown` | **Detail** says what stopped the check. |
 | `failed` | Start the program once and look at its version. Spool holds back further updates of it until the version it tried is there and the newest. |
