@@ -271,12 +271,14 @@ def tail(log, most):
             start = esc
         part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
         part = "".join(c for c in part if c in "\n\t" or unicodedata.category(c)[0] != "C").strip()
-        if len(part) >= most or not start:
+        lines = part[-most:].splitlines()
+        # The first line may be cut short. With more than 20 it will not be shown.
+        if len(part) >= most or not start or len(lines) > 20:
             break
         start = max(0, end - 2 * (end - start))
     # Indented, a line stays code whatever it holds. A fence could be closed.
     # Code notifies nobody, and the invisible space makes sure of it.
-    return "\n".join("    " + line.replace("@", "@\u200b") for line in part[-most:].splitlines()[-20:])
+    return "\n".join("    " + line.replace("@", "@\u200b") for line in lines[-20:])
 
 
 def state(failing):

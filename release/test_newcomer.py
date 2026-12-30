@@ -163,6 +163,17 @@ class IssueTests(unittest.TestCase):
         self.assertTrue(shown.endswith("last"))
         self.assertLessEqual(len(seen), 100)
 
+    def test_a_colored_log_is_read_only_until_twenty_whole_lines_fit(self):
+        line = "no \x1b[31mPython\x1b[0m\n"
+        log = line * 1000
+        category = newcomer.unicodedata.category
+        with patch.object(newcomer.unicodedata, "category", wraps=category) as counted:
+            shown = newcomer.tail(log, 21 * len(line))
+        self.assertEqual(shown, "\n".join(["    no Python"] * 20))
+        self.assertLessEqual(counted.call_count, 21 * len("no Python"))
+        # Exactly 20 lines, with the first missing its initial n.
+        self.assertEqual(newcomer.tail(log, 20 * len(line) - 2), shown)
+
     def test_noise_at_the_end_does_not_hide_the_log_or_leak_escape_text(self):
         for noise in ("\x1b[0m" * 100, "\x00" * 100):
             self.assertEqual(newcomer.tail("error\n" + noise, 100), "    error")
