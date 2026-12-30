@@ -614,6 +614,26 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.executable("codex"), exe)
             self.assertIsNone(access.executable("claude"))
 
+    def test_observe_keeps_only_requested_programs_in_path_listings(self):
+        files = ["Goose", "Goose.EXE", "Goose.CMD", "Goose.BAT", *[f"other{i}" for i in range(96)]]
+        kept = []
+        real = access.inspect
+
+        def inspect(tool, deadline):
+            row = real(tool, deadline)
+            kept.append(access.PATH_LISTINGS.current(self.root))
+            return row
+
+        for windows in (False, True):
+            with patch.object(access, "WINDOWS", windows), \
+                    patch.object(os, "listdir", return_value=files), \
+                    patch.object(access, "inspect", side_effect=inspect):
+                self.stub("goose")
+                report = access.observe(["goose"])
+            self.assertEqual(report["providers"], {"goose": UNSUPPORTED})
+        self.assertEqual([len(entries) for entries in kept], [1, 3])
+        self.assertEqual(kept, [{"goose"}, {"goose.exe", "goose.cmd", "goose.bat"}])
+
     def test_unlisted_programs_need_no_candidate_paths(self):
         entries = access.path_listings()
         with patch.object(access.PATH_LISTINGS, "current", entries, create=True), \

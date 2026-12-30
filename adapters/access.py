@@ -55,14 +55,20 @@ def result(state="unknown", evidence="unavailable"):
     return {"state": state, "evidence": evidence}
 
 
-def path_listings():
+def path_listings(names=None):
     cache, lock = {}, Lock()
+    wanted = None
+    if names is not None:
+        # A Windows shim can rule out an executable later on PATH.
+        suffixes = (".exe", ".cmd", ".bat") if WINDOWS else ("",)
+        wanted = {name + suffix for name in names if isinstance(name, str) for suffix in suffixes}
 
     def entries(parent):
         with lock:
             if parent not in cache:
                 try:
-                    cache[parent] = {entry.casefold() for entry in os.listdir(parent)}
+                    listed = map(str.casefold, os.listdir(parent))
+                    cache[parent] = set(listed) if wanted is None else wanted.intersection(listed)
                 except OSError:
                     cache[parent] = None
             return cache[parent]
@@ -368,7 +374,7 @@ def inspect(tool, deadline):
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    entries = path_listings()
+    entries = path_listings(names)
     user = cached(posix_user)
 
     def probe(name):
