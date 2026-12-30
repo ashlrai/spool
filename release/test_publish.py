@@ -560,6 +560,14 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertFalse([d for d in self.did if "workflow" in d or "git tag" in d])
 
+    def test_a_finished_draft_reads_its_changelog_entry_once(self):
+        tag = f"v{self.now}"
+        self.rows, self.tags = [self.draft(tag)], {tag: NEW}
+        with patch.object(publish, "entry_for", wraps=publish.entry_for) as read:
+            self.run_all()
+        self.assertEqual(read.call_count, 1)
+        self.assertIn("into one team. New.", self.page)
+
     def test_a_tagged_draft_is_not_published_if_its_build_fails(self):
         tag = f"v{self.now}"
         self.head, self.tags = OLD, {tag: OLD}

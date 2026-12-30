@@ -611,7 +611,7 @@ def publish(given, every=0, at_once=False):
 
     if starting and (why := waiting(head)):
         return say(why)
-    found = entry_for(ROOT / CHANGELOG, tag)
+    found = entry_for(ROOT / CHANGELOG, tag) if starting else None
     if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The source says what is new before its packages are built.
         text = "" if found else given or entry(tag, before)
