@@ -35,7 +35,7 @@ ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 SENSITIVE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
     r"|(?:\b|_)(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|whsec_|xox[abcdprs]-|xapp-|AIza|AKIA|ASIA|gl(?:pat|rt|dt|ft|ptt|cbt)-|xai-|hf_)[a-z0-9_-]{10,}"
-    r"|\b[0-9]{8,10}:[a-z0-9_-]{35}(?![a-z0-9_-])"
+    r"|\b(?:bot)?[0-9]{8,10}:[a-z0-9_-]{35}(?![a-z0-9_-])"
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
     r"|//[^\s/]*:[^\s/]+@"
@@ -180,7 +180,7 @@ def archive_entries(stream):
                 if offset >= base:
                     require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
                     return entries
-                start, span = offset, directory
+                start, span = offset, base - offset
                 break
         end = pos
     seen, carry = 0, b""
@@ -191,6 +191,9 @@ def archive_entries(stream):
             break
         span -= len(chunk)
         data = carry + chunk
+        if entries is not None and not span:
+            # A directory signature can straddle the last chunk and the saved tail.
+            data += tail[:pos]
         seen += data.count(b"PK\x01\x02")
         require(seen <= 4096, "archive_size")
         carry = data[-3:]
@@ -261,6 +264,7 @@ def chatgpt(raw, args):
         require(isinstance(r, dict))
         if args.conversation in (r.get("id"), r.get("conversation_id")):
             matches.append(r)
+    require(matches, "conversation_not_found_check_id_and_file")
     row = only(matches, "select_one_conversation")
     require(all(row.get(key) in (None, args.conversation) for key in ("id", "conversation_id")),
             "ambiguous_conversation")

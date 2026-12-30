@@ -105,11 +105,14 @@ def executable(name):
 @lru_cache(maxsize=16)
 def executable_in(name, entries, windows):
     suffixes = WINDOWS_SUFFIXES if windows else ("",)
+    filenames = []
+    for suffix in suffixes:
+        filename = name + suffix
+        key = filename.casefold() if windows else filename
+        filenames.append((filename, key))
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
-        for suffix in suffixes:
-            filename = name + suffix
-            key = filename.casefold() if windows else filename
+        for filename, key in filenames:
             if names is not None and key not in names:
                 continue
             try:
@@ -141,7 +144,7 @@ def computer_use():
             home = user_home()
             if local_path(home):
                 roots.append(home / "Applications")
-        except (RuntimeError, KeyError):
+        except (OSError, RuntimeError, KeyError):
             pass
 
         def installed(name):
@@ -428,6 +431,9 @@ def write_report(data):
         if error.errno == errno.ENOSPC:
             message = ("cloud inventory could not write its report because the disk is full. "
                        "Free space or redirect stdout to another disk and run it again.")
+        elif error.errno == errno.EFBIG:
+            message = ("cloud inventory could not write its report because the file size limit "
+                       "was reached. Raise the limit or redirect stdout to a new file and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):

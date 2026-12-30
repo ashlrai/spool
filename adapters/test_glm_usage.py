@@ -198,6 +198,20 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *MAPS, reason="--summary")
         self.https.assert_not_called()
 
+    def test_summary_checks_elapsed_reset_age_to_the_millisecond(self):
+        glm_usage.time.time.return_value = NOW + 0.5
+        oldest = (NOW - 5 * 3600) * 1000 + 500
+        for reset, state in ((oldest, "reset_elapsed"), (oldest - 1, "reset_invalid")):
+            with self.subTest(reset=reset):
+                self.invoke(
+                    envelope(dict(SHORT, nextResetTime=reset)),
+                    "--summary",
+                    expected={
+                        "5h": {"state": state, "remaining_bps": 8765, "reset_at": None},
+                        "weekly": {"state": "missing"},
+                    },
+                )
+
     def test_summary_refuses_ambiguity_malformed_input_and_mixing_modes(self):
         self.invoke(
             envelope(SHORT, dict(SHORT, type="CREDIT_LIMIT")), "--summary", reason="Duplicate"
@@ -239,6 +253,11 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(WEEK), "--fetch", "--summary", reason="timed out")
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
+
+    def test_fetch_names_the_host_when_dns_lookup_fails(self):
+        self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch", reason="Could not resolve api.z.ai. Check DNS")
+        self.connection.close.assert_called_once_with()
 
     def test_socket_timeout_is_a_timeout_where_it_is_its_own_class(self):
         class SocketTimeout(OSError):
@@ -627,6 +646,17 @@ class GlmTests(unittest.TestCase):
                 self.invoke(b"", "--fetch", *MAPS, reason="Try again later")
         self.assertEqual(self.connection.close.call_count, 4)
 
+    def test_repeated_usage_counts_are_converted_once(self):
+        details = [{"modelCode": "search", "usage": count % 2} for count in range(100)]
+        row = dict(MCP, usageDetails=details)
+        raw = json.dumps(envelope(row, WEEK))
+        if hasattr(glm_usage.integer, "cache_clear"):
+            glm_usage.integer.cache_clear()
+        convert = self.mock("glm_usage.int", wraps=int, create=True)
+        rows = glm_usage.DECODER.decode(raw)["data"]["limits"]
+        self.assertEqual(rows, [row, WEEK])
+        self.assertEqual(convert.call_count, 8)
+
     def test_numbers_are_not_scanned_again_after_json_parsing(self):
         details = [{"modelCode": "search", "usage": count} for count in range(100)]
         row = dict(MCP, usageDetails=details)
@@ -761,6 +791,9 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
+        with redirect_stdout(ShortWrite()) as out, redirect_stderr(None):
+            self.assertEqual(glm_usage.main([]), 1)
+        self.assertEqual(out.getvalue(), "{")
 
     def test_missing_stdout_does_not_report_success(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()

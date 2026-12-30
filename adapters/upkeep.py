@@ -362,8 +362,12 @@ def downloaded(install):
     order = caches / (bundle + ".ShipIt") / "ShipItState.plist"
     sparkle = caches / bundle / "org.sparkle-project.Sparkle/Installation"
     # Sparkle unpacks the app. Squirrel also writes down which one it replaces.
-    apps = [(app, app.parent, sparkle) for app in sparkle.glob("*/*/*.app")]
+    apps = []
     with suppress(Exception):
+        require(sparkle.resolve(strict=True) == sparkle)
+        apps.extend((app, app.parent, sparkle) for app in sparkle.glob("*/*/*.app"))
+    with suppress(Exception):
+        require(order.parent.resolve(strict=True) == order.parent)
         raw = bounded(order)
         said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
         require(isinstance(said, dict))
@@ -375,21 +379,17 @@ def downloaded(install):
         app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
-            and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
+            and app.resolve(strict=True).is_relative_to(order.parent)
         ):
             apps.append((app, order, order.parent))
     ready = {}
-    roots = {}
     installed = None
     with suppress(Exception):
         installed = number(install.current)
-    for root in dict.fromkeys(root for _, _, root in apps):
-        with suppress(Exception):
-            roots[root] = root.resolve(strict=True)
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
-            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(roots[root]))
+            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(root))
             _, new = bundle_info(app, install.tool)
             newer = number(new)
             if installed is not None and newer > installed:
@@ -1859,7 +1859,9 @@ def inspect(tool, args, scan):
                 raise Refusal("plan_changed")
             if not supported(install):
                 return install, report("manual", "use_vendor_updater", install, target)
-            ensure_stopped(install, cwd, scan)
+            # A stopped app with a download already passed this check on the same list.
+            if not ready:
+                ensure_stopped(install, cwd, scan)
             if native_package(install):
                 mac_policy(install, cwd, allow_disabled=not args.apply)
                 if install.app:
@@ -1969,7 +1971,13 @@ def parse(argv):
     )
     parser.add_argument("--apply", action="store_true", help="Update one named installation")
     parser.add_argument(
-        "--now", action="store_true", help="Restart an app for its update though it is in use"
+        "--now",
+        action="store_true",
+        help=(
+            "Let --apply restart a Mac app while it is in use. "
+            "Even with --now, upkeep will not quit the app that launched it. "
+            "For asked_from_inside, retry from a terminal outside the app."
+        ),
     )
     parser.add_argument(
         "--expect-current", help="Require this installed version from --check before --apply"

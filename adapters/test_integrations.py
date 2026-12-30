@@ -1075,6 +1075,23 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_inventory_output_errors_suggest_a_writable_destination(self):
+        for method in ("write", "flush"):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("integrations.inventory", return_value={}) as inventory,
+                patch.object(out, method, side_effect=OSError(PRIVATE)),
+                redirect_stderr(err),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(scan.main(["--refresh"]), 1)
+            inventory.assert_called_once_with(True)
+            self.assertEqual(
+                err.getvalue(),
+                "Could not write the integration inventory. "
+                "Redirect stdout to a writable file and retry.\n",
+            )
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Retry without --refresh"),
@@ -1234,6 +1251,24 @@ class Integrations(unittest.TestCase):
             result = scan.scan("codex", "/binary", ["codex_apps"], 1, r"C:\tools")
         self.assertEqual(result["codex_apps"], scan.source("failed"))
         self.assertEqual(cli.call_count, 1)
+
+    def test_windows_refresh_requires_a_fully_qualified_systemroot(self):
+        from pathlib import PureWindowsPath
+
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.Path", PureWindowsPath),
+            patch.dict(os.environ, HOME=r"C:\Users\me"),
+            patch("integrations.run_cli", return_value=b"") as cli,
+        ):
+            for root in ("", "Windows", "C:Windows", r"\Windows"):
+                os.environ["SYSTEMROOT"] = root
+                result = scan.scan("codex", "/binary", ["codex_apps"], 1, r"C:\tools")
+                self.assertEqual(result["codex_apps"], scan.source("failed"), root)
+            cli.assert_not_called()
+            os.environ["SYSTEMROOT"] = r"D:\Windows"
+            scan.scan("codex", "/binary", ["codex_apps"], 1, r"C:\tools")
+        self.assertEqual(cli.call_args[0][2]["SYSTEMROOT"], r"D:\Windows")
 
     def test_refresh_without_path_uses_the_system_default(self):
         with (

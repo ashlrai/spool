@@ -175,6 +175,7 @@ def strongest(*levels):
 PRIVATE = re.compile(
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
+    r"\S+@(?:[\w-]+\.)+[a-z]{2,}|"
     r"serial|uuid|udid|(?:asset|service).?tag|"
     r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
@@ -292,12 +293,15 @@ def model_servers(programs):
     # Only names from the list above leave this computer, never a command. One
     # that holds little is not worth a word.
     found = {}
+    match = None
     for memory, seconds, command in programs:
-        match = SERVER.match(command)
-        if match:
+        if match is None or command != match.string:
+            match = SERVER.match(command)
+            if not match:
+                continue
             row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
-            row[0] += memory
-            row[1] += seconds * 1000
+        row[0] += memory
+        row[1] += seconds * 1000
     return [dict(name=name, memory_bytes=memory, cpu_ms=round(ms))
             for name, (memory, ms) in sorted(found.items()) if memory >= GIB]
 
@@ -871,7 +875,8 @@ def main(argv=()):
         if isinstance(error, BrokenPipeError):
             reason = "the reader closed the pipe"
         elif getattr(error, "errno", None) == errno.ENOSPC:
-            reason = "the output device is full"
+            reason = ("the output device is full. "
+                      "Redirect stdout to a volume with free space and try again")
         else:
             reason = "the output is not writable"
         explain(f"Compute sampling could not write its report because {reason}.")

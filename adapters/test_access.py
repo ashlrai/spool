@@ -177,6 +177,8 @@ class Readiness(unittest.TestCase):
             ("grok", 0, "Could not read keychain\nYou are not authenticated."),
             ("grok", 0, "You are not authenticated.\nUnable to read keychain"),
             ("grok", 0, "Keychain lookup timed out\nYou are not authenticated."),
+            ("grok", 0, "Keychain locked\nYou are not authenticated."),
+            ("grok", 0, "You are not authenticated.\nPermission denied"),
         ]:
             with self.assertRaises((access.Unavailable, ValueError)):
                 access.classify(tool, code, text)
@@ -247,6 +249,11 @@ class Readiness(unittest.TestCase):
                     self.assertEqual([call.args[2] for call in run.call_args_list],
                                      calls[:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
+            if last[1:]:
+                results[2] = (0, sub_help.replace(group, group.upper()))
+                with patch.object(access, "run", side_effect=results) as run:
+                    self.assertEqual(access.inspect(tool, 100), UNSUPPORTED)
+                    self.assertEqual([call.args[2] for call in run.call_args_list], calls[:3])
 
     def test_inspect_scans_a_version_line_once(self):
         self.stub("codex")
@@ -370,7 +377,14 @@ class Readiness(unittest.TestCase):
 
         with patch.object(access.re, "search", side_effect=search):
             self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
-        self.assertEqual(len(searches), 2)
+        self.assertEqual(len(searches), 1)
+
+    def test_devin_sign_out_checks_extra_lines_once(self):
+        lines = ["Not logged in.", *[f"  Detail {i}: ok" for i in range(40)], "Failed to read keychain"]
+        with patch.object(access.re, "search", wraps=access.re.search) as search:
+            with self.assertRaises(access.Unavailable):
+                access.classify("devin", 0, "\n".join(lines))
+        search.assert_called_once()
 
     def test_devin_status_strips_log_warnings_in_one_pass(self):
         lines = ["Warning: could not open log file PRIVATE: Operation not permitted (os error 1).",
@@ -1212,6 +1226,17 @@ class Readiness(unittest.TestCase):
             self.assertIn(name.encode("ascii"), proc.stderr)
         self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
+
+    def test_help_with_a_program_name_explains_how_to_run_them_separately(self):
+        for args in (("-h", "codex"), ("codex", "--help")):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, *args],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"No programs were checked", proc.stderr)
+            self.assertIn(b"Use -h or --help alone", proc.stderr)
+            self.assertIn(b"remove the flag to check programs", proc.stderr)
+            self.assertNotIn(b"not a valid program name", proc.stderr)
 
     def test_help_flag_prints_usage_and_exits_cleanly(self):
         for flag in ("-h", "--help"):

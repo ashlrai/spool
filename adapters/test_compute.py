@@ -275,6 +275,15 @@ class ComputeTests(unittest.TestCase):
         server = dict(name="Ollama", memory_bytes=20 * (m.GIB // 10), cpu_ms=8)
         self.assertEqual(m.model_servers(rows), [server])
 
+    def test_model_servers_match_consecutive_copies_of_a_command_once(self):
+        rows = [(m.GIB // 2, 0.5, "ollama.exe")] * 20
+        rows += [(m.GIB, 2, "vllm.exe"), (m.GIB, 3, "worker.exe")]
+        with patch.object(m, "SERVER", wraps=m.SERVER) as server:
+            result = m.model_servers(rows)
+        self.assertEqual(server.match.call_count, 3)
+        self.assertEqual(result, [dict(name="Ollama", memory_bytes=10 * m.GIB, cpu_ms=10000),
+                                  dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=2000)])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"
@@ -1401,7 +1410,17 @@ class ComputeTests(unittest.TestCase):
                 patch.object(m, "collect", return_value={"version": 1}):
             self.assertEqual(m.main(), 1)
         self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
-                                         "because the output device is full.\n")
+                                         "because the output device is full. "
+                                         "Redirect stdout to a volume with free space and try again.\n")
+
+    def test_a_full_disk_on_flush_explains_how_to_retry(self):
+        out, err = Mock(closed=False), io.StringIO()
+        out.flush.side_effect = OSError(errno.ENOSPC, "private path")
+        with patch.object(m, "collect", return_value={"disk_pressure": "normal"}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(m.main(["--disk-only"]), 1)
+        self.assertIn("Redirect stdout to a volume with free space and try again.", err.getvalue())
+        self.assertNotIn("private", err.getvalue())
 
     def test_an_unsupported_system_says_where_sampling_works(self):
         for platform in ("freebsd14", "cygwin"):
@@ -1640,6 +1659,11 @@ class ComputeTests(unittest.TestCase):
         for text in (value, f"Model X ({value})", value.replace("-", "")):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
+
+    def test_label_drops_email_addresses(self):
+        for text in ("alex@example.org", "Model X (Alex+work@lab.example.COM)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Example CPU@3.20GHz"), "Example CPU@3.20GHz")
 
     def test_label_drops_login_and_logon_names(self):
         for text in ("login-of-alex", "Model X (Login: alex)", "Model X (Logon: alex)"):

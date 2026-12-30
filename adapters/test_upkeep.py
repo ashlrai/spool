@@ -220,6 +220,8 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("Use --check without --apply to preview updates.", text)
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
+        self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
+        self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
@@ -698,6 +700,21 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual({tool: row["state"] for tool, row in rows.items()}, states)
             self.assertEqual(scan.call_count, 1)
 
+    def test_stopped_app_with_a_download_checks_the_process_list_once(self):
+        self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        images = [f"/usr/bin/worker-{i}" for i in range(50)]
+        with (
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
+            patch.object(u, "release", return_value="1.15.0"),
+            patch.object(u, "process_images", return_value=images),
+            patch.object(u, "ensure_stopped", wraps=u.ensure_stopped) as check,
+            patch.object(u, "mac_policy"),
+            patch.object(u, "verify"),
+        ):
+            row = self.cli("--check", "--tool", "grok-bot")["grok-bot"]
+        self.assertEqual((row["state"], row["detail"]), ("available", "newer_release"))
+        check.assert_called_once()
+
     def test_shared_process_scan_converts_each_process_image_once(self):
         def lookup(tool, _):
             return u.Install(tool, "1.0.0", "homebrew-cask", self.brew / "bin" / tool, self.brew)
@@ -1166,6 +1183,26 @@ class UpkeepTests(unittest.TestCase):
                           {**said, "updateBundleURL": bot.as_uri()}, {}):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_downloaded_skips_linked_cache_roots_before_reading(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        install = u.mac_app("grok-bot")
+        caches = self.home / "Library/Caches"
+        order = caches / "com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}))
+        sparkle = caches / "com.anysphere.sand/org.sparkle-project.Sparkle/Installation"
+        self.bundle(sparkle / "a/b/Grok Bot.app", "grok-bot", "1.16.0")
+        outside = sparkle.rename(self.root / "outside")
+        sparkle.symlink_to(outside)
+        self.assertEqual(u.downloaded(install)[0], "1.15.0")
+        outside = order.parent.rename(self.root / "other")
+        order.parent.symlink_to(outside)
+        with patch.object(Path, "glob") as scan, patch.object(u, "bounded") as read:
+            self.assertIsNone(u.downloaded(install))
+        scan.assert_not_called()
+        read.assert_not_called()
 
     def test_downloaded_resolves_a_shared_cache_root_once(self):
         self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")

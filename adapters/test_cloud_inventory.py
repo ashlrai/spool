@@ -454,6 +454,21 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(entries, {"codex.exe", "claude.cmd"})
             self.assertEqual(cloud.folder_entries(self.root, False), set(names))
 
+    def test_windows_path_search_builds_each_filename_once(self):
+        suffixes = []
+
+        class Name(str):
+            def __add__(self, suffix):
+                suffixes.append(suffix)
+                return super().__add__(suffix)
+
+        shim = self.root / "Codex.cmd"
+        shim.write_bytes(b"never execute")
+        shim.chmod(0o700)
+        entries = tuple(self.root / str(i) for i in range(15)) + (self.root,)
+        self.assertEqual(cloud.executable_in(Name("Codex"), entries, True), shim)
+        self.assertEqual(suffixes, [".exe", ".cmd"])
+
     def test_windows_cmd_shim_counts_as_installed_cli(self):
         shim = self.root / "codex.cmd"
         shim.write_bytes(b"never execute")
@@ -654,6 +669,17 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
+    def test_file_size_limit_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EFBIG, "File too large")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "file size limit.*Raise the limit.*redirect stdout.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
             with self.subTest(windows=windows, code=code):
@@ -739,11 +765,12 @@ class InventoryTests(unittest.TestCase):
 
     def test_missing_home_directory_does_not_lose_mac_report(self):
         app = Path("/Applications/ChatGPT.app/Contents/Info.plist")
-        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
-                patch.object(Path, "home", side_effect=RuntimeError("no home")), \
-                patch.object(Path, "is_file", lambda file: file == app):
-            self.assertEqual(cloud.report()["computer_use"],
-                             {"freefall": False, "noca": False, "chatgpt_desktop": True})
+        for error in (RuntimeError("no home"), PermissionError("PRIVATE_home")):
+            with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                    patch.object(Path, "home", side_effect=error), \
+                    patch.object(Path, "is_file", lambda file: file == app):
+                self.assertEqual(cloud.report()["computer_use"],
+                                 {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
     def test_windows_usage_line_with_extension_is_parsed(self):
         with patch.object(cloud, "WINDOWS", True):

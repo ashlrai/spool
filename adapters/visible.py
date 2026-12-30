@@ -167,6 +167,8 @@ _TABLE = r"""
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
+    const columns = table.getAttribute('aria-colcount');
+    if (columns !== null && columns !== String(expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies);
@@ -331,6 +333,9 @@ class _ReadFailed(ValueError):
 def _problem(error, target, fallback):
     if isinstance(error, _Problem):
         return str(error)
+    # An empty dashboard reply means no visible match.
+    if isinstance(error, json.JSONDecodeError) and error.doc:
+        return f"The browser returned invalid JSON. Reload the {target} and retry."
     if isinstance(error, _ReadFailed):
         return (f"The browser read failed. Open the {target} in the front tab, allow "
                 "Automation and JavaScript from Apple Events, and retry.")
@@ -381,11 +386,15 @@ def _read(browser, script, url, limit, *extra):
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
+            expired = None
             try:
                 status = process.wait(timeout=5)
             except subprocess.TimeoutExpired as error:
                 process.kill()
-                raise subprocess.TimeoutExpired(argv[0], error.timeout) from None
+                expired = subprocess.TimeoutExpired(argv[0], error.timeout)
+            # Raise outside the handler to keep the command out of the exception chain.
+            if expired is not None:
+                raise expired
             reader.join()
             if errors:
                 raise errors[0]
@@ -452,7 +461,8 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         message = _problem(error, "usage dashboard",
                            "No matching visible usage dashboard. Open the usage dashboard in the "
                            "front tab, check the account, wait for it to finish loading, and retry.")
-        raise ValueError(message) from None
+    # Raise outside the handler to keep JSONDecodeError.doc out of the exception chain.
+    raise ValueError(message)
 
 
 def remaining(value, args):

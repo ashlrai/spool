@@ -70,8 +70,6 @@ ALIASES.update(
         "openai-developer-docs": "openai-docs",
         "openaideveloperdocs": "openai-docs",
         "post-hog": "posthog",
-        "microsoftsharepoint": "microsoft-sharepoint",
-        "microsoftteams": "microsoft-teams",
         "chrome-dev-tools": "chrome-devtools",
         "teams": "microsoft-teams",
         "sharepoint": "microsoft-sharepoint",
@@ -84,8 +82,9 @@ ALIASES.update(
     }
 )
 ALIASES.update(
-    ("google" + name, "google-" + name)
-    for name in "calendar contacts docs drive maps sheets slides workspace".split()
+    (name.replace("-", ""), name)
+    for name in LABELS
+    if name.startswith(("google-", "microsoft-"))
 )
 NORMALIZE = str.maketrans(" _", "--")
 PYTHON = {
@@ -518,6 +517,7 @@ def scan(cli, binary, keys, deadline, path=None):
         env = {"HOME": home, "PATH": path or search_path()}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
+            require(Path(env["SYSTEMROOT"]).is_absolute())
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
             # Scratch files must not land in the shared system temp directory.
             cwd = os.path.abspath(cwd)
@@ -596,8 +596,7 @@ def main(args):
         )
         return 2
     try:
-        print(json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True))
-        return 0
+        result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
     except Exception:
         hint = (
             "Retry without --refresh to check local SDKs only."
@@ -605,6 +604,16 @@ def main(args):
             else "Check local environment and retry."
         )
         print("Integration inventory unavailable. " + hint, file=sys.stderr)
+        return 1
+    try:
+        print(result, flush=True)
+        return 0
+    except Exception:
+        print(
+            "Could not write the integration inventory. "
+            "Redirect stdout to a writable file and retry.",
+            file=sys.stderr,
+        )
         return 1
 
 

@@ -127,6 +127,18 @@ class Import(unittest.TestCase):
             with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
                 converter.chatgpt(b"", args)
 
+    def test_missing_conversation_says_to_check_id_and_file(self):
+        other = self.root / "conversations-002.json"
+        row = conversation()
+        row["id"] = row["conversation_id"] = "PRIVATE_OTHER"
+        other.write_bytes(converter.encode([row]))
+        args = self.args("chatgpt", other, *SCOPE)
+        reason = "conversation_not_found_check_id_and_file"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
@@ -172,6 +184,21 @@ class Import(unittest.TestCase):
         self.assertEqual(note["text"], ANS)
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
+
+    def test_large_archive_directory_reuses_the_tail(self):
+        marker = b"PK\x01\x02"
+        member = zipfile.ZipInfo("summary.md")
+        member.comment = b"x" * 65535
+        raw = archive([(member, ANS)])
+        stream = io.BytesIO(raw)
+        with mock.patch.object(stream, "read", wraps=stream.read) as read:
+            self.assertEqual(converter.archive_entries(stream), 1)
+        requested = sum(call.args[0] for call in read.call_args_list)
+        self.assertEqual(requested, len(raw) - raw.index(marker))
+
+        member.comment = (marker * 4096).ljust(65535, b"x")
+        with self.assertRaisesRegex(converter.Refused, "archive_size"):
+            converter.archive_entries(io.BytesIO(archive([(member, ANS)])))
 
     def test_archive_member_read_skips_unselected_file_data(self):
         class Counted:
@@ -878,6 +905,16 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
         self.note.write_text("GitLab CI job tokens use the glcbt- prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
+    def test_telegram_bot_token_in_base_url_is_refused(self):
+        args = self.args("markdown", self.note)
+        url = "https://example.invalid/bot123456789"
+        self.note.write_text(url + ":PRIVATEABC0123456789abcdefghijABCDE", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text(url, encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
     def test_telegram_bot_token_without_label_is_refused(self):

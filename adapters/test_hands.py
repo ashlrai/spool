@@ -315,6 +315,13 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.close()
         self.assertEqual([line["target"] for line in lines if line.get("undone")], ["sum.py"])
 
+    def test_a_bad_usage_row_does_not_hide_tokens_from_another_model(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        models = {"one": dict(input_tokens=5, output_tokens=2), "two": "unknown"}
+        steps.feed(dict(type="result", modelUsage=models))
+        self.assertEqual(steps.used(), [dict(model="one", input=5, output=2)])
+
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
             scans = 0
@@ -342,6 +349,8 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         message = dict(id="a", content=[dict(type="text", text="x")], usage=dict(input_tokens=5))
         with patch.object(steps, "used", wraps=steps.used) as used:
             for n in range(100):
+                if n == 50:
+                    del message["usage"]
                 steps.feed(dict(type="assistant", timestamp_ms=n, message=message))
                 steps.flush()
             steps.feed(dict(type="result", usage=dict(input_tokens=5, output_tokens=2)))
@@ -396,7 +405,10 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "b"}), reply)
 
     def test_only_a_second_attempt_hears_that_one_was_not_accepted(self):
-        for stage, more, first in ("baseline", {}, True), ("retry", {}, False), ("baseline", dict(proposal_rejections=["It was cut off."]), False):
+        for stage, more, first in (
+            ("baseline", {}, True), ("baseline", dict(proposal_rejections=[]), True),
+            ("retry", {}, False), ("baseline", dict(proposal_rejections=["It was cut off."]), False),
+        ):
             with self.subTest(stage, more=more):
                 self.work("pass", feedback=json.dumps(dict(version=1, stage=stage, hints=["The sum is wrong."], **more)))
                 self.assertIn("The sum is wrong.", self.seen["said"])

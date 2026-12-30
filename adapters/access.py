@@ -294,7 +294,7 @@ def classify(tool, code, text):
         said, error = [], False
         for found in re.finditer(
                 rf"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with {detail})\.\r?$"
-                r"|(?i:\b(?:error|failed|could not|unable to|timed out)\b)", text):
+                r"|(?i:\b(?:error|failed|denied|locked|could not|unable to|timed out)\b)", text):
             if found.group(1):
                 said.append(found.group(1))
             else:
@@ -317,12 +317,13 @@ def classify(tool, code, text):
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if rest:
             body = "\n".join(rest)
-            require(not re.search(r"\b(?:(?:logged|signed) (?:in|out)|(?:un)?authenticated|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
-            require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
+            require(not re.search(r"\b(?:(?:logged|signed) (?:in|out)|(?:un)?authenticated|invalid|"
+                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|"
+                                  r"unavailable|timeout|locked|offline|unable)\b"
                                   r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
@@ -342,7 +343,7 @@ def advertised(text, usage, name):
         # Native builds can name themselves after the launched .exe file.
         text = re.sub(r"(?im)^(usage(?::\s*| of )[a-z]+)\.exe\b", r"\1", text)
     agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
-    if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
+    if not agy_root and not re.search(r"(?m)^(?i:usage):\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False
     heading = "flags:" if usage == "agy login" else "(?:sub)?commands:"
     if usage == "devin":
@@ -425,7 +426,8 @@ if __name__ == "__main__":
             sys.stdout.close()
         raise SystemExit(1)
 
-    helping = sys.argv[1:] in (["-h"], ["--help"])
+    help_flags = ("-h", "--help")
+    helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
@@ -438,9 +440,13 @@ if __name__ == "__main__":
                 closed_pipe("usage")
             raise SystemExit(0)
         with suppress(BrokenPipeError):
-            print(f"No programs were checked because argument {invalid} is not a valid program name. "
-                  "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",
-                  file=sys.stderr)
+            if sys.argv[invalid] in help_flags:
+                print(f"No programs were checked because argument {invalid} is a help flag. "
+                      "Use -h or --help alone, or remove the flag to check programs.", file=sys.stderr)
+            else:
+                print(f"No programs were checked because argument {invalid} is not a valid program name. "
+                      "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",
+                      file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
     try:

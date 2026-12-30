@@ -318,7 +318,7 @@ def at_the_end(event):
     """What the last event of a call says was used. Claude Code has a row for each
     model there, with all its helpers. Its `usage` leaves those out."""
     models = event.get("modelUsage") or {}
-    rows = [counts(usage, model=name) for name, usage in models.items()]
+    rows = [counts(usage, model=name) for name, usage in models.items() if isinstance(usage, dict)]
     return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 
@@ -358,7 +358,7 @@ class Steps:
             self.changed.append(step)
 
     def record(self, key, row):
-        if self.spent.get(key) != row:
+        if row and self.spent.get(key) != row:
             self.spent[key] = row
             self.recount = True
 
@@ -2231,7 +2231,7 @@ def hands_prompt(request, args, apps):
         parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
     if request["feedback"]:
         said = model_feedback(request)
-        first = isinstance(said, dict) and said["stage"] == "baseline" and "proposal_rejections" not in said
+        first = isinstance(said, dict) and said["stage"] == "baseline" and not said.get("proposal_rejections")
         what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
         parts.append(f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()

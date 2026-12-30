@@ -819,6 +819,12 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+const withColumns = value => t => {
+    t.getAttribute = name => name === "aria-colcount" ? value : null;
+};
+if (project(withColumns("4")).length !== 2) process.exit(10);
+for (const value of ["3", "5", "-1"])
+    if (project(withColumns(value)) !== "") process.exit(11);
 for (const selector of ["progress", '[role="progressbar"]'])
     if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
 const link = rel => (_,r,c) => {
@@ -1337,6 +1343,7 @@ class VisibleTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, str(caught.exception))
         self.assertNotIn(PRIVATE, repr(caught.exception))
         self.assertEqual(caught.exception.timeout, 5)
+        self.assertIsNone(caught.exception.__context__)
 
     def test_read_visible_decode_error_keeps_browser_output_private(self):
         self.read.return_value = PRIVATE.encode() + b"\xff\n"
@@ -1568,6 +1575,14 @@ class VisibleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, pattern):
                 visible.capture_dashboard(browser, source, account)
         self.spawn.assert_not_called()
+
+    def test_truncated_dashboard_json_keeps_the_reply_private(self):
+        self.read.return_value = f'[["{PRIVATE}"\n'.encode()
+        with self.assertRaises(ValueError) as caught:
+            visible.capture_dashboard("safari", "claude")
+        self.assertEqual(str(caught.exception),
+                         "The browser returned invalid JSON. Reload the usage dashboard and retry.")
+        self.assertIsNone(caught.exception.__context__)
 
     def test_dashboard_missing_or_malformed_data_is_private(self):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',

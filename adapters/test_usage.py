@@ -455,7 +455,9 @@ print(json.dumps(%r))
             seen.append(timeout)
             return {}
 
-        for elapsed, expected in ((2.5, [2.5]), (5.0, [])):
+        for elapsed, want_models, expected in (
+            (2.5, True, [2.5]), (5.0, True, []), (5.5, False, [])
+        ):
             seen.clear()
             times = iter([100.0, 100.0 + elapsed, 100.0 + elapsed])
             with self.subTest(elapsed=elapsed), _DIRECT, patch.multiple(
@@ -469,7 +471,11 @@ print(json.dumps(%r))
                 agy_models=fake_models,
                 time=Mock(monotonic=lambda: next(times)),
             ):
-                usage.fetch("agy", 5)
+                if elapsed >= 5:
+                    with self.assertRaises(TimeoutError):
+                        usage.fetch("agy", 5, want_models=want_models)
+                else:
+                    usage.fetch("agy", 5, want_models=want_models)
             self.assertEqual(seen, expected)
 
     def test_model_list_ended_at_the_deadline_is_late_before_the_alarm_fires(self):
@@ -1964,6 +1970,24 @@ print(json.dumps(%r))
             ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
                 _, models = usage.read_codex(Mock())
             self.assertEqual(list(models), ["gpt-6.3-astra", "default"])
+
+    def test_missing_stdout_is_an_error_for_a_valid_reading(self):
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
+        code = """
+import runpy, sys
+sys.stdout = None
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-S", "-c", code, FILTER, *CLAUDE],
+            input=json.dumps(data).encode(),
+            env=self.env,
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.strip(), b"No observation. Writing to standard output failed.")
 
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
