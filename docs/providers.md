@@ -512,6 +512,9 @@ In a factory that is already there:
 spool pool --connect opencode --project /absolute/path/to/repository
 ```
 
+The project has to be a Git repository with a commit, because each job begins with a copy
+of the last one. A folder inside of it stands for all of it.
+
 The app lists them too, under **Resources**, **Connections**, **Agents**, and copies the
 command for each.
 

@@ -56,6 +56,13 @@ function readDashboard(source, account, labels, offers) {
     return total > 0 && left <= total ? left : null;
   }
 
+  // What a meter says was used, in percent or dollars, or null for any other text.
+  function used(value) {
+    const pct = /^(\d{1,3}(?:\.\d{1,6})?)% used$/.exec(value);
+    if (pct) return Number(pct[1]) <= 100 ? Number(pct[1]) : null;
+    return value.endsWith(" USD used") ? balance(value.slice(0, -9), " / ") : null;
+  }
+
   function inside(el, blocked) {
     if (blocked.size === 1) return false;
     const path = [];
@@ -143,7 +150,8 @@ function readDashboard(source, account, labels, offers) {
     const found = new Map();
     for (const bar of meters) {
       if (inside(bar, blocked) || !rendered(bar)) continue;
-      let p = bar, pending = false;
+      const value = clean(bar.getAttribute("aria-valuetext") || "");
+      let p = bar, pending = null;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
         // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
@@ -155,18 +163,18 @@ function readDashboard(source, account, labels, offers) {
         const resets = lines.filter(line => /^Resets\b/.test(line));
         if (!keys.some(k => labels.includes(k))) continue;
         if (keys.length !== 1 || resets.length > 1 || found.has(keys[0])) return null;
-        pending = !resets.length;
+        pending = resets.length ? null : keys[0];
         if (pending) continue;
-        const value = clean(bar.getAttribute("aria-valuetext") || "");
-        const pct = /^(\d{1,3}(?:\.\d{1,6})?)% used$/.exec(value);
-        if (pct ? Number(pct[1]) > 100 :
-            !value.endsWith(" USD used") || balance(value.slice(0, -9), " / ") === null) return null;
+        if (used(value) === null) return null;
         if (!/^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M$/.test(resets[0])) return null;
         found.set(keys[0], [keys[0], value, resets[0]]);
         break;
       }
-      // A partial card must not be masked by a second card with the same label.
-      if (pending) return null;
+      if (!pending) continue;
+      // The time of a limit starts with its first use, and until then the page names no end.
+      // Any other partial card must not be masked by a second card with the same label.
+      if (used(value) !== 0) return null;
+      found.set(pending, [pending, value, ""]);
     }
     if (found.size !== labels.length) return null;
     const rows = requested.map(label => found.get(label));

@@ -1126,6 +1126,27 @@ sys.stdin.read()"""
         self.assertGreater(report["kinds"]["leftovers"]["freed"], 0)
         self.assertTrue(theirs.exists())
 
+    def test_what_goes_from_the_temp_folder_during_a_look_hides_nothing_else(self):
+        # Other programs make and remove their own there all the time.
+        self.file(self.temp / "image.iso", BLOCK * 6)
+        self.made()
+        passing = self.temp / "mktemp"
+        scandir = os.scandir
+
+        def busy(path):
+            if str(path) != str(self.temp):
+                return scandir(path)
+            passing.mkdir()
+            with scandir(path) as items:
+                listed = list(items)
+            passing.rmdir()
+            return contextlib.nullcontext(listed)
+
+        with patch.object(storage.os, "scandir", busy):
+            report = self.sweep()
+        self.assertEqual(report["refused"], {})
+        self.assertEqual({kind: row["items"] for kind, row in report["kinds"].items()}, {"work": 1, "leftovers": 1})
+
     # Interruptions, two at once, and the limits.
 
     def test_an_interrupted_removal_is_finished_by_the_next_sweep(self):

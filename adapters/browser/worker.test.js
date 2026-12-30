@@ -427,6 +427,7 @@ test("timeout, malformed result and injection errors withdraw readings and clean
     ({ result }) => { result.result = [["This week", "12\u0007% used", rows[0][2]]]; },
     ({ result }) => { result.result = [["This week", " 12% used", rows[0][2]]]; },
     ({ result }) => { result.result = [["This week", "12% used", rows[0][2] + " "]]; },
+    ({ result }) => { result.result = [["This week", "", rows[0][2]]]; },
     ({ result, n }) => { result.result = [["This week", n + "% used", rows[0][2]]]; },
   ]) {
     const w = worker({ read });
@@ -436,6 +437,18 @@ test("timeout, malformed result and injection errors withdraw readings and clean
     assert.ok(w.reads.length <= 24);
     assert.doesNotMatch(w.titles.at(-1), /sensitive|unsafe/);
   }
+});
+
+test("a limit that nobody has used yet reaches the host without an end", async () => {
+  const unused = [...rows, ["24-hour limit", "$0 / $12 USD used", ""]];
+  const w = worker({ read: ({ result }) => { result.result = unused; } });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, unused);
+  // Every other page always names one.
+  const grok = { source: "grok", account: "Example", labels: ["weekly"] };
+  const other = worker({ profiles: [grok], read: ({ result }) => { result.result = [["weekly", "0% used", ""]]; } });
+  await other.click();
+  assert.equal(other.sent[0].payload.rows, null);
 });
 
 test("an offer reaches the host only with its known fields", async () => {

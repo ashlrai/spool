@@ -1114,7 +1114,18 @@ fn the_checkout_you_are_in_counts_for_a_job_from_another_worktree() {
 
 #[test]
 fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
+    // Git can name what it keeps with SHA-256 too, and finds nothing by another name.
+    for names in ["sha1", "sha256"] {
+        lands_in_its_own_function(names);
+    }
+}
+
+fn lands_in_its_own_function(names: &str) {
     let p = Project::new();
+    fs::remove_dir_all(p.0.root().join("app/.git")).unwrap();
+    let format = format!("--object-format={names}");
+    p.git(&["init", "-q", "-b", "main", &format]);
+    p.commit("Start");
     let one = |name: &str, pick: &str| {
         format!(
             "def {name}(rows):\n    if not rows:\n        raise ValueError()\n    \
@@ -1134,7 +1145,15 @@ fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
     let done = p.land(&["low"]);
     assert_eq!(done["landed"][0]["id"], "low", "{done}");
     let rows = p.git(&["show", "spool/ready:rows.py"]);
-    assert_eq!(rows, format!("{fixed}{high}").trim_end());
+    assert_eq!(rows, format!("{fixed}{high}").trim_end(), "{names}");
+    // A file that is no text for Git goes in only under such a name.
+    p.write("data.py", "NAME = 'a\0b'\n");
+    p.commit("Keep a name");
+    let claim = "assert 'c' in open('data.py').read()";
+    p.job("data", "app", &[("data.py", "b'", "c'")], claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["data"]);
+    assert_eq!(done["landed"][0]["id"], "data", "{names}: {done}");
 }
 
 #[cfg(unix)]

@@ -175,6 +175,55 @@ pub(crate) fn sync_directory(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Put these files below a folder on the drive ahead of whatever is written next, and each
+/// of their folders once.
+pub(crate) fn sync_tree(
+    root: &Path,
+    files: &Map<String>,
+    flush: impl Fn(&File) -> Result<()>,
+) -> Result<()> {
+    let mut folders = BTreeSet::new();
+    for file in files.keys() {
+        let path = root.join(file);
+        flush(&File::options().write(true).open(&path)?)?;
+        let above = path.ancestors().skip(1);
+        folders.extend(
+            above
+                .take_while(|p| p.starts_with(root))
+                .map(Path::to_owned),
+        );
+    }
+    #[cfg(unix)]
+    for dir in &folders {
+        flush(&File::open(dir)?)?;
+    }
+    Ok(())
+}
+
+/// Put what passed the check in the folder of its run. The record that names it is saved
+/// next, which flushes that folder too. After a power failure it must not name files that
+/// are empty.
+pub(crate) fn keep_candidate(dir: &Path, mission: &Mission, files: &Map<String>) -> Result<()> {
+    keep_candidate_with(dir, mission, files, sync_file)
+}
+
+fn keep_candidate_with(
+    dir: &Path,
+    mission: &Mission,
+    files: &Map<String>,
+    flush: impl Fn(&File) -> Result<()>,
+) -> Result<()> {
+    let staged = tempfile::tempdir_in(dir)?;
+    mission.place(staged.path(), files)?;
+    let dest = dir.join("candidate");
+    if dest.try_exists()? {
+        ensure!(tree_hash(&dest)? == hash(files)?, "candidate drift");
+        return Ok(());
+    }
+    sync_tree(staged.path(), files, flush)?;
+    Ok(rename(staged.path(), &dest)?)
+}
+
 /// Part of what every command says that finds another one at its work.
 pub(crate) const BUSY: &str = "busy, another coordinator holds the lock";
 
@@ -1445,13 +1494,22 @@ impl Record {
     }
 
     pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
-        if let Some(expected) = &self.candidate_sha256 {
-            ensure!(
-                tree_hash(&dir.join("candidate"))? == *expected,
-                "verified candidate has changed"
-            );
+        if self.candidate_sha256.is_some() {
+            holds(&dir.join("candidate"), self.checked()?)
+                .context("verified candidate has changed")?;
         }
         Ok(())
+    }
+
+    /// The files that the answer wrote which the last check saw.
+    pub(crate) fn checked(&self) -> Result<&Map<String>> {
+        let check = self.events.iter().rev().find(|e| e["event"] == "check");
+        let step = check.context("missing check")?["detail"]["step"].as_u64();
+        let prefix = format!("{}-writer-", step.context("missing attempt")?);
+        let mut writers = self.replies.iter().filter(|(k, _)| k.starts_with(&prefix));
+        let (_, writer) = writers.next().context("missing writer reply")?;
+        ensure!(writers.next().is_none(), "ambiguous writer reply");
+        Ok(&writer.edits)
     }
 
     pub fn summary(&self, dir: &Path) -> Result<Value> {
@@ -1505,6 +1563,22 @@ impl Record {
         }
         out
     }
+}
+
+/// Refuse a folder in which one of these files is missing, a link or not the same. What
+/// else is there came later, as when a person runs the check in it, and is never read.
+pub(crate) fn holds(dir: &Path, files: &Map<String>) -> Result<()> {
+    for (name, text) in files {
+        let mut path = dir.to_path_buf();
+        let mut real = path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        for part in Path::new(name) {
+            path.push(part);
+            real &= path.symlink_metadata().is_ok_and(|m| !m.is_symlink());
+        }
+        let same = real && path.is_file() && fs::read(&path)? == text.as_bytes();
+        ensure!(same, "{name} is not what was checked");
+    }
+    Ok(())
 }
 
 pub fn tree_hash(dir: &Path) -> Result<String> {
@@ -1699,6 +1773,37 @@ mod tests {
         assert_eq!(read::<u8>(&file).unwrap(), 1);
         assert!(dir.path().join("moved/inside").exists());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_passed_is_on_the_drive_before_a_record_can_name_it() -> Result<()> {
+        use std::{cell::RefCell, os::unix::fs::MetadataExt};
+        let mission: Mission = serde_json::from_value(json!({
+            "version":1,"family":"repair","goal":"Finish the job.","root":".",
+            "files":["code"],"writable":["code"],"verify":["unused"],"budget":1
+        }))?;
+        let names = ["code", "src/one", "src/deep/two"];
+        let files: Map<_> = names.map(|name| (name.into(), format!("{name}\n"))).into();
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("candidate");
+        // A drive that is full or gone leaves no candidate.
+        let gone = |_: &File| bail!("the drive is gone");
+        assert!(keep_candidate_with(dir.path(), &mission, &files, gone).is_err());
+        assert!(!dest.exists());
+
+        let flushed = RefCell::new(BTreeSet::new());
+        let flush = |file: &File| {
+            assert!(!dest.exists(), "it has its name before it is flushed");
+            assert!(flushed.borrow_mut().insert(file.metadata()?.ino()), "once");
+            Ok(())
+        };
+        keep_candidate_with(dir.path(), &mission, &files, flush)?;
+        let all = names.into_iter().chain(["", "src", "src/deep"]);
+        let all = all.map(|name| Ok(fs::metadata(dest.join(name))?.ino()));
+        assert_eq!(*flushed.borrow(), all.collect::<Result<_>>()?);
+        assert_eq!(tree_hash(&dest)?, hash(&files)?);
+        Ok(())
     }
 
     #[test]
