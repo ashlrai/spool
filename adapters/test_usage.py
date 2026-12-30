@@ -1173,6 +1173,22 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check({"rateLimits": selected, "rateLimitsByLimitId": {"codex": healthy}},
                    *CODEX, "--limit-id", "codex", short=10000)
 
+    def test_antigravity_reads_each_mapped_fraction_once(self):
+        reads = []
+
+        class Bucket(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        mappings = {f"bucket{i}": f"w{i}" for i in range(64)}
+        quota = {name: Bucket(remaining_fraction=1, reset_time=STAMP) for name in mappings}
+        result = usage.normalize({"quota": quota}, "antigravity", mappings, None, None, RESET - 60)
+        self.assertEqual(reads.count("remaining_fraction"), len(mappings))
+        self.assertEqual(result["windows"], {
+            target: {"remaining_bps": 10000, "reset_at": RESET} for target in mappings.values()
+        })
+
     def test_google_status_line_and_utc_offsets(self):
         bucket = {"remaining_fraction": 0.023499, "reset_time": STAMP, "disabled": False}
         data = {"quota": {"bucket": bucket}, "transcript_path": PRIVATE}
