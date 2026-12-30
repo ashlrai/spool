@@ -947,6 +947,18 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(found.receipt, receipt.name)
         self.assertEqual(calls, [receipt])
 
+    def test_mac_app_stops_after_two_conflicting_cask_receipts(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        for i in range(50):
+            (cask / f"1.261214,{i}").mkdir(parents=True)
+        with (
+            patch.object(Path, "is_dir", autospec=True, side_effect=Path.is_dir) as check,
+            self.assertRaisesRegex(u.Refusal, "manager_version_mismatch"),
+        ):
+            u.mac_app("claude-duet")
+        self.assertEqual(sum(call.args[0].parent == cask for call in check.call_args_list), 2)
+
     def test_a_cask_managed_app_never_uses_a_downloaded_self_update(self):
         app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         (self.brew / "Caskroom/claude-duet/1.261214,123").mkdir(parents=True)

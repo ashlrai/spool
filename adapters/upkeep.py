@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from functools import cache
 import hashlib
 import http.client
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -317,6 +318,7 @@ def cask_receipt(tool, markers, current):
     # LM Studio's cask updates itself, so Homebrew can keep an older receipt
     # or a leftover version folder after the app has already moved on.
     if tool != "lm-studio":
+        markers = list(islice(markers, 2))
         require(len(markers) == 1 and not markers[0].is_symlink(), "manager_version_mismatch")
         return markers[0].name
     matching = []
@@ -350,7 +352,7 @@ def mac_app(tool):
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
                 require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
-                markers = [p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir()]
+                markers = (p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir())
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)
