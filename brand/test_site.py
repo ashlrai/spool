@@ -297,7 +297,7 @@ class Site(unittest.TestCase):
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/account", "/account/device", "/cloud/device", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -659,7 +659,7 @@ class Site(unittest.TestCase):
         for name in ("site.0123abcd.js", "docs.0123abcd.css"):
             self.assertIn("immutable", str([rule["headers"] for rule in config["headers"] if re.fullmatch(rule["source"], f"/{name}")]))
         for rule in config["headers"]:
-            if rule["source"] == "/((?!numbers$)(?!contact$)(?!account$)(?!account/device$)(?!cloud/device$).+)":
+            if rule["source"] == "/((?!numbers$)(?!contact$)(?!pricing$)(?!account$)(?!account/device$)(?!cloud/device$).+)":
                 continue  # Explicit single negative lookahead for the noncanonical paths.
             self.assertNotRegex(re.sub(r"\([^()]*\)", "", rule["source"]), r"[][{}*+?]")
         # Vercel skips a build when this command succeeds.
