@@ -154,6 +154,14 @@ fn duration(seconds: u64) -> String {
     }
 }
 
+/// The rule of `ofPool` in model.ts: a step of a plan, a find and a message of a team are
+/// approved for one version of the pool. Any other job at work goes on after an edit.
+fn of_pool(report: &Value, job: &Value) -> bool {
+    let pins = ["plan", "grant_sha256", "team_sha256"];
+    job["pool_sha256"] == report["pool_sha256"]
+        || job["status"] == "running" && pins.iter().all(|pin| job[*pin].is_null())
+}
+
 /// The agents of a running job. Between two calls, while checks run, that is
 /// its last writer, or the one its route starts with.
 fn agents<'a>(report: &'a Value, job: &'a Value) -> Vec<&'a str> {
@@ -225,12 +233,10 @@ pub fn view(report: &Value, trusted: bool, changed: bool) -> View {
     let (queue, now) = (&report["queue"], number(&report["as_of"]));
     let other = &report["elsewhere"];
     let count = |state: &str| number(&queue["counts"][state]);
-    // The oldest first. Jobs of an earlier version of the pool are only counted.
+    // The oldest first. What only an earlier version of the pool allowed is only counted.
     let jobs = |states: &[&str]| {
         let mut jobs: Vec<_> = queue["jobs"].as_array().into_iter().flatten().collect();
-        jobs.retain(|job| {
-            job["pool_sha256"] == report["pool_sha256"] && states.contains(&text(&job["status"]))
-        });
+        jobs.retain(|job| of_pool(report, job) && states.contains(&text(&job["status"])));
         jobs.sort_by_key(|job| number(&job["updated_at"]));
         jobs
     };
@@ -477,6 +483,7 @@ mod tests {
         let job = |id: &str, age: u64, writer: Value| json!({"id":id,"status":"running","updated_at":100_000 - age,"writer":writer,"pool_sha256":"now"});
         let mut old = job("from-an-earlier-pool", 99_000, Value::Null);
         old["pool_sha256"] = json!("then");
+        old["plan"] = json!("night");
         let mut called = job("community-pace", 59, json!("codex"));
         called["calling"] = json!({"workers":["local","opus"]});
         let mut routed = job("a_job", 300, Value::Null);
@@ -544,6 +551,27 @@ mod tests {
                 "a_job, Codex, 1m",
             ]
         );
+    }
+
+    #[test]
+    fn a_job_that_goes_on_after_an_edit_of_the_pool_has_its_name() {
+        let job = |id: &str, more: Value| {
+            let mut job = json!({"id":id,"status":"running","updated_at":940,"writer":"codex","pool_sha256":"then"});
+            job.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            job
+        };
+        let jobs = [
+            job("a_job", json!({})),
+            job("a-step", json!({"plan":"night"})),
+            job("find-1", json!({"grant_sha256":"a"})),
+        ];
+        let report =
+            json!({"as_of":1_000,"pool_sha256":"now","queue":{"counts":{"running":3},"jobs":jobs}});
+        let view = view(&report, true, false);
+        let rows: Vec<_> = view.rows[..5].iter().map(|row| &*row.text).collect();
+        assert_eq!(rows, ["3 running", "", "Running", "a_job, Codex, 1m", ""]);
     }
 
     #[test]
