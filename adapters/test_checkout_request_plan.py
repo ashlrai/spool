@@ -95,6 +95,21 @@ class CheckoutRequestPlanTests(unittest.TestCase):
                 data["purchase"].update(purchase)
                 self.assertEqual(self.checkout(data), {"ok": False, "error": error})
 
+    def test_usage_only_plan_uses_just_the_pay_as_you_go_meters(self):
+        data = payload(purchase={"kind": "plan", "plan": "payg", "interval": "month", "seats": 1})
+        data["pricing"]["plans"].append({
+            "id": "payg", "checkout": True, "stripe_price_monthly_env": "",
+            "billing": {"plan": False, "usage": True, "outcome": False},
+        })
+        data["pricing"].update(
+            payg_usd={"hour": 0.10, "run": 0.15},
+            meters={"hour": {"stripe_price_env": "HOURLY"},
+                    "run": {"stripe_price_env": "PER_RUN"},
+                    "outcome": {"stripe_price_env": "PER_OUTCOME"}},
+        )
+        self.assertEqual(self.checkout(data)["request"]["line_items"],
+                         [{"price_env": "HOURLY"}, {"price_env": "PER_RUN"}])
+
     def test_active_subscription_requires_a_plan_change(self):
         data = payload(subscription={"status": "active", "plan": "pro"})
         self.assertEqual(self.checkout(data), {"ok": False, "error": "use_plan_change"})
@@ -138,6 +153,7 @@ class CheckoutRequestPlanTests(unittest.TestCase):
     def test_malformed_input_has_no_stdout(self):
         for raw in (b"{", b"[]", b"{}"):
             self.assert_malformed(raw)
+        self.assert_malformed(b'{"user_id":"u2",' + json.dumps(payload()).encode()[1:])
         for fields in ({"user_id": ""}, {"client_request_id": " "}, {"subscription": {}},
                        {"purchase": {"kind": "plan"}}, {"purchase": {"kind": "other"}},
                        {"pricing": {"plans": {}}}, {"purchase": {"kind": "credit"}},

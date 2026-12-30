@@ -9,9 +9,10 @@ with the pricing object omitted for brevity:
     {"user_id": "u1", "client_request_id": "r1", "subscription": null,
      "purchase": {"kind": "plan", "plan": "team", "interval": "year", "seats": 2}}
 
-Use "month" or "year" and an integer seat count. For a prepaid pack replace
-purchase with {"kind": "credit", "amount_usd": 50}. No other purchase fields
-are allowed.
+Use "month" or "year" and an integer seat count. Per-seat plans use min_seats
+and optional max_seats. Other plans require exactly one seat. For a prepaid
+pack replace purchase with {"kind": "credit", "amount_usd": 50}. No other
+purchase fields are allowed.
 
 Write one JSON object to stdout. A successful plan looks like
 
@@ -21,9 +22,10 @@ Write one JSON object to stdout. A successful plan looks like
                  "line_items": [{"price_env": "STRIPE_PRICE_TEAM_ANNUAL",
                                  "quantity": 2}]}}
 
-The key depends only on user_id and client_request_id. A credit request has
-only mode "payment", client_reference_id and amount_usd. The catalog lists
-pack amounts without price environment names.
+The key depends only on user_id and client_request_id. A usage-only plan has
+one price_env per meter in payg_usd, without fixed quantities. A credit
+request has only mode "payment", client_reference_id and amount_usd. The
+catalog lists pack amounts without price environment names.
 
 A refused purchase returns {"ok": false, "error": "use_plan_change"} or
 another refusal reason. Malformed input writes an error to stderr, exits 2
@@ -71,6 +73,29 @@ def valid_seats(plan, seats):
             and (per_seat or seats == 1))
 
 
+def price_env(row, field):
+    name = nonblank(row, field)
+    if not re.fullmatch("[A-Z_][A-Z0-9_]*", name):
+        raise ValueError("expected a price environment variable name")
+    return name
+
+
+def line_items(pricing, plan, interval, seats):
+    billing = plan.get("billing", {})
+    if not isinstance(billing, dict):
+        raise ValueError("billing must be an object")
+    if billing.get("plan") is False and billing.get("usage") is True:
+        rates, meters = pricing["payg_usd"], pricing["meters"]
+        if not isinstance(rates, dict) or not isinstance(meters, dict):
+            raise ValueError("payg_usd and meters must be objects")
+        return [{"price_env": price_env(meters.get(key), "stripe_price_env")}
+                for key in sorted(rates)]
+    field = PRICE_FIELDS[interval]
+    if not plan.get(field):
+        return []
+    return [{"price_env": price_env(plan, field), "quantity": seats}]
+
+
 def checkout(data):
     user = nonblank(data, "user_id")
     request_id = nonblank(data, "client_request_id")
@@ -99,14 +124,12 @@ def checkout(data):
             return {"ok": False, "error": "invalid_interval"}
         if not valid_seats(plan, seats):
             return {"ok": False, "error": "invalid_seats"}
-        price = plan.get(PRICE_FIELDS[interval])
-        if not price:
+        items = line_items(pricing, plan, interval, seats)
+        if not items:
             return {"ok": False, "error": "plan_unpriced"}
-        if not isinstance(price, str) or not re.fullmatch("[A-Z_][A-Z0-9_]*", price):
-            raise ValueError("expected a price environment variable name")
         request = {
             "mode": "subscription", "plan": plan_id, "interval": interval,
-            "line_items": [{"price_env": price, "quantity": seats}],
+            "line_items": items,
         }
     elif kind == "credit":
         if purchase.keys() - {"kind", "amount_usd"}:
@@ -131,9 +154,17 @@ def reject_constant(value):
     raise ValueError("expected a finite JSON number")
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
 def main():
     try:
-        data = json.load(sys.stdin.buffer, parse_constant=reject_constant)
+        data = json.load(sys.stdin.buffer, parse_constant=reject_constant,
+                         object_pairs_hook=unique_fields)
         print(json.dumps(checkout(data)))
     except (ValueError, KeyError, RecursionError) as err:
         print(f"invalid checkout: {err}", file=sys.stderr)
