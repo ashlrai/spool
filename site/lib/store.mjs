@@ -90,6 +90,7 @@ function memory() {
       if (name === 'factories') return (await this.factories(userId)).length
       return 0
     },
+    async hasEvent(id) { return events.has(id) },
     async takeEvent(id) {
       if (events.has(id)) return false
       events.add(id)
@@ -243,6 +244,7 @@ function tables(query) {
       const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
       return row?.n ?? 0
     },
+    hasEvent: async id => Boolean(await one('SELECT id FROM webhook_events WHERE id = $1', [id])),
     async takeEvent(id) {
       const rows = await query(
         'INSERT INTO webhook_events (id, received_at) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id',
