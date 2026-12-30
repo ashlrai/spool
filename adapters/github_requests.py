@@ -9,9 +9,10 @@ GitHub's list does not say who may write in the repository, so `gh` then reads
 each comment that names Spool and each opened pull request once more. Saved
 pages of events come from standard input, and what they do not tell is
 reported as "unread". Each event the owner chose becomes a draft mission from
-the owner's own template, and a cursor remembers how far the run read. The
+the owner's own template, and a cursor remembers how far the run read. Who asked
+for what is in a file of the same name in the folder "from" beside it. The
 first run only records where it started unless --since is given. Nothing is
-queued here: the owner submits the drafts, with `spool queue add DRAFT --id ID`.
+queued here: `spool requests github` asks the owner about each draft.
 
 requests.json, beside which every relative path in it is read:
 
@@ -193,6 +194,13 @@ def draft(template, kind, info, repo, name, at):
     return dict(template, goal=text[:LONGEST].rstrip())
 
 
+def origin(kind, info, repo):
+    """Who asked for what, and where, for whoever decides about the draft."""
+    text = info["body"] if kind == "mention" else plain(info["title"], 300)
+    return {"version": 1, "kind": "github_request", "by": "@" + info["by"],
+            "place": f"{repo}#{info['number']}", "link": info["url"], "request": text}
+
+
 def write(drafts, name, document):
     """A new draft file, or None when the event already has one. Never partial."""
     path = drafts / name
@@ -371,7 +379,11 @@ def process(cfg, raw, since=None, ask=None):
             reported.append(dict(info, why=kind))
             continue
         name = f"{kind}-{info['number']}-{event['id']}.json"
-        cfg["drafts"].mkdir(parents=True, exist_ok=True)
+        if (cfg["drafts"] / name).exists():
+            continue
+        (cfg["drafts"] / "from").mkdir(parents=True, exist_ok=True)
+        # The draft comes last, so none is ever there without its origin.
+        write(cfg["drafts"] / "from", name, origin(kind, info, cfg["repo"]))
         made = write(cfg["drafts"], name,
                      draft(cfg["templates"][kind], kind, info, cfg["repo"], cfg["name"], where[0]))
         if made is not None:
@@ -401,6 +413,8 @@ def main(argv=None, raw=None):
                 raise Failed(f"The events were longer than {INPUT} bytes.")
         result = process(cfg, raw, args.since, one if args.fetch else None)
     except Failed as why:
+        # Spool reads the first, and a person the second.
+        print(json.dumps({"error": str(why)}))
         sys.exit(str(why))
     print(json.dumps(result))
     return 0
