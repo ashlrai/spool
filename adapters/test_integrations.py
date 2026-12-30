@@ -460,6 +460,8 @@ class Integrations(unittest.TestCase):
                 (root / f"{package}-1.dist-info").mkdir()
             for i in range(80):
                 (root / f"pkg_{i}-1.dist-info").mkdir()
+            for i in range(80):
+                (root / f"openai-extra_{i}-1.dist-info").mkdir()
             with (
                 patch("integrations.sysconfig.get_path", return_value=temp),
                 patch("integrations.site.getusersitepackages", return_value=temp),

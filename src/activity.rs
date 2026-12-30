@@ -297,6 +297,23 @@ pub(crate) fn spent(calls: &[Call]) -> Map<Spent> {
     all
 }
 
+/// When an agent of this run last told what it did.
+fn stepped(dir: &Path) -> Option<SystemTime> {
+    let steps = fs::read_dir(dir.join("steps")).ok()?.flatten();
+    steps
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .max()
+}
+
+/// The last sign of a call that nobody ended. It counts as ended at its start,
+/// and would be out of sight although it broke off just now.
+fn last_sign(call: &Call, dir: &Path) -> u64 {
+    let path = trace::path(dir, call.event, &call.worker);
+    let told = path.metadata().and_then(|m| m.modified()).ok();
+    told.and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(call.start, |at| at.as_secs().max(call.start))
+}
+
 /// Read the runs that changed since then, newest first and within fixed
 /// limits. Returns what was made of them, how many could not be read, and
 /// whether a limit left some out.
@@ -343,7 +360,13 @@ fn record_paths(
         let modified = meta.modified().ok()?;
         // Nothing is written while an agent works, so ask who still does.
         let older = modified < floor;
-        if older && (selection == Selection::Recent || modified + hour < floor || !alive(dir)) {
+        // One that broke off meanwhile left at least its steps.
+        let broke = || selection == Selection::LiveFirst && stepped(dir) >= Some(floor);
+        if older
+            && (selection == Selection::Recent
+                || modified + hour < floor
+                || !alive(dir) && !broke())
+        {
             return None;
         }
         let first = selection == Selection::LiveFirst && (older || alive(dir));
@@ -435,7 +458,10 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
     let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
     let read = |dir: &Path, record: Record, live: bool| {
         let (mut calls, mut marks) = calls(&record, dir, live);
-        calls.retain(|c| c.end.is_none_or(|end| end >= since));
+        calls.retain(|c| {
+            c.end.is_none_or(|end| end >= since)
+                || c.outcome == "lost" && last_sign(c, dir) >= since
+        });
         marks.retain(|m| m.at >= since);
         let status = match record.status.as_str() {
             "running" if !live => "interrupted",
@@ -881,6 +907,14 @@ mod tests {
         // A program that starts in another test can still have a copy of it.
         lock.unlock().unwrap();
         assert_eq!(shown(), json!([]));
+        // Its agent told a step since then, so it broke off after that.
+        let steps = state.path().join("runs/long/steps");
+        fs::create_dir(&steps).unwrap();
+        fs::write(steps.join("0-b.jsonl"), "").unwrap();
+        assert_eq!(shown()[0]["calls"], json!([]));
+        fs::write(steps.join("0-a.jsonl"), "").unwrap();
+        assert_eq!(shown()[0]["calls"][0]["outcome"], "lost");
+        assert_eq!(shown()[0]["status"], "interrupted");
     }
 
     #[test]

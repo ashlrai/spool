@@ -202,6 +202,23 @@ class GitHubRequestsTests(unittest.TestCase):
                               on_pr=True)])
         self.assertEqual(self.poll(raw, since="2026-12-30")["drafts"], ["mention-13-11.json"])
 
+    def test_a_sentence_can_end_with_the_name(self):
+        for body in ("Can you repair the export, @spool.", "Thanks, spool.\nIt forgets the last row.",
+                     "It forgets the last row, @Spool!", "@spool: the last row", "(@spool)"):
+            self.assertTrue(github_requests.mentioned(body, "spool"), body)
+        for body in ("See spool.yml", "@spool-bot do it", "spooler", "@spool.io", "me@spool"):
+            self.assertFalse(github_requests.mentioned(body, "spool"), body)
+
+    def test_what_spool_answered_itself_and_what_is_quoted_ask_for_nothing(self):
+        answer = ("These checks fail: `build`. Push a repair, and Spool looks at it again.\n\n"
+                  "This is an automatic answer from Spool.")
+        quoted = "\n".join("> " + line for line in answer.splitlines())
+        self.assertFalse(github_requests.mentioned(answer, "spool"))
+        self.assertFalse(github_requests.mentioned("Taking this. Spool", "spool"))
+        self.assertFalse(github_requests.mentioned(answer + "\r\n", "spool"))
+        self.assertFalse(github_requests.mentioned(quoted + "\n\nI will look at it tonight.", "spool"))
+        self.assertTrue(github_requests.mentioned(quoted + "\n\n@spool repair that build.", "spool"))
+
     def test_other_actions_and_unchosen_kinds_give_nothing(self):
         raw = stream([opened(13, "teammate", AT.format(n=1), 11, action="closed"),
                       opened(14, "teammate", AT.format(n=2), 12, action="reopened")])

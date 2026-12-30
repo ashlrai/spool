@@ -76,6 +76,21 @@ class Packs(unittest.TestCase):
         self.assertFalse((self.root / MARKER).exists())
         self.assertFalse((copied / MARKER).exists())
 
+    def test_two_clones_of_one_pack_are_the_same_pack(self):
+        before = template_packs.review(self.pack)
+        (self.pack / ".git").mkdir()
+        self.write(".git/index", "written anew by each clone")
+        self.assertEqual(template_packs.review(self.pack), before)
+        self.assertEqual(self.install(before["sha256"]).returncode, 0)
+        self.assertFalse((self.root / "installed/.git").exists())
+        # In a worktree it is a file, and further down nobody made it with Git.
+        (self.pack / ".git/index").unlink()
+        (self.pack / ".git").rmdir()
+        self.write(".git", "gitdir: somewhere")
+        self.assertEqual(template_packs.review(self.pack), before)
+        self.write("files/.git", "planted")
+        self.assertNotEqual(template_packs.review(self.pack)["sha256"], before["sha256"])
+
     def test_a_changed_file_is_refused(self):
         before = template_packs.review(self.pack)["sha256"]
         self.write("checks/check.py", "print('other')\n")

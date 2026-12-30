@@ -84,7 +84,9 @@ async function factory(page:Page,options:{status?:Row['status'];trusted?:boolean
           fixture.entry=row('checking')
           throw Error('Private verifier output')
         }
-        return fixture.entry=row(fixture.outcome==='failed'?'failed':'verified',entry!.source)
+        fixture.entry=row(fixture.outcome==='failed'?'failed':'verified',entry!.source)
+        return fixture.outcome!=='failed'?fixture.entry:{...fixture.entry,reason:'check_failed',
+          why:'The check does not pass on the new files.',output:'line one\nmean of nothing is 1'}
       case 'proposalPatch':return {id:entry!.id,patch:tamper==='patch'?'other bytes':fixture.diff,patch_sha256:sha(fixture.diff)}
       case 'saveProposalPacket':
       case 'saveProposalPatch':{
@@ -336,7 +338,8 @@ for(const outcome of ['failed','interrupted']){
     await dialog.getByRole('checkbox').check()
     await button('Run local verification').click()
     if(outcome==='failed'){
-      await expect(view).toContainText('Verification failed')
+      await expect(view).toContainText('Verification failed. The check does not pass on the new files.')
+      await expect(view.locator('pre')).toHaveText('line one\nmean of nothing is 1')
       await button('Review diff').click()
       await expect(dialog).toContainText('Assertion failed at line 17')
       await button('Done').click()

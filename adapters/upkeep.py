@@ -46,6 +46,7 @@ if not globals().get("READY"):
 
 PLATFORM = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
 HOME = Path.home()
+PROC = Path("/proc")
 BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"), Path("/home/linuxbrew/.linuxbrew"))
 MAC_APPS = Path("/Applications")
 # How long the updater of an app may take once the app has ended.
@@ -349,7 +350,7 @@ def mac_app(tool):
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
                 require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
-                markers = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")]
+                markers = [p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir()]
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)
@@ -381,6 +382,8 @@ def downloaded(install):
         app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
+            and app.is_relative_to(order.parent)
+            and ".." not in app.parts
             and app.resolve(strict=True).is_relative_to(order.parent)
         ):
             apps.append((app, order, order.parent))
@@ -574,6 +577,8 @@ def alive(pid):
         return True
     except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
 
 
 def macos_key(value):
@@ -591,11 +596,7 @@ def path_key(value, platform_name=None):
 
 def over_ssh():
     """Whether this process reached the computer through SSH."""
-    return bool(
-        os.environ.get("SSH_CONNECTION")
-        or os.environ.get("SSH_CLIENT")
-        or os.environ.get("SSH_TTY")
-    )
+    return any(os.environ.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
 
 
 def hid_idle(cwd):
@@ -647,6 +648,9 @@ def quiet(install, cwd, now):
         rows[pid_num] = young, own
         children.setdefault(parent_num, []).append(pid_num)
     inside = {pid for pid in children.get(1, ()) if rows[pid][1]}
+    # --now skips used_elsewhere, so trace app processes started by a shell too.
+    if now and inside:
+        inside.update(pid for pid, (_, own) in rows.items() if own)
     queue = list(inside)
     for pid in queue:
         for child in children.get(pid, ()):
@@ -1019,18 +1023,23 @@ def process_images(cwd):
         return list(windows_images())
     # A launcher may point elsewhere on the next scan.
     resolve = cache(os.path.realpath)
-    if PLATFORM == "linux" and Path("/proc/self/exe").exists():
+    if PLATFORM == "linux" and (PROC / "self/exe").exists():
         images = []
-        for path in Path("/proc").glob("[0-9]*/exe"):
+        for path in PROC.glob("[0-9]*/exe"):
             try:
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
-                if os.path.basename(images[-1]) == "node":
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+            if os.path.basename(images[-1]) == "node":
+                try:
                     with path.with_name("cmdline").open("rb", buffering=0) as file:
                         words = proc_words(file)
                         next(words, None)  # Skip Node itself.
                         images.extend(node_script(map(os.fsdecode, words), resolve))
-            except (FileNotFoundError, PermissionError, ProcessLookupError):
-                continue
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except OSError as exc:
+                    raise Refusal("process_state_unavailable") from exc
         return images
     raw = command(["/bin/ps", "-ww", "-axo", "pid=,comm="], cwd)
     rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]
@@ -1199,10 +1208,10 @@ def validate_npm_plan(plan, root, package, current, target):
 
     def location(row):
         path = Path(row["path"])
+        require(path == root or path.is_relative_to(root / "node_modules"), "unexpected_package")
         require(
             path.is_absolute() and ".." not in path.parts and path.resolve() == path, "unexpected_package"
         )
-        require(path == root or path.is_relative_to(root / "node_modules"), "unexpected_package")
         return path
 
     matched = 0
@@ -1335,6 +1344,11 @@ def native_package(install):
     )
 
 
+def check_macos_minimum(minimum):
+    require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
+    require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+
+
 def package_source(install, target, meta):
     require(
         native_package(install) and brew_version(install.tool, meta["version"]) == target, "plan_changed"
@@ -1346,9 +1360,7 @@ def package_source(install, target, meta):
     if requirements.get("macos"):
         minimum = requirements["macos"]
         require(set(minimum) == {">="} and len(minimum[">="]) == 1, "unsupported_platform")
-        minimum = minimum[">="][0]
-        require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
-        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+        check_macos_minimum(minimum[">="][0])
     host = "downloads.cursor.com"
     suffix = meta["version"].partition(",")[2]
     if install.tool == "cursor-cli":
@@ -1449,7 +1461,9 @@ def extract_cursor(archive, staged):
                 path.mkdir(parents=True, exist_ok=True)
                 folders.update((path, *path.parents))
 
-        for count, item in enumerate(bundle):
+        # tarfile keeps headers even in stream mode. We read by item and reject links.
+        for count, item in enumerate(iter(bundle.next, None)):
+            bundle.members.clear()
             parts = item.name.split("/")
             require(
                 count < 20_000
@@ -1619,11 +1633,8 @@ def check_bundle(path, tool, target, cwd):
     require(platform.machine() in archs, "unsupported_platform")
     minimum = info.get("LSMinimumSystemVersion")
     if minimum:
-        require(
-            isinstance(minimum, str) and re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum),
-            "unsupported_platform",
-        )
-        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+        require(isinstance(minimum, str), "unsupported_platform")
+        check_macos_minimum(minimum)
 
 
 def rename_macos(src, dst, *, swap):
@@ -2004,6 +2015,8 @@ def parse(argv):
             "Let --apply restart a Mac app while it is in use. "
             f"For person_at_work, retry after {REST // 60} minutes "
             "without keyboard or pointer input. "
+            "For app_in_front, switch to another app and leave the Mac idle "
+            f"for {REST // 60} minutes before retrying. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),
