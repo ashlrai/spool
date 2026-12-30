@@ -17,6 +17,35 @@ struct Step {
 }
 
 impl Tree {
+    /// The changes that have to go so that these checks can pass on a merge that nobody checked
+    /// yet: the first with which they fail, and one that it contradicts, if there is one. Nobody
+    /// where that is not certain.
+    pub(super) fn guilty(&self, base: &str, both: &str, checks: &[String]) -> Result<Vec<String>> {
+        if !self.strict {
+            return Ok(vec![]);
+        }
+        let fails = |commit: &str| Ok(!self.failing(commit, checks)?.is_empty());
+        let Some(later) = self.first(base, both, &fails)? else {
+            return Ok(vec![]);
+        };
+        let change = |id: &str| Ok::<_, anyhow::Error>((self.patch(id, false)?, String::new()));
+        let own = change(&later)?;
+        // Where it passes alone, it fails only together with an earlier one.
+        let with = |commit: &str| {
+            let made = self.stack(commit, std::slice::from_ref(&own), false)?;
+            self.text(&["reset", "--hard", "HEAD"])?;
+            made[0].as_deref().map_or(Ok(false), fails)
+        };
+        let earlier = self.first(base, both, &with)?.filter(|id| *id != later);
+        let mut guilty = vec![later];
+        if let Some(earlier) = earlier
+            && self.contradicts(base, &change(&earlier)?, &own)?
+        {
+            guilty.push(earlier);
+        }
+        Ok(guilty)
+    }
+
     /// The first of the changes in `head` and not in `base` with which something fails. None if
     /// it fails without all of them, or if no single one can be found.
     pub(in crate::queue) fn first(
