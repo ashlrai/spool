@@ -351,6 +351,22 @@ test("reject missing, duplicate, obscured or malformed meters", () => {
   assert.equal(run("claude", [p]), null);
 });
 
+test("a limit that nobody has used yet keeps its row, without an end", () => {
+  const labels = [week[0], "Claude Duet credit", daily[0]];
+  const duet = [labels[1], "$1 / $20 USD used", "Resets Monday 9:45 AM"];
+  for (const [amount, reset] of [["$0 / $12 USD used", ""], ["$0.00 / $12 USD used", ""], ["0% used", ""]]) {
+    const unused = [daily[0], amount, reset];
+    assert.deepEqual(run("claude", [panel([week, duet, unused])], { labels }), [week, duet, unused]);
+    // A second card with the same name still makes both doubtful.
+    for (const rows of [[unused, daily], [daily, unused], [unused, unused]]) {
+      assert.equal(run("claude", [panel(rows)], { labels: [daily[0]] }), null);
+    }
+  }
+  for (const amount of ["$0.01 / $12 USD used", "0.01% used", "$0 / $0 USD used", "0", ""]) {
+    assert.equal(run("claude", [panel([week, duet, [daily[0], amount, ""]])], { labels }), null);
+  }
+});
+
 test("exact URL, top frame and completed document are mandatory throughout", () => {
   for (const href of [urls.openai, urls.claude + "/", urls.claude + "?x", urls.claude + "#a",
     "https://claude.ai.example/new", "http://claude.ai/new"]) {

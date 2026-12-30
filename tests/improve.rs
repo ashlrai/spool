@@ -2015,10 +2015,11 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
 fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
     let theirs = "def value():\n    return 0 * 7\n";
     for (whole, lost, runs, tidied) in [
-        ("import a, b, c, d", "a", 1, 3),
-        // Together they fail. One is found, and the others pass without it.
-        // Only the change after it is put in order again, not the one before.
-        ("import a, b, c, d\nassert c.value() == 0", "ac", 2, 4),
+        // Only what clashes is made again, so all of it is put in order once.
+        ("import a, b, c, d", "a", 1, 1),
+        // Together they fail. A few states of the branch tell with which one, and the others
+        // pass without it.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 3, 2),
     ] {
         let f = four_meet(theirs, whole);
         assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
@@ -2030,6 +2031,82 @@ fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
         assert_eq!(said.matches("Left-out: ").count(), lost.len(), "{said}");
         assert_eq!((f.counted("passed"), f.counted("tidied")), (runs, tidied));
     }
+}
+
+/// The loop landed these changes, each a file of its own, and none of them is in the project yet.
+fn landed_before(f: &Factory, names: &[String]) {
+    let mut all = String::new();
+    for (n, name) in names.iter().enumerate() {
+        let said = format!("Add {name}\n\nSpool-Job: job-{n}\n");
+        all += &format!(
+            "commit refs/heads/spool/improve\ncommitter Op <op@localhost> {n} +0000\ndata {}\n{said}",
+            said.len()
+        );
+        if n == 0 {
+            all += &format!("from {}\n", f.git(&["rev-parse", "main"]));
+        }
+        all += &format!("M 100644 inline {name}.py\ndata 2\n1\n");
+    }
+    fs::write(f.root().join("changes"), all).unwrap();
+    let import = Command::new("git")
+        .current_dir(f.root().join("app"))
+        .args(["fast-import", "--quiet"])
+        .stdin(fs::File::open(f.root().join("changes")).unwrap())
+        .status();
+    assert!(import.unwrap().success());
+}
+
+#[test]
+fn what_fails_with_the_newest_commits_is_found_without_making_a_long_branch_again() {
+    let f = Factory::new();
+    let many = |name: &str| (0..40).map(|n| format!("{name}{n}")).collect::<Vec<_>>();
+    let one = |name: &str| vec![name.to_owned()];
+    let all = [
+        one("left"),
+        many("before"),
+        one("bad"),
+        one("right"),
+        many("after"),
+    ]
+    .concat();
+    landed_before(&f, &all);
+    // Somebody forbids one of them, and two others together.
+    let whole = "from os.path import exists\nopen(RAN, 'a').write('x')\nassert not exists('bad.py')\n\
+        assert not (exists('left.py') and exists('right.py'))\n";
+    let whole = whole.replace("RAN", &format!("{:?}", f.root().join("ran")));
+    fs::write(f.root().join("app/whole.py"), whole).unwrap();
+    f.commit("By somebody else");
+    let objects = || {
+        let count = f.git(&["count-objects"]);
+        count.split(' ').next().unwrap().parse::<usize>().unwrap()
+    };
+    let before = objects();
+    f.pass();
+    // Not a commit and its files for each of the 83 changes, and no run for each either.
+    let (new, runs) = (objects() - before, f.counted("ran"));
+    assert!(new < 170 && runs < 83, "{new} {runs}");
+    let there = f.git(&["ls-tree", "--name-only", "spool/improve"]);
+    let gone = |name: &&String| !there.lines().any(|line| line == format!("{name}.py"));
+    assert_eq!(
+        all.iter().filter(gone).collect::<Vec<_>>(),
+        ["left", "bad", "right"]
+    );
+    let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+    assert!(
+        said.starts_with("Merge the project's latest commits\n"),
+        "{said}"
+    );
+    assert_eq!(said.matches("Left-out: ").count(), 3);
+
+    // Nobody is to blame for what fails without them.
+    fs::write(f.root().join("app/whole.py"), "assert False\n").unwrap();
+    f.commit("By somebody else again");
+    let (before, head) = (objects(), f.git(&["rev-parse", "spool/improve"]));
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("fail its own checks: whole"), "{said}");
+    assert!(objects() - before < 10);
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), head);
 }
 
 const LONG: &str = "def mean(rows):\n    total = 0\n    for row in rows:\n        total += row\n    return total / len(rows)\n";
@@ -2140,6 +2217,14 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let noted = f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
     assert_eq!(noted, json!({"version":1,"noted":"mean","waiting":1}));
+    // The plan shows the request that comes, and leaves the idea for it.
+    f.json(&["improve", "idea", "mean", "Skip rows that are empty."]);
+    for _ in 0..2 {
+        let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+        let goal = plan["next"][0]["goal"].as_str().unwrap();
+        assert!(goal.contains("Skip rows that are None."), "{goal}");
+        assert_eq!(f.json(&["improve", "status"])["waiting"], 2);
+    }
     f.pass();
     f.json(&["queue", "work", "--live"]);
     let asked = f.asked(false);
@@ -4572,7 +4657,7 @@ fn a_loop_that_takes_issues_stays_for_the_next_one() {
 }
 
 #[test]
-fn a_queued_proof_has_time_for_three_test_runs() {
+fn a_queued_proof_has_time_for_four_test_runs() {
     let f = Factory::new();
     f.pass();
     f.pass();
@@ -4581,7 +4666,7 @@ fn a_queued_proof_has_time_for_three_test_runs() {
     assert!(jobs.next().is_none());
     let mission: Value =
         serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
-    assert_eq!(mission["timeout_ms"], 90_000, "{mission}");
+    assert_eq!(mission["timeout_ms"], 120_000, "{mission}");
 }
 
 #[test]
@@ -4818,13 +4903,14 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
     let (alone, within) = ("test --locked --test one -- new", format!("{whole} -- new"));
     let new = |word: &str| format!("{OLD}#[test]\nfn new() {{ {word} }}\n");
     for (code, test, text, said, built) in [
-        // The rest of the project has nothing to say about the new test.
+        // The rest of the project has nothing to say about the new test. Only that one has to
+        // fail twice.
         (
             "sum mean",
             "tests/one.rs",
             new("mean"),
             "proven",
-            vec![alone],
+            vec![alone, alone],
         ),
         // A test inside the crate is in none of the named test programs.
         (
@@ -4832,7 +4918,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "src/inner.rs",
             new("mean"),
             "proven",
-            vec![&within],
+            vec![&within, &within],
         ),
         // It passes without the change, and so does everything else.
         (
@@ -4848,7 +4934,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum").replace("helper() { sum", "helper() { mean"),
             "proven",
-            vec![alone, whole],
+            vec![alone, whole, whole],
         ),
         (
             "sum",

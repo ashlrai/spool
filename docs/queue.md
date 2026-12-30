@@ -146,12 +146,13 @@ ended, so the account stays taken as long as the call may last. Tests that run j
 finish first, and if they pass, the job is done after all.
 
 A job that was too large for every worker can have been split into smaller ones, such as
-`ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
-as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
-that nothing counts twice. Together they stay within the budget of the job: each may spend an
-equal share, and the last one, which runs your checks, what they leave. A job whose budget does
-not pay for one call each is not split, and says so. The check of a smaller one only says that
-it changed something, so `spool queue land` takes the whole job, never one of these.
+`ID-s1`. They are cancelled and put back together with it, and a note for it and
+`spool queue first` reach them too. `spool queue status ID` lists them as `parts`, with what
+each has used. In the list of all jobs that stands with them alone, so that nothing counts
+twice. Together they stay within the budget of the job: each may spend an equal share, and the
+last one, which runs your checks, what they leave. A job whose budget does not pay for one call
+each is not split, and says so. The check of a smaller one only says that it changed something,
+so `spool queue land` takes the whole job, never one of these.
 
 ### Take over a local queue
 
@@ -182,7 +183,7 @@ Spool starts each of them again when it ends, after a crash and when you sign in
 works for every command that can run for long, `remote serve` too. A command goes by its
 first word, and `queue schedule` by `schedule`. To keep two of a kind, name one: `spool
 service start --name nights` and then the command. The same name again replaces what it
-stood for.
+stood for. A queue takes its new options at once, and jobs that run already finish beside it.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
 of a round each agent finishes the call it is at, and the next round goes on with its job.
@@ -309,10 +310,11 @@ without words of your own:
 spool queue revise empty-mean --id empty-mean-3 --pull 12
 ```
 
-The agent hears which checks failed on its newest commit, and each review comment that is
-still open, with the file and line. Only comments on files of the job count, and only by
-owners, members and collaborators of the project. `pull` in the answer says how many went
-along and how many did not. Spool reads this with GitHub's `gh`. It answers nobody there.
+The agent hears which checks failed on its newest commit, what a reviewer who still asks for
+changes says about the whole change, and each review comment that is still open, with the file
+and line. Only comments on files of the job count, and only owners, members and collaborators
+of the project are heard. `pull` in the answer says how many went along and how many did not.
+Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
 note. There, it can also have notes on lines of the change, on the `new` side or the `old`:
@@ -358,6 +360,9 @@ pass there.
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
+
+A change that you [sent back](#send-a-patch-back) needs no other branch. The new job takes
+the place of the first one there, and what only the first one changed goes back to how it was.
 
 When more jobs are done, run it again. It takes in your newest commits first and
 skips what is there. `--onto` names another branch or commit to start from. A job
@@ -548,7 +553,8 @@ None of this moves a job past a limit, to a paid API you did not allow or from a
 [model of your own](all-in.md#models-of-your-own). Spool leaves out what says nothing about
 an agent: a used-up plan, a refusal, an unknown end, a job with a note or one you sent
 back, and an attempt that already had help from a failed check. An agent counts by its name
-and model. A new model begins anew, another limit in the pool changes nothing. An agent
+and model, and a model that Spool picked for a job counts as picked, whatever its tool says
+it used. A new model begins anew, another limit in the pool changes nothing. An agent
 that got the longer jobs of a `family` still looks slower than it is.
 
 **Why** in `spool queue status ID` says what decided, with the model and its effort: what

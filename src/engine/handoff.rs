@@ -590,6 +590,7 @@ impl Engine<'_> {
             let mut first = !flexible;
             loop {
                 if std::mem::take(&mut first) || self.books()?.stage_at(pool, keys, now()).is_ok() {
+                    attempt.take_turn(&rec.id)?;
                     let handoff = handoff.clone();
                     let how = Dispatch::Writer {
                         action: name,

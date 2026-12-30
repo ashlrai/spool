@@ -174,12 +174,23 @@ pub(crate) struct Try {
     job: String,
     family: String,
     way: String,
-    pub(crate) at: u64,
+    at: u64,
     pub(crate) ms: u64,
     passed: bool,
+    /// When its last call was over. `at` is after the check, which can take longer than the
+    /// agent did and takes nothing of a plan. An older Spool did not write it down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended: Option<u64>,
     /// At API prices, whoever pays. Missing where a call of it has no price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) micro_usd: Option<u64>,
+}
+
+impl Try {
+    /// When its agent was done, and for how many milliseconds it had worked.
+    pub(crate) fn worked(&self) -> (u64, u64) {
+        (self.ended.unwrap_or(self.at), self.ms)
+    }
 }
 
 /// Whom each action asks, by worker, model and effort. What is known about them
@@ -195,12 +206,13 @@ pub(crate) fn ways(pool: &Pool, ledger: &Ledger) -> Map<String> {
 }
 
 /// What each action needed that had its turn before the first check: the time of
-/// all its calls in this job, and whether the job ended well with its change. Who
-/// was asked only later had the help of that check, and a job with a note or an
-/// earlier change that of the operator, so neither counts. A quota pause, a
-/// question, a declined call and one whose end is unknown say nothing about an agent.
-fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
-    let mut found: Vec<(&str, u64, bool)> = vec![];
+/// all its calls in this job, whether the job ended well with its change, and when
+/// the last of these calls was over. Who was asked only later had the help of that
+/// check, and a job with a note or an earlier change that of the operator, so neither
+/// counts. A quota pause, a question, a declined call and one whose end is unknown say
+/// nothing about an agent.
+fn needed(rec: &Record) -> Vec<(&str, u64, bool, Option<u64>)> {
+    let mut found: Vec<(&str, u64, bool, Option<u64>)> = vec![];
     let (mut step, mut action) = (None, rec.action.as_str());
     let (mut calls, mut checked) = (false, false);
     for e in &rec.events {
@@ -220,16 +232,16 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
             }
             "quota_paused" | "dispatch_declined" | "unknown" | "asked" => calls = false,
             "joined" if std::mem::take(&mut calls) => {
-                let ms = d["elapsed_ms"].as_u64().unwrap_or(0);
+                let (ms, at) = (d["elapsed_ms"].as_u64().unwrap_or(0), e["at"].as_u64());
                 match found.iter_mut().find(|(id, ..)| *id == action) {
-                    Some((_, all, _)) => *all = all.saturating_add(ms),
-                    None if !checked => found.push((action, ms, false)),
+                    Some((_, all, _, ended)) => (*all, *ended) = (all.saturating_add(ms), at),
+                    None if !checked => found.push((action, ms, false, at)),
                     None => {}
                 }
             }
             "check" => {
                 checked = true;
-                for (id, _, passed) in &mut found {
+                for (id, _, passed, _) in &mut found {
                     *passed = *id == action && d["passed"] == true;
                 }
             }
@@ -271,15 +283,28 @@ fn add(state: &Path, lines: &[Line]) -> Result<()> {
 /// Remember how a finished job went.
 pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
     let (asked, _) = calls(rec, &engine.state.join("runs").join(&rec.id), false);
-    let tries = needed(rec).into_iter().filter_map(|(action, ms, passed)| {
+    let found = needed(rec).into_iter();
+    let tries = found.filter_map(|(action, ms, passed, ended)| {
         let action = engine.pool.actions.get(action)?;
         let own = asked
             .iter()
             .filter(|call| workers(action).any(|id| *id == call.worker));
-        // It counts for the model that really answered, as the call's own event says.
+        // What was picked for a call counts for just that, whatever the tool says it did, or
+        // somebody would try it for ever. Without a pick it counts for what really answered.
+        // Some tools do not say which one. Then its effort is a part of its name all the same.
         let names = workers(action).map(|id| {
-            let mut calls = rec.events.iter().rev().map(|e| &e["detail"]);
-            let call = calls.find(|d| d["worker"] == **id && !d["model"].is_null());
+            let calls = rec.events.iter().rev().map(|e| &e["detail"]);
+            let to = |d: &&Value| {
+                let to = d["workers"].as_array();
+                to.is_some_and(|to| to.contains(&json!(id)))
+            };
+            let picked = calls.clone().find(to).map(|d| &d["picked"][id]);
+            let mut own = calls.filter(|d| d["worker"] == **id);
+            let any = |d: &&Value| !d["effort"].is_null() || !d["fast"].is_null();
+            let call = picked
+                .filter(|picked| !picked.is_null())
+                .or_else(|| own.clone().find(|d| !d["model"].is_null()))
+                .or_else(|| own.find(any));
             name::way(id, call.unwrap_or(&Value::Null))
         });
         Some(Line::Try(Try {
@@ -289,6 +314,7 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
             at: now(),
             ms,
             passed,
+            ended,
             micro_usd: own
                 .map(|call| call.bill.micro_usd)
                 .reduce(|sum, more| Some(sum? + more?))
@@ -424,6 +450,7 @@ impl History {
                     at,
                     ms,
                     passed: true,
+                    ended: None,
                     micro_usd: None,
                 }));
             }
@@ -906,7 +933,7 @@ mod tests {
             let rec = run("a", json!([&first, more].concat()));
             let found = needed(&rec).into_iter();
             found
-                .map(|(id, ms, passed)| (id.into(), ms, passed))
+                .map(|(id, ms, passed, _)| (id.into(), ms, passed))
                 .collect()
         };
         let both = |a: (u64, bool), b: (u64, bool)| {
@@ -949,6 +976,7 @@ mod tests {
                 at: *at,
                 ms: *ms,
                 passed: *passed,
+                ended: None,
                 micro_usd: None,
             }));
         }
@@ -977,6 +1005,7 @@ mod tests {
                 at,
                 ms: 180_000,
                 passed: true,
+                ended: None,
                 micro_usd: None,
             })
         };
@@ -1066,6 +1095,36 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_whose_model_nobody_knows_is_found_by_its_effort() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::create_dir(temp.path().join("queue"))?;
+        let mut pool = accounts();
+        let fast = pool.resources.get_mut("fast").unwrap();
+        fast.command.extend(["--effort".into(), "high".into()]);
+        let mut said = json!({"worker":"fast"});
+        name::note(&mut said, fast, &[], &Ledger::default());
+        assert_eq!(
+            (&said["model"], &said["effort"]),
+            (&json!(null), &json!("high"))
+        );
+        let events = json!([
+            event("dispatch", 1, json!({"step":1})),
+            event("reply", 1, said),
+            event("joined", 1, json!({"elapsed_ms":1000})),
+            event("check", 1, json!({"passed":false})),
+        ]);
+        deciding_in(temp.path(), &pool, |engine| {
+            keep(engine, "one", &run("fast", events))
+        })?;
+        let mut history = History::default();
+        history.refresh(temp.path())?;
+        let way = &ways(&pool, &Ledger::default())["fast"];
+        assert_eq!(way, "fast high");
+        assert_eq!(history.recent(FAMILY, way, now()).jobs, 1);
+        Ok(())
+    }
+
+    #[test]
     fn a_job_keeps_what_all_calls_of_an_agent_cost() -> Result<()> {
         let temp = tempfile::tempdir()?;
         fs::create_dir(temp.path().join("queue"))?;
@@ -1120,6 +1179,29 @@ mod tests {
     }
 
     #[test]
+    fn a_job_keeps_when_its_agent_was_done_and_not_only_its_check() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::create_dir(temp.path().join("queue"))?;
+        let joined = |at: u64| event("joined", at, json!({"elapsed_ms":4000}));
+        let dispatch = |at: u64, step: u8| event("dispatch", at, json!({"step":step}));
+        let check = |at: u64, passed: bool| event("check", at, json!({"passed":passed}));
+        let once = json!([dispatch(6, 1), joined(10), check(30, true)]);
+        let twice = [
+            [dispatch(6, 1), joined(10), check(30, false)],
+            [dispatch(31, 2), joined(35), check(55, true)],
+        ];
+        deciding_in(temp.path(), &accounts(), |engine| {
+            keep(engine, "once", &run("fast", once))?;
+            keep(engine, "twice", &run("fast", json!(twice.concat())))
+        })?;
+        let text = fs::read_to_string(temp.path().join(FILE))?;
+        let lines = text.lines().map(serde_json::from_str::<Value>);
+        let ended: Vec<_> = lines.map(|line| line.unwrap()["ended"].as_u64()).collect();
+        assert_eq!(ended, [Some(10), Some(35)]);
+        Ok(())
+    }
+
+    #[test]
     fn the_jobs_of_an_account_are_whole_since_the_time_it_says() {
         let job = |way: &str, n: usize, at: u64| {
             Line::Try(Try {
@@ -1129,6 +1211,7 @@ mod tests {
                 at,
                 ms: 1,
                 passed: true,
+                ended: None,
                 micro_usd: None,
             })
         };
@@ -1302,6 +1385,7 @@ mod tests {
                     at: AT,
                     ms: seconds * 1000,
                     passed: n < *good,
+                    ended: None,
                     micro_usd: Some(*price).filter(|n| *n > 0),
                 }));
             }
@@ -1470,6 +1554,7 @@ mod tests {
                 at,
                 ms: 1,
                 passed,
+                ended: None,
                 micro_usd: None,
             })
         };
@@ -1576,6 +1661,64 @@ mod tests {
         assert_eq!(tries(&pool, &[known], &none, job), None, "that costs extra");
         pool.groups.get_mut("fast").unwrap().billing = "local".into();
         assert_eq!(tries(&pool, &[known], &none, job), None, "a plan goes on");
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_model_is_left_or_taken_after_its_tries_whatever_the_tool_says() -> Result<()> {
+        let mut pool = accounts();
+        pool.resources.get_mut("fast").unwrap().command =
+            ["worker.py", "grok"].map(str::to_owned).to_vec();
+        // This list names no efforts, so a call asks for the model alone.
+        let model = |id: &str| json!({"model":id});
+        let listed = json!({"grok":{"at":1,"models":{"grok-4.7":model("grok-4.7"),
+            "grok-4.6":model("grok-4.6"),"default":model("grok-4.7")}}});
+        let ledger = Ledger {
+            listed: serde_json::from_value(listed)?,
+            ..Default::default()
+        };
+        let own = |effort: &str| json!([{"from":"settings","effort":effort}]);
+        let other = json!([{"from":"tool","model":"grok-4.7"}]);
+        for said in [json!([]), own("high"), own("low"), other] {
+            let said: Vec<name::Said> = serde_json::from_value(said)?;
+            for passed in [false, true] {
+                let temp = tempfile::tempdir()?;
+                fs::create_dir(temp.path().join("queue"))?;
+                let mut history = results(&[("fast grok-4.7 high", 9, 9, 30)]);
+                let open = pick::open(&pool, &ledger, AT);
+                let mut tries = 0;
+                deciding_in(temp.path(), &pool, |engine| {
+                    for job in (0..2000)
+                        .map(|n| format!("job-{n}"))
+                        .filter(|job| drawn(job))
+                    {
+                        let new = history.untried(engine, &open, &Map::new(), &ledger, &job, AT);
+                        let Some((action, tried, _)) = new else {
+                            continue;
+                        };
+                        let mut sent = json!({"step":1,"workers":[&action]});
+                        crate::models::annotate(&tried, [&action].into_iter(), &mut sent);
+                        let mut reply = json!({"worker":&action});
+                        name::note(&mut reply, &tried.resources[&action], &said, &ledger);
+                        let events = json!([
+                            event("dispatch", 1, sent),
+                            event("reply", 1, reply),
+                            event("joined", 1, json!({"elapsed_ms":10_000})),
+                            event("check", 1, json!({"passed":passed})),
+                        ]);
+                        keep(engine, &job, &run(&action, events))?;
+                        tries += 1;
+                        history.refresh(temp.path())?;
+                    }
+                    Ok(())
+                })?;
+                assert_eq!(tries, if passed { TRIED } else { ENOUGH }, "{said:?}");
+                let picked = history.picked(&pool, &open, &ledger, FAMILY, (AT, true));
+                let model = if passed { "grok-4.6" } else { "grok-4.7" };
+                let way = &ways(&picked, &ledger)["fast"];
+                assert_eq!(way, &format!("fast {model} high"), "{said:?}");
+            }
+        }
         Ok(())
     }
 

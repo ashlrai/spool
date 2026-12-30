@@ -340,8 +340,8 @@ impl News {
             if !page.ok {
                 continue;
             }
-            let site = fixed_host(&id);
-            feed.url = safe_link(page.url, site.as_deref());
+            let sites = sites(&id);
+            feed.url = safe_link(page.url, &sites);
             let since = feed.since(at);
             feed.read_at = at;
             let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
@@ -388,7 +388,7 @@ impl News {
                         // Copied into goals later, where no reader's check applies.
                         title,
                         at: row_at,
-                        url: safe_link(row.url, site.as_deref()),
+                        url: safe_link(row.url, &sites),
                         text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
@@ -579,8 +579,8 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
                 .chars()
                 .filter(|c| !hidden(*c))
                 .collect();
-            let site = fixed_host(id);
-            let url = safe_link(page.url.clone(), site.as_deref());
+            let sites = sites(id);
+            let url = safe_link(page.url.clone(), &sites);
             Some(json!({"name":name,"why":why,"url":url}))
         })
         .collect();
@@ -653,21 +653,26 @@ fn domain(host: &str) -> &str {
     &host[host.len() - tld.len() - name.len() - 1..]
 }
 
-fn fixed_host(id: &str) -> Option<String> {
-    for line in SCRIPT.lines() {
-        let mut parts = line.split('"');
-        if parts.next() == Some("    ") && parts.next() == Some(id) && parts.next() == Some(": ") {
-            return host(parts.next()?).map(|host| host.to_owned());
-        }
-    }
-    None
+/// The hosts of a source: where its page is, and where that may link besides.
+fn sites(id: &str) -> Vec<&'static str> {
+    let named = format!("\"{id}\": \"");
+    let named = SCRIPT.split(&named).skip(1);
+    named
+        .filter_map(|rest| rest.split('"').next())
+        .map(|page| match host(page).unwrap_or(page) {
+            // It only has the files. People read them on GitHub itself.
+            "raw.githubusercontent.com" => "github.com",
+            host => host,
+        })
+        .collect()
 }
 
-fn safe_link(url: String, site: Option<&str>) -> String {
+fn safe_link(url: String, sites: &[&str]) -> String {
     let url = safe_url(url);
-    let same_site = host(&url)
-        .zip(site)
-        .is_some_and(|(a, b)| domain(a).eq_ignore_ascii_case(domain(b)));
+    let same_site = host(&url).is_some_and(|a| {
+        let same = |b: &&str| domain(a).eq_ignore_ascii_case(domain(b));
+        sites.iter().any(same)
+    });
     if same_site { url } else { String::new() }
 }
 
@@ -1363,6 +1368,41 @@ mod tests {
     }
 
     #[test]
+    fn a_link_stays_that_leads_to_where_the_maker_writes() {
+        for (id, url) in [
+            (
+                "codex",
+                "https://developers.openai.com/codex/changelog/#codex-0990",
+            ),
+            ("codex", "https://learn.chatgpt.com/docs/changelog"),
+            (
+                "copilot-cli",
+                "https://github.com/github/copilot-cli/blob/main/changelog.md",
+            ),
+            (
+                "tauri",
+                "https://github.com/tauri-apps/tauri/blob/dev/crates/tauri/CHANGELOG.md",
+            ),
+            (
+                "ollama",
+                "https://github.com/ollama/ollama/releases/tag/v0.20.1",
+            ),
+            ("glm", "https://docs.z.ai/release-notes/new-released"),
+        ] {
+            assert_eq!(safe_link(url.into(), &sites(id)), url, "{id}");
+            assert_eq!(safe_link("https://evil.example/".into(), &sites(id)), "");
+        }
+        for s in SOURCES {
+            assert_eq!(
+                sites(s.id).len(),
+                1 + usize::from(s.id == "codex"),
+                "{}",
+                s.id
+            );
+        }
+    }
+
+    #[test]
     fn malformed_link_authorities_are_dropped() {
         for bad in [
             "https://evil.example\\.github.com/releases",
@@ -1374,9 +1414,9 @@ mod tests {
             "https://github.com:0/ollama/ollama/releases",
             "https://github.com:65536/ollama/ollama/releases",
         ] {
-            assert_eq!(safe_link(bad.into(), Some("github.com")), "", "{bad}");
+            assert_eq!(safe_link(bad.into(), &["github.com"]), "", "{bad}");
         }
         let ok = "https://github.com:443/ollama/ollama/releases";
-        assert_eq!(safe_link(ok.into(), Some("github.com")), ok);
+        assert_eq!(safe_link(ok.into(), &["github.com"]), ok);
     }
 }

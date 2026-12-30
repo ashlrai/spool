@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, home, soon } from './app'
+import { expect, home, soon, visit } from './app'
 import { calm, demo } from './demo'
 import { answer, createFleet, engine, nativeBridge, neighbour, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
@@ -223,6 +223,12 @@ test('what only a person can do is one press away and waits until it is done',as
   await shots(page,'page')
   await button(page,'See what it needs').click()
   await expect(title(page)).toHaveText('Usage')
+  await place(page,'Home').click()
+  list.entries=[...several,{id:'slow-main-github',kind:'slow',ask:'Look at what keeps your changes waiting.',why:'Checks on GitHub took most of the time.',waiting:0,
+    answers:[{id:'open',label:'See the numbers',open:'analytics',away:false},{id:'go',label:'Leave it',away:true}]}]
+  await pick('Look at what keeps your changes waiting.')
+  await button(page,'See the numbers').click()
+  await expect(title(page)).toHaveText('Analytics')
   await place(page,'Home').click()
   await pick('No agent could finish “Dark colors”. Try again?')
   await expect(button(page,'See what happened')).toBeVisible()
@@ -592,4 +598,60 @@ for(const hasRequest of [false,true])test('a failed snapshot does not claim curr
   await expect(main(page).getByText(unclear,{exact:true})).toHaveCount(0,{timeout:15000})
   await expect(leader.getByText(unclear,{exact:true})).toHaveCount(0,{timeout:15000})
   await expect(main(page).getByText(fresh,{exact:true})).toBeVisible()
+})
+
+test('what somebody writes about one question stays when another of its kind comes, and after a look at another page',async({page,native})=>{
+  await page.clock.install()
+  const like=several.find(e=>e.kind==='failed')!,failed=(job:string,name:string):Entry=>({...like,id:'failed-'+job,job,ask:'No agent could finish “'+name+'”. Try again?',
+    all:{ask:'No agent could finish 2 jobs. Try again?',why:like.why,answers:like.answers.map(a=>({label:a.label,then:a.then??''}))}})
+  const colors=failed('dark-colors','Dark colors'),names=failed('short-names','Short names'),words='Use the palette of the brand book, and keep'
+  const list=await show(page,native,[colors]),box=main(page).getByRole('textbox',{name:'Say what should change'})
+  await button(page,'Say what should change').click()
+  await box.fill(words)
+  list.entries=[colors,names]
+  await soon(page,expect=>expect(place(page,'Home')).toHaveText('Home2 for you'))
+  await expect(title(page)).toHaveText('No agent could finish “Dark colors”. Try again?')
+  await expect(box).toHaveValue(words)
+  await expect(box).toBeFocused()
+  await place(page,'Work').click()
+  // Beside another page it is the same question, with the same words.
+  await expect(page.getByRole('complementary',{name:'Leader'}).getByRole('textbox',{name:'Say what should change'})).toHaveValue(words)
+  await place(page,'Home').click()
+  await expect(box).toHaveValue(words)
+  // What was sent is not there again when the job fails once more.
+  await answer(page,'answer',{version:1,answered:[]})
+  await box.press('Enter')
+  list.entries=[]
+  await soon(page,expect=>expect(main(page).getByText('Nothing needs you.')).toBeVisible())
+  list.entries=[colors]
+  await soon(page,expect=>expect(button(page,'Say what should change')).toBeVisible())
+  await expect(box).toHaveCount(0)
+})
+
+test('a page with a fault leaves the rest of the window as it is',async({page})=>{
+  await demo(page,{...calm,analytics:{version:1,pool_sha256:calm.snapshot.pool_sha256}})
+  await expect(home(page)).toBeVisible()
+  await visit(page,'Analytics')
+  await expect(main(page).getByRole('alert')).toContainText('This part of Spool stopped, because Spool has a fault.')
+  await expect(page.getByLabel('Message the leader')).toBeVisible()
+  await place(page,'Live').click()
+  await expect(main(page).getByRole('heading',{level:1})).toBeVisible()
+  await expect(main(page).getByRole('alert')).toHaveCount(0)
+})
+
+test('an Undo beside an answer says when it fails, and goes out once',async({page,native})=>{
+  await show(page,native,[],{done:[{id:'held-parser-errors',says:'You canceled “Parser errors”.',at:now,undo:true}]})
+  await answer(page,'answer','Another Spool answers right now. Try again in a moment.',true)
+  await button(page,'Undo').click()
+  await expect(page.getByRole('alert')).toContainText('Another Spool answers right now.')
+  await page.evaluate(()=>{
+    const w=window as unknown as {undone:number;answered:()=>void;__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string}})=>unknown}},real=w.__TAURI_INTERNALS__.invoke
+    w.undone=0
+    w.__TAURI_INTERNALS__.invoke=(command,frame)=>frame.request.op==='answer'?(w.undone++,new Promise<void>(done=>{w.answered=done})):real(command,frame)
+  })
+  await button(page,'Undo').click()
+  await expect(button(page,'Undo')).toBeDisabled()
+  await page.evaluate(()=>(window as unknown as {answered:()=>void}).answered())
+  await expect(button(page,'Undo')).toBeEnabled()
+  expect(await page.evaluate(()=>(window as unknown as {undone:number}).undone)).toBe(1)
 })

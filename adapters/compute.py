@@ -173,8 +173,8 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
-    r"serial|uuid|udid|username|user.?name|hostname|computer.?name|registered.?owner|"
-    r"logon|account.?name|product_serial|board_serial|chassis_serial|product_uuid",
+    r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
+    r"serial|uuid|udid|asset.?tag|user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
@@ -184,9 +184,9 @@ BLANK = re.compile(
 
 def label(text, limit=80):
     # A name a person knows. Anything that looks private is dropped whole.
-    if text is None:
+    if not isinstance(text, str):
         return None
-    text = str(text).strip()
+    text = text.strip()
     if len(text.splitlines()) > 1:
         return None
     text = " ".join(text.split())
@@ -353,6 +353,9 @@ def proc(name):
     return lines()
 
 
+FIRST_FIELD = re.compile(r"\S+")
+
+
 def linux_cpu(raw, selected=None):
     # Linux accounts guest time in user/nice. Include steal time as unavailable
     # capacity. I/O wait is idle CPU time, not additional user/system time.
@@ -362,9 +365,11 @@ def linux_cpu(raw, selected=None):
     work = idle = 0
     lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
     for line in lines:
-        parts = line.split()
-        if not parts or parts[0] not in wanted:
+        # A small affinity mask can leave most CPUs outside the sample.
+        match = FIRST_FIELD.search(line)
+        if not match or match[0] not in wanted:
             continue
+        parts = line.split()
         numbers = list(map(int, parts[1:9]))
         if len(numbers) < 4 or min(numbers) < 0:
             return None
@@ -380,8 +385,11 @@ def linux_cpu(raw, selected=None):
 def linux_counters(raw, names, unit, size):
     # Bytes for each name, in order. Stop reading once all are found.
     values = {}
+    names = tuple(names)
     lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
     for line in lines:
+        if not line.lstrip().startswith(names):
+            continue
         parts = line.split()
         if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
             values[parts[0]] = int(parts[1])
@@ -422,7 +430,7 @@ class Linux:
     def __init__(self):
         cpus = optional(lambda: os.sched_getaffinity(0))
         self.threads = len(cpus) if cpus else os.cpu_count()
-        self.selected = cpus if cpus and len(cpus) < (os.cpu_count() or len(cpus)) else None
+        self.selected = cpus if cpus and self.threads != os.cpu_count() else None
         self.page = optional(os.sysconf, "SC_PAGE_SIZE")
 
     def snapshot(self):
@@ -433,16 +441,27 @@ class Linux:
     def memory(self):
         values = optional(lambda: linux_memory(proc("meminfo"))) or linux_memory("")
         signal = memory_signal(values["ram_total_bytes"], values["ram_available_bytes"])
-        stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
-        values["memory_pressure"] = strongest(signal, stalls or "unknown")
+        if signal != "critical":
+            stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
+            signal = strongest(signal, stalls or "unknown")
+        values["memory_pressure"] = signal
         return values
 
     def on_battery(self):
         def told(supply, name):
             return optional(lambda: (supply / name).read_text().strip())
         # The battery of a mouse has the scope Device.
-        return any(told(supply, "type") == "Battery" and told(supply, "status") == "Discharging"
-                   and told(supply, "scope") != "Device" for supply in self.supplies.iterdir())
+        result = False
+        for supply in self.supplies.iterdir():
+            if told(supply, "type") != "Battery":
+                continue
+            status = told(supply, "status")
+            if status in ("Charging", "Full", "Not charging") or told(supply, "scope") == "Device":
+                continue
+            if status == "Discharging":
+                return True
+            result = None
+        return result
 
     def identity(self):
         return linux_identity()
@@ -476,8 +495,10 @@ def mac_memory(total, vm, page_size, swap, level):
 
 def ask(argv):
     # The reply of a system tool. It sees a fixed environment and gets five seconds.
-    return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          timeout=5, env=PROBE_ENV).stdout
+    result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=5, env=PROBE_ENV)
+    result.check_returncode()
+    return result.stdout
 
 
 class Mac:
@@ -633,12 +654,11 @@ class Windows:
             return windows_memory(stats, optional(self.pagefiles))
         fallback = MemoryStatus()
         fallback.length = c.sizeof(fallback)
-        if not optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback)):
-            return dict(ram_total_bytes=None, ram_available_bytes=None,
-                        swap_total_bytes=None, swap_used_bytes=None, memory_pressure="unknown")
-        return dict(ram_total_bytes=fallback.physical, ram_available_bytes=fallback.available,
+        ok = optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback))
+        total, available = (fallback.physical, fallback.available) if ok else (None, None)
+        return dict(ram_total_bytes=total, ram_available_bytes=available,
                     swap_total_bytes=None, swap_used_bytes=None,
-                    memory_pressure=memory_signal(fallback.physical, fallback.available))
+                    memory_pressure=memory_signal(total, available))
 
     def on_battery(self):
         status = (c.c_ubyte * 12)()  # SYSTEM_POWER_STATUS starts with ACLineStatus.
@@ -705,6 +725,20 @@ def disk_fields(machine):
                 disk_available_bytes=room, disk_pressure=storage)
 
 
+def explain(message):
+    # print with file=None would mix the diagnostic into the JSON on stdout.
+    optional(lambda: sys.stderr.write(message + "\n"))
+
+
+# These failures have already been explained on stderr.
+class ReportedValueError(ValueError):
+    pass
+
+
+class ReportedOSError(OSError):
+    pass
+
+
 def sample(machine):
     before = machine.snapshot()
     # Time only the gap between the readings. A slow first reading must not
@@ -724,13 +758,14 @@ def sample(machine):
     if not total or total < 1:
         missing.append("total memory")
     if missing:
-        print(f"Compute sampling could not read {' or '.join(missing)}. "
-              "Check that system counters are readable (such as /proc on Linux) and try again.", file=sys.stderr)
-        raise ValueError
-    memory["ram_total_bytes"] = total
+        explain(f"Compute sampling could not read {' or '.join(missing)}. "
+                "Check that system counters are readable (such as /proc on Linux) and try again.")
+        raise ReportedValueError
     available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
-    if memory.get("memory_pressure") == "unknown":
-        memory["memory_pressure"] = memory_signal(total, available)
+    if memory.get("memory_pressure") == "unknown" or (
+            machine.platform == "linux" and not memory.get("ram_total_bytes")):
+        memory["memory_pressure"] = strongest(memory["memory_pressure"], memory_signal(total, available))
+    memory["ram_total_bytes"] = total
     memory["swap_used_bytes"] = within(memory.get("swap_used_bytes"), memory.get("swap_total_bytes"))
     load = optional(lambda: os.getloadavg()[0]) if machine.platform != "windows" else None
     if load is not None and (not math.isfinite(load) or load < 0):
@@ -765,17 +800,18 @@ def sample(machine):
 
 
 def collect(disk_only=False):
+    # Only Windows needs an instance to read the disk.
     if sys.platform == "darwin":
-        machine = Mac()
+        machine = Mac if disk_only else Mac()
     elif sys.platform == "win32":
         machine = Windows()
     elif sys.platform.startswith("linux"):
-        machine = Linux()
+        machine = Linux if disk_only else Linux()
     else:
         # The fixed reply looks like a failed reading, which invites a retry.
-        print(f"Compute sampling does not support the {sys.platform} system. "
-              "Retrying will not help. Use a macOS, Linux or Windows computer.", file=sys.stderr)
-        raise OSError
+        explain(f"Compute sampling does not support the {sys.platform} system. "
+                "Retrying will not help. Use a macOS, Linux or Windows computer.")
+        raise ReportedOSError
     try:
         return disk_fields(machine) if disk_only else sample(machine)
     finally:
@@ -790,29 +826,34 @@ def spool():
     if len(raw) > 64 * 1024:
         raise ValueError
     record = json.loads(raw)
-    version = next(
-        place.get("version") for place in record["places"].values()
-        if isinstance(place, dict) and place.get("kind") == "cli"
-    )
-    if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
-        return {"spool": version}
+    for place in record["places"].values():
+        if not isinstance(place, dict) or place.get("kind") != "cli":
+            continue
+        version = place.get("version")
+        if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
+            return {"spool": version}
     return {}
 
 
 def main(argv=()):
+    if sys.stdout is None:
+        explain("Compute sampling has no standard output. "
+                "Redirect stdout to a writable file or pipe and try again.")
+        return 1
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
         elif argv:
-            print("Compute sampling does not understand its arguments. "
-                  "Run it with no arguments, or with --disk-only for only disk data.", file=sys.stderr)
-            raise ValueError
+            explain("Compute sampling does not understand its arguments. "
+                    "Run it with no arguments, or with --disk-only for only disk data.")
+            raise ReportedValueError
         else:
             report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
         status = 0
-    except Exception:
-        print("Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr)
+    except Exception as error:
+        if not isinstance(error, (ReportedValueError, ReportedOSError)):
+            explain("Compute sampling failed. Check that system counters are readable and try again.")
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
         print(payload)
@@ -824,7 +865,7 @@ def main(argv=()):
             reason = "the output device is full"
         else:
             reason = "the output is not writable"
-        print(f"Compute sampling could not write its report because {reason}.", file=sys.stderr)
+        explain(f"Compute sampling could not write its report because {reason}.")
         optional(lambda: sys.stdout.close())
         return 1
     return status

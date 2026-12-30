@@ -572,6 +572,17 @@ fn a_login_waits_for_the_person_also_when_an_answer_is_lost() {
     assert!(error.contains("in a minute"), "{error}");
 }
 
+#[test]
+fn whoever_never_signed_in_reads_only_how_to() {
+    let factory = Factory::new();
+    for args in [&["status"][..], &["link"]] {
+        let out = factory.spool("http://127.0.0.1:9", args);
+        assert_eq!(out.status.code(), Some(2));
+        let said: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(said["error"], "sign in with `spool cloud login` first");
+    }
+}
+
 /// A computer that is signed in and has an ID.
 fn signed_in() -> Factory {
     let factory = Factory::new();

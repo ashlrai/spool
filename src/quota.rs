@@ -332,6 +332,20 @@ impl Counter {
                 .all(|&(time, _)| time.checked_add(seconds).is_some_and(|end| end <= at))
     }
 
+    /// Whether its numbers hold at this time. A clock that was ahead for a while leaves
+    /// later ones, and what was used then counts all the same. Only in a period that has
+    /// not begun it says nothing about this one.
+    fn goes_on(&self, at: u64) -> bool {
+        if self.last_at <= at {
+            return true;
+        }
+        match self.window {
+            Window::Rolling { seconds, .. } => self.last_at - at < seconds,
+            Window::Observed { .. } => true,
+            window => window.period(at).is_ok_and(|(_, end)| self.last_at < end),
+        }
+    }
+
     /// Brings `used` in line with a credit that has changed.
     fn follow(&mut self, at: u64) {
         let limit = self.window.limit();
@@ -407,10 +421,7 @@ impl Usage {
                 "window {id} schedule changed; restore {} in the pool to keep its usage",
                 json!(counter.window.with_limit(window.limit()))
             );
-            ensure!(
-                counter.last_at <= at,
-                "clock moved backwards for window {id}"
-            );
+            ensure!(counter.goes_on(at), "clock moved backwards for window {id}");
             let observed = matches!(window, Window::Observed { .. });
             ensure!(
                 observed == counter.observation.is_some()
@@ -532,7 +543,7 @@ impl Usage {
             }
             let o = last.with_context(|| format!("missing observation for {id}"))?;
             ensure!(
-                estimate || at - o.observed_at < max_age_seconds && at < o.reset_at,
+                estimate || at.abs_diff(o.observed_at) < max_age_seconds && at < o.reset_at,
                 "stale observation for {id}"
             );
             reset_at = Some(o.reset_at);
@@ -720,6 +731,8 @@ impl Usage {
                 grant: None,
                 credit: None,
             });
+            // Times in a counter only go up, so nothing is free again too early.
+            let at = at.max(counter.last_at);
             counter.window = window;
             counter.last_at = at;
             counter.used = balance.used + units;
@@ -768,6 +781,13 @@ impl Usage {
             Window::Observed { .. } => balance.reset_at.or_else(|| at.checked_add(WEEK)),
             _ => balance.reset_at,
         }
+    }
+
+    /// Whether somebody read this limit since it last started over. Work can go on without
+    /// that if it is estimated.
+    pub(crate) fn read_since_reset(&self, pool: &Pool, id: &str, at: u64) -> bool {
+        let last = self.0.get(id).and_then(|counter| counter.observation);
+        !estimates(pool, id) || last.is_some_and(|last| at < last.reset_at)
     }
 
     pub fn priority(&self, pool: &Pool, key: &str, at: u64) -> Option<u64> {

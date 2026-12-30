@@ -997,6 +997,37 @@ fn native_rows_update_only_bound_windows_and_withdraw_unreliable_readings() {
     assert!(!fs::read_to_string(f.ledger()).unwrap().contains("PRIVATE_"));
 }
 
+/// Claude Duet's 24 hours start with the first use. Until then the page names no end for
+/// them, and the week beside them still counts.
+#[test]
+fn a_day_of_duet_that_nobody_used_yet_leaves_claude_its_week() {
+    let f = Reader::registered();
+    let at = now() - 8;
+    let reset = if at % 86400 < 43200 {
+        "Resets at 6:00 PM"
+    } else {
+        "Resets at 6:00 AM"
+    };
+    let page = |at, used, end| {
+        let day = [json!("24-hour limit"), json!(used), json!(end)];
+        report("claude", at, json!([["This week", "38% used", reset], day]))
+    };
+    for (seconds, used, end, left) in [
+        (0, "$0.00 / $10.00 USD used", "", 100),
+        // The end that stands in moves along until somebody uses it.
+        (2, "$0.00 / $10.00 USD used", "", 100),
+        (4, "$3.00 / $10.00 USD used", reset, 70),
+    ] {
+        f.message(page(at + seconds, used, end), true);
+        let windows = &f.cli(&["usage"], 0)["windows"];
+        assert_eq!(windows["c-week"]["remaining"], 62);
+        assert_eq!(windows["c-day"]["remaining"], left);
+    }
+    // One that was used has an end, so this page was not read right.
+    f.message(page(at + 6, "$3.00 / $10.00 USD used", ""), false);
+    assert_eq!(f.cli(&["usage"], 0)["windows"]["c-day"]["remaining"], 0);
+}
+
 #[test]
 fn a_reset_without_a_zone_needs_the_time_zone_of_this_computer() {
     let f = Reader::new();

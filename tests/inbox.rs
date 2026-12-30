@@ -62,10 +62,18 @@ if 'fleet.json' in files:
         body['do'] = json.loads((root/'steps').read_text())
     print(json.dumps(dict(brief='Said.', edits={'answer.json': json.dumps(body)})))
     raise SystemExit(0)
-says = root/'says'
+# Two calls at once each take a line of their own.
+says, mine = root/'says', root/'says.lock'
+while True:
+    try:
+        mine.mkdir()
+        break
+    except OSError:
+        time.sleep(0.01)
 lines = says.read_text(encoding='utf-8').splitlines() if says.exists() else []
 if lines:
     says.write_text('\n'.join(lines[1:]), encoding='utf-8')
+mine.rmdir()
 if lines and lines[0] == 'lost':
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)

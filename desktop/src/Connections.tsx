@@ -8,7 +8,7 @@ import { readable } from './MacAccess'
 import { absolute, count, elapsed, pretty, ownName } from './model'
 import { Providers, type ProviderReport } from './Providers'
 import type { Snapshot } from './types'
-import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog } from './ui'
+import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog, usePressOutside } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import { AccessMatrix, signInsAnswer, type AccessReport } from './AccessMatrix'
@@ -242,7 +242,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
   function leave(action:()=>void){close();action()}
   return <dialog ref={dialog} className="cnSheet" aria-label={row.name+' details'}
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}
-    onClick={e=>{if(e.target===e.currentTarget)close()}}>
+    {...usePressOutside(close)}>
     <div className="modalContent">
       <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={24}/><span>{row.name}</span></h2>
         <IconButton text="Close" icon={X} run={close}/>
