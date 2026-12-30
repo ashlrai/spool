@@ -460,6 +460,16 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
         used = [step["used"] for step in map(json.loads, done.stderr.splitlines()[:-1]) if "used" in step]
         self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
 
+    def test_a_claude_rate_limit_needs_no_result_text(self):
+        do = """
+limit = dict(status="rejected", rateLimitType="five_hour", resetsAt=1234)
+print(json.dumps(dict(type="rate_limit_event", rate_limit_info=limit)))
+print(json.dumps(dict(type="assistant", error="rate_limit", message=dict(content=[]))))
+print(json.dumps(dict(type="result", subtype="error_during_execution", is_error=True)))
+sys.exit(1)
+"""
+        self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
             with self.subTest(agent):
