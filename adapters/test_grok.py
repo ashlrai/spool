@@ -88,7 +88,7 @@ class GrokTests(unittest.TestCase):
 import json,os,sys
 assert not set(os.environ)&{'GROK_BUILD_API_KEY','XAI_API_KEY','CLOAK','NODE_OPTIONS'}
 commands={
- ("--version",):"grok 1.0.116 (d45bc0d81417)",
+ ("--version",):"grok 1.0.116 (d45bc0d81417) [stable]",
  ("--help",):"  usage    Print your plan's usage limit",
  ("usage","--help"):"  --json   Print plan JSON",
  ("usage","--json"):json.dumps({"private":"SYNTHETIC_PRIVATE_VALUE","used_percent":0}),

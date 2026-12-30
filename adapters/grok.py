@@ -311,7 +311,7 @@ def inventory(usage):
                 return local_command(binary, args, cwd, env, deadline)
 
             version = re.fullmatch(
-                rb"grok ([0-9]{1,6}(?:\.[0-9]{1,6}){2})(?: \([a-f0-9]{7,40}\))?",
+                rb"grok ([0-9]{1,6}(?:\.[0-9]{1,6}){2})(?: \([a-f0-9]{7,40}\))?(?: \[[a-z]+\])?",
                 run("--version").strip(),
             )
             if not version:
