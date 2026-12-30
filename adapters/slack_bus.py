@@ -164,8 +164,10 @@ def identity(token, workspace, labels=None):
     return user
 
 
-def connected(token, workspace, target, labels=None, *, posting=False):
+def connected(token, workspace, target, labels=None, *, posting=False, expected=None):
     user = identity(token, workspace, labels)
+    if expected is not None:
+        check(user == expected, "different_sender")
     response = api(token, "conversations.info", {"channel": target})
     info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
@@ -205,7 +207,7 @@ def pending_sender(packet, token, labels=None, expected=None):
     check(isinstance(key, str) and re.fullmatch(SCOPE, key), "sender_unbound")
     if expected is not None:
         check(sender_key(packet, expected) == key, "different_sender")
-    user = connected(token, packet["workspace"], packet["target"], labels)
+    user = connected(token, packet["workspace"], packet["target"], labels, expected=expected)
     check(user == expected if expected is not None else sender_key(packet, user) == key,
           "different_sender")
     return user
@@ -338,7 +340,7 @@ def publish(local, token, msg, digest, sender):
     thread = preview.get("thread")
     check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
-    user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
+    user, floor = connected(token, preview["workspace"], preview["target"], posting=True, expected=sender)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
     packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)

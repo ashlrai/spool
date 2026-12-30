@@ -741,6 +741,21 @@ class SlackTests(unittest.TestCase):
                     bus.reconcile(local, TOKEN, "issue", packet["expect"], "1700000006.000000", f"U{n:010d}")
             self.assertEqual(api.call_count, 0)
 
+    def test_mismatched_token_sender_holds_before_checking_the_channel(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=1700000005, thread=None,
+                      sender_sha256=bus.sender_key(
+                          dict(ROUTE, pool_sha256="0" * 64, id="issue"), USER))
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw: packet)
+        with patch.object(bus, "api", return_value={"team_id": ROUTE["workspace"], "user_id": "U9999999999"}) as api:
+            with self.assertRaisesRegex(bus.Hold, "different_sender"):
+                bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+            self.assertEqual([call.args[1] for call in api.call_args_list], ["auth.test"])
+            api.reset_mock()
+            with self.assertRaisesRegex(bus.Hold, "different_sender"):
+                bus.reconcile(local, TOKEN, "issue", packet["expect"], "1700000006.000000", USER)
+            self.assertEqual([call.args[1] for call in api.call_args_list], ["auth.test"])
+
     def test_malformed_sender_holds_before_calling_slack(self):
         stamp = "1700000001.000000"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
