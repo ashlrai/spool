@@ -716,6 +716,8 @@ def fetch(provider, timeout, *, want_models=True):
 
 class AddMapping(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
+        if namespace.map is None:
+            namespace.map = []
         namespace.map.append(values)
 
 
@@ -730,7 +732,7 @@ def main():
     parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy", "muse"))
     mode = parser.add_mutually_exclusive_group(required=True)
     # Each invocation gets a fresh list. argparse's append copies all earlier mappings.
-    mode.add_argument("--map", metavar="SOURCE=WINDOW", action=AddMapping, default=[],
+    mode.add_argument("--map", metavar="SOURCE=WINDOW", action=AddMapping,
                       help="map a provider limit to a Spool window. To map both Codex "
                            "limits, use --map primary=short --map secondary=week")
     mode.add_argument("--inventory", action="store_true", help="show Codex profile or agy group quotas")

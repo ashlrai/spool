@@ -1753,6 +1753,23 @@ print(json.dumps(%r))
             f"w{i}": {"remaining_bps": (i % 2) * 10000, "reset_at": RESET} for i in range(64)
         })
 
+    def test_a_reused_parser_starts_with_a_fresh_mapping_list(self):
+        parsers = []
+
+        class Parser(usage.Parser):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                parsers.append(self)
+
+        data = {"quota": {"a": {"remaining_fraction": 1, "reset_time": STAMP}}}
+        stdin = Mock(buffer=io.BytesIO(json.dumps(data).encode()))
+        with _DIRECT, patch.multiple(usage, Parser=Parser, emit=Mock()), patch.multiple(
+            sys, argv=[str(FILTER), "antigravity", "--map", "a=x"], stdin=stdin
+        ):
+            usage.main()
+        args = parsers[0].parse_args(["antigravity", "--map", "b=y"])
+        self.assertEqual(args.map, ["b=y"])
+
     def test_mappings_for_checks_duplicate_targets_without_scanning(self):
         checks = 0
 
