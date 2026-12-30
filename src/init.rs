@@ -1449,10 +1449,10 @@ pub fn init(options: Options) -> Result<Value> {
     kit::put(&root, &scripts, Map::new())?;
     fs::write(root.join("slots.py"), SOURCE)?;
     fs::write(root.join("check.py"), CHECK)?;
-    fs::write(
-        root.join(".gitignore"),
-        ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n",
-    )?;
+    // Inside a project, none of this belongs into its next commit or its checks.
+    let inside = crate::checks::objects(&root).is_ok();
+    let own = ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n";
+    fs::write(root.join(".gitignore"), if inside { "*\n" } else { own })?;
     mission.snapshot(&root)?;
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;

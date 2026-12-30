@@ -1053,14 +1053,22 @@ impl Round<'_> {
             return Ok(false);
         }
         let most = self.program.timeout_ms;
-        let ok = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
+        let said = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
+        let ok = said.is_none();
         *look &= ok || !known;
-        let failing = (!ok).then(|| "The test command fails without a change.".to_owned());
-        if failing.is_some() && track.failing != failing {
-            let id = &area.id;
-            eprintln!("area {id} waits: its tests fail without a change");
+        if let Some(said) = said {
+            let failing = format!(
+                "The test command fails without a change: {}",
+                line(&said, 400)
+            );
+            if track.failing.is_none() {
+                let id = &area.id;
+                eprintln!("area {id} waits, because its tests fail without a change: {said}");
+            }
+            track.failing = Some(failing);
+        } else {
+            track.failing = None;
         }
-        track.failing = failing;
         track.checked = own;
         track.failed_on = if ok { String::new() } else { head };
         Ok(ok)
@@ -2349,7 +2357,7 @@ impl Round<'_> {
         let failing = self.tree.failing(&head, &[])?;
         ensure!(
             failing.is_empty(),
-            "the project's last commit fails its own checks, so no change could pass them: {}. Run `spool check`",
+            "the project's last commit fails its own checks, so no change could pass them: {}. Run `spool check --commit HEAD`",
             failing.join(", ")
         );
         self.progress.sound = head;
@@ -3089,7 +3097,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
             tell_ended(&mut out, &Queue::new(state), &progress);
             tell_blocked_context(&mut out, &Queue::new(state), &progress, pool);
-            if progress.serial == 0 && out["running"] == false && out["paused"] == false {
+            let waits = |t: &Track| t.failing.is_some() || t.missing.is_some();
+            let looked = progress.areas.values().any(waits);
+            if progress.serial == 0 && !looked && out["running"] == false && out["paused"] == false
+            {
                 out["summary"] = json!(FIRST);
             }
             if let Some(newest) = newest::view(state) {

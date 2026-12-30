@@ -2150,16 +2150,18 @@ impl Engine<'_> {
         Ok(Verdict::new(false, Some(how)))
     }
 
-    /// Whether this is Spool's own command, and whether it proves a change.
+    /// Whether this is Spool's own command, and whether it runs tests for a proof. Inside a
+    /// project it runs none before there is a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
         let own = crate::upkeep::ours(&command[0]);
-        let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
-        (own, own && proof)
+        let proof = command.get(1).is_some_and(|name| name == "prove");
+        let project = command.iter().any(|arg| arg == "--project");
+        (own, own && proof && (!project || *files != self.files))
     }
 
     /// Room for a check on this computer. Those of Spool only read the answer,
-    /// except for the proof of a change, which runs tests. Without a change it
-    /// ends before that. A factory in a temp folder leaves all others alone.
+    /// except for the proof of a change, which runs tests. A factory in a temp folder leaves
+    /// all others alone.
     fn turn(&self, files: &Map<String>, command: &[String]) -> Option<cores::Turn> {
         let (own, proof) = self.proves(files, command);
         ((!own || proof) && !crate::storage::trial(self.state))
@@ -2212,11 +2214,20 @@ impl Engine<'_> {
                 });
             }
         };
+        // The folder has the files of the job and not all of the project.
+        let mut own = command.to_vec();
+        if self.proves(files, command).1
+            && !own
+                .iter()
+                .any(|arg| matches!(&**arg, "--project" | "--shorter" | "--part"))
+        {
+            own.insert(2, "--part".into());
+        }
         let once = || {
             let dir = crate::storage::Folder::new()?;
             self.mission.place(dir.path(), files)?;
             admitted()?;
-            let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
+            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
         };
         let (mut dir, mut out) = once()?;

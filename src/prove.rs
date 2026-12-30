@@ -23,7 +23,9 @@ use std::{
 mod inline;
 
 /// A proof infrastructure failure names only one of these. Never a path or error text.
-const STAGES: [&str; 4] = ["prerequisites", "source", "cache", "setup"];
+const STAGES: [&str; 5] = ["prerequisites", "source", "cache", "setup", FILES];
+/// The tests need more than the files that the job has.
+pub(crate) const FILES: &str = "files";
 
 #[derive(Debug)]
 struct Stage(&'static str);
@@ -73,6 +75,10 @@ pub struct Options {
     /// Ask for less code than before instead of a new test.
     #[arg(long, conflicts_with = "test_file")]
     shorter: bool,
+    /// The folder has only some files of the original, as that of a job. The tests then run
+    /// without the change on the same ones.
+    #[arg(long, conflicts_with_all = ["project", "shorter"])]
+    part: bool,
     /// The Git repository these files belong to. They are placed over a clean
     /// copy of one commit, so a small task is tested inside the whole project.
     #[arg(long, requires_all = ["at", "memory"])]
@@ -276,6 +282,7 @@ fn passes(
                 .map(|n| ("SPOOL_CORES", n.to_string()))
                 .or_else(cores::given),
         )
+        .envs(transport::own_python(dir))
         .envs(transport::lent());
     // With --seconds the shared runner puts the test in a group of its own and
     // stops that group at the limit, including what a finished test left behind.
@@ -735,6 +742,9 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
 fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     let here = tagged("setup", std::env::current_dir())?;
     if let Some(why) = refused(opts, &here)? {
+        if opts.part {
+            runs_here(opts, &here)?;
+        }
         return Ok(Some(why));
     }
     let _turn = cores::take_proof(opts.parallel);
@@ -762,7 +772,16 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     // Everything as it was, except the tests.
     let without = tagged("setup", Folder::new())?;
     let original = &opts.original;
-    tagged("prerequisites", copy(original, without.path()))?;
+    if opts.part {
+        // Another test of the project may fail for reasons of its own.
+        for name in tagged("prerequisites", gather(&here))?.files.keys() {
+            if original.join(name).is_file() {
+                tagged("prerequisites", lay(original, name, without.path()))?;
+            }
+        }
+    } else {
+        tagged("prerequisites", copy(original, without.path()))?;
+    }
     for name in &opts.test_file {
         tagged("prerequisites", lay(&here, name, without.path()))?;
         if let Some(text) = tests_alone(&here, name, original) {
@@ -780,6 +799,9 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     };
     if again()?.0 == Some(true) {
         return Ok(Some("test-proves-nothing"));
+    }
+    if opts.part {
+        return Ok(None);
     }
     // They can also fail because the folder before the change was never set up. Then they
     // fail there with the change as well.
@@ -814,14 +836,41 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     Ok(None)
 }
 
-/// Whether the command passes on these files, if wanted at the second try. A red base
-/// must not spend a writer call.
+/// Before the first answer, a job has its files as they were. If the tests do not pass on them, and
+/// do in the whole project, no answer can pass either.
+fn runs_here(opts: &Options, here: &Path) -> Result<()> {
+    let own = tagged("prerequisites", gather(here))?;
+    let same = |(name, text): (&String, &Vec<u8>)| {
+        fs::read(opts.original.join(name)).is_ok_and(|was| was == *text)
+    };
+    if !own.files.iter().all(same) {
+        return Ok(());
+    }
+    let passes =
+        |dir: &Path| Ok::<_, anyhow::Error>(tried(opts.seconds, &opts.command, dir, None, None)?.0);
+    if passes(here)? == Some(true) {
+        return Ok(());
+    }
+    let whole = tagged("setup", Folder::new())?;
+    tagged("prerequisites", copy(&opts.original, whole.path()))?;
+    if passes(whole.path())? != Some(true) {
+        return Ok(());
+    }
+    let why = anyhow::anyhow!(
+        "these tests pass in the project and not with the files of this job alone. Add to `files` \
+         what they need, such as pyproject.toml. Packages in a folder of the project cannot come along"
+    );
+    tagged(FILES, Err(why))
+}
+
+/// What the command says where it fails on these files, if wanted twice. A red base must
+/// not spend a writer call.
 pub(crate) fn on_base(
     command: &[String],
     dir: &Path,
     timeout_ms: u64,
     twice: bool,
-) -> Result<bool> {
+) -> Result<Option<String>> {
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
     let seconds = Some((timeout_ms / 1000).clamp(1, 3600));
@@ -830,7 +879,35 @@ pub(crate) fn on_base(
     } else {
         passes(seconds, command, dir, None, None)?
     };
-    Ok(passed == Some(true))
+    Ok(match passed {
+        Some(true) => None,
+        Some(false) => Some(last_words(command, dir, timeout_ms)),
+        None => Some("Its time was up.".into()),
+    })
+}
+
+/// The last line of a command that fails on files of the project. A receipt never has it.
+fn last_words(command: &[String], dir: &Path, timeout_ms: u64) -> String {
+    let run = || {
+        let mut run = Command::new(&command[0]);
+        run.args(&command[1..]).current_dir(dir);
+        run.envs(transport::own_python(dir)).envs(transport::lent());
+        let log = tempfile::NamedTempFile::new()?;
+        transport::run_logged(run, timeout_ms.clamp(1000, 60_000), log.reopen()?)?;
+        checks::last_line(log.path())
+    };
+    // What cannot start says so itself.
+    let said = run().unwrap_or_else(|error| format!("{error:#}"));
+    let said = crate::still::plain(&crate::show::line(&said));
+    let lacks = |name: &str| dir.join("package.json").is_file() && !dir.join(name).exists();
+    let installs = |word: &String| word.contains("install") || word.contains(" ci");
+    if lacks("node_modules") && !command.iter().any(installs) {
+        return format!(
+            "{said}. No packages are installed there. Let the command do it first, as in \
+             sh -c \"npm ci && npm test\""
+        );
+    }
+    said
 }
 
 pub fn run(opts: &Options) -> Result<Value> {
@@ -927,6 +1004,7 @@ mod tests {
             original,
             test_file: vec!["check".into()],
             shorter: false,
+            part: false,
             project: Some(app.clone()),
             at: Some("main".into()),
             memory: Some(memory.clone()),
