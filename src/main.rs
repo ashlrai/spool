@@ -1,3 +1,14 @@
+/// Whoever reads the messages may leave, as `2>&1 | head -1` does. The one of the standard
+/// library then panics, which ends the thread that still runs checks or agents while others
+/// wait for it. Tests keep that one, because it keeps their messages apart.
+#[cfg(not(test))]
+macro_rules! eprintln {
+    ($($said:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($said)*);
+    }};
+}
+
 mod access;
 mod accounts;
 mod activity;
