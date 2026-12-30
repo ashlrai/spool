@@ -684,6 +684,8 @@ class Windows:
         path, length, memory = c.create_unicode_buffer(1024), UINT(), ProcessMemory()
         memory.cb = c.sizeof(memory)
         made, ended, kernel, user = U64(), U64(), U64(), U64()
+        length_ref, memory_ref = c.byref(length), c.byref(memory)
+        time_refs = tuple(map(c.byref, (made, ended, kernel, user)))
         for pid in ids[:size.value // c.sizeof(UINT)]:
             # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
             program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
@@ -691,12 +693,12 @@ class Windows:
                 continue
             try:
                 length.value = 1024
-                if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
+                if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, length_ref):
                     folder, _, name = path.value.rpartition("\\")
                     command = "/.lmstudio/" if ".lmstudio" in folder.lower().split("\\") else name
                     if SERVER.match(command) \
-                            and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
-                            and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+                            and self.kernel.K32GetProcessMemoryInfo(program, memory_ref, memory.cb) \
+                            and self.kernel.GetProcessTimes(program, *time_refs):
                         yield memory.used, (kernel.value + user.value) / 1e7, command
             finally:
                 self.kernel.CloseHandle(program)

@@ -1100,8 +1100,8 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(still_open, [])
 
     def test_windows_running_reuses_buffers_across_processes(self):
-        paths = {1: "C:\\Program Files\\Ollama\\ollama.exe"}
-        paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(2, 22)})
+        paths = {pid: "C:\\Program Files\\Ollama\\ollama.exe" for pid in range(1, 11)}
+        paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(11, 111)})
         buffers = []
         real_buffer = c.create_unicode_buffer
 
@@ -1144,10 +1144,12 @@ class ComputeTests(unittest.TestCase):
 
         host = m.Windows.__new__(m.Windows)
         host.kernel = Kernel()
-        with patch.object(m.c, "create_unicode_buffer", counted_buffer):
+        with patch.object(m.c, "create_unicode_buffer", counted_buffer), \
+                patch.object(m.c, "byref", wraps=c.byref) as byref:
             self.assertEqual(m.model_servers(host.running()), [
-                dict(name="Ollama", memory_bytes=2 * m.GIB, cpu_ms=1500)])
+                dict(name="Ollama", memory_bytes=20 * m.GIB, cpu_ms=15000)])
         self.assertEqual(buffers, [1024])
+        self.assertEqual(byref.call_count, 7)  # List size, path length, memory and four times.
 
     def test_windows_running_closes_process_handle_on_early_exit_or_error(self):
         still_open = []
