@@ -404,6 +404,33 @@ fn lined(found: &BTreeMap<u64, Found>) -> Vec<u64> {
     numbers
 }
 
+fn recent(time: &Value, age: u64) -> bool {
+    teammates::seconds(time).is_some_and(|at| at + age > now())
+}
+
+/// Work the loop can start or is already doing.
+fn available(found: &Found, tracked: Option<&Issue>) -> bool {
+    if found.doubt.is_some() {
+        return false;
+    }
+    if let Some(issue) = tracked {
+        if let Some(state) = issue.state
+            && state != State::Overtaken
+            && issue.text == digest(found.text.as_bytes())
+        {
+            return state.open();
+        }
+        // The loop's own claim survives an edit, as in line_up.
+        if issue.taken == Some((0, None)) {
+            return true;
+        }
+    }
+    !found
+        .taking
+        .as_ref()
+        .is_some_and(|t| recent(&json!(t.at), DAY))
+}
+
 /// The issues of any project that somebody can begin with now. Repair main
 /// comes first, then the oldest.
 pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
@@ -419,11 +446,7 @@ pub fn ready_issues(dir: &Path, project: &str, label: &str) -> Result<Vec<(u64, 
     let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
     let raw = asked(dir, ["-f", &owner, "-f", &name], label)?;
     let mut found = listed(&raw, label).context(ODD)?;
-    let since = |at: &Value, age| teammates::seconds(at).is_some_and(|at| at + age > now());
-    found.retain(|_, f| {
-        let taken = f.taking.as_ref().is_some_and(|t| since(&json!(t.at), DAY));
-        f.doubt.is_none() && !taken
-    });
+    found.retain(|_, f| available(f, None));
     // Not every agent may comment. A branch says the same.
     let page = serde_json::Deserializer::from_slice(&raw)
         .into_iter::<Value>()
@@ -432,7 +455,7 @@ pub fn ready_issues(dir: &Path, project: &str, label: &str) -> Result<Vec<(u64, 
     let refs = &page["data"]["repository"]["refs"]["nodes"];
     for row in refs.as_array().context(ODD)? {
         if let Some((number, _)) = row["name"].as_str().and_then(branch)
-            && since(&row["target"]["committedDate"], 7 * DAY)
+            && recent(&row["target"]["committedDate"], 7 * DAY)
         {
             found.remove(&number);
         }
@@ -455,7 +478,7 @@ fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// Look for open issues with the label. Ask sooner if the list was empty or the call failed.
+/// Look for open issues with the label. Ask sooner if none are available or the call failed.
 fn look(
     tracker: &mut Tracker,
     watch: &mut Watch,
@@ -471,7 +494,15 @@ fn look(
             tracker.issues.values_mut().for_each(|i| i.status = None);
             (watch.found, watch.at) = (found, at);
             watch.failures = 0;
-            if watch.found.is_empty() { EMPTY } else { EVERY }
+            if watch
+                .found
+                .iter()
+                .any(|(n, f)| available(f, tracker.issues.get(n)))
+            {
+                EVERY
+            } else {
+                EMPTY
+            }
         }
         Err(error) => {
             // Nobody can say whether the labels are still there.
@@ -939,6 +970,10 @@ mod tests {
         issue["comments"]["nodes"] = json!([{"createdAt":"2099-01-01T00:00:00Z",
             "bodyText":"Taking this."}]);
         tracker.issues.entry(12).or_default().state = Some(State::Writing);
+        poll(&mut tracker, json!([issue]), 600);
+        issue["bodyText"] = json!("Another case.");
+        poll(&mut tracker, json!([issue]), 60);
+        tracker.issues.entry(12).or_default().taken = Some((0, None));
         poll(&mut tracker, json!([issue]), 600);
         tracker.issues.clear();
         poll(&mut tracker, json!([issue]), 60);
