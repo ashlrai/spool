@@ -997,7 +997,7 @@ impl<'a> Keeper<'a> {
         }
     }
     /// Begins to share the queue with another computer, or ends that, once somebody said so.
-    fn share(&mut self) {
+    fn share(&mut self, wanted: bool) {
         if self
             .looked
             .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
@@ -1018,7 +1018,7 @@ impl<'a> Keeper<'a> {
         if let Some(turns) = self.turns.take() {
             turns.end();
         }
-        self.turns = lease.map(|lease| Turns::begin(self.state, lease));
+        self.turns = lease.map(|lease| Turns::begin(self.state, lease, wanted));
     }
     fn log(&self, row: Value) {
         log(self.state, row);
@@ -1261,8 +1261,8 @@ impl<'a> Keeper<'a> {
             {
                 return Ok(false);
             }
-            self.share();
             let wanted = self.book.wanted().any(|(_, kept)| kept.order.works());
+            self.share(wanted);
             let busy = || {
                 let mut all = runs.values().chain(finishing.values());
                 all.any(|run| run.order.works()) || queue.consumer_active().unwrap_or(true)

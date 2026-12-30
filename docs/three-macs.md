@@ -199,9 +199,10 @@ spool service start queue work --all-in --live
 ```
 
 - The laptop works as long as it is there. Close it, and 25 seconds later the other computer
-  takes over its queue and goes on.
-- Open it again, and the other computer finishes what it began and gives the queue back. Until
-  then the laptop starts no job.
+  takes over its queue and goes on. What the laptop had under way is asked for again a minute
+  after that.
+- Open it again, and after half a minute the other computer finishes what it began and gives the
+  queue back. Until then the laptop starts no job.
 - `spool service status` says who works now, and why this computer waits.
 - End the work on the laptop with `spool service stop`, and the other computer leaves it alone too.
 - A computer that cannot reach the lease starts nothing new after 20 seconds, because the other

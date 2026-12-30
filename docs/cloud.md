@@ -391,6 +391,8 @@ Timing, all in seconds, overridable only in tests:
 | Trust | 20 | Without an answer for this long, the holder starts nothing new |
 | Offline | 25 | The holder is gone; the other one may claim |
 | Failover budget | 30 | Issue 563's number, from last laptop beat to standby dispatch |
+| Last words | 60 | What the holder that left had under way counts as over, and is asked for again |
+| Back | 30 | A laptop that is there for this long gets its work back |
 
 A brief blip does not move the lease. After `Offline`, the standby claims
 `epoch + 1`, loads the last checkpoint, and dispatches. A laptop whose work

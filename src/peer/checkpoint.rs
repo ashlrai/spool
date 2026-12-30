@@ -240,10 +240,12 @@ pub fn read_file(path: &Path) -> Result<Value> {
 /// from the same one. After an error the same checkpoint can be tried again.
 pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
-    take(state, &bytes)
+    take(state, &bytes, None)
 }
 
-pub(crate) fn take(state: &Path, bytes: &[u8]) -> Result<Value> {
+/// The same for a checkpoint that is not in a file. With `over`, the calls that the other
+/// computer had open are over in so many seconds, and not only when their time is.
+pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Value> {
     let checkpoint = parse(bytes)?;
     let marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
@@ -338,6 +340,13 @@ pub(crate) fn take(state: &Path, bytes: &[u8]) -> Result<Value> {
         }
     }
     if let Some(mut spent) = spent {
+        if let Some(seconds) = over {
+            let end = store::now() + seconds;
+            let open = spent.pending.iter_mut();
+            for (_, call) in open.filter(|(run, _)| runs.contains(run)) {
+                call.until = Some(call.until.map_or(end, |until| until.min(end)));
+            }
+        }
         // Whoever has the job has its open call too. Any other call stays where it is.
         let kept = |run: &String| !runs.contains(run);
         let kept_here: BTreeSet<_> = ours

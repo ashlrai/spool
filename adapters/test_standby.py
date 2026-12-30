@@ -33,7 +33,7 @@ print(json.dumps(dict(brief="done", edits={name: "ok\n" for name in request["wri
 
 
 class Computer:
-    def __init__(self, test, places=1):
+    def __init__(self, test):
         folder = tempfile.TemporaryDirectory()
         test.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
@@ -42,7 +42,7 @@ class Computer:
         self.pool = self.root / "pool.json"
         self.pool.write_text(json.dumps({
             "version": 1, "default": "one",
-            "groups": {"local": {"slots": places, "limit": 20, "billing": "local"}},
+            "groups": {"local": {"slots": 1, "limit": 20, "billing": "local"}},
             "resources": {"cpu": {
                 "group": "local", "units": 1, "context_bytes": 393_216,
                 "command": [sys.executable, "-I", "-S", str(self.root / "worker.py"), str(self.root)]}},
@@ -126,8 +126,7 @@ class StandbyTests(unittest.TestCase):
             env={**os.environ, "SPOOL_LEASE_TOKEN": TOKEN, "SPOOL_TEST_TURNS": str(PACE)}, text=True)
         self.addCleanup(self.gone)
         self.url = "http://127.0.0.1:" + self.lease.stdout.readline().strip()
-        # An open call of the laptop keeps its place at the standby.
-        self.laptop, self.standby = Computer(self), Computer(self, places=2)
+        self.laptop, self.standby = Computer(self), Computer(self)
         first = self.laptop.spool("cloud", "standby", self.url, SPOOL_LEASE_TOKEN=TOKEN)
         self.assertEqual(first["host"], "laptop")
         self.assertIn(f"spool cloud standby {self.url} --for {first['name']}", first["summary"])
@@ -162,10 +161,9 @@ class StandbyTests(unittest.TestCase):
         self.assertEqual(standby.calls(), [], "the laptop is there")
 
         laptop.tell(signal.SIGSTOP)
-        self.until("the standby", lambda: "third" in standby.calls())
-        self.until("the third job", lambda: standby.jobs()["third"] == "verified")
-        self.assertEqual(standby.jobs()["first"], "verified")
-        self.assertEqual(standby.calls(), ["third"], "what is done stays done, and an open call keeps its place")
+        # The laptop has the only place with its open call. That is over a minute after it left.
+        self.until("the standby", lambda: sorted(standby.calls()) == ["second", "third"])
+        self.until("both jobs", lambda: set(standby.jobs().values()) == {"verified"})
 
         # It wakes up in the middle of its second job, and must not begin with the third.
         laptop.tell(signal.SIGCONT)
@@ -176,7 +174,7 @@ class StandbyTests(unittest.TestCase):
         laptop.add("fourth")
         self.until("the laptop to go on", lambda: laptop.jobs()["fourth"] == "verified")
         self.assertEqual(laptop.calls(), ["first", "second", "fourth"])
-        self.assertEqual(standby.calls(), ["third"])
+        self.assertEqual(len(standby.calls()), 2)
         self.assertIn("This computer works", laptop.says())
 
         # Without the lease nobody can know who works, so nobody begins.
@@ -185,6 +183,24 @@ class StandbyTests(unittest.TestCase):
         laptop.add("fifth")
         time.sleep(3)
         self.assertEqual(laptop.jobs()["fifth"], "queued")
+
+    def test_a_standby_that_cannot_take_over_does_not_keep_the_laptop_out(self):
+        laptop, standby = self.laptop, self.standby
+        # Two queues that have nothing in common are never mixed.
+        standby.add("other")
+        laptop.add("first")
+        laptop.on()
+        self.until("the first job", lambda: laptop.jobs()["first"] == "verified")
+        standby.on()
+        self.until("both to be there", lambda: "goes on once it is quiet" in standby.says())
+        laptop.tell(signal.SIGSTOP)
+        self.until("the standby", lambda: "none that it shares" in standby.says())
+        self.assertEqual(standby.calls(), [])
+        laptop.tell(signal.SIGCONT)
+        self.until("the end of its turn", lambda: "The standby finishes" in laptop.says())
+        laptop.add("second")
+        self.until("the laptop", lambda: laptop.jobs()["second"] == "verified")
+        self.assertEqual(laptop.calls(), ["first", "second"])
 
     def test_a_laptop_that_a_person_stopped_is_not_replaced(self):
         laptop, standby = self.laptop, self.standby

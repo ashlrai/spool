@@ -329,6 +329,10 @@ fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Va
     };
     // Better to hear now that it is out of reach than from the service later.
     let book = lease.ask(&json!({"op": "status"}))?;
+    ensure!(
+        book["at"].is_u64(),
+        "the cloud lease runs an older program. Deploy it again"
+    );
     keep_private(&path, &lease)?;
     let name = &lease.factory;
     let next = if lease.host == HOSTS[0] {
@@ -414,10 +418,11 @@ impl Line {
             !raw.contains(&lease.token),
             "the cloud lease reply must not print the lease token"
         );
-        if let Some(error) = value.get("error").and_then(Value::as_str) {
-            bail!("{error}");
+        match value.get("error").and_then(Value::as_str) {
+            Some("signed_out") => bail!("the cloud lease does not take this token"),
+            Some(error) => bail!("{error}"),
+            None => Ok(value),
         }
-        Ok(value)
     }
 
     /// One line with the question, and one with the answer.

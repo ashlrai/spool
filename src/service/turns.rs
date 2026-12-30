@@ -7,7 +7,7 @@ use crate::{
     lease::{HOSTS, OFFLINE},
     peer::checkpoint::{self, HEAD, Parts},
     spec::digest,
-    store::{now, save},
+    store::{LAST_WORDS, now, save},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How often each computer says that it is there.
@@ -27,6 +27,9 @@ const BEAT: u64 = 5;
 const TRUST: u64 = OFFLINE - 5;
 /// Whoever spoke within this time is there.
 const THERE: u64 = 15;
+/// A laptop that sleeps can wake up for a moment to look for news. Only one that is there for this
+/// long gets its work back.
+const BACK: u64 = 30;
 /// About how much is sent at once.
 const MUCH: usize = 4_000_000;
 const FILE: &str = "turns.json";
@@ -82,9 +85,13 @@ pub(super) struct Turns {
 
 impl Turns {
     /// Nothing starts before the lease has answered.
-    pub fn begin(state: &Path, lease: Lease) -> Self {
+    pub fn begin(state: &Path, lease: Lease, wanted: bool) -> Self {
+        let shared = Shared {
+            wanted,
+            ..Shared::default()
+        };
         let turns = Self {
-            shared: Arc::default(),
+            shared: Arc::new(Mutex::new(shared)),
             lease,
         };
         let mut side = Side {
@@ -93,6 +100,7 @@ impl Turns {
             kept: Kept::load(state),
             line: Line::default(),
             parts: Parts::default(),
+            back: None,
             sent: None,
         };
         thread::spawn(move || side.run());
@@ -139,6 +147,8 @@ struct Side {
     kept: Kept,
     line: Line,
     parts: Parts,
+    /// Since when the laptop is there again.
+    back: Option<Instant>,
     /// The parts that the lease has, and their head without its time.
     sent: Option<(BTreeMap<String, String>, String)>,
 }
@@ -178,7 +188,8 @@ impl Side {
         let mut shared = self.turns.lock();
         let at = now();
         (shared.from, shared.until) = if self.kept.shared {
-            (at, at + TRUST / u64::from(pace()))
+            // The clock can be set right by a second or two in between.
+            (at.saturating_sub(TRUST), at + TRUST / u64::from(pace()))
         } else {
             (0, u64::MAX)
         };
@@ -204,6 +215,10 @@ impl Side {
 
     fn step(&mut self) -> Result<()> {
         let (mut book, wanted) = self.beat()?;
+        ensure!(
+            book["at"].is_u64(),
+            "the cloud lease runs an older program. Deploy it again"
+        );
         let ago = |book: &Value, key: &str| {
             let at = |key: &str| book[key].as_u64().unwrap_or(0);
             at("at").saturating_sub(at(key))
@@ -212,6 +227,7 @@ impl Side {
             self.kept.shared = true;
             save(&Kept::path(&self.state), &self.kept)?;
         }
+        let mut left = !self.laptop();
         if book["holder"] != self.turns.lease.host.as_str() {
             let idle = self.rest();
             let gone = ago(&book, "last_beat") >= OFFLINE;
@@ -228,39 +244,31 @@ impl Side {
             }
             let next = if gone { "claim" } else { "handback" };
             book = self.ask(next, &book["epoch"], json!({}))?;
+            left = gone;
         }
         let epoch = book["epoch"].clone();
+        let there = !self.laptop() && ago(&book, "other") < THERE;
+        self.back = there.then(|| self.back.unwrap_or_else(Instant::now));
+        let long = Duration::from_secs(BACK) / pace();
+        if self.back.is_some_and(|since| since.elapsed() >= long) {
+            return self.give_back(&book, &epoch);
+        }
         if epoch != self.kept.epoch {
             if !self.rest() {
                 self.say(false, "This computer finishes what it began.".into());
                 return Ok(());
             }
-            self.take(&epoch)?;
-        }
-        if !self.laptop() && ago(&book, "other") < THERE {
-            // The laptop is back.
-            if !self.rest() {
-                self.say(
-                    false,
-                    "The laptop is back. This computer finishes what it began.".into(),
-                );
-                return Ok(());
-            }
-            if book["checkpoint"] != true {
-                self.send(&epoch)?;
-                self.ask("checkpoint", &epoch, json!({}))?;
-            }
-            self.say(
-                false,
-                "The laptop is back and goes on with the queue.".into(),
-            );
-            return Ok(());
+            self.take(&epoch, left)?;
         }
         if book["checkpoint"] == true {
             // It left again before it took over.
             self.ask("claim", &epoch, json!({}))?;
         }
         self.allow();
+        if self.state.join("queue").exists() {
+            self.parts.read(&self.state)?;
+            self.send(&epoch)?;
+        }
         let says = match (self.laptop(), self.kept.shared) {
             _ if !wanted => "Nothing is kept going here that works on the queue.",
             (true, false) => "This computer works. No second one was there yet.",
@@ -268,18 +276,51 @@ impl Side {
             (false, _) => "The laptop is away, so this computer works.",
         };
         self.say(wanted, says.into());
-        self.send(&epoch)
+        Ok(())
     }
 
-    /// Takes over what the other computer did.
-    fn take(&mut self, epoch: &Value) -> Result<()> {
-        let checkpoint = self.ask("load_checkpoint", epoch, json!({}))?["checkpoint"].take();
-        let own = checkpoint["host"] == self.turns.lease.host.as_str()
-            && fs::read_dir(self.state.join("queue/jobs"))
-                .is_ok_and(|mut jobs| jobs.next().is_some());
-        if !checkpoint.is_null() && !own {
-            let names: BTreeMap<String, String> =
-                serde_json::from_value(checkpoint["records"].clone())?;
+    /// The laptop is there again, so this computer ends its work and says when that is done.
+    fn give_back(&mut self, book: &Value, epoch: &Value) -> Result<()> {
+        if !self.rest() {
+            let says = "The laptop is back. This computer finishes what it began.";
+            self.say(false, says.into());
+            return Ok(());
+        }
+        if book["checkpoint"] != true {
+            // One that could not take over did nothing, and what the laptop left is still there.
+            if *epoch == self.kept.epoch {
+                match self.parts.read(&self.state) {
+                    Ok(()) => self.send(epoch)?,
+                    // It would never get better, and the laptop must not wait for that.
+                    Err(err) => {
+                        log(
+                            &self.state,
+                            json!({"event": "turn", "error": format!("{err:#}")}),
+                        );
+                    }
+                }
+            }
+            self.ask("checkpoint", epoch, json!({}))?;
+        }
+        self.say(
+            false,
+            "The laptop is back and goes on with the queue.".into(),
+        );
+        Ok(())
+    }
+
+    /// Takes over what the other computer did. One that left without a word sleeps or has no
+    /// network, and so do the agents it had at work.
+    fn take(&mut self, epoch: &Value, left: bool) -> Result<()> {
+        let mut checkpoint = self.ask("load_checkpoint", epoch, json!({}))?["checkpoint"].take();
+        let names: BTreeMap<String, String> =
+            serde_json::from_value(checkpoint["records"].take()).unwrap_or_default();
+        let own = checkpoint["host"] == self.turns.lease.host.as_str();
+        let some = names.keys().any(|name| name.starts_with("jobs/"));
+        let jobs = fs::read_dir(self.state.join("queue/jobs"));
+        let here = jobs.is_ok_and(|mut jobs| jobs.next().is_some());
+        // Nothing is new in what this computer left itself, or in a queue without a job.
+        if !names.is_empty() && !(here && (own || !some)) {
             let mut texts: BTreeMap<String, String> = BTreeMap::new();
             loop {
                 let missing: Vec<_> = names
@@ -308,7 +349,8 @@ impl Side {
                 .into_iter()
                 .map(|(name, hash)| (name, texts[&hash].clone()))
                 .collect();
-            let took = checkpoint::take(&self.state, &checkpoint::joined(&parts)?)
+            let over = left.then(|| LAST_WORDS / u64::from(pace()));
+            let took = checkpoint::take(&self.state, &checkpoint::joined(&parts)?, over)
                 .context("cannot take over the queue of the other computer")?;
             log(
                 &self.state,
@@ -320,12 +362,8 @@ impl Side {
         save(&Kept::path(&self.state), &self.kept)
     }
 
-    /// Sends what is new in this queue.
+    /// Sends what is new in the parts that were read.
     fn send(&mut self, epoch: &Value) -> Result<()> {
-        if !self.state.join("queue").exists() {
-            return Ok(());
-        }
-        self.parts.read(&self.state)?;
         let hashes = &self.parts.hashes;
         let same = |(sent, head): &(BTreeMap<String, String>, String)| {
             let rest = |all: &BTreeMap<String, String>| {
