@@ -2,6 +2,7 @@
 //! one that the program names. The trial ends by itself, says what came out and leaves
 //! a part out from then on that did not help.
 use super::*;
+use std::collections::HashSet;
 
 /// So many changes each half needs before a clear result ends the trial, and at most.
 /// With equal halves this names a winner in about 5 of 100 trials. Five points more
@@ -195,26 +196,47 @@ impl Trials {
     }
 }
 
-/// Count each change on trial once a day has shown what became of it. A repair that is
-/// still under way decides it, so that comes first.
+fn landed_repairs(log: &[Change]) -> HashSet<String> {
+    log.iter()
+        .filter(|c| {
+            #[cfg(test)]
+            tests::repair_check();
+            c.state == State::Landed
+        })
+        .filter_map(|c| c.repairs.clone())
+        .collect()
+}
+
+/// Count each change once a day has shown what became of it, waiting for any repair.
 pub fn count(p: &mut Progress) {
+    // A trial can end mid-log. Trials::count ignores late results, but pending lots
+    // still belong to the trial that was running when we started.
     let running = p.trials.running();
+    let mut repairs = None;
     for index in 0..p.log.len() {
         let change = &p.log[index];
         let Some(lot) = change.lot else { continue };
-        let known = now() >= change.at + STAY && !look::faulty(&p.log, change);
-        let stayed = change.state == State::Landed && !look::repaired(&p.log, change);
-        // Even counting just the unsuccessful searches in the second call gives a lower bound.
-        #[cfg(test)]
-        if stayed && change.fault.is_some() {
-            tests::REPAIR_CHECKS.set(tests::REPAIR_CHECKS.get() + p.log.len());
-        }
         if change.state == State::Overtaken || running != Some(lot.part) {
             p.log[index].lot = None;
-        } else if !change.state.open() && known {
-            p.log[index].lot = None;
-            p.trials.count(lot, stayed);
+            continue;
         }
+        if change.state.open() || now().saturating_sub(change.at) < STAY {
+            continue;
+        }
+
+        let mut stayed = change.state == State::Landed;
+        if stayed && change.fault.is_some() {
+            let repairs = repairs.get_or_insert_with(|| landed_repairs(&p.log));
+            #[cfg(test)]
+            tests::repair_check();
+            if repairs.contains(&change.job) {
+                stayed = false;
+            } else if change.why.is_none() {
+                continue;
+            }
+        }
+        p.log[index].lot = None;
+        p.trials.count(lot, stayed);
     }
 }
 
@@ -223,7 +245,11 @@ mod tests {
     use super::*;
 
     thread_local! {
-        pub(super) static REPAIR_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static REPAIR_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn repair_check() {
+        REPAIR_CHECKS.set(REPAIR_CHECKS.get() + 1);
     }
 
     fn begun(part: Part) -> Trials {
