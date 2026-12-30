@@ -62,8 +62,8 @@ const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high'),
 const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
   funding:{free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},
   provider:id.split('-')[0],group:id.split('-')[0],windows:[]}) as unknown as Worker
-type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[];compute?:unknown;consoleError?:string}
-async function open(page:Page,{accounts=all,layout,workers={},busy,compute,consoleError}:Options={}){
+type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[];compute?:unknown;consoleError?:string;signIn?:Promise<void>}
+async function open(page:Page,{accounts=all,layout,workers={},busy,compute,consoleError,signIn}:Options={}){
   const token='a'.repeat(64),pool_sha256='b'.repeat(64),errors:string[]=[]
   const ids=[...new Set((accounts??[]).flatMap(a=>a.workers))],works=[busy??[]].flat().map((id,i)=>({id,job:'parser-'+(42+i)}))
   const snapshot={
@@ -82,6 +82,7 @@ async function open(page:Page,{accounts=all,layout,workers={},busy,compute,conso
   await page.clock.setFixedTime(now*1000)
   await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>{
     if(consoleError&&r.op==='signInConsole'){calls.push(r);throw Error(consoleError)}
+    if(signIn&&r.op==='signInConsole'){calls.push(r);return signIn.then(()=>null)}
     return r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false}}:
       r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='outside'?{on:false,sessions:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:r.op==='compute'?(compute??{version:1,as_of:now,pool_sha256,machines:{}}):(calls.push(r),null)
   })
@@ -357,7 +358,7 @@ test('a count of the sidebar has its word, and in a narrow one stands alone',asy
   await page.evaluate(()=>document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail','150px'))
   expect(await seen()).toEqual([true,false])
   // Folded, the number stays at its mark.
-  await page.keyboard.press('Control+b')
+  await page.keyboard.press('Meta+b')
   await expect.poll(()=>badge.evaluate(b=>(b as HTMLElement).innerText)).toMatch(/^\d+$/)
 })
 
@@ -605,6 +606,41 @@ test('a failed Console sign-in stays in Connect and does not ask for credit',asy
   await expect(dialog.getByRole('button',{name:'Sign in',exact:true})).toBeEnabled()
   await expect(page.getByRole('dialog',{name:'Credit of Anthropic organization'})).toHaveCount(0)
   expect(calls).toEqual([{op:'signInConsole'}])
+})
+
+test('while a sign-in waits in its terminal, everything else can go on',async({page})=>{
+  let done=()=>{}
+  const {account,calls,rail}=await open(page,{accounts:[consoleAccount],workers:consoleWorkers,signIn:new Promise<void>(ok=>{done=ok})})
+  await account(consoleAccount.name).click()
+  const dialog=page.getByRole('dialog')
+  await dialog.getByRole('button',{name:'Sign in',exact:true}).click()
+  await expect(dialog.getByRole('status')).toHaveText('Signing in')
+  await expect(dialog.locator('button.primary')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await rail.getByRole('button',{name:'Work',exact:true}).click()
+  await page.getByRole('button',{name:'Pause new work'}).click()
+  await expect(page.getByText('New work is paused. Jobs at work go on.')).toBeVisible()
+  expect(calls).toEqual([{op:'signInConsole'},{op:'control',action:'pause'}])
+  // Whoever went on elsewhere is told, and nothing opens in front of them.
+  done()
+  await expect(page.getByText('Signed in to Claude Console.')).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+})
+
+test('the key of an organization that pays by use asks for no credit',async({page})=>{
+  const own:Limit={id:'own',name:'Your limit for Spool',state:'current',percent_left:100,units:50,units_left:50,counted_by_spool:true,tightest:true}
+  for(const limits of [[],[own]]){
+    const {account,calls,errors}=await open(await page.context().newPage(),{accounts:[claude,{...openai,state:'needs_key',needs_key:'OPENAI_API_KEY',fix:'key',limits}]})
+    const row=account('OpenAI organization'),dialog=row.page().getByRole('dialog',{name:'Connect OpenAI organization'})
+    await row.click()
+    await dialog.getByLabel('Paste it here').fill('made-up-value')
+    await dialog.getByLabel('Paste it here').press('Enter')
+    await expect(dialog).toContainText('Spool keeps the key. The next call shows whether it works.')
+    await dialog.getByRole('button',{name:'Done'}).click()
+    await expect(row.page().getByRole('dialog')).toHaveCount(0)
+    expect(calls.map(call=>call.op)).toEqual(['keyAdd'])
+    expect(errors).toEqual([])
+  }
 })
 
 test('a credit with nothing left asks for the next one and for no end',async({page})=>{

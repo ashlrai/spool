@@ -32,7 +32,7 @@ test('the sidebar collapses, stays collapsed and never traps a small window',asy
   await expect(page.getByRole('tooltip')).toHaveText('Resources')
   await page.reload()
   await expect(button(page,'Expand sidebar')).toBeVisible()
-  await page.keyboard.press('Control+b')
+  await page.keyboard.press('ControlOrMeta+b')
   await expect(button(page,'Collapse sidebar')).toBeVisible()
   await page.setViewportSize({width:600,height:800})
   await expect.poll(width).toBeLessThan(60)
