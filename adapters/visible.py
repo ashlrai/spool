@@ -268,7 +268,7 @@ _METERS = r"""
             if (p.querySelector('form,iframe,input,textarea,select,[contenteditable],' + dialogSelector)) break;
             if (!visible(p)) continue;
             for (const child of p.querySelectorAll ? p.querySelectorAll('*') : [])
-                if (clean(child.innerText || '') && !visible(child)) return '';
+                if (child !== meter && clean(child.innerText || '') && !visible(child)) return '';
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
