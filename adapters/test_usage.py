@@ -1921,6 +1921,22 @@ print(json.dumps(%r))
         self.assertEqual(models, {})
         self.assertLessEqual(checked, 800)
 
+    def test_read_codex_keeps_limits_when_the_model_list_reports_an_error(self):
+        limits = {"rateLimits": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
+        for listing in ({"data": [valid], "error": PRIVATE}, {"data": [valid, failed]}):
+            ask = Mock(side_effect=[{}, limits, listing])
+            with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+                usage, "rpc_client", return_value=(Mock(), ask)
+            ):
+                self.assertEqual(usage.read_codex(Mock()), (limits, {}))
+
     def test_read_codex_rejects_more_than_one_default_model(self):
         valid = {
             "model": "gpt-6.3-astra",
