@@ -330,6 +330,46 @@ fn a_refused_key_gets_one_more_call_before_a_person_is_needed() {
 }
 
 #[test]
+fn a_refused_key_says_nothing_about_another_key_of_the_same_provider() {
+    let mut place = Place::new();
+    let mut second = place.pool["resources"]["openai"].clone();
+    let own = [json!("--key"), json!("SECOND_PROJECT")];
+    second["command"].as_array_mut().unwrap().extend(own);
+    place.pool["resources"]["second"] = second;
+    place.pool["actions"]["second"] = json!({"writer":"second"});
+    let refused = |place: &mut Place, worker: &str| {
+        place.says("openai", REFUSED);
+        place.run(worker);
+        place.later();
+        place.run(worker);
+        place.says("openai", ANSWER);
+    };
+    let asks = |place: &Place| -> Vec<String> {
+        let entries = place.cli(&["inbox"])["entries"].take();
+        let ours = entries.as_array().unwrap().iter();
+        let ours = ours.filter(|entry| entry["kind"] == "signin");
+        ours.map(|entry| entry["ask"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    refused(&mut place, "openai");
+    assert_eq!(
+        asks(&place),
+        ["Replace the key of OpenAI on this computer."]
+    );
+    assert_eq!(place.run("second")["status"], "verified");
+    assert_eq!(asks(&place).len(), 1);
+    // And the other way round.
+    place.later();
+    assert_eq!(place.run("openai")["status"], "verified");
+    refused(&mut place, "second");
+    assert_eq!(
+        asks(&place),
+        ["Replace the key of OpenAI (SECOND_PROJECT) on this computer."]
+    );
+    assert_eq!(place.run("openai")["status"], "verified");
+}
+
+#[test]
 fn a_limit_rests_until_the_time_that_its_provider_named() {
     for (named, rests) in [(7200, 7200), (40 * 24 * 3600, 300), (0, 300)] {
         let mut place = Place::new();

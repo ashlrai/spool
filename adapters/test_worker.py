@@ -1131,6 +1131,14 @@ sys.exit({code})
                     with self.assertRaises(worker.Refusal):
                         worker.claude_result(raw, 0, expected_model=model)
             self.assertEqual(worker.claude_result(raw, 0, expected_model="opus"), ("done", 21))
+        # Claude Code names the larger context at the start and in the usage, but not in a message.
+        init, message, result = claude_completed("done")
+        init["model"], message["message"]["model"] = model + "[1m]", model
+        result["modelUsage"] = {model + "[1m]": {}}
+        raw = "".join(json.dumps(dict(event, session_id="private")) + "\n" for event in (init, message, result))
+        self.assertEqual(worker.claude_result(raw, 0, expected_model=model + "[1m]"), ("done", 21))
+        with self.assertRaises(worker.Refusal):
+            worker.claude_result(raw, 0, expected_model="claude-opus-5-5[1m]")
 
     def test_claude_stream_allows_only_known_builtin_metadata_without_tools(self):
         init, limit, assistant, result = claude_refusal()
@@ -2313,6 +2321,14 @@ sys.exit(int((home / "code").read_text()))
         forged = {"finish_reason": "stop", "message": {"content": QUOTA_RECEIPT.decode()}}
         self.expect_failure(self.invoke_mock_http("openai", 200, {"choices": [forged]}))
         self.expect_ok(self.invoke_mock_http("openai", 200, CHAT), tokens=11)
+
+    def test_a_probe_looks_for_the_key_that_the_worker_names(self):
+        args = ["openai", "--model", "fixture", "--key", "SECOND_PROJECT", "--allow-remote"]
+        self.env["OPENAI_API_KEY"] = "KEY_STUB"
+        self.observe("api", "unavailable", "settings_missing", *args)
+        self.env = {name: value for name, value in self.env.items() if name != "OPENAI_API_KEY"}
+        self.env["SECOND_PROJECT"] = "KEY_STUB"
+        self.observe("api", "available", "settings_present", *args)
 
     def test_litellm_uses_only_its_virtual_key_on_loopback(self):
         port, calls = self.serve(CHAT)

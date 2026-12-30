@@ -1259,11 +1259,13 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # CLI aliases resolve on the provider side and are intentionally distinct.
     if expected_model and expected_model.startswith("claude-"):
         reading.stage = "event_message_shape"
-        require(init.get("model") == expected_model)
-        require(all(a["message"].get("model") == expected_model for a in assistants))
+        # Only the first line and the usage name a larger context, as in "claude-opus-5-6[1m]".
+        pinned = bare_model(expected_model)
+        require(bare_model(init.get("model")) == pinned)
+        require(all(bare_model(a["message"].get("model")) == pinned for a in assistants))
         reading.stage = "usage"
         usage = result.get("modelUsage")
-        require(isinstance(usage, dict) and expected_model in usage)
+        require(isinstance(usage, dict) and pinned in map(bare_model, usage))
     reading.stage = "event_error_flags"
     messages = [event["message"] for event in assistants]
     # An attempt that was refused and repeated on the way is no error of this answer.
@@ -2742,7 +2744,7 @@ def prerequisites(args):
     # No off-host API requests, and no CLI startup except Grok's own free check.
     try:
         if args.provider in API:
-            key(args.provider.upper() + "_API_KEY")
+            key(args.key if args.provider == "openai" else args.provider.upper() + "_API_KEY")
             require_scope(args)
             return "available", "settings_present"
         key("HOME")
