@@ -111,6 +111,14 @@ impl Attempt<'_> {
         Ok(dropped || queue.checkpoint_requested()?)
     }
 
+    /// Before an agent is asked. Outside of a shift nothing else counts how many are.
+    fn take_turn(&self, run: &str) -> Result<()> {
+        match self.queue {
+            Some(queue) => queue.take_turn(run, || self.checkpoint_requested()),
+            None => Ok(()),
+        }
+    }
+
     /// How long to wait for a writer that has no place just now. Another job
     /// can take it while an answer of this one is checked. Its next place is
     /// worth about as much time as that answer took.
@@ -2499,6 +2507,7 @@ impl Engine<'_> {
                 queue,
                 authorize,
             };
+            attempt.take_turn(&rec.id)?;
             let Some(reply) = self.attempt(attempt, &mut rec)? else {
                 if over(&rec, step) {
                     continue;
