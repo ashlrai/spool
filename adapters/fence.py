@@ -38,6 +38,7 @@ import socket
 import subprocess
 import sys
 import time
+import unicodedata
 import weakref
 
 # The last rule that fits counts. Whoever cannot write here can ask a program
@@ -299,6 +300,11 @@ class Call:
             text += " Write long output to a file and read that file in parts."
         kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept).decode(errors="replace")
         # A carriage return moves to the start of the line and overwrites only as far as the new text reaches.
+        def width(ch):
+            if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+                return 0
+            return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
         shown = []
         for line in kept.split("\n"):
             body = line.rstrip("\r")
@@ -306,7 +312,14 @@ class Call:
                 visible = ""
                 for part in body.split("\r"):
                     if part:
-                        visible = part + visible[len(part):]
+                        cover = sum(map(width, part))
+                        col, at = 0, 0
+                        while at < len(visible) and col < cover:
+                            col += width(visible[at])
+                            at += 1
+                        while at < len(visible) and width(visible[at]) == 0:
+                            at += 1
+                        visible = part + " " * (col - cover) + visible[at:]
                 line = visible + line[len(body):]
             shown.append(line)
         shown = "\n".join(shown)

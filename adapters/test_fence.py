@@ -734,6 +734,8 @@ class CommandTests(unittest.TestCase):
             (b"abcdef\rxy\n", "xycdef\n", 3),
             (b"abcdef\rxy\r1234", "1234ef", 8),
             (b"start\r\nabcdef\rxy\r\nend\n", "start\r\nxycdef\r\nend\n", 3),
+            ("界abc\rxy\n".encode(), "xyabc\n", 2),
+            ("界abc\rx\n".encode(), "x abc\n", 1),
         ):
             call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)])
             with self.subTest(said=said), patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
