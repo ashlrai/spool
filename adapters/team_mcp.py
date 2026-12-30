@@ -212,7 +212,7 @@ def arguments(name, fields, actor, proposal=None):
 
 
 def pick(row, keys):
-    return {key: row[key] for key in keys if row.get(key) is not None}
+    return {key: v for key in keys if (v := row.get(key)) is not None}
 
 
 def profile(row):

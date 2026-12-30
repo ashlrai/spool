@@ -784,6 +784,23 @@ print(json.dumps(packet))
         self.assertIn("unconfirmed", write)
         self.assertNotIn("Try again", write)
 
+    def test_pick_looks_up_each_field_once(self):
+        reads = []
+
+        class Counted(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        row = Counted(id="alice", pending=0, reporting=None, private="PRIVATE")
+        keys = ("id", "pending", "reporting", "parent")
+        self.assertEqual(m.pick(row, keys), dict(id="alice", pending=0))
+        self.assertCountEqual(reads, keys)
+
     def test_bound_native_response_projection(self):
         envelope = dict(version=1, pool_sha256=SCOPE, revision=7, agent="alice", total=1, extra="PRIVATE")
         agent = dict(id="alice", role="agent", channel="local", provider="custom", pending=1,
