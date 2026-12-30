@@ -39,10 +39,9 @@ pub fn batches(changes: &[Change]) -> Vec<Vec<String>> {
 
 pub fn report(running: usize, left: u64, room: usize, verified: u64, seconds: u64) -> Value {
     let slots = slots(running, left, room);
-    let per_hour = if seconds == 0 {
-        0
-    } else {
-        verified.saturating_mul(3600) / seconds
-    };
+    let per_hour = verified
+        .saturating_mul(3600)
+        .checked_div(seconds)
+        .unwrap_or(0);
     json!({"slots": slots, "verified_per_hour": per_hour})
 }
