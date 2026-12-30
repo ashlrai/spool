@@ -1098,6 +1098,30 @@ fn a_reply_that_cannot_be_used_stays_charged_and_says_why() {
 }
 
 #[test]
+fn an_answer_that_nobody_could_take_is_no_result_and_its_agent_hears_why() {
+    let mut p = Project::new();
+    fs::write(p.root().join("large"), "x".repeat(2 * 1024 * 1024 - 8192)).unwrap();
+    p.mission["files"] = json!(["code", "large"]);
+    p.mission["attempts"] = json!(2);
+    p.mission["budget"] = json!(2);
+    p.pool["resources"]["a"]["context_bytes"] = json!(2 * 1024 * 1024);
+    let script = r#"
+import json, sys
+told = json.load(sys.stdin)["feedback"]
+text = "new\n" if "larger than 2 MiB together" in told else "new\n" * 4096
+print(json.dumps({"brief":"fixed","edits":{"code":text}}))
+"#;
+    p.pool["resources"]["a"]["command"] = json!(["python3", "-c", script]);
+    let out = p.run(0);
+    assert_eq!(
+        (&out["status"], &out["units"]),
+        (&json!("verified"), &json!(2))
+    );
+    let patch = p.out(&["patch", "m.json", "--id", "test"], 0).stdout;
+    assert!(String::from_utf8(patch).unwrap().contains("+new\n"));
+}
+
+#[test]
 fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
     for (command, why) in [
         (json!(["sleep", "30"]), "command timed out"),

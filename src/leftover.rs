@@ -244,14 +244,20 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
 }
 
 /// When each period ended, the latest first, and its last reading. There is none for one
-/// that went by while nobody looked, which only the `length` of a limit tells.
+/// that went by while nobody looked, which only the `length` of a limit tells. Nor is there
+/// one if much was left long before the end, because somebody may have used it after that.
 fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Level>)> {
     let mut all = vec![];
     for (n, level) in levels.iter().enumerate() {
         let Some(end) = level.ended_at else {
             continue;
         };
-        all.push((end, Some(level)));
+        let known = |length: u64| {
+            level.left_bps < GOAL
+                || end < level.ends_at
+                || end.saturating_sub(level.at) <= length / 20
+        };
+        all.push((end, length.is_none_or(known).then_some(level)));
         let last = n + 1 == levels.len();
         if let (Some(length), Some(next)) = (length, level.next_at.or(last.then_some(at))) {
             let missed = next.saturating_sub(end) / length;
@@ -299,10 +305,11 @@ fn at_resets(limit: &str, read: bool, past: &[(u64, Option<&Level>)], at: u64) -
         "under_goal":average.map(|left| left < GOAL),"read":read.len(),"unread":unread.len(),"says":says})
 }
 
-/// From each reading to the next, the latest first: since when, for how many seconds
-/// and how much was used. While nothing was left, nobody could use anything. That
-/// time says nothing about how fast it goes, so it is left out.
-fn steps(levels: &[Level]) -> impl Iterator<Item = (u64, f64, f64)> {
+/// From each reading to the next, the latest first: since when, for how many seconds,
+/// how many more before a reset nobody saw, and how much was used. While nothing was left,
+/// nobody could use anything. That time says nothing about how fast it goes, so it is left
+/// out.
+fn steps(levels: &[Level]) -> impl Iterator<Item = (u64, f64, f64, f64)> {
     levels.windows(2).rev().filter_map(|pair| {
         let (a, b) = (&pair[0], &pair[1]);
         let (from, had) = match a.ended_at {
@@ -313,17 +320,20 @@ fn steps(levels: &[Level]) -> impl Iterator<Item = (u64, f64, f64)> {
             Some(end) => (end, FULL),
         };
         let seconds = b.at.saturating_sub(from) as f64;
-        Some((from, seconds, had as f64 - b.left_bps as f64))
+        let unseen = from.saturating_sub(a.at) * u64::from(a.left_bps >= LITTLE);
+        Some((from, seconds, unseen as f64, had as f64 - b.left_bps as f64))
     })
 }
 
 /// What was used in the last `span` seconds, and how many of them were seen.
-fn used(levels: &[Level], span: f64) -> (f64, f64) {
+fn used(levels: &[Level], mut span: f64) -> (f64, f64) {
     let (mut much, mut time) = (0.0, 0.0);
-    for (_, seconds, used) in steps(levels) {
+    for (_, seconds, unseen, used) in steps(levels) {
         let part = ((span - time) / seconds).min(1.0);
         much += used * part;
         time += seconds * part;
+        // They went by all the same. Without them a day of last week would count as the last.
+        span -= unseen;
         if time >= span {
             break;
         }
@@ -332,11 +342,11 @@ fn used(levels: &[Level], span: f64) -> (f64, f64) {
 }
 
 /// How much of a limit was used while these jobs ran, and how many jobs that were. Each
-/// job has its end and its milliseconds, and one that was seen in part counts in part.
-/// Others may have used the limit too, so no job took more than this.
+/// job has the end of its last call and its milliseconds, and one that was seen in part
+/// counts in part. Others may have used the limit too, so no job took more than this.
 pub(crate) fn took(levels: &[Level], since: u64, jobs: &[(u64, u64)]) -> (f64, f64) {
     let (mut much, mut seen) = (0.0, 0.0);
-    for (from, seconds, used) in steps(levels).take_while(|(from, ..)| *from >= since) {
+    for (from, seconds, _, used) in steps(levels).take_while(|(from, ..)| *from >= since) {
         let (from, to) = (from as f64, from as f64 + seconds);
         let part = |&(end, ms): &(u64, u64)| {
             let (end, long) = (end as f64, (ms as f64 / 1000.0).max(1.0));
@@ -410,10 +420,12 @@ fn forecast<'a>(
     let at_end = |(much, time): (f64, f64)| left - (much / time * ahead).min(most);
     let pace = much / time;
     let end = at_end((much, time));
+    let lately = used(levels, hours * AN_HOUR);
+    // Minutes after a reset that nobody saw say nothing about the hours before it.
+    let seen = (now.at - first.at) as f64 >= hours * AN_HOUR && lately.1 >= hours * AN_HOUR / 2.0;
     Some(Forecast {
         left: end,
-        lately: ((now.at - first.at) as f64 >= hours * AN_HOUR)
-            .then(|| at_end(used(levels, hours * AN_HOUR))),
+        lately: seen.then(|| at_end(lately)),
         hours: hours as u64,
         used_up_at: (end <= 0.0).then(|| now.at + (left / pace) as u64),
         per_hour: pace * AN_HOUR,

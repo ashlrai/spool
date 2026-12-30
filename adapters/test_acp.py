@@ -337,6 +337,21 @@ update("token_usage", model="model-3", usage="much")
                 self.assertEqual(json.loads(done.stdout), {"version": 1, "state": state[0], "evidence": state[1]})
         self.assertFalse((self.kept / "started").exists())
 
+    def test_a_probe_tells_when_no_job_could_copy_the_project(self):
+        repo, plain, empty = self.repo, self.home / "plain", self.home / "empty"
+        for folder in repo / "web", plain, empty:
+            folder.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=empty, check=True)
+        ready, broken = ("available", "cli_present"), ("unavailable", "project_invalid")
+        for folder, words, state in (
+            (repo, (), ready), (repo / "web", (), broken), (plain, (), broken), (empty, (), broken),
+            (self.home / "gone", (), broken), (repo, ("--at", "nowhere"), broken),
+        ):
+            with self.subTest(folder=folder.name, words=words):
+                self.repo = folder
+                said = json.loads(self.worker(*words, program=("agent", "--probe")).stdout)
+                self.assertEqual((said["state"], said["evidence"]), state)
+
     def test_a_command_gets_the_task_in_its_words_or_its_input(self):
         for program in ("takes-a-task", "--message", "{prompt}"), ("takes-a-task", "-p"):
             with self.subTest(program):
