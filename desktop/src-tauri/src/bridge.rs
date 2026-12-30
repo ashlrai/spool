@@ -97,6 +97,8 @@ pub struct Bridge {
     browser_reader: Mutex<()>,
     usage_access: Mutex<()>,
     maintenance: Mutex<()>,
+    /// The factory that a pass of maintenance began in. Another one can be open.
+    maintained: Mutex<Option<PathBuf>>,
     compute: Mutex<()>,
     peer: peer::Gate,
     proposal: proposal::Gate,
@@ -168,6 +170,7 @@ impl Bridge {
             browser_reader: Mutex::new(()),
             usage_access: Mutex::new(()),
             maintenance: Mutex::new(()),
+            maintained: Mutex::default(),
             compute: Mutex::new(()),
             peer: peer::Gate::default(),
             proposal: proposal::Gate::default(),
@@ -454,7 +457,7 @@ impl Bridge {
                     if let Ok(guard) = self.session.try_write() {
                         break guard;
                     }
-                    let work = [&self.worker, &self.leader, &self.maintenance];
+                    let work = [&self.worker, &self.leader];
                     let work = work.iter().any(|busy| busy.try_lock().is_err());
                     ensure!(
                         asked.elapsed() < Duration::from_millis(if work { 1_500 } else { 40_000 }),
@@ -482,7 +485,10 @@ impl Bridge {
             | Request::Resumed {}
             | Request::UpdateItself { .. }
             | Request::Outside { .. }
-            | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
+            | Request::SaveCheckedCase { .. }
+            // A pass can wait a quarter of an hour for the agents. It goes on in the
+            // factory and with the access that it began with, whatever changes here.
+            | Request::Maintain { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
                     anyhow::anyhow!("Wait for the factory or access change to finish")
@@ -1225,7 +1231,8 @@ impl Bridge {
                     None
                 };
                 let mut status = call(&args)?;
-                status["maintaining"] = json!(self.maintenance.try_lock().is_err());
+                let maintained = self.maintained.lock().unwrap().clone();
+                status["maintaining"] = json!(maintained.as_ref() == Some(&ws.file));
                 status["authorized"] = json!(
                     ws.maintenance.is_some()
                         && status["policy_sha256"].as_str() == ws.maintenance.as_deref()
@@ -1280,8 +1287,11 @@ impl Bridge {
                             .to_owned(),
                     );
                 } else {
-                    call(&["upkeep", "disable"])?;
+                    // The engine refuses while a pass runs. None may follow that one.
+                    let disabled = call(&["upkeep", "disable"]);
                     ws.maintenance = None;
+                    let off = self.select(ws)?;
+                    return disabled.map(|_| off);
                 }
                 self.select(ws)
             }
@@ -1291,10 +1301,15 @@ impl Bridge {
                     .maintenance
                     .as_ref()
                     .context("Review maintenance settings first")?;
-                let _guard = self
-                    .maintenance
-                    .try_lock()
-                    .map_err(|_| anyhow::anyhow!("Maintenance is already running"))?;
+                let _guard = self.maintenance.try_lock().map_err(|_| {
+                    let maintained = self.maintained.lock().unwrap();
+                    let elsewhere = maintained.as_ref().is_some_and(|file| *file != ws.file);
+                    anyhow::anyhow!(if elsewhere {
+                        "Maintenance of another factory is still running"
+                    } else {
+                        "Maintenance is already running"
+                    })
+                })?;
                 let mut args = vec![
                     "upkeep",
                     "maintain",
@@ -1306,7 +1321,10 @@ impl Bridge {
                 if if_due {
                     args.push("--if-due")
                 }
-                call(&args)
+                *self.maintained.lock().unwrap() = Some(ws.file.clone());
+                let done = call(&args);
+                *self.maintained.lock().unwrap() = None;
+                done
             }
             Request::Settings { access } => {
                 ws.answer(access)?;
