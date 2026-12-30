@@ -1688,6 +1688,9 @@ class GoRepairTests(unittest.TestCase):
                     sums.write(f"{name} {version} h1:fixed=\n{name} {version}/go.mod h1:mod=\n".encode())
             if self.drift == "go":
                 manifest = manifest.replace("go 1.23", "go 1.25.0")
+            if self.drift == "missing sums":
+                with (root / "go.sum").open("ab") as sums:
+                    sums.write(b"example.org/leaf v1.0.0 h1:late=\nexample.org/leaf v1.0.0/go.mod h1:late=\n")
             if self.drift == "sums":
                 with (root / "go.sum").open("ab") as sums:
                     sums.write(b"example.org/leaf v1.0.2 h1:unexpected=\n")
@@ -1747,6 +1750,13 @@ class GoRepairTests(unittest.TestCase):
         self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.command(self.repo, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_a_checksum_that_was_missing_before_is_no_change_of_another_module(self):
+        self.drift = "missing sums"
+        with self.assertRaisesRegex(ValueError, "changed more than the checksums"):
+            self.single()
+        self.needs = {"example.org/project": ["example.org/leaf@v1.0.0"]}
+        self.assertEqual(self.single()["tested_repairs"], 1)
 
     def test_go_does_not_credit_self_imports_or_imports_of_nested_selected_modules(self):
         (self.root / "go.mod").write_text(

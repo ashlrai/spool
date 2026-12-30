@@ -1201,6 +1201,16 @@ pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Valu
     )
 }
 
+/// What a person says about one step of a turn, from wherever they are: do it, or take it back.
+pub(crate) fn step(
+    place: (&Pool, &Path, &Path),
+    turn: &str,
+    n: usize,
+    undo: bool,
+) -> Result<Value> {
+    acts::press(place, turn, n, undo)
+}
+
 pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Value> {
     if let Some(n) = opts.step.or(opts.undo) {
         ensure!(
