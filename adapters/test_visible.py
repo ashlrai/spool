@@ -1407,7 +1407,9 @@ class VisibleTests(unittest.TestCase):
             ("chrome", "https://example.com/usage", LABEL,
              "^Unsupported URL\\. Use an exact URL from PAGES\\.$"),
             ("chrome", URL, "bad;label",
-             "^Invalid label\\. Pass 1 to 96 characters matching the allowed label format\\.$"),
+             "^Invalid label\\. Use 1 to 96 ASCII letters, digits, spaces, parentheses, "
+             "slashes, dots, underscores or hyphens, start with a letter or digit, and use "
+             "no leading or trailing whitespace\\.$"),
         )
         for browser, url, label, pattern in cases:
             with self.assertRaisesRegex(ValueError, pattern):
@@ -1437,11 +1439,10 @@ class VisibleTests(unittest.TestCase):
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
-        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)")):
-            previous = self.args[index]
-            self.args[index] = value
-            self.observe(error=INVALID_OPTIONS)
-            self.args[index] = previous
+        previous = self.args[1]
+        self.args[1] = "CHROME"
+        self.observe(error=INVALID_OPTIONS)
+        self.args[1] = previous
         self.spawn.assert_not_called()
 
     def test_invalid_window_explains_the_name_format(self):
@@ -1449,6 +1450,14 @@ class VisibleTests(unittest.TestCase):
             self.args[7] = name
             self.observe(error=("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                                 "underscores and retry.\n"))
+        self.spawn.assert_not_called()
+
+    def test_invalid_label_explains_the_allowed_format(self):
+        for label in ("", " credits", "Promotional credits\n", "a" * 97, "credits;rm"):
+            self.args[5] = label
+            self.observe(error=("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
+                                "parentheses, slashes, dots, underscores or hyphens, start with "
+                                "a letter or digit, and use no leading or trailing whitespace.\n"))
         self.spawn.assert_not_called()
 
     def test_grant_and_percentage_rounding(self):
