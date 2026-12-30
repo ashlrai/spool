@@ -126,3 +126,68 @@ class IdleCapacityTests(unittest.TestCase):
             self.assertEqual(row["busy_seconds"], 0.19)
             self.assertEqual(row["avoidable_idle_share"], 0.05)
             self.assertIs(row["target_met"], False)
+
+    def assert_rejected(self, data, reason):
+        result = run_report(data)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(reason, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_rejects_every_overlap_except_exact_duplicates(self):
+        first = interval(10, 40, "idle", "no_work")
+        for other in [
+            interval(10, 40, "busy"),
+            interval(10, 40, "idle", "waiting_work"),
+            interval(30, 60, "idle", "no_work"),
+            interval(20, 30, "idle", "no_work"),
+            interval(0, 20, "offline"),
+        ]:
+            with self.subTest(other=other):
+                worker = dict(id="a", intervals=[first, other, first])
+                self.assert_rejected(dict(start=0, end=100, workers=[worker]), "overlap")
+
+    def test_bad_intervals_leave_no_partial_report(self):
+        good = dict(id="a", intervals=[interval(0, 100, "busy")])
+        for bad, reason in [
+            (interval(-1, 10, "offline"), "outside"),
+            (interval(90, 101, "busy"), "outside"),
+            (interval(10, 10, "busy"), "later"),
+            (interval(10, 9, "idle", "no_work"), "later"),
+            (interval(False, 10, "busy"), "finite"),
+            (interval(0, "10", "busy"), "finite"),
+            (interval(0, 10, "unknown"), "state"),
+            (interval(0, 10, "idle"), "reason"),
+            (interval(0, 10, "idle", "other"), "reason"),
+            (interval(0, 10, "busy", "no_work"), "fields"),
+            (dict(state="busy", start=0), "end"),
+            (None, "state"),
+        ]:
+            with self.subTest(bad=bad):
+                worker = dict(id="b", intervals=[bad])
+                self.assert_rejected(dict(start=0, end=100, workers=[good, worker]), reason)
+
+    def test_rejects_malformed_reports_and_duplicate_ids(self):
+        worker = dict(id="a", intervals=[])
+        for data, reason in [
+            ("{", "Invalid"),
+            ('{"start":0,"start":1,"end":2,"workers":[]}', "duplicate"),
+            ([], "report"),
+            (dict(start=0, end=1), "workers"),
+            (dict(start=0, end=0, workers=[]), "later"),
+            (dict(start=1, end=0, workers=[]), "later"),
+            (dict(start=True, end=2, workers=[]), "finite"),
+            (dict(start=0, end=float("inf"), workers=[]), "finite"),
+            (dict(start=float("nan"), end=1, workers=[]), "finite"),
+            (dict(start=0, end=1, workers={}), "array"),
+            (dict(start=0, end=1, workers=[worker, worker]), "duplicate worker id"),
+            (dict(start=0, end=1, workers=[dict(intervals=[])]), "id"),
+            (dict(start=0, end=1, workers=[dict(id=" ", intervals=[])]), "id"),
+            (dict(start=0, end=1, workers=[dict(id="a", intervals={})]), "array"),
+        ]:
+            with self.subTest(data=data):
+                self.assert_rejected(data, reason)
+
+
+if __name__ == "__main__":
+    unittest.main()
