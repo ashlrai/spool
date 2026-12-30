@@ -113,7 +113,7 @@ function memory() {
     async factories(userId) {
       const beat = row => beats.get(row.user_id + ':' + row.factory_id) ?? 0
       const own = [...factories.values()].filter(row => row.user_id === userId)
-      return own.sort((a, b) => beat(b) - beat(a) || (a.factory_id < b.factory_id ? -1 : 1))
+      return own.sort((a, b) => beat(b) - beat(a))
     },
     async addFactory(row) { factories.set(row.user_id + ':' + row.factory_id, row) },
     async usage(userId, name) {
