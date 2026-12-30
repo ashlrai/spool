@@ -289,10 +289,13 @@ def describe(failing, link):
     grouped = {}
     for system, failed in failing.items():
         grouped.setdefault(tuple(sorted(failed.items())), []).append(system)
+    tails = {}
     for systems in grouped.values():
         parts.append("### " + ", ".join(systems))
         for step, log in failing[systems[0]].items():
-            parts += [STEPS[step], tail(log, most)]
+            if log not in tails:
+                tails[log] = tail(log, most)
+            parts += [STEPS[step], tails[log]]
     return "\n\n".join(part for part in parts if part)
 
 

@@ -138,6 +138,18 @@ class IssueTests(unittest.TestCase):
         for system in newcomer.SYSTEMS:
             self.assertIn(system, visible)
 
+    def test_a_shared_log_is_cleaned_once_when_other_failures_differ(self):
+        log = "x" * 300
+        versions = {s: f"v1.{i}" for i, s in enumerate(newcomer.SYSTEMS)}
+        failing = {s: {"version": version, "demo": log} for s, version in versions.items()}
+        category = newcomer.unicodedata.category
+        with patch.object(newcomer.unicodedata, "category", wraps=category) as counted:
+            issue = newcomer.describe(failing, LINK)
+        self.assertLessEqual(counted.call_count, len(log) + sum(map(len, versions.values())))
+        self.assertEqual(issue.count("    " + log), len(failing))
+        for version in versions.values():
+            self.assertIn(f"    {version}\n", issue)
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category
