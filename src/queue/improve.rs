@@ -2399,6 +2399,8 @@ pub(crate) struct Landed {
     /// The commit that it repairs.
     pub repairs: Option<String>,
     pub undo: bool,
+    /// The loop of its project, for a request of somebody else.
+    of: String,
 }
 
 /// What landed in the project of each loop, the newest first: also what its log has
@@ -2406,8 +2408,13 @@ pub(crate) struct Landed {
 /// older ones exist. This starts Git, so only a question that needs it does this.
 pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
     let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
-    let (mut all, mut back_to) = (vec![], None);
-    for dir in dirs.flatten() {
+    let mut dirs: Vec<_> = dirs.flatten().collect();
+    // Two projects can have a request of the same number. Then which one goes by its
+    // number alone does not change from one look to the next.
+    dirs.sort_by_key(|dir| dir.file_name());
+    let (mut all, mut back_to) = (Vec::<Landed>::new(), None);
+    let mut loops = BTreeSet::new();
+    for dir in dirs {
         let tree = Tree {
             dir: dir.path().join("tree"),
             branch: String::new(),
@@ -2441,7 +2448,23 @@ pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
             if count == PAST {
                 back_to = back_to.max(Some(at));
             }
-            all.extend(landed(&id, &own, sha, at, said));
+            let Some(mut one) = landed(&id, &own, sha, at, said) else {
+                continue;
+            };
+            if !one.facts["pull"].is_null() {
+                let same = all.iter().find(|other| other.name == one.name);
+                if same.is_some_and(|other| other.facts["commit"] != one.facts["commit"]) {
+                    one.name = format!("{}-{id}", one.name);
+                }
+                one.of = id.clone();
+                loops.insert(id.clone());
+            }
+            all.push(one);
+        }
+    }
+    if loops.len() > 1 {
+        for one in all.iter_mut().filter(|one| !one.of.is_empty()) {
+            one.facts["from"] = json!(format!("the Git history of the project of {}", one.of));
         }
     }
     (all, back_to)
@@ -2455,21 +2478,27 @@ fn landed(id: &str, own: &str, sha: &str, at: u64, said: &str) -> Option<Landed>
         said.lines().rev().find_map(own)
     };
     let from = "the project's Git history";
+    let pull = |number: u64, title: &str| Landed {
+        name: format!("pull-{number}"),
+        facts: json!({"state":State::Landed,"at":at,"commit":sha,"pull":number,
+            "title":line(title, 160),"from":from}),
+        repairs: None,
+        undo: false,
+        of: String::new(),
+    };
     if let Some(rest) = first.strip_prefix("Merge pull request #") {
         let (number, from_branch) = rest.split_once(" from ")?;
         let number = number.parse::<u64>().ok()?;
         // Its changes have commits of their own.
         let branch = from_branch.split_once('/')?.1;
         let title = lines.find(|line| !line.trim().is_empty()).unwrap_or("");
-        return (branch != own).then(|| Landed {
-            name: format!("pull-{number}"),
-            facts: json!({"state":State::Landed,"at":at,"commit":sha,"pull":number,
-                "title":line(title, 160),"from":from}),
-            repairs: None,
-            undo: false,
-        });
+        return (branch != own).then(|| pull(number, title));
     }
-    let job = last("Spool-Job: ")?;
+    let Some(job) = last("Spool-Job: ") else {
+        // GitHub puts the number behind the title of one that lands as a single commit.
+        let (title, number) = first.trim_end().strip_suffix(')')?.rsplit_once(" (#")?;
+        return Some(pull(number.parse().ok()?, title));
+    };
     let undo = job.starts_with("undo-");
     let area = area_of(&job, id, undo)?;
     let judged = last("Reviewed by ");
@@ -2484,6 +2513,7 @@ fn landed(id: &str, own: &str, sha: &str, at: u64, said: &str) -> Option<Landed>
         facts,
         repairs,
         undo,
+        of: String::new(),
     })
 }
 
