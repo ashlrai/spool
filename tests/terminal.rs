@@ -252,6 +252,32 @@ fn small_factory(dir: &Path, goal: &str, mark: &str) {
 }
 
 #[test]
+fn a_run_that_is_not_there_and_a_look_that_is_off_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    small_factory(dir.path(), "Fix the file.", "");
+    let said = |args: &[&str]| {
+        let (code, said) = run(dir.path(), false, args);
+        assert_eq!(code, 2, "{said}");
+        let said: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said}"));
+        said["error"].as_str().unwrap().to_owned()
+    };
+    let none = said(&["resume", "mission.json", "--id", "nothing"]);
+    assert_eq!(none, "there is no run called nothing");
+    assert_eq!(run(dir.path(), false, &["outside", "--off"]).0, 0);
+    let off = said(&["outside", "--brief", "any"]);
+    assert!(
+        off.contains("does not look") && off.contains("spool outside --on"),
+        "{off}"
+    );
+    // Agents read lines there, and a program that asks for JSON gets JSON.
+    let whose = said(&["hands", "open", "Demo", "--json"]);
+    assert_eq!(
+        run(dir.path(), false, &["hands", "open", "Demo"]).1.trim(),
+        whose
+    );
+}
+
+#[test]
 fn a_goal_with_two_spaces_between_its_sentences_can_be_read() {
     let dir = tempfile::tempdir().unwrap();
     let goal = "The report of the week leaves out the last day.  It should end with Sunday, and \

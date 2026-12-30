@@ -565,6 +565,13 @@ impl Source<'_> {
 
     fn tree(&self, commit: Option<&str>) -> Result<String> {
         if let Some(commit) = commit {
+            let name = format!("{commit}^{{commit}}");
+            let there = self.git(&["rev-parse", "--verify", "--quiet", &name], &[], 1 << 16);
+            ensure!(
+                there.is_ok(),
+                "there is no commit {commit} here. A checkout in CI often has only its newest \
+                 one. `git fetch origin` brings the others, or `fetch-depth: 0` in actions/checkout"
+            );
             return Ok(format!("{commit}^{{tree}}"));
         }
         // The files as they are: those that the project tracks, whatever ignores them now,
@@ -2544,6 +2551,21 @@ fn run_on(
     // By name, so that a new check moves no other away from the computer that
     // remembers it.
     if let Some((k, n)) = choice.part {
+        let any = !checks.is_empty();
+        // It may belong to an older list, or be a slip that leaves its check where it was.
+        let vain = |id: &&String| !checks.iter().any(|c| c.id == **id);
+        let vain: Vec<_> = choice
+            .long
+            .iter()
+            .filter(vain)
+            .map(String::as_str)
+            .collect();
+        if !vain.is_empty() {
+            eprintln!(
+                "No check here is called {}, so `--long` moves none",
+                vain.join(", ")
+            );
+        }
         checks.retain(|c| {
             let share = match choice.long.iter().position(|id| *id == c.id) {
                 // There and back again. Otherwise the first would get the longer one each time.
@@ -2556,6 +2578,12 @@ fn run_on(
             };
             share == k - 1
         });
+        if checks.is_empty() && any {
+            eprintln!(
+                "{k}/{n} has no check, because their names decide where each goes. `--long` deals \
+                 out those that you name in turn"
+            );
+        }
     }
     if let Some(end) = until {
         for check in &mut checks {
@@ -3176,7 +3204,12 @@ pub fn run(opts: Options, pool: &Path, person: bool) -> Result<Value> {
     let out = out?;
     // In a terminal it goes to `text`.
     if out["status"] == "failed" && !person {
-        println!("{}", serde_json::to_string_pretty(&out)?);
+        // A reader such as `head` may leave early. The answer is the same.
+        let said = writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&out)?);
+        said.or_else(|err| match err.kind() {
+            std::io::ErrorKind::BrokenPipe => Ok(()),
+            _ => Err(err),
+        })?;
         std::process::exit(1);
     }
     Ok(out)

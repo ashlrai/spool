@@ -2164,6 +2164,36 @@ fn known_quota_stops_can_handoff_or_pause_without_duplicate_spend() {
     assert_eq!(q.calls(), "quota s\nindependent a\n");
 }
 
+#[test]
+fn a_job_for_which_every_plan_is_used_up_waits_for_room() {
+    let q = Queue::new();
+    q.edit_pool(|pool| {
+        pool["windows"] = json!({"short":{"kind":"rolling","seconds":600,"limit":1}});
+        pool["groups"]["a"]["windows"] = json!(["short"]);
+        pool["groups"]["b"]["windows"] = json!(["short"]);
+        pool["resources"]["off"] = pool["resources"]["b"].clone();
+        pool["resources"]["off"]["disabled"] = json!(true);
+        pool["actions"]["off"] = json!({"writer":"off"});
+    });
+    q.add("first", &["a"], 1);
+    q.add("second", &["a", "b"], 0);
+    q.json(&["work"]);
+    let job = q.json(&["status", "second"]);
+    // Before, it had said that no worker qualifies, as if nobody ever would.
+    let said = (&job["status"], &job["reason"]);
+    assert_eq!(said, (&json!("blocked"), &json!("waiting_for_capacity")));
+    let why = job["why"].as_str().unwrap();
+    assert!(
+        why.contains("quota exhausted") && why.contains("starts over"),
+        "{why}"
+    );
+
+    // One that is off or missing gets no room with time.
+    q.add("nobody", &["off"], 0);
+    q.json(&["work"]);
+    assert_eq!(q.json(&["status", "nobody"])["reason"], "no_agent_allowed");
+}
+
 /// Nobody worked on it, and it cost nothing.
 #[test]
 fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
@@ -2755,6 +2785,24 @@ fn a_shift_puts_down_what_another_one_began_with_other_options() {
     assert_eq!(job["units"], 1);
     q.json(&["work", "--live"]);
     q.status("interrupted", "verified", 2);
+    // The inbox names the command, with each permission that the first shift had.
+    let q = Queue::new();
+    q.add("interrupted", &["a"], 1);
+    q.dies("interrupted", &["--live", "--allow", "subscription,credit"]);
+    q.ends("interrupted");
+    q.json(&["work"]);
+    let mut inbox = Command::new(env!("CARGO_BIN_EXE_spool"));
+    inbox
+        .current_dir(q.root())
+        .args(["--pool", "fleet.json", "inbox"]);
+    let inbox: Value = serde_json::from_slice(&inbox.output().unwrap().stdout).unwrap();
+    let entries = inbox["entries"].as_array().unwrap();
+    let entry = entries.iter().find(|e| e["kind"] == "mode").unwrap();
+    assert_eq!(
+        entry["answers"][0]["run"],
+        json!(["queue", "work", "--live", "--allow", "credit,subscription"]),
+        "{entry:#}"
+    );
 }
 
 #[test]
@@ -3371,9 +3419,16 @@ fn checkpoint_stop_defers_a_quota_handoff_until_the_same_mode_resumes() {
     assert_eq!(paused["pending"], false);
     assert_eq!(paused["handoffs"], 0);
     assert_eq!(q.calls(), "quota-switch s\n");
-    let wrong = q.json(&["work", "--all-in", "--live"]);
+    let wrong = q.json(&["work", "--all-in", "--learn"]);
     assert_eq!(wrong["skipped"]["quota-switch"], "requires_original_mode");
-    q.json(&work);
+    // Whoever may do the same goes on, whether or not it learns from results.
+    let why = q.json(&["status", "quota-switch"])["why"].clone();
+    let first = "spool queue work --all-in --live";
+    assert_eq!(
+        why,
+        format!("It goes on in a shift that may do the same as the first one: {first}")
+    );
+    q.json(&["work", "--all-in", "--live"]);
     let job = &q.all()[0];
     assert_eq!(job["status"], "verified");
     assert_eq!(job["action"], "s");

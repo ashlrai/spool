@@ -1240,6 +1240,18 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
     );
 }
 
+/// The cheap one is quick at what it can do. That says nothing about a job at which it failed.
+#[test]
+fn what_the_best_one_failed_at_goes_to_the_next_best() {
+    let f = Fleet::new(&["cheap", "strong"]);
+    f.remember(&[("cheap", 10, true), ("strong", 15, true)].repeat(2));
+    fs::write(f.root().join("twice"), "").unwrap();
+    f.add_slow_check("one", 2);
+    f.json(&[&WORK[..], &["--all-in"]].concat());
+    assert_eq!(f.calls(), "one cheap\none strong\n");
+    assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
+}
+
 #[test]
 fn a_second_try_goes_to_the_best_also_in_a_job_from_a_trial_that_is_over() {
     for as_before in [json!(null), json!(true)] {
