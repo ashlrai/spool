@@ -266,9 +266,9 @@ def help_fields(text, usage):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
     if "\r\n" in plain:
         plain = plain.replace("\r\n", "\n")
-    tool, *rest = usage.split(" ", 1)
+    tool, *rest = usage.split()
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
-    tail = re.escape(" " + rest[0]) if rest else ""
+    tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
     require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False

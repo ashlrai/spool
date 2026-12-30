@@ -781,6 +781,15 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
+    def test_nested_usage_accepts_spaces_and_tabs_between_commands(self):
+        _, commands = cloud.help_fields(
+            "Usage: devin  cloud\tdrs [OPTIONS]\nCommands:\n  blueprint-list  List blueprints",
+            "devin cloud drs",
+        )
+        self.assertEqual(commands, {"blueprint-list"})
+        with self.assertRaises(cloud.Invalid):
+            cloud.help_fields("Usage: devin cloud\ndrs [OPTIONS]", "devin cloud drs")
+
     def test_windows_usage_line_with_extension_is_parsed(self):
         with patch.object(cloud, "WINDOWS", True):
             flags, commands = cloud.help_fields(
