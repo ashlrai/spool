@@ -1288,7 +1288,7 @@ impl Queue<'_> {
             Ok::<_, anyhow::Error>(p.to_str().context("expected a UTF-8 path")?.to_owned())
         };
         let mut verify = vec![
-            text(&crate::upkeep::program()?)?,
+            text(&crate::upkeep::spool()?)?,
             "prove".into(),
             "--original".into(),
             text(&original)?,

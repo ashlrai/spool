@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{env, path::Path, process::Stdio};
+use std::{path::Path, process::Stdio};
 
 const SCRIPT: &str = concat!(
     "import sys\nif sys.version_info < (3, 9): sys.exit('Spool MCP requires Python 3.9 or later.')\n",
@@ -110,7 +110,7 @@ pub fn run(path: &Path, opts: Options) -> Result<Value> {
     if let Some(id) = &opts.proposal {
         team::proposal::validate_offer(&pool, &state, &opts.agent, id)?;
     }
-    let exe = crate::upkeep::lasting(env::current_exe()?.canonicalize()?);
+    let exe = crate::upkeep::lasting(crate::upkeep::program()?.canonicalize()?);
     ensure!(
         exe.is_file() && exe.to_str().is_some(),
         "MCP needs a UTF-8 executable path"
