@@ -106,7 +106,7 @@ const list = parse(read('docs/README.md')).find(block => block.type === 'table')
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/connect.md', '/connect'], ['site/resources.md', '/resources'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
@@ -386,6 +386,18 @@ page('site/contact.md', '/contact', {
 <main id="content">
 ${contactForm}<script type="module" src="${named('contact.js')}"></script>
 </main>`,
+})
+page('site/connect.md', '/connect', {
+  title: 'Connect a computer or a plan', words: 'Connect a computer or a plan',
+  about: 'Add a computer, a local model or a subscription. The token is never shown again.',
+  nodes: crumbs(['Spool', '/'], ['Connect a computer or a plan', '/connect']),
+  main: paper('site/connect.md', toHtml('site/connect.md')),
+})
+page('site/resources.md', '/resources', {
+  title: 'Connected computers and plans', words: 'Connected computers and plans',
+  about: 'See whether each connected computer or plan answered, what is left, and which job it holds.',
+  nodes: crumbs(['Spool', '/'], ['Connected computers and plans', '/resources']),
+  main: paper('site/resources.md', toHtml('site/resources.md')),
 })
 
 const texts = new Map(['site/agents.md', ...list.flatMap(({ pages }) => pages.map(({ file }) => file))].map(file => [file, toHtml(file)]))
