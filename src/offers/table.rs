@@ -2,7 +2,9 @@
 //! small company. The table in docs/offers.md is the only one. Somebody read each page on
 //! the day it names. The page of an offer must still show what stands under "You get" as an
 //! amount or in bold.
-use crate::{docs, holdings, prices, spec::Map, spec::Pool, store, trace::many, transport};
+use crate::{
+    docs, holdings, prices, report::countdown, spec::Map, spec::Pool, store, trace::many, transport,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -112,6 +114,46 @@ pub(super) fn rows(pool: &Pool, state: &Path, at: u64) -> Vec<Value> {
         .collect()
 }
 
+/// The last day of an offer, in words.
+fn last(day: u64, at: u64) -> String {
+    match (day / DAY).saturating_sub(at / DAY) {
+        0 => "today".into(),
+        days => format!("in {}", many(days, "day")),
+    }
+}
+
+/// The offers whose last day is at most three days ahead. They end with that day. Nobody
+/// tells Spool whether one of them was claimed.
+pub(super) fn soon<'a>(rows: &'a [Value], at: u64) -> impl Iterator<Item = Value> + 'a {
+    rows.iter().filter_map(move |row| {
+        let day = row["until"].as_u64()?;
+        let near = (day / DAY).saturating_sub(at / DAY) <= 3;
+        near.then(
+            || json!({"name":row["name"],"from":row["from"],"ends_at":day + DAY,"unused":null}),
+        )
+    })
+}
+
+/// What ends soon for a person, one line for each.
+pub(super) fn soon_text(rows: &[Value], at: u64) -> String {
+    let line = |row: &Value| {
+        let word = |key: &str| row[key].as_str().unwrap_or("");
+        let end = row["ends_at"].as_u64().unwrap_or(at);
+        let ends = match row["unused"] == true {
+            true => format!("in {}", countdown(end.saturating_sub(at))),
+            false => {
+                let day = last(end.saturating_sub(DAY), at);
+                format!("{day}. Spool cannot see whether you claimed it.")
+            }
+        };
+        format!("  {}, from {}, {ends}\n", word("name"), word("from"))
+    };
+    match rows.iter().map(line).collect::<String>() {
+        lines if lines.is_empty() => lines,
+        lines => format!("Ends within three days\n\n{lines}\n"),
+    }
+}
+
 /// The offers for a person to read, each with all it says.
 pub(super) fn text(rows: &[Value], at: u64) -> String {
     let mut out = String::new();
@@ -145,12 +187,8 @@ pub(super) fn text(rows: &[Value], at: u64) -> String {
             read += ". Look there before you count on it";
         }
         writeln!(out, "    Read  {read}").unwrap();
-        if row["until"].is_u64() {
-            let ends = match day("until").saturating_sub(today) {
-                0 => "today".into(),
-                days => format!("in {}", many(days, "day")),
-            };
-            writeln!(out, "    Ends  {ends}").unwrap();
+        if let Some(day) = row["until"].as_u64() {
+            writeln!(out, "    Ends  {}", last(day, at)).unwrap();
         }
     }
     if rows.is_empty() {

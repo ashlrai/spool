@@ -590,6 +590,19 @@ fn record_missed(state: &Path, at: u64, why: String) -> Result<()> {
     })
 }
 
+/// What can be lost within three days, the first to end first. A free reset that was asked
+/// for is not among it.
+fn ends_soon(offer: Option<&Evidence>, pool: &str, more: &[Value], at: u64) -> Vec<Value> {
+    let reset = offer.and_then(|offer| offer.free_reset(pool, at));
+    let reset = reset.and_then(|reset| reset["use_by"].as_u64());
+    let reset = reset.filter(|end| future(*end, at, 3)).map(|end| {
+        json!({"name":"Free reset of the Claude week","from":"Anthropic","ends_at":end,"unused":true})
+    });
+    let mut soon: Vec<_> = reset.into_iter().chain(table::soon(more, at)).collect();
+    soon.sort_by_key(|row| row["ends_at"].as_u64());
+    soon
+}
+
 fn receipt(state: &Path, end: u64) -> std::path::PathBuf {
     state.join("offers").join(format!("claude-week-{end}.json"))
 }
@@ -842,23 +855,29 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     }
     .filter(|e| e.pool_sha256 == key);
     let at = now();
+    let more = table::rows(pool, state, at);
+    let soon = ends_soon(evidence.as_ref(), &key, &more, at);
     Ok(
         json!({"version":1,"as_of":at,"pool_sha256":key,"supported":supported,
         "native":cfg!(target_os="macos"),"state":evidence.as_ref().map_or("unknown",|e|e.state(at)),
-        "offer":evidence,"more":table::rows(pool, state, at)}),
+        "offer":evidence,"ends_soon":soon,"more":more}),
     )
 }
 
-/// The report for a person. The reset that Claude can offer comes first, if there is one.
+/// The report for a person. What ends soon comes first, then the reset that Claude can
+/// offer, if there is one.
 pub(crate) fn text(report: &Value) -> String {
-    let rows = report["more"].as_array().map_or(&[][..], Vec::as_slice);
-    let more = show::plain(&table::text(rows, report["as_of"].as_u64().unwrap_or(0)));
-    let more = show::wrap(&more);
-    if report["offer"].is_null() {
-        return more.trim_end().into();
+    let rows = |key: &str| report[key].as_array().map_or(&[][..], Vec::as_slice);
+    let at = report["as_of"].as_u64().unwrap_or(0);
+    let wrap = |text: &str| show::wrap(&show::plain(text));
+    let soon = wrap(&table::soon_text(rows("ends_soon"), at));
+    let more = wrap(&table::text(rows("more"), at));
+    let mut out = soon;
+    if !report["offer"].is_null() {
+        let reset = show::pick(report, &["state", "offer"]);
+        out += &format!("{}\n\n", show::text(&reset));
     }
-    let reset = show::pick(report, &["state", "offer"]);
-    format!("{}\n\n{}", show::text(&reset), more.trim_end())
+    out + more.trim_end()
 }
 
 #[cfg(test)]

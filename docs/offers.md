@@ -8,6 +8,9 @@ the accounts in your pool:
 spool offers
 ```
 
+What ends within three days stands at the top, and in JSON under `ends_soon`: a free
+[weekly reset](usage.md#use-a-free-claude-reset) that nobody has used, and every offer below on its last days.
+
 **Spool claims nothing, applies for nothing and changes no data setting.** You do that on the
 page of the maker.
 

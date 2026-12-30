@@ -461,6 +461,48 @@ fn a_free_reset_is_shown_until_it_is_used_or_ends() {
 }
 
 #[test]
+fn what_ends_within_three_days_and_is_not_used_is_named_first() {
+    let (p, mut l, view) = fixture();
+    let unused = decide(&p, &mut l, &view, 100, true).unwrap();
+    let used = claimed().1.claude_offer.unwrap();
+    let sha = hash(&p).unwrap();
+    let day = 86_400;
+    let row = |name: &str, until: Option<u64>| {
+        json!({"part":"You have a plan","name":name,"from":"A maker","for":"All","get":"$5",
+            "give":"No data","page":"https://a.example/","read_at":0,"old":false,"gone":[],"until":until})
+    };
+    // An offer lasts to the end of its last day.
+    let more = [
+        row("Later", Some(4 * day)),
+        row("Soon", Some(3 * day)),
+        row("For good", None),
+    ];
+    let reset = json!({"name":"Free reset of the Claude week","from":"Anthropic",
+        "ends_at":1200,"unused":true});
+    let soon = json!({"name":"Soon","from":"A maker","ends_at":4 * day,"unused":null});
+    let list = |offer: &Evidence, at| json!(ends_soon(Some(offer), &sha, &more, at));
+    assert_eq!(list(&unused, 100), json!([reset, soon]));
+    assert_eq!(list(&used, 131), json!([soon]));
+    assert_eq!(list(&unused, 1200), json!([soon]));
+    assert_eq!(json!(ends_soon(None, &sha, &more[..1], 100)), json!([]));
+
+    let report = |list: Value| json!({"as_of":100,"offer":null,"more":more,"ends_soon":list});
+    let page = text(&report(list(&unused, 100)));
+    let first = "Ends within three days\n\n  Free reset of the Claude week, from Anthropic, \
+        in 18m 20s\n  Soon, from A maker, in 3 days. Spool cannot see whether you claimed it.\n\n\
+        You have a plan\n";
+    assert!(page.starts_with(first), "{page}");
+    assert!(text(&report(json!([]))).starts_with("You have a plan\n"));
+    // Also before what is known of the reset itself.
+    let mut both = report(list(&unused, 100));
+    both["offer"] = json!(unused);
+    let page = text(&both);
+    let place = |words: &str| page.find(words).expect(&page);
+    assert!(place("Ends within") < place("Weekly expires"), "{page}");
+    assert!(place("Weekly expires") < place("You have a plan"), "{page}");
+}
+
+#[test]
 fn a_reader_that_closes_early_is_not_called_malformed() {
     for input in ["", "\n"] {
         assert_eq!(
