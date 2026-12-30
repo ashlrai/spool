@@ -953,7 +953,8 @@ precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
 precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
 let prev = Node("AXButton")
 prev.fields["AXDescription"] = " Prev "
-for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
+let shortTable = Node("AXTable",[row([openAI ? "Received" : "Name","Balance"])])
+for extra in [table,shortTable,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
               Node("AXLandmarkNavigation",[],"Pagination"),Node("AXPopUpButton",[],"Filters"),
               Node("AXButton",[],"Show 5 more"),Node("AXButton",[]," Next "),
               Node("AXButton",[],"Next\npage"),Node("AXLink",[],"Show  5\u{00A0}more"),
