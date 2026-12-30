@@ -198,12 +198,16 @@ def proven(out):
         return False
 
 
-def after_failed_repeat(person, program):
-    """Best-effort inspection must not discard the failed installer's log."""
-    try:
-        return person.look(program)
-    except (OSError, RuntimeError) as error:
-        return f"Unknown: {error}"
+def repeat(person, line, program, first):
+    """Run an installer again and report if it fails or changes the file."""
+    code, second, log = person.install(line, program)
+    if code:
+        try:
+            second = person.look(program)
+        except (OSError, RuntimeError) as error:
+            second = f"Unknown: {error}"
+    if code or second != first:
+        return f"{log}Before: {first}\nAfter:  {second}"
 
 
 def attempt(person, newest):
@@ -222,11 +226,8 @@ def attempt(person, newest):
     code, _, log = person.verify(first[0])
     if code:
         failed["origin"] = log
-    code, second, log = person.install(person.line, person.program)
-    if code:
-        second = after_failed_repeat(person, person.program)
-    if code or second != first:
-        failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
+    if problem := repeat(person, person.line, person.program, first):
+        failed["again"] = problem
     code, out, log = person.spool("up spool-demo")
     if code or not proven(out):
         if not code:
@@ -234,15 +235,13 @@ def attempt(person, newest):
         failed["demo"] = log
     if person.app:
         code, first, log = person.install(person.app_line, person.app)
-        second = first
         if not code and first:
-            code, second, log = person.install(person.app_line, person.app)
-            if code:
-                second = after_failed_repeat(person, person.app)
-        if code or not first or second != first:
-            if not code and not first:
+            if problem := repeat(person, person.app_line, person.app, first):
+                failed["app"] = problem
+        else:
+            if not code:
                 log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
-            failed["app"] = f"{log}Before: {first}\nAfter:  {second}"
+            failed["app"] = f"{log}Before: {first}\nAfter:  {first}"
     return failed
 
 
