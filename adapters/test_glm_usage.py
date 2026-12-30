@@ -1097,6 +1097,11 @@ class GlmTests(unittest.TestCase):
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
+    def test_map_error_explains_that_window_names_must_be_ascii(self):
+        self.invoke(envelope(SHORT), "--map", "5h=café", reason="ASCII letters")
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
+
     def test_map_error_explains_window_names_cannot_start_with_hyphen(self):
         self.invoke(
             envelope(SHORT),
