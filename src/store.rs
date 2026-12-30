@@ -192,8 +192,18 @@ pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
 }
 
 pub fn lock(path: &Path) -> Result<File> {
+    lock_within(path, std::time::Duration::ZERO)
+}
+
+/// The same, but whoever has it now may finish first. For what is lost if it is not kept.
+pub(crate) fn lock_within(path: &Path, wait: std::time::Duration) -> Result<File> {
     let f = lock_file(path)?;
-    match patiently(|| f.try_lock()) {
+    let end = std::time::Instant::now() + wait;
+    let mut taken = patiently(|| f.try_lock());
+    while matches!(taken, Err(fs::TryLockError::WouldBlock)) && std::time::Instant::now() < end {
+        taken = patiently(|| f.try_lock());
+    }
+    match taken {
         Ok(()) => {
             crate::io_counts::locked();
             Ok(f)

@@ -1595,6 +1595,127 @@ fn a_full_mailbox_names_the_requests_it_cannot_answer() {
 }
 
 #[test]
+fn done_messages_make_room_and_what_is_still_needed_stays() {
+    let f = Fixture::new();
+    f.init();
+    f.send("open", "operator", "a", None);
+    f.send("asked", "operator", "b", None);
+    f.send("answered", "b", "operator", Some("asked"));
+    let path = f.state();
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["messages"]["asked"]["at"] = json!(1);
+    state["messages"]["asked"]["acknowledged_at"] = json!(1);
+    for n in 0..2045 {
+        let day = if n < 2000 { 1 } else { u64::MAX / 2 };
+        state["messages"][format!("fill{n:04}")] = json!({"from":"operator","to":"b","at":1,
+            "acknowledged_at":day,"reply_to":null,"text":"PRIVATE_REQUEST_fill"});
+    }
+    fs::write(path, state.to_string()).unwrap();
+    let send = |ok: bool| {
+        let args = ["send", "--id", "new", "--from", "operator", "--to", "a"];
+        let child = f.child(&args, Some(json!({"text":"PRIVATE_REQUEST_new"})));
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, ok);
+        said
+    };
+    let said = send(false);
+    assert!(said.contains("spool team prune"), "{said}");
+    let shown = f.ok(&["prune"]);
+    // The answer is still open, so its question stays. The others were done just now.
+    assert_eq!(
+        (&shown["messages"], &shown["can_go"]),
+        (&json!(2048), &json!(2000))
+    );
+    let revision = shown["revision"].as_u64().unwrap();
+    f.error(&["prune", "--revision", &(revision + 1).to_string()]);
+    assert_eq!(f.ok(&["prune"])["can_go"], 2000);
+    let done = f.ok(&["prune", "--revision", &revision.to_string()]);
+    assert_eq!(
+        (&done["removed"], &done["messages"]),
+        (&json!(2000), &json!(48))
+    );
+    send(true);
+    f.ok(&["ack", "--agent", "operator", "--id", "answered"]);
+    let revision = f.ok(&["prune"])["revision"].to_string();
+    // Nothing old is left, and that is no new revision.
+    let done = f.ok(&["prune", "--revision", &revision]);
+    assert_eq!(
+        (&done["removed"], &done["revision"].to_string()),
+        (&json!(0), &revision)
+    );
+}
+
+#[test]
+fn a_request_that_is_too_long_for_its_worker_holds_back_no_other_one() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["a"]["context_bytes"] = json!(12_000);
+    f.init();
+    let long = format!("PRIVATE_REQUEST_{}", "\"".repeat(4000));
+    let args = ["send", "--id", "long", "--from", "operator", "--to", "a"];
+    let child = f.child(&args, Some(json!({"text":long})));
+    Fixture::result(child.wait_with_output().unwrap(), true);
+    f.send("short", "operator", "a", None);
+    for verified in [1, 0] {
+        let report = f.ok(&["work", "--agent", "a", "--live"]);
+        assert_eq!(report["verified"], verified, "{report}");
+        let rows = report["results"].as_array().unwrap();
+        let long = rows.iter().find(|row| row["message_id"] == "long").unwrap();
+        assert_eq!(long["reason"], "too_long", "{report}");
+    }
+    assert_eq!(f.events("calls"), ["a"]);
+}
+
+#[test]
+fn a_change_of_the_mailbox_waits_for_the_one_before() {
+    let f = Fixture::new();
+    f.init();
+    let path = f.state().with_file_name("team.lock");
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.lock().unwrap();
+    let other = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        drop(file);
+    });
+    f.send("one", "operator", "a", None);
+    other.join().unwrap();
+}
+
+#[test]
+fn a_paid_answer_is_delivered_although_the_clock_went_back() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    let path = f.state();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = saved["messages"]["one"]["at"].as_u64().unwrap() + 3600;
+    saved["messages"]["one"]["at"] = json!(at);
+    fs::write(&path, saved.to_string()).unwrap();
+    let report = f.ok(WORK);
+    assert_eq!(report["verified"], 1, "{report}");
+    let status = f.ok(&["status"]);
+    let rows = status["messages"].as_array().unwrap();
+    let answer = rows.iter().find(|row| row["reply_to"] == "one").unwrap();
+    assert_eq!(answer["at"], at, "{status}");
+}
+
+#[test]
+fn a_search_looks_at_the_whole_note() {
+    let f = Fixture::new();
+    f.init();
+    for (id, text) in [
+        ("long", format!("{}zebra", "word ".repeat(400))),
+        ("newer", "about something else".into()),
+    ] {
+        let args = ["remember", "--agent", "operator", "--id", id];
+        let child = f.child(&args, Some(json!({"text":text})));
+        Fixture::result(child.wait_with_output().unwrap(), true);
+    }
+    let brief = f.ok(&["brief", "--agent", "a", "--query", "zebra"]);
+    assert_eq!(brief["memories"][0]["id"], "long");
+}
+
+#[test]
 fn stale_team_revision_reports_current_revision_and_status_command() {
     let f = Fixture::new();
     f.init();

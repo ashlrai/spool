@@ -32,7 +32,7 @@ type Body={pool_sha256:string; id:string; text:string; sha256:string}
 type Page='memory'|'mail'|'members'|'proposals'
 type Panel={kind:'memory'; item?:MemoryItem; text?:string; forget?:boolean}|
   {kind:'message'; item?:Mail; text?:string; to?:string; reply?:string; threadRoot?:string; proof?:{sha256:string; revision:number}}
-type Change=Extract<Operation,{op:'teamInit'|'teamSharing'|'teamRemember'|'teamForget'|'teamSend'}>|{op:'teamSync'}|{op:'teamAck'; id:string}
+type Change=Extract<Operation,{op:'teamInit'|'teamSharing'|'teamRemember'|'teamForget'|'teamSend'}>|{op:'teamSync'}|Extract<Operation,{op:'teamAck'}>
 const encoder=new TextEncoder()
 const validId=(id:string)=>/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)
 const validText=(s:string,limit=4096)=>s.trim().length>0&&encoder.encode(s).length<=limit&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(s)
@@ -436,6 +436,9 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             {team.share_all&&recipients.some(a=>a.id===seen.from)&&<button className="btn primary" disabled={working}
               onClick={()=>show({kind:'message',to:seen.from,reply:id})}><Reply size={15}/>Reply</button>}
           </>)}
+        {!stale&&!forget&&!edit&&seen?.to==='leader'&&pending(seen)&&<button className="btn" disabled={working}
+          title="The leader reads the newest four that are pending" onClick={()=>save({op:'teamAck',id,leader:true},'Message acknowledged.')}>
+          <CheckCheck size={15}/>Acknowledge</button>}
       </div>}
   </DialogFrame>
 }

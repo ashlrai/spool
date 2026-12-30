@@ -34,6 +34,9 @@ pub(super) struct Options {
     permissions: Permissions,
 }
 
+/// Its worker cannot read so much at once. Others can still go there.
+const TOO_LONG: &str = "too_long";
+
 struct Request<'a> {
     key: &'a str,
     message: &'a Message,
@@ -105,6 +108,7 @@ impl Request<'_> {
         match respond::dispatch(pool, state, args, Some(mode)) {
             Ok(result) => self.row(result),
             Err(_) if restore => self.hold("unverified_receipt"),
+            Err(error) if error.is::<crate::lead::TooLong>() => self.hold(TOO_LONG),
             Err(_) => self.hold("admission_or_claim"),
         }
     }
@@ -289,9 +293,11 @@ fn drain(
             }
             let (id, worker, row) = results.recv()?;
             active.remove(&id);
-            // Nothing was spent, so do not check this worker again in this pass.
-            let refused =
-                row["status"] != "verified" && row["units"].as_u64().unwrap_or_default() == 0;
+            // Nothing was spent, so do not check this worker again in this pass, unless it was
+            // only this request that it cannot take.
+            let refused = row["status"] != "verified"
+                && row["reason"] != TOO_LONG
+                && row["units"].as_u64().unwrap_or_default() == 0;
             report.record(row, true);
             if refused {
                 report.hold_if(queue, "worker_unavailable", |r| r.worker == worker);

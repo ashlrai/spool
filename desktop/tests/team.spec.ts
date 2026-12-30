@@ -789,6 +789,14 @@ test('only pending local messages enter the leader review and cancellation spend
   await expect(button('Ask leader about this')).toBeVisible()
   await button('Close private detail').click()
   expect(calls.every(r=>r.op==='teamRead')).toBe(true)
+  // The leader cannot put its mail away, and only hears of the newest four. So its person can.
+  await button('Read message closed').click()
+  await expect(button('Acknowledge')).toHaveCount(0)
+  await button('Close private detail').click()
+  await button('Read message sent').click()
+  await button('Acknowledge').click()
+  await expect(dialog).toBeHidden()
+  expect(calls.at(-1)).toEqual({op:'teamAck',id:'sent',leader:true})
   expect(errors).toEqual([])
 })
 

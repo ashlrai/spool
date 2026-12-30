@@ -913,13 +913,13 @@ impl Bridge {
                 ws.flags(&mut args);
                 call(&args)
             }
-            Request::TeamAck { id } => {
+            Request::TeamAck { id, leader } => {
                 ws.trusted()?;
                 call(&[
                     "team",
                     "ack",
                     "--agent",
-                    "operator",
+                    if leader { "leader" } else { "operator" },
                     "--id",
                     identifier(&id)?,
                 ])
