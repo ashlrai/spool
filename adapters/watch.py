@@ -165,10 +165,12 @@ class Pins:
         roots = self.roots.items() if root_keys is None else [
             (key, self.roots[key]) for key in root_keys
         ]
+        checked_roots = {}
         for path, (root, inode) in roots:
-            if directory(root, follow=False) != inode or (
-                path != root and directory(path) != inode
-            ):
+            actual = checked_roots.get(root)
+            if actual is None:
+                actual = checked_roots[root] = directory(root, follow=False)
+            if actual != inode or (path != root and directory(path) != inode):
                 raise Refused("trusted_input_changed", "source_root")
         files = self.files.items() if keys is None else [
             (key, self.files[key]) for key in keys

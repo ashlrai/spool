@@ -1689,6 +1689,26 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((job / "source" / "a b").read_text(), "PRIVATE text")
         self.assertEqual(json.loads((job / "receipt.json").read_text())["status"], "queued")
 
+    def test_shared_source_root_is_checked_once_per_tick(self):
+        spec = json.loads(self.mission.read_text())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        for i in range(9):
+            name = f"link-{i}"
+            (self.root / name).symlink_to(self.source.parent)
+            mission = self.root / f"mission-{i}.json"
+            mission.write_text(json.dumps(dict(spec, root=name)))
+            watch.Mission(mission, pins, seen)
+        with patch.object(watch, "directory", wraps=watch.directory) as check:
+            for _ in range(10):
+                pins.check()
+        direct = [
+            c for c in check.call_args_list
+            if c.args == (self.source.parent,) and c.kwargs == {"follow": False}
+        ]
+        self.assertEqual(len(direct), 10)
+
 
 if __name__ == "__main__":
     unittest.main()
