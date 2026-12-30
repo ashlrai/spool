@@ -451,9 +451,15 @@ def run_cli(command, cwd, env, deadline, found=None):
             if found is not None:
                 with child.stdin:
                     return server(child, found)
-            raw = child.stdout.read(LIMIT + 1)
+            # read(n) reserves all n bytes first, so ask for a little at a time.
+            raw = bytearray()
+            while len(raw) <= LIMIT:
+                chunk = child.stdout.read1(min(65536, LIMIT + 1 - len(raw)))
+                if not chunk:
+                    break
+                raw += chunk
             require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
-            return raw
+            return bytes(raw)
 
     def kill():
         with suppress(OSError):

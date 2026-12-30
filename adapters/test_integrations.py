@@ -1151,6 +1151,23 @@ class Integrations(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scan.run_cli(command, cwd, {}, time.monotonic() - 1)
 
+    def test_a_short_cli_answer_does_not_allocate_the_output_limit(self):
+        import tracemalloc
+
+        with tempfile.TemporaryDirectory() as cwd:
+            command = [sys.executable, "-I", "-S", "-c"]
+            tracemalloc.start()
+            try:
+                tracemalloc.reset_peak()
+                raw = scan.run_cli([*command, "print('done')"], cwd, {}, scan.time.monotonic() + 5)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            long = scan.run_cli([*command, "print('z'*200000)"], cwd, {}, scan.time.monotonic() + 5)
+        self.assertEqual(raw.strip(), b"done")
+        self.assertEqual(long.strip(), b"z" * 200000)
+        self.assertLess(peak, 1 << 20)
+
     def test_timed_out_cli_is_killed_without_grace_period(self):
         with tempfile.TemporaryDirectory() as cwd:
             command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
