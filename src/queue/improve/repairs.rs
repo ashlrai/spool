@@ -60,6 +60,21 @@ impl Ecosystem {
         }
     }
 
+    /// The folders of the projects whose two files this area may change, "" for the root.
+    fn projects(self, area: &Area) -> Vec<String> {
+        let [one, other] = *self.files() else {
+            unreachable!("an ecosystem has two files")
+        };
+        let folder = |file: &String| {
+            let folder = file.strip_suffix(one)?;
+            let whole = folder.is_empty() || folder.ends_with('/');
+            (whole && area.files.contains(&format!("{folder}{other}")))
+                .then(|| folder.trim_end_matches('/').to_owned())
+        };
+        area.files.iter().filter_map(folder).collect()
+    }
+
+    /// With the names of the files as they are in the folder of the project.
     fn accepts(self, files: &[String]) -> bool {
         // Where its range allows the fixed version, only the lock of npm or Cargo changes.
         let alone = match self {
@@ -92,9 +107,7 @@ pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
                 .with_context(|| format!("unknown {name} repair area: {id}"))?;
             let files = ecosystem.files();
             ensure!(
-                files
-                    .iter()
-                    .all(|file| area.files.iter().any(|name| name == file)),
+                !ecosystem.projects(area).is_empty(),
                 "{name} repair area {id} must allow {} and {}",
                 files[0],
                 files[1]
@@ -168,33 +181,38 @@ pub(super) fn pass(
     scan: impl Fn(&Path, Ecosystem) -> Result<Value>,
 ) -> Result<Value> {
     let mut reports = Vec::new();
+    let mut projects = Vec::new();
     for ecosystem in ECOSYSTEMS {
-        let (area, into) = ecosystem.settings(program);
-        if let Some(area) = area {
-            if stopped()? {
-                break;
-            }
-            let scan = |dir: &Path| {
-                if stopped()? {
-                    Ok(json!({"status":"stopped","repairs":[]}))
-                } else {
-                    scan(dir, ecosystem)
-                }
-            };
-            let report = match checkout.zip(into) {
-                Some((tree, target)) => scan_target(tree, repo, target, scan),
-                None => scan(repo),
-            }
-            .and_then(|report| finish(repo, ecosystem, area, into, report, stopped));
-            reports.push((ecosystem.name(), report));
+        if let (Some(id), into) = ecosystem.settings(program) {
+            let area = program.area(id).context("unknown repair area")?;
+            let folders = ecosystem.projects(area);
+            projects.extend(folders.into_iter().map(|at| (ecosystem, id, into, at)));
         }
     }
+    let single = projects.len() == 1;
+    for (ecosystem, area, into, folder) in projects {
+        if stopped()? {
+            break;
+        }
+        let scan = |dir: &Path| {
+            if stopped()? {
+                Ok(json!({"status":"stopped","repairs":[]}))
+            } else {
+                scan(&dir.join(&folder), ecosystem)
+            }
+        };
+        let report = match checkout.zip(into) {
+            Some((tree, target)) => scan_target(tree, repo, target, scan),
+            None => scan(repo),
+        }
+        .and_then(|report| finish(repo, ecosystem, area, &folder, into, report, stopped));
+        let name = match folder.as_str() {
+            "" => ecosystem.name().to_owned(),
+            folder => format!("{} in {folder}", ecosystem.name()),
+        };
+        reports.push((name, report));
+    }
     if stopped()? {
-        let single = ECOSYSTEMS
-            .iter()
-            .filter(|eco| eco.settings(program).0.is_some())
-            .count()
-            == 1;
         let mut report = if single {
             let mut report = reports.pop().map_or_else(
                 || json!({"version":1,"proposed":0}),
@@ -235,10 +253,10 @@ fn scan_report(result: Result<Value>) -> Value {
     result.unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}))
 }
 
-fn combine(reports: Vec<(&str, Result<Value>)>) -> Value {
+fn combine(reports: Vec<(String, Result<Value>)>) -> Value {
     let reports = reports
         .into_iter()
-        .map(|(name, result)| (name.to_owned(), scan_report(result)))
+        .map(|(name, result)| (name, scan_report(result)))
         .collect::<serde_json::Map<_, _>>();
     let sum = |key| {
         reports
@@ -261,6 +279,7 @@ fn finish(
     repo: &Path,
     ecosystem: Ecosystem,
     area: &str,
+    folder: &str,
     into: Option<&str>,
     mut report: Value,
     stopped: &dyn Fn() -> Result<bool>,
@@ -268,7 +287,7 @@ fn finish(
     let proposals = if stopped()? {
         vec![]
     } else {
-        propose(repo, ecosystem, area, into, &report, stopped)?
+        propose(repo, ecosystem, area, folder, into, &report, stopped)?
     };
     let proposed = proposals
         .iter()
@@ -301,6 +320,7 @@ fn propose(
     repo: &Path,
     ecosystem: Ecosystem,
     area: &str,
+    folder: &str,
     into: Option<&str>,
     report: &Value,
     stopped: &dyn Fn() -> Result<bool>,
@@ -334,7 +354,7 @@ fn propose(
                     tree,
                     base,
                     ecosystem,
-                    area,
+                    (area, folder),
                     repair,
                     hub.as_ref().zip(forge.as_deref()),
                     stopped,
@@ -355,7 +375,7 @@ fn proposal(
     tree: &Tree,
     base: &str,
     ecosystem: Ecosystem,
-    area: &str,
+    (area, folder): (&str, &str),
     repair: &Value,
     delivery: Option<(&ship::Hub<'_>, &str)>,
     stopped: &dyn Fn() -> Result<bool>,
@@ -368,7 +388,12 @@ fn proposal(
     };
     let (package, version, fixed) = (field("package")?, field("version")?, field("fixed")?);
     let patch = field("patch")?;
-    let id = hash(&(base, package, version, fixed))?;
+    // The same package can be in two projects of one repository.
+    let package_here = match folder {
+        "" => package.to_owned(),
+        folder => format!("{package} in {folder}"),
+    };
+    let id = hash(&(base, &package_here, version, fixed))?;
     let branch = format!("spool/{name}-repairs/{id}");
     let reference = format!("refs/heads/{branch}");
     let mut row = json!({"area":area, "package":package, "version":version, "branch":branch});
@@ -381,15 +406,25 @@ fn proposal(
         row["status"] = json!("already_proposed");
         return Ok(row);
     }
-    let title = format!("Repair {name} {package} from {version} to {fixed}");
+    let place = match folder {
+        "" => String::new(),
+        folder => format!(" in {folder}"),
+    };
+    let title = format!("Repair {name} {package} from {version} to {fixed}{place}");
     let change = (patch.as_bytes().to_vec(), title.clone());
     let commit = tree
         .stack(base, &[change], false)?
         .pop()
         .flatten()
         .with_context(|| format!("tested {name} repair no longer applies"))?;
+    let inside = |file: String| {
+        let folder = Path::new(folder);
+        let name = Path::new(&file).strip_prefix(folder).ok()?;
+        Some(name.to_str()?.to_owned())
+    };
+    let files: Option<Vec<_>> = tree.files(&commit)?.into_iter().map(inside).collect();
     ensure!(
-        ecosystem.accepts(&tree.files(&commit)?),
+        files.is_some_and(|files| ecosystem.accepts(&files)),
         "{name} repair changed files outside its area"
     );
     let created = !known
@@ -453,7 +488,7 @@ fn proposal(
                 .join(", "),
             ecosystem.test()
         );
-        let cause = hash(&(hub.target(), package, version))?;
+        let cause = hash(&(hub.target(), &package_here, version))?;
         let head = format!("spool/{name}-repair-prs/{cause}");
         if stopped()? {
             return Ok(row);
@@ -468,7 +503,7 @@ fn proposal(
                 continue;
             };
             // Its name is made from what it stands on. With more in it, it is somebody's own.
-            let own = format!("{made}{}", hash(&(from, package, version, fixed))?);
+            let own = format!("{made}{}", hash(&(from, &package_here, version, fixed))?);
             if old == own && old != reference {
                 tree.git(&["update-ref", "-d", old, commit], &[])?;
             }
@@ -1135,6 +1170,82 @@ esac
         }
         assert_eq!(super::prepare(&program, scan)?["opened"], 0);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&base));
+        Ok(())
+    }
+
+    #[test]
+    fn each_folder_with_a_project_that_the_area_names_gets_its_own_repairs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let git = |args: &[&str]| -> Result<String> {
+            let out = transport::project_git(&root, args, &[], None)?;
+            ensure!(out.success, "git {} failed in the fixture", args[0]);
+            Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
+        };
+        git(&["init", "-q"])?;
+        let folders = ["", "app", "tools/site"];
+        for folder in folders {
+            fs::create_dir_all(root.join(folder))?;
+            for file in FILES {
+                fs::write(root.join(folder).join(file), "{\"a\": \"1.0.0\"}\n")?;
+            }
+        }
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "Three projects"])?;
+        let base = git(&["rev-parse", "HEAD"])?;
+        let patch = |file: &Path| -> Result<String> {
+            fs::write(root.join(file), "{\"a\": \"1.0.1\"}\n")?;
+            let patch = format!("{}\n", git(&["diff", "--binary", "HEAD"])?);
+            git(&["checkout", "-q", "."])?;
+            Ok(patch)
+        };
+        let lock = "package-lock.json";
+        // The lock of the third one is not in the area, so the loop may not change it.
+        let mut config = json!({"version":1,"repo":".","budget":1,"npm_repairs":"deps","areas":[{
+            "id":"deps","files":[lock,"package.json","app/package-lock.json","app/package.json","tools/site/package.json"],
+            "tests":["test.js"],"test":["npm","test"]
+        }]});
+        let program = root.join("improve.json");
+        save(&program, &config)?;
+        let scan = |project: &Path| {
+            let folder = project.strip_prefix(&root)?;
+            Ok(json!({"base":base,"repairs":[
+                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":patch(&folder.join(lock))?}
+            ]}))
+        };
+        let report = prepare(&program, scan)?;
+        assert_eq!(report["proposed"], 2, "{report}");
+        let changed = |name: &str| {
+            let row = &report["ecosystems"][name]["proposals"][0];
+            git(&[
+                "show",
+                "--format=%s",
+                "--name-only",
+                row["branch"].as_str().unwrap(),
+            ])
+        };
+        assert_eq!(
+            changed("npm")?,
+            "Repair npm a from 1.0.0 to 1.0.1\n\npackage-lock.json"
+        );
+        assert_eq!(
+            changed("npm in app")?,
+            "Repair npm a from 1.0.0 to 1.0.1 in app\n\napp/package-lock.json"
+        );
+
+        // A repair of one project may not change another one.
+        config["areas"][0]["files"] = json!(["app/package-lock.json", "app/package.json"]);
+        save(&program, &config)?;
+        let astray = prepare(&program, |_| {
+            Ok(json!({"base":base,"repairs":[
+                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":patch(Path::new(lock))?}
+            ]}))
+        })?;
+        let reason = &astray["proposals"][0]["reason"];
+        assert_eq!(
+            reason, "npm repair changed files outside its area",
+            "{astray}"
+        );
         Ok(())
     }
 
