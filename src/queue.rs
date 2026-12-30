@@ -19,6 +19,7 @@ pub(crate) mod revise;
 mod work;
 mod workspace;
 pub use advance::Plan;
+pub(crate) use counts::LAST;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
 
@@ -492,6 +493,27 @@ impl Stamp {
     fn of(_: &fs::Metadata) -> Option<Self> {
         None
     }
+}
+
+/// The files that say how many jobs there are of each kind, as they look from outside.
+#[derive(PartialEq)]
+pub(crate) struct Marks(Vec<(PathBuf, Option<Stamp>)>);
+
+/// A new job, a new state of one and a new shift all change these, and a look at them reads
+/// no file. None right after a change, or if only a look at every job can tell.
+pub(crate) fn marks(state: &Path) -> Option<Marks> {
+    let q = Queue::new(state);
+    let mut open = q.active_ids(false).ok()?;
+    open.sort();
+    let mark = |path: PathBuf| match path.symlink_metadata() {
+        Ok(meta) => Some((path, Some(Stamp::of(&meta)?))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((path, None)),
+        Err(_) => None,
+    };
+    let files = ["counts.json", "worker.json"].map(|name| q.dir.join(name));
+    let files = files.into_iter().chain([state.join(crate::store::LEDGER)]);
+    let all = files.chain(open.iter().map(|id| q.receipt(id))).map(mark);
+    all.collect::<Option<_>>().map(Marks)
 }
 
 impl<'a> Queue<'a> {
@@ -1903,9 +1925,10 @@ pub(crate) fn activity(
     ledger: &Ledger,
     pool_hash: &str,
     since: Option<u64>,
+    last: bool,
 ) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let known = match q.known(ledger, since) {
+    let known = match q.known(ledger, since, last.then_some(pool_hash)) {
         Some(known) => known,
         None => {
             let (entries, unreadable) = q.entries_at(Some(ledger))?;
@@ -1943,7 +1966,12 @@ pub(crate) fn activity(
             last_verified = sums.last_verified;
         }
     }
-    let listed = |e: &Entry| since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from));
+    let of_pool = |e: &&Entry| last && e.status.finished() && e.identity.pool_sha256 == pool_hash;
+    let ended: BTreeSet<_> = entries.iter().filter(of_pool).map(counts::ended).collect();
+    let last: BTreeSet<_> = ended.iter().take(LAST).map(|(.., id)| id).collect();
+    let listed = |e: &Entry| {
+        last.contains(&e.id) || since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from))
+    };
     let lately = now().saturating_sub(crate::inbox::WEEK);
     let asks = |e: &Entry| e.open() || e.asks_after_its_end() && e.updated_at > lately;
     let mut asking = vec![];
