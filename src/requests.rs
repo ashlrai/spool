@@ -147,7 +147,7 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
             Err(error) => eprintln!("{error:#}"),
             // Whoever wrote that hears nothing, so this says it at least here.
             Ok(report) => {
-                if let Some(missed) = missed(&report) {
+                for missed in missed(&report) {
                     eprintln!("{missed}");
                 }
             }
@@ -447,11 +447,11 @@ mod tests {
         let report = json!({"drafts":[], "unknown_templates":[{"template":"fxi"}],
             "refused":[{"why":"no_request"},{"why":"too_long"}]});
         assert_eq!(
-            missed(&report).unwrap(),
+            missed(&report).join(" "),
             "A message asks for “fxi”, and no mission of yours has that name. \
              A message names a mission and says nothing more. \
              A message is too long for the goal of a mission."
         );
-        assert_eq!(missed(&json!({"drafts":[], "refused":[]})), None);
+        assert!(missed(&json!({"drafts":[], "refused":[]})).is_empty());
     }
 }
