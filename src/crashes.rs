@@ -4,6 +4,7 @@ use crate::{
     still::{CLOSED, CRASH, Event, known},
     store::now,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -24,6 +25,17 @@ pub(crate) struct Crashes {
     since: SystemTime,
     seen: BTreeSet<PathBuf>,
     found: Vec<Event>,
+    records: Vec<Record>,
+}
+
+/// A crash, short enough to become an issue. Paths, arguments and the
+/// environment stay out, and so do secrets, file contents and vault data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Record {
+    program: String,
+    version: String,
+    kind: String,
+    times: u64,
 }
 
 impl Default for Crashes {
@@ -38,6 +50,7 @@ impl Default for Crashes {
             since: SystemTime::now(),
             seen: BTreeSet::new(),
             found: vec![],
+            records: vec![],
         }
     }
 }
@@ -52,19 +65,28 @@ impl Crashes {
             if at < self.since || self.seen.contains(&file) {
                 continue;
             }
-            let found = match file.extension().and_then(|end| end.to_str()) {
-                Some("ips") if data.len() <= LARGEST => fs::read_to_string(&file)
-                    .ok()
-                    .and_then(|text| report(&text)),
-                _ => dump(&file),
+            let (found, record) = match file.extension().and_then(|end| end.to_str()) {
+                Some("ips") if data.len() <= LARGEST => match fs::read_to_string(&file) {
+                    Ok(text) => (report(&text), record(&text)),
+                    Err(_) => (None, None),
+                },
+                _ => match dump_record(&file) {
+                    Some((event, record)) => (Some(event), Some(record)),
+                    None => (None, None),
+                },
             };
             if let Some(event) = found {
                 let at = at.duration_since(UNIX_EPOCH).unwrap_or_default();
                 self.add(event, at.as_secs());
             }
+            if let Some(record) = record {
+                together(&mut self.records, record);
+            }
             self.seen.insert(file);
         }
         self.found.retain(|event| event.since + NEWS > now());
+        // A later look can turn a repeated crash into an issue from these.
+        self.records.retain(|record| !record.program.is_empty());
         self.found.clone()
     }
 
@@ -193,7 +215,7 @@ fn report(text: &str) -> Option<Event> {
 
 /// A crash of Linux: `core.NAME.USER.BOOT.PROCESS.TIME`. What is in it takes a program
 /// to read. The name tells too little to know who started it, so only Spool's own count.
-fn dump(file: &Path) -> Option<Event> {
+fn dump_record(file: &Path) -> Option<(Event, Record)> {
     let mut parts = file.file_name()?.to_str()?.split('.');
     let (Some("core"), Some(program)) = (parts.next(), parts.next()) else {
         return None;
@@ -206,7 +228,10 @@ fn dump(file: &Path) -> Option<Event> {
     let told = crate::transport::command(&argv, &env::temp_dir(), &[]);
     let told = told.and_then(|command| crate::transport::run(command, &[], 5000, LARGEST as usize));
     let told = told.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-    Some(told_by_systemd(program, &told.unwrap_or_default()))
+    let told = told.unwrap_or_default();
+    let event = told_by_systemd(program, &told);
+    let record = record_linux(program, &told)?;
+    Some((event, record))
 }
 
 fn told_by_systemd(program: &str, told: &str) -> Event {
@@ -272,6 +297,89 @@ fn event(program: &str, why: Vec<&str>, frames: Vec<&str>) -> Event {
 fn name(program: &str) -> String {
     let fits = |c: &char| c.is_ascii_alphanumeric() || "._-+".contains(*c);
     program.chars().filter(fits).take(40).collect()
+}
+
+/// A macOS report, kept as program, version and kind of crash.
+fn record(text: &str) -> Option<Record> {
+    let (head, rest) = text.split_once('\n')?;
+    let head: Value = serde_json::from_str(head).unwrap_or(Value::Null);
+    let data: Value = serde_json::from_str(rest).ok()?;
+    let word = |key: &str| data[key].as_str().unwrap_or_default();
+    let (program, parent) = (word("procName"), word("parentProc"));
+    if !own(program) && !own(parent) {
+        return None;
+    }
+    let version = [
+        head["app_version"].as_str(),
+        data["bundleInfo"]["CFBundleShortVersionString"].as_str(),
+        data["app_version"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.is_empty())
+    .unwrap_or("");
+    let kind = [
+        data["exception"]["signal"].as_str(),
+        data["exception"]["type"].as_str(),
+        data["termination"]["indicator"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.is_empty())
+    .unwrap_or("crash");
+    kept(program, version, kind)
+}
+
+/// A Linux report. Only the signal and a version line are read.
+fn record_linux(program: &str, told: &str) -> Option<Record> {
+    if !own(program) {
+        return None;
+    }
+    let lines = || told.lines().map(str::trim);
+    let kind = lines()
+        .find_map(|line| line.strip_prefix("Signal: "))
+        .unwrap_or("crash");
+    let version = lines()
+        .find_map(|line| line.strip_prefix("Version: "))
+        .unwrap_or("");
+    kept(program, version, kind)
+}
+
+fn kept(program: &str, version: &str, kind: &str) -> Option<Record> {
+    let record = Record {
+        program: name(program),
+        version: short(version),
+        kind: short(kind),
+        times: 1,
+    };
+    (!record.program.is_empty() && !record.kind.is_empty()).then_some(record)
+}
+
+/// A word of a record: never a path, and never longer than a name.
+fn short(text: &str) -> String {
+    if text.contains(['/', '\\']) {
+        return String::new();
+    }
+    let fits = |c: char| c.is_ascii_alphanumeric() || "._-+() ".contains(c);
+    text.chars()
+        .filter(|c| fits(*c))
+        .take(40)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// The same crash again is one record with a higher count.
+fn together(all: &mut Vec<Record>, mut record: Record) {
+    let same = |old: &Record| {
+        old.program == record.program && old.version == record.version && old.kind == record.kind
+    };
+    if let Some(old) = all.iter_mut().find(|old| same(old)) {
+        old.times += record.times.max(1);
+    } else {
+        record.times = record.times.max(1);
+        all.push(record);
+    }
 }
 
 /// `_RNvNtCs…_5spool9transport5spawn` and `_ZN5spool9transport5spawn17h…E` are
@@ -415,7 +523,129 @@ mod tests {
         assert_eq!(event.file.as_deref(), Some("src/queue.rs"));
         let said = event.said.unwrap().text;
         assert_eq!(said, "11 (SEGV) at spool::queue::work::consume");
-        assert!(dump(Path::new("/var/core.python3.501.b00t.12.34.zst")).is_none());
-        assert!(dump(Path::new("/var/core.spool.501.b00t.x.34.zst")).is_none());
+        assert!(dump_record(Path::new("/var/core.python3.501.b00t.12.34.zst")).is_none());
+        assert!(dump_record(Path::new("/var/core.spool.501.b00t.x.34.zst")).is_none());
+    }
+
+    fn macos_crash(program: &str, version: &str, signal: &str) -> String {
+        let head = json!({"app_name":program, "app_version":version, "bug_type":"309"});
+        let data = json!({
+            "procName": program,
+            "parentProc": "spool",
+            "procPath": "/Users/somebody/private/spool",
+            "arguments": ["/Users/somebody/private/spool", "--pool", "/Users/somebody/secret-pool"],
+            "environment": ["HOME=/Users/somebody", "SPOOL_TOKEN=vault-secret-value", "PATH=/Users/somebody/bin"],
+            "bundleInfo": {"CFBundleShortVersionString": version},
+            "exception": {"signal": signal, "type": "EXC_CRASH"},
+            "faultingThread": 0,
+            "threads": [{"frames": [{"symbol": "fork"}]}]
+        });
+        format!("{head}\n{data:#}")
+    }
+
+    fn linux_crash(program: &str, version: &str, signal: &str) -> String {
+        format!(
+            "           PID: 4711 ({program})\n        Signal: {signal}\n     \
+             Executable: /home/somebody/bin/{program}\n    Command Line: /home/somebody/bin/{program} --pool /home/somebody/secret-pool\n     \
+             Version: {version}\n                #0  0x000055d0 \
+             _ZN5spool5queue4work7consume17h0123456789abcdefE (/home/somebody/bin/{program} + 0x1)\n"
+        )
+    }
+
+    fn holds_private(text: &str) -> bool {
+        [
+            "/Users/somebody",
+            "/home/somebody",
+            "secret-pool",
+            "vault-secret-value",
+            "SPOOL_TOKEN",
+            "HOME=",
+        ]
+        .iter()
+        .any(|bit| text.contains(bit))
+    }
+
+    #[test]
+    fn a_made_up_crash_report_gives_a_short_record() {
+        let text = macos_crash("spool", "0.1.56", "SIGSEGV");
+        let record = record(&text).unwrap();
+        assert_eq!(record.program, "spool");
+        assert_eq!(record.version, "0.1.56");
+        assert_eq!(record.kind, "SIGSEGV");
+        assert_eq!(record.times, 1);
+        let written = serde_json::to_string(&record).unwrap();
+        assert!(!holds_private(&written), "{written}");
+        assert!(!written.contains('/'), "{written}");
+
+        let linux = record_linux("spool", &linux_crash("spool", "0.1.56", "11 (SEGV)")).unwrap();
+        assert_eq!(
+            (
+                linux.program.as_str(),
+                linux.version.as_str(),
+                linux.kind.as_str()
+            ),
+            ("spool", "0.1.56", "11 (SEGV)")
+        );
+        let written = serde_json::to_string(&linux).unwrap();
+        assert!(!holds_private(&written), "{written}");
+        assert!(!written.contains("/home/"), "{written}");
+    }
+
+    #[test]
+    fn the_same_crash_twice_is_one_record_with_a_count() {
+        let mut all = vec![];
+        together(
+            &mut all,
+            record(&macos_crash("spool", "0.1.56", "SIGSEGV")).unwrap(),
+        );
+        together(
+            &mut all,
+            record(&macos_crash("spool", "0.1.56", "SIGSEGV")).unwrap(),
+        );
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].times, 2);
+        together(
+            &mut all,
+            record(&macos_crash("spool", "0.1.56", "SIGKILL")).unwrap(),
+        );
+        assert_eq!(all.len(), 2);
+        together(
+            &mut all,
+            record(&macos_crash("spool", "0.1.55", "SIGSEGV")).unwrap(),
+        );
+        assert_eq!(all.len(), 3);
+        let written = serde_json::to_string(&all).unwrap();
+        assert!(!holds_private(&written), "{written}");
+    }
+
+    #[test]
+    fn a_look_keeps_one_record_when_the_same_crash_comes_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str| {
+            fs::write(
+                dir.path().join(name),
+                macos_crash("spool", "0.1.56", "SIGSEGV"),
+            )
+            .unwrap();
+        };
+        let mut crashes = Crashes {
+            folder: Some(dir.path().into()),
+            since: UNIX_EPOCH,
+            ..Crashes::default()
+        };
+        write("one.ips");
+        let first = crashes.look();
+        assert_eq!(first.len(), 1);
+        assert_eq!(crashes.records.len(), 1);
+        assert_eq!(crashes.records[0].times, 1);
+        write("two.ips");
+        crashes.look();
+        assert_eq!(crashes.records.len(), 1);
+        assert_eq!(crashes.records[0].times, 2);
+        let written = serde_json::to_string(&crashes.records).unwrap();
+        assert!(!holds_private(&written), "{written}");
+        assert_eq!(crashes.records[0].program, "spool");
+        assert_eq!(crashes.records[0].version, "0.1.56");
+        assert_eq!(crashes.records[0].kind, "SIGSEGV");
     }
 }

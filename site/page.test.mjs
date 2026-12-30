@@ -1637,13 +1637,19 @@ describe('site speed', () => {
     let longest = Infinity
     for (let i = 0; i < 5 && longest > 50; i++) {
       await withPage(phone, async page => {
-        const story = await page.locator('.story').evaluate(el => el.offsetHeight)
+        const story = await page.locator('.story').evaluate(el => {
+          const height = el.offsetHeight
+          window.scrollFrom = performance.now()
+          return height
+        })
         for (let y = 0; y < story; y += 60) {
           await page.evaluate(top => scrollTo({ top, behavior: 'instant' }), y)
           await wait(16)
         }
-        longest = Math.min(longest, await page.evaluate(() => Math.max(...tasks)))
-      }, `window.tasks = [0]; new PerformanceObserver(list => tasks.push(...list.getEntries().map(task => task.duration))).observe({ type: 'longtask', buffered: true })`)
+        // Loading the page on a busy computer can block once. Count what the thumb waits for.
+        longest = Math.min(longest, await page.evaluate(() => Math.max(0, ...[...tasks, ...observer.takeRecords()]
+          .filter(task => task.startTime >= window.scrollFrom).map(task => task.duration))))
+      }, `window.tasks = []; window.observer = new PerformanceObserver(list => tasks.push(...list.getEntries())); observer.observe({ type: 'longtask', buffered: true })`)
     }
     assert.ok(longest <= 50, `the longest task takes ${longest} ms`)
   })
