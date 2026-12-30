@@ -201,7 +201,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         profile = Path(profile)
         require(local_path(profile))
         profile = profile.resolve(strict=True)
-        require(local_path(profile))
+        require(local_path(profile) and profile.is_dir())
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
