@@ -39,11 +39,12 @@ async function stripeGet(fetcher, secret, path) {
       const data = await until(response.json().catch(() => null))
       if (response.ok && data && typeof data === 'object') return data
       const after = response.headers.get('retry-after')
+      const seconds = after !== null && /^\d+$/.test(after) ? Number(after) : null
       // A Retry-After in whole seconds that reaches the deadline leaves no room for another try.
-      const fits = after === null || !/^\d+$/.test(after) || Number(after) * 1000 < ends - Date.now()
+      const fits = seconds === null || seconds * 1000 < ends - Date.now()
       if (retried || !retryable.has(response.status) || !fits) throw new Error('stripe')
       retried = true
-      await until(new Promise(resolve => setTimeout(resolve, 250)))
+      await until(new Promise(resolve => setTimeout(resolve, Math.max(250, (seconds ?? 0) * 1000))))
     }
   } finally {
     clearTimeout(timer)

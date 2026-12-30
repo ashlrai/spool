@@ -44,6 +44,10 @@ async function quota(request, options) {
   if (all ? name !== null : !name || !/^[a-z][a-z0-9_]{0,31}$/.test(name)) return fail('Invalid request', 400)
   const userId = current.user.user_id
   const meter = meters.find(key => key + 's' === name)
+  const wants = params.getAll('need')
+  const need = wants.length === 1 && /^\d+$/.test(wants[0]) ? Number(wants[0]) : null
+  if ((wants.length && (!Number.isSafeInteger(need) || need < 1)) || (need !== null && (all || !meter)))
+    return fail('Invalid request', 400)
   if (!all && !meter) {
     const result = await checkQuota(ctx.store, userId, name, ctx.pricing)
     return json(result, result.ok ? 200 : 403)
@@ -77,6 +81,12 @@ async function quota(request, options) {
     const remaining = limit === null ? null : Math.max(0, limit - used)
     const reason = !active ? 'inactive' : remaining === 0 ? 'quota' : null
     const result = { ok: !reason, reason, limit, used, remaining, period }
+    if (need !== null) {
+      const fits = active && (remaining === null || need <= remaining)
+      result.requested = need
+      result.fits = fits
+      if (!fits) { result.ok = false; result.reason = reason ?? 'quota' }
+    }
     if (params.get('forecast') === '1') result.forecast = forecast(date, used, remaining)
     results[key + 's'] = result
   }

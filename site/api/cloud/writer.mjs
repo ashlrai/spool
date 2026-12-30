@@ -14,22 +14,30 @@ export const POST = route('POST', async ({user, store, body}) => {
   delete asked.factory_id
   // Below the ten seconds of this route, so that it can still say what went wrong.
   const signal = AbortSignal.timeout(DEADLINE)
+  const send = () => fetch(base.replace(/\/$/, '') + '/lease/' + encodeURIComponent(factory.factory_id), {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer ' + token,
+      'content-type': 'application/json',
+      'user-agent': 'spool-cloud-lease',
+    },
+    body: JSON.stringify(asked),
+    signal,
+  })
+  const lost = () => signal.aborted ? json({error: 'lease_timeout'}, 504) : json({error: 'unavailable'}, 503)
   let reply, text
   try {
-    reply = await fetch(base.replace(/\/$/, '') + '/lease/' + encodeURIComponent(factory.factory_id), {
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer ' + token,
-        'content-type': 'application/json',
-        'user-agent': 'spool-cloud-lease',
-      },
-      body: JSON.stringify(asked),
-      signal,
-    })
+    reply = await send()
+  } catch (error) {
+    // Other operations are not sent again: the lease may have acted on them already.
+    if (signal.aborted || body.op !== 'status' || !(error instanceof TypeError)) return lost()
+    reply = await send().catch(() => null)
+    if (!reply) return lost()
+  }
+  try {
     text = await reply.text()
   } catch {
-    // Not sent again: the lease may have acted on it already.
-    return signal.aborted ? json({error: 'lease_timeout'}, 504) : json({error: 'unavailable'}, 503)
+    return lost()
   }
   if (text.includes(token)) return json({error: 'unavailable'}, 503)
   let value

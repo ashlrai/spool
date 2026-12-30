@@ -320,6 +320,9 @@ impl Graph {
                 }
             }
             for window in g.windows.iter().chain(&r.windows) {
+                if usage["windows"][window]["absent"] == true {
+                    continue;
+                }
                 self.window(window, usage, provider, at);
                 let key = format!("window:{window}");
                 self.link(
