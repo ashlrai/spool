@@ -1587,7 +1587,7 @@ impl Engine<'_> {
             units += u64::from(r.units);
         }
         ensure!(
-            rec.units + units <= u64::from(self.mission.budget),
+            rec.counted() + units <= u64::from(self.mission.budget),
             "mission budget exhausted"
         );
         // Recheck the writer before paying for readers and again at handoff.
@@ -1787,7 +1787,7 @@ impl Engine<'_> {
             match result {
                 Outcome::Asked(question) => {
                     // Waiting makes no sense if nothing is left for the next call.
-                    let left = rec.units + units <= u64::from(self.mission.budget);
+                    let left = rec.counted() + units <= u64::from(self.mission.budget);
                     let put = job
                         .as_deref()
                         .filter(|_| !self.mission.background_answer())

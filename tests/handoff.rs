@@ -1050,6 +1050,8 @@ fn a_displaced_checkpoint_cannot_supply_a_writer_stage_or_handoff() {
 #[test]
 fn hard_mission_budget_and_pins_still_apply() {
     let mut f = Fixture::new();
+    // A provider that only refuses takes nothing of it.
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
     f.mission["budget"] = json!(2);
     f.invoke(
         &[
@@ -1749,7 +1751,8 @@ fn forecast_reports_the_missing_budget_in_units() {
     f.pool["resources"]["review"]["units"] = json!(2);
     f.pool["resources"]["primary"]["units"] = json!(3);
     f.pool["resources"]["backup"]["units"] = json!(4);
-    // Both teams fit in isolation. Stopping the primary consumes five units.
+    // Both teams fit in isolation. A useless answer of the primary consumes five units.
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
     f.mission["budget"] = json!(6);
     let preview = handoff_forecast(&f);
     assert_eq!(preview["first_units"], 5);
