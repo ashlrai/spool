@@ -45,6 +45,10 @@ pub struct Options {
     /// Check one commit instead of the files as they are now.
     #[arg(long)]
     commit: Option<String>,
+    /// Leave out each check that finds all of its files as they are in this commit, such as
+    /// the one a change begins at. Whoever checks that commit runs those.
+    #[arg(long, value_name = "COMMIT")]
+    since: Option<String>,
     /// Say what would run, and what is already known to pass.
     #[arg(long)]
     list: bool,
@@ -57,7 +61,7 @@ pub struct Options {
     /// Write a first `checks.json` from what the project runs as a check. Each
     /// one is run a few times to see which files it needs. With `--list`, say
     /// what that would run and run nothing.
-    #[arg(long, conflicts_with_all = ["commit", "all", "fix", "only", "except", "part"])]
+    #[arg(long, conflicts_with_all = ["commit", "since", "all", "fix", "only", "except", "part"])]
     write: bool,
     /// Only these groups, or checks such as `engine/vault`.
     #[arg(
@@ -103,6 +107,8 @@ fn share(text: &str) -> Result<(usize, usize), String> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Choice<'a> {
     pub(crate) again: bool,
+    /// Only what is not the same in this commit.
+    pub(crate) since: Option<&'a str>,
     /// Confirm a named check's own pass once, on the same files, without retries.
     pub(crate) confirm: bool,
     pub(crate) list: bool,
@@ -801,6 +807,40 @@ fn reason(text: &str, most: usize) -> String {
     [start, &["…"], rest].concat().join("\n")
 }
 
+/// The files of a project that a text names, also from another folder or through one.
+fn named<'a>(text: &str, files: &'a Files) -> BTreeSet<&'a str> {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+    let mut found = BTreeSet::new();
+    for line in text.lines() {
+        // Python tells the name of a module, and not where it looked.
+        let module = line.contains("No module named");
+        for word in line.split(|c| !part(c)) {
+            let word = match module {
+                true => format!("{}.py", word.replace('.', "/")),
+                false => word.trim_end_matches('.').to_owned(),
+            };
+            let mut at = vec![];
+            for step in word.split('/') {
+                match step {
+                    "" | "." => {}
+                    ".." => drop(at.pop()),
+                    step => at.push(step),
+                }
+            }
+            let ends = (0..at.len()).map(|n| at[n..].join("/"));
+            // One name alone can be a file of something else.
+            let mut ends = ends.filter(|end| end.contains('/') || *end == word);
+            found.extend(ends.find_map(|end| Some(files.get_key_value(&end)?.0.as_str())));
+            if module {
+                let end = format!("/{word}");
+                let there = files.keys().filter(|path| path.ends_with(&end));
+                found.extend(there.map(String::as_str));
+            }
+        }
+    }
+    found
+}
+
 struct Room<'a> {
     source: Source<'a>,
     memory: &'a Path,
@@ -852,6 +892,42 @@ impl Room<'_> {
             (Some(build), Some(base)) => hash(&(own, &build.first, base)),
             _ => Ok(own),
         }
+    }
+
+    /// Take away what a commit has just like this, and say how many that were.
+    fn same(
+        &self,
+        plan: &Plan,
+        chosen: &[&Group],
+        checks: &mut Vec<Check>,
+        commit: &str,
+        habits: &Map<Habit>,
+    ) -> Result<usize> {
+        let files = self.source.files(&self.source.tree(Some(commit))?)?;
+        // A commit whose `checks.json` cannot be used checks nothing.
+        let Ok(Some(was)) = committed_plan(&self.source, &files) else {
+            return Ok(0);
+        };
+        if was.tools != plan.tools {
+            return Ok(0);
+        }
+        let groups = was.groups.iter();
+        let groups: Vec<_> = groups
+            .filter(|g| chosen.iter().any(|c| c.id == g.id))
+            .collect();
+        let Ok(before) = plan_checks(self, &was, &groups, &files, habits) else {
+            return Ok(0);
+        };
+        let before: BTreeMap<_, _> = before.iter().map(|c| (c.id.as_str(), c)).collect();
+        let all = checks.len();
+        checks.retain(|c| {
+            let same = before.get(c.id.as_str()).is_some_and(|was| {
+                // Nobody knows yet whether a new one also reads what it does not name.
+                was.key == c.key && (habits.contains_key(&c.id) || was.all == c.all)
+            });
+            !same
+        });
+        Ok(all - checks.len())
     }
 
     fn pass(&self, key: &str) -> PathBuf {
@@ -991,6 +1067,23 @@ impl Room<'_> {
             }
         }
         run(&path)
+    }
+
+    /// The file is there, and the check says that it is not. Whoever reads that needs a hint.
+    fn hint(&self, id: &str, gets: &Files, project: &Files) -> Result<()> {
+        let log = self.log(id);
+        let text = tail(&log);
+        let missing = named(&text, project).into_iter();
+        let missing: Vec<_> = missing.filter(|f| !gets.contains_key(*f)).take(5).collect();
+        if !missing.is_empty() {
+            let mut log = File::options().append(true).open(log)?;
+            writeln!(
+                log,
+                "\nThe project has {}, but this check does not get it. If it needs that, add it to `needs` in {FILE}.",
+                missing.join(", ")
+            )?;
+        }
+        Ok(())
     }
 
     fn log(&self, id: &str) -> PathBuf {
@@ -1740,6 +1833,10 @@ fn run_on(
         let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < c.limit as f64);
         checks.retain(short);
     }
+    let same = match choice.since {
+        Some(commit) => Some(room.same(&plan, &chosen, &mut checks, commit, &habits)?),
+        None => None,
+    };
     let peers = away::peers(memory, choice.hosts);
     for check in checks.iter_mut().filter(|c| !c.known) {
         for tools in peers.iter().filter_map(|p| p.tools()) {
@@ -1772,6 +1869,9 @@ fn run_on(
     let known = checks.iter().filter(|c| c.known).count();
     let mut todo: Vec<&Check> = checks.iter().filter(|c| !c.known).collect();
     let mut out = json!({"version":1,"checks":checks.len(),"known":known,"saved_seconds":saved.round() as u64});
+    if let Some(same) = same {
+        out["same"] = json!(same);
+    }
     if choice.list {
         out["status"] = json!("listed");
         out["run"] = json!(
@@ -1807,11 +1907,15 @@ fn run_on(
     let (before, habits) = (habits.clone(), Mutex::new(habits));
     let builds = Mutex::new(vec![]);
     // Whether it passes, and if not, whether only its time was up.
-    let run = |check: &Check, files: &Files, kept: Option<&Kept>, limit: u64| {
+    let run = |check: &Check, gets: &Files, kept: Option<&Kept>, limit: u64| {
         let limit = until.map_or(limit, |end| limit.min(left(end)).max(1));
         let began = Instant::now();
-        let passed = room.check(check, files, kept, limit)?;
-        Ok::<_, anyhow::Error>((passed, !passed && began.elapsed().as_secs() >= limit))
+        let passed = room.check(check, gets, kept, limit)?;
+        let late = !passed && began.elapsed().as_secs() >= limit;
+        if !passed && !late {
+            room.hint(&check.id, gets, files)?;
+        }
+        Ok::<_, anyhow::Error>((passed, late))
     };
     let one = |check: &Check, kept: Option<&Kept>| -> Result<Outcome> {
         let began = Instant::now();
@@ -1952,14 +2056,14 @@ fn run_on(
                         })(),
                         Task::Build(group, own) => (|| {
                             let began = Instant::now();
-                            let mut files = Files::new();
+                            let mut gets = Files::new();
                             for check in &own {
-                                files.extend(check.base.as_ref().unwrap_or(&check.files).clone());
-                                files.extend(check.made_of.clone());
+                                gets.extend(check.base.as_ref().unwrap_or(&check.files).clone());
+                                gets.extend(check.made_of.clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
-                            kept.lay(&room.source, &files)?;
-                            if room.first(group, &files, &kept.dir, &own)? {
+                            kept.lay(&room.source, &gets)?;
+                            if room.first(group, &gets, &kept.dir, &own)? {
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
@@ -1971,6 +2075,7 @@ fn run_on(
                             }
                             let seconds = began.elapsed().as_secs_f64();
                             let id = first(group);
+                            room.hint(&id, &gets, files)?;
                             Ok((
                                 vec![Outcome {
                                     log: room.log(&id),
@@ -2242,6 +2347,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         hosts: &hosts,
         away: opts.away,
         again: opts.all,
+        since: opts.since.as_deref(),
         list: opts.list,
         only: &opts.only,
         except: &opts.except,
@@ -2571,6 +2677,31 @@ mod tests {
         assert_eq!(look(Some(0)), (json!(1), json!("passed")));
         fs::write(repo.join("short.sh"), "exit 0").unwrap();
         assert_eq!(look(None), (json!(2), json!("passed")));
+    }
+
+    #[test]
+    fn a_text_names_a_file_from_another_folder_too() {
+        let paths = ["README.md", "app/bus.py", "app/ways/bus.py", "src/lib.rs"];
+        let entry = |path: &str| (path.to_owned(), (String::new(), String::new()));
+        let files: Files = paths.map(entry).into();
+        let names = |text: &str| Vec::from_iter(named(text, &files));
+        let rust = "error: couldn't read `src/team/../../app/bus.py`: No such file";
+        assert_eq!(names(rust), ["app/bus.py"]);
+        assert_eq!(names("cat: /tmp/x1/src/lib.rs: gone"), ["src/lib.rs"]);
+        assert_eq!(
+            names("Cannot find ../app/ways/bus.py."),
+            ["app/ways/bus.py"]
+        );
+        assert_eq!(names("open README.md: no such file"), ["README.md"]);
+        assert_eq!(
+            names("ModuleNotFoundError: No module named 'bus'"),
+            ["app/bus.py", "app/ways/bus.py"]
+        );
+        assert_eq!(names("No module named 'ways.bus'"), ["app/ways/bus.py"]);
+        // These can be files of something else.
+        for other in ["/usr/share/README.md", "bus.py:3: lib.rs", "The bus. No."] {
+            assert_eq!(names(other), [""; 0], "{other}");
+        }
     }
 
     #[test]

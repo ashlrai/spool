@@ -797,10 +797,14 @@ struct Checks {
 impl Checks {
     /// Whoever nobody could take without a worker that this round sees ready again is
     /// looked at anew. Returns those that the round has already passed by.
-    fn wake(&mut self, passed: &mut Vec<Entry>) -> Vec<Entry> {
-        self.blocked
-            .retain(|_, wait| !health::back(&wait.away, &self.live));
-        let still = |e: &Entry| self.blocked.contains_key(&e.id);
+    fn wake(&mut self, checked: &Map<Wait>, passed: &mut Vec<Entry>) -> Vec<Entry> {
+        let back = |away: &BTreeSet<String>| health::back(away, &self.live);
+        self.blocked.retain(|_, wait| !back(&wait.away));
+        let paused = |e: &Entry| {
+            let wait = checked.get(&e.id);
+            e.status == Status::Paused && wait.is_some_and(|wait| !back(&wait.away))
+        };
+        let still = |e: &Entry| self.blocked.contains_key(&e.id) || paused(e);
         let (rest, woken) = std::mem::take(passed).into_iter().partition(still);
         *passed = rest;
         woken
@@ -909,6 +913,8 @@ impl Blocked {
 struct Wait {
     ledger: String,
     until: u64,
+    /// Who was signed out or out of reach when nobody could go on with it.
+    away: BTreeSet<String>,
 }
 
 impl Wait {
@@ -925,6 +931,7 @@ impl Wait {
         Self {
             ledger: fingerprint.into(),
             until,
+            away: BTreeSet::new(),
         }
     }
 }
@@ -1530,6 +1537,12 @@ fn consume(
                             paused.remove(&id);
                         }
                     }
+                    if receipt.status == Status::Paused
+                        && let Some(wait) = checked.get_mut(&receipt.id)
+                        && let Some(rec) = queue.record(&receipt)
+                    {
+                        wait.away = rec.away();
+                    }
                     match receipt.status {
                         // A revoked handback can resume a checkpoint in this shift.
                         Status::Paused
@@ -1933,10 +1946,13 @@ fn consume(
                             continue;
                         }
                         if e.status == Status::Paused
-                            && checked
-                                .get(&e.id)
-                                .is_some_and(|wait| wait.ledger == actual && at < wait.until)
+                            && checked.get(&e.id).is_some_and(|wait| {
+                                wait.ledger == actual
+                                    && at < wait.until
+                                    && !health::back(&wait.away, &cache.live)
+                            })
                         {
+                            passed.push(e);
                             continue;
                         }
                         cache.blocked.remove(&e.id);
@@ -1960,7 +1976,7 @@ fn consume(
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.
-                        let woken = cache.wake(&mut passed);
+                        let woken = cache.wake(&checked, &mut passed);
                         let task = if woken.is_empty() {
                             task
                         } else {

@@ -162,10 +162,11 @@ two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-t
 the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
 goes on with the new versions. If the program is replaced during a round, each kept command
 finishes the step it began and starts again on the new version. A job that already runs stays
-with its worker. `status` names an older process that a command still waits on. A command that
-fails at once is tried again after 10 seconds, and then waits twice as long each time, up to
-ten minutes. `status` says why it failed, when, how often in a row, and when it is tried
-again. In JSON those are `error`, `failed_at`, `failed_in_a_row` and `next_at`.
+with its worker, and a shift that you started yourself goes on. `status` names an older
+process that a command still waits on. A command that fails at once is tried again after 10
+seconds, and then waits twice as long each time, up to ten minutes. `status` says why it
+failed, when, how often in a row, and when it is tried again. In JSON those are `error`,
+`failed_at`, `failed_in_a_row` and `next_at`.
 
 ```sh
 spool service stop improve
@@ -321,6 +322,7 @@ aside and goes on with the others.
 | --- | --- | --- |
 | Changes wait and none lands | 15 minutes | 1 hour |
 | The loop | 10 minutes | 30 minutes |
+| Places are free and issues with the label of the loop are open, but it begins none | 10 minutes | 30 minutes |
 | A pull request of the loop | 90 minutes | 4 hours |
 | The command that follows a merge | 30 minutes | 30 minutes |
 | An agent whose calls only break off | 20 minutes | 4 hours |

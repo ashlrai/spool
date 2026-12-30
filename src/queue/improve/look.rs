@@ -110,6 +110,18 @@ pub fn faulty(log: &[Change], change: &Change) -> bool {
         && !repaired(log, change)
 }
 
+/// Every fault that somebody still has to repair, the oldest first.
+pub fn open(log: &[Change]) -> Vec<Value> {
+    let mut open: Vec<_> = log.iter().filter(|c| faulty(log, c)).collect();
+    // One without a time was found after its change landed, and before any that has one.
+    open.sort_by_key(|c| (c.fault_at.is_some(), c.fault_at.unwrap_or(c.at)));
+    let row = |c: &Change| {
+        json!({"job":c.job, "area":c.area, "title":c.title, "found_at":c.fault_at,
+            "fault":c.fault.as_deref().map(|fault| line(fault, 200))})
+    };
+    open.into_iter().map(row).collect()
+}
+
 /// Whether a judge will still say something about what landed.
 pub fn waits(p: &Round) -> bool {
     let affordable = p.affords(0);
@@ -366,6 +378,7 @@ pub fn hear(p: &mut Round) -> Result<bool> {
             if let Some(fault) = said.remove(&change.file()) {
                 change.judged_by.clone_from(&by);
                 change.fault = Some(fault).filter(|f| !f.is_empty());
+                change.fault_at = change.fault.as_ref().map(|_| now());
                 faults.0 += usize::from(change.fault.is_some());
             } else if had && change.first_judge.is_some() {
                 change.why = Some(UNFINISHED.into());
@@ -629,6 +642,50 @@ mod tests {
         assert!(says_why(
             "Raise on an empty list. Zero would hide a missing reading."
         ));
+    }
+
+    #[test]
+    fn open_faults_are_listed_with_the_oldest_first() {
+        let change = |job: &str, at, found: Option<u64>| Change {
+            job: job.into(),
+            area: format!("of {job}"),
+            at,
+            state: State::Landed,
+            fault: Some(format!("What is wrong with {job}.")),
+            fault_at: found,
+            ..Change::default()
+        };
+        let repairs = |job: &str, angle: &str, state| Change {
+            angle: angle.into(),
+            repairs: Some(job.into()),
+            state,
+            fault: None,
+            ..change("later", 90, None)
+        };
+        let log = [
+            change("late", 10, Some(60)),
+            change("early", 20, Some(50)),
+            change("repaired", 5, Some(30)),
+            change("back", 6, Some(31)),
+            change("old", 40, None),
+            change("trying", 7, Some(70)),
+            Change {
+                fault: None,
+                ..change("fine", 8, None)
+            },
+            repairs("repaired", "", State::Landed),
+            repairs("back", UNDO, State::Landed),
+            repairs("trying", "", State::Writing),
+        ];
+        let found = open(&log);
+        let jobs: Vec<_> = found.iter().map(|row| row["job"].as_str()).collect();
+        assert_eq!(jobs, ["old", "early", "late", "trying"].map(Some));
+        assert_eq!(
+            found[1],
+            json!({"job":"early","area":"of early","title":null,"found_at":50,
+                "fault":"What is wrong with early."})
+        );
+        assert!(found[0]["found_at"].is_null(), "nobody wrote it down");
     }
 
     #[test]

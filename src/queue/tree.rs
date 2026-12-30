@@ -624,18 +624,33 @@ impl Tree {
         Ok(!together)
     }
 
-    /// Another change that this one contradicts, if there is one.
+    /// Another change that this one contradicts, if there is one. Only the check that
+    /// failed is run for that, and only in the time left. Without an answer there is none.
     fn partner(
         &self,
         base: &str,
         changes: &[(Vec<u8>, String)],
         n: usize,
+        (id, until): (&str, Instant),
     ) -> Result<Option<usize>> {
-        if changes.get(n).is_none_or(|change| change.0.is_empty()) {
+        let passes = |some: &[&(Vec<u8>, String)]| {
+            let some: Vec<_> = some.iter().copied().cloned().collect();
+            let made = self.stack(base, &some, false)?;
+            self.text(&["reset", "--hard", "HEAD"])?;
+            // A patch that does not fit is a conflict, not a contradiction.
+            let fits = made.iter().all(Option::is_some);
+            let last = made.into_iter().flatten().next_back().filter(|_| fits);
+            last.map_or(Ok(None), |commit| self.passes(&commit, id, until))
+        };
+        if changes[n].0.is_empty() || passes(&[&changes[n]])? != Some(true) {
             return Ok(None);
         }
-        for m in 0..changes.len() {
-            if m != n && self.contradicts(base, &changes[n], &changes[m])? {
+        for (m, other) in changes.iter().enumerate() {
+            if m != n
+                && !other.0.is_empty()
+                && passes(&[other])? == Some(true)
+                && passes(&[&changes[n], other])? == Some(false)
+            {
                 return Ok(Some(m));
             }
         }
@@ -717,7 +732,7 @@ impl Tree {
                 let n = made.iter().position(|c| c.as_ref() == Some(commit));
                 let n = n.context("missing change")?;
                 // One of two that contradict each other can be the one a log names.
-                if let Some(m) = self.partner(base, &changes, n)? {
+                if let Some(m) = self.partner(base, &changes, n, (&id, until))? {
                     let why = "These two changes contradict each other. Both are left out.";
                     named.insert(n, why.into());
                     named.insert(m, why.into());
@@ -738,6 +753,22 @@ impl Tree {
                 return Ok((made, named));
             }
         }
+    }
+
+    /// Whether one check passes on a commit, unless the time is over before that is
+    /// certain. A check that this commit does not have cannot fail on it.
+    fn passes(&self, commit: &str, id: &str, until: Instant) -> Result<Option<bool>> {
+        if Instant::now() >= until {
+            return Ok(None);
+        }
+        let choice = checks::Choice {
+            only: &[id.to_owned()],
+            allow_missing: true,
+            until: Some(until),
+            ..Default::default()
+        };
+        let passed = self.check_results(commit, choice)?.is_empty();
+        Ok((Instant::now() < until).then_some(passed))
     }
 
     /// A remembered pass can outlive a later failure. Confirm it on the base
