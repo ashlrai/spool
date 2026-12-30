@@ -72,6 +72,7 @@ class Project:
                 {"login": "ann", "type": "User"}, {"login": "claude", "type": "User"}, {"login": "some[bot]", "type": "Bot"},
                 {"type": "Anonymous", "name": "Bob", "email": "bob@example.com"}, {"type": "Anonymous", "name": "Spool", "email": "spool@localhost"}],
             f"repos/{REPO}/releases?per_page=100": [{"draft": True}, {"draft": False}],
+            f"repos/{REPO}/issues?state=all&per_page=100": [],
             "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}],
         }
         self.git("clone", "--quiet", str(self.home), str(self.clone), cwd=self.room)
@@ -143,6 +144,10 @@ class Numbers(unittest.TestCase):
                 ("2026-01-01T09:00:00Z", 1, 0), ("2026-01-01T10:00:00Z", 1, 0),
                 ("2026-01-02T12:00:00Z", 2, 2), ("2026-01-03T12:00:00Z", 1, 0),
                 ("2026-01-03T13:00:00Z", 1, 1), ("2026-01-04T12:00:00Z", 1, 1))]})
+        red = found.pop("red_main")
+        self.assertEqual(red, {"kind": "repair_main_issues", "issues": [],
+                               "days": [["2026-01-01", 0], ["2026-01-02", 0], ["2026-01-03", 0],
+                                        ["2026-01-04", 0], ["2026-01-05", 0]]})
         self.assertEqual(found, {
             "version": 1, "repository": REPO, "branch": "main", "commit": self.project.merges[-1], "read_at": "2026-01-05T12:00:00Z",
             "started_at": "2026-01-01T09:00:00Z", "days": 4,
@@ -587,6 +592,100 @@ class Parts(unittest.TestCase):
         self.assertEqual(shown(verified=0, verified_since=None)[:3], ["1,500", "changes", "since January 1, 2026"])
         # Nobody knows any more what came before the first check that is known.
         self.assertEqual(shown(started_at="2024-01-01T09:00:00Z")[1:4], ["verified changes", "since January 2, 2026", "January 2, 2026"])
+
+
+def repair(number, opened, closed=None, title="Repair main", **more):
+    return {"number": number, "title": title, "created_at": opened, "closed_at": closed,
+            "state": "closed" if closed else "open", **more}
+
+
+class RedMain(unittest.TestCase):
+    start = numbers.seconds("2026-01-01T09:00:00Z")
+
+    def days(self, issues, now=NOW):
+        found = numbers.red_main(issues, self.start, now)
+        self.assertEqual(found["kind"], "repair_main_issues")
+        return found, {row[0]: row[1] for row in found["days"]}
+
+    def test_a_day_without_red_one_repair_and_two_repairs(self):
+        issues = [
+            repair(2, "2026-01-02T10:00:00Z", "2026-01-02T11:00:00Z"),
+            repair(3, "2026-01-03T01:00:00Z", "2026-01-03T02:00:00Z"),
+            repair(4, "2026-01-03T03:00:00Z", "2026-01-03T03:30:00Z"),
+            repair(9, "2026-01-02T00:00:00Z", "2026-01-04T00:00:00Z", title="Not a repair"),
+            repair(8, "2026-01-04T00:00:00Z", "2026-01-04T01:00:00Z", pull_request={"url": "https://example.com"}),
+        ]
+        found, days = self.days(issues)
+        self.assertEqual(days["2026-01-01"], 0)
+        self.assertEqual(days["2026-01-02"], 3600)
+        self.assertEqual(days["2026-01-03"], 5400)
+        self.assertEqual(days["2026-01-04"], 0)
+        self.assertEqual(days["2026-01-05"], 0)
+        self.assertEqual([one["number"] for one in found["issues"]], [2, 3, 4])
+        self.assertEqual(found["issues"][0], {"number": 2, "created_at": "2026-01-02T10:00:00Z",
+                                              "closed_at": "2026-01-02T11:00:00Z"})
+
+    def test_an_open_repair_counts_until_the_count_and_a_span_splits_at_midnight(self):
+        issues = [repair(5, "2026-01-04T23:00:00Z")]
+        found, days = self.days(issues)
+        self.assertEqual(days["2026-01-04"], 3600)
+        self.assertEqual(days["2026-01-05"], 12 * 3600)
+        self.assertIsNone(found["issues"][0]["closed_at"])
+        spanned, split = self.days([repair(6, "2026-01-02T23:00:00Z", "2026-01-03T01:00:00Z")])
+        self.assertEqual(split["2026-01-02"], 3600)
+        self.assertEqual(split["2026-01-03"], 3600)
+        self.assertEqual(spanned["issues"][0]["closed_at"], "2026-01-03T01:00:00Z")
+
+    def test_public_numbers_publish_daily_red_main_from_repair_issues(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        project = Project(room.name)
+        project.answers[f"repos/{REPO}/issues?state=all&per_page=100"] = [
+            repair(2, "2026-01-02T10:00:00Z", "2026-01-02T11:00:00Z"),
+            repair(3, "2026-01-03T01:00:00Z", "2026-01-03T02:00:00Z"),
+            repair(4, "2026-01-03T03:00:00Z", "2026-01-03T03:30:00Z"),
+        ]
+        found = project.main()
+        days = {row[0]: row[1] for row in found["red_main"]["days"]}
+        self.assertEqual((days["2026-01-01"], days["2026-01-02"], days["2026-01-03"]), (0, 3600, 5400))
+        self.assertEqual([one["number"] for one in found["red_main"]["issues"]], [2, 3, 4])
+        self.assertTrue(any(words[3] == f"repos/{REPO}/issues?state=all&per_page=100" for words in project.asked))
+
+    def test_older_counts_without_red_main_still_load(self):
+        prior = {"version": 1, "repository": numbers.SPOOL_REPO, "branch": "main",
+                 "commit": "c" * 40, "read_at": numbers.stamp(NOW - numbers.HOUR),
+                 "started_at": numbers.stamp(NOW - 2 * numbers.DAY), "changes": 5, "verified": 4}
+        self.assertNotIn("red_main", prior)
+        run = {"id": 123, "workflow_id": numbers.VERIFY_WORKFLOW, "name": "Verify",
+               "path": ".github/workflows/ci.yml", "event": "push", "status": "completed",
+               "conclusion": "success", "head_branch": "main", "head_sha": "a" * 40,
+               "repository": {"full_name": numbers.SPOOL_REPO},
+               "head_repository": {"full_name": numbers.SPOOL_REPO}}
+
+        def git(*args):
+            if args == ("rev-parse", "--verify", "HEAD"):
+                return "a" * 40
+            if args == ("rev-parse", "--verify", "refs/remotes/origin/main"):
+                return "a" * 40
+            if args == ("merge-base", "--is-ancestor", prior["commit"], "a" * 40):
+                return ""
+            raise AssertionError(args)
+
+        with patch.object(numbers, "git", git), patch.object(numbers, "published", return_value=json.dumps(prior)), patch.object(numbers, "verify_receipt", return_value=run):
+            self.assertEqual(numbers.bound_receipt(numbers.SPOOL_REPO, "a" * 40, "123", NOW), prior)
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        project = Project(room.name)
+        old = {"version": 1, "repository": REPO, "branch": "main", "read_at": "2026-01-04T12:00:00Z", "stars": 2}
+
+        def published(name):
+            return json.dumps(old) if name == numbers.NUMBERS else ""
+
+        with patch.object(numbers, "published", published):
+            found = project.main()
+        self.assertEqual(found["stars"], 2)
+        self.assertIn("red_main", found)
+        self.assertEqual({row[0]: row[1] for row in found["red_main"]["days"]}["2026-01-01"], 0)
 
 
 if __name__ == "__main__":
