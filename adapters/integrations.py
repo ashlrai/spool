@@ -628,7 +628,9 @@ def inventory(refresh):
 def main(args):
     def report(message):
         if sys.stderr is not None:
-            print(message, file=sys.stderr)
+            # A failed write could expose the original error in a traceback.
+            with suppress(Exception):
+                print(message, file=sys.stderr)
 
     if args not in ([], ["--refresh"]):
         report(

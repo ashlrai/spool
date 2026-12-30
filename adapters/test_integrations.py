@@ -1206,6 +1206,19 @@ class Integrations(unittest.TestCase):
         ):
             self.assertEqual(scan.main([]), 1)
 
+    def test_stderr_write_failures_do_not_expose_private_errors(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("integrations.inventory", side_effect=[RuntimeError(PRIVATE), {}]),
+            patch.object(err, "write", side_effect=OSError),
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(scan.main(["--refresh"]), 1)
+            with patch.object(out, "write", side_effect=OSError(PRIVATE)):
+                self.assertEqual(scan.main([]), 1)
+        self.assertEqual(out.getvalue(), "")
+
     def test_inventory_output_errors_suggest_a_writable_destination(self):
         for method in ("write", "flush"):
             out, err = io.StringIO(), io.StringIO()
