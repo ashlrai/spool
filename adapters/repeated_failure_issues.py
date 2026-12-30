@@ -88,15 +88,27 @@ def drafts(data):
     return [draft for _, _, draft in sorted(ordered)]
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
+def reject_constant(value):
+    raise ValueError("invalid JSON number")
+
+
 def main():
     try:
-        data = json.load(sys.stdin.buffer)
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                          object_pairs_hook=unique_fields, parse_constant=reject_constant)
     except (ValueError, RecursionError):
         sys.exit("Invalid JSON input")
     try:
         result = drafts(data)
     except ValueError as error:
-        sys.exit(f"Invalid input: {error}")
+        sys.exit(f"Invalid input ({error})")
     print(json.dumps({"drafts": result}, sort_keys=True))
 
 

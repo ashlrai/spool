@@ -95,3 +95,44 @@ class RepeatedFailureIssuesTests(unittest.TestCase):
         name = "A.0_" * 20
         draft, = self.drafts([failure(NOW, "-", name)] * 2)
         self.assertEqual(draft["title"], f"Repair - ({name})")
+
+    def rejected(self, raw, reason):
+        result = run(raw)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(reason, result.stderr)
+        self.assertNotIn(b"private", result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_invalid_identifiers_reject_even_old_repaired_failures(self):
+        rows = [failure(NOW, message="private")] * 2
+        for field in ("check", "fingerprint"):
+            for value in ("", "a" * 81, "private\n", "a/b", "é", 7):
+                with self.subTest(field=field, value=value):
+                    bad = failure(0, repaired=True, **{field: value})
+                    self.rejected(payload(rows + [bad]), field.encode())
+
+    def test_malformed_input_never_emits_a_partial_draft_or_private_text(self):
+        rows = [failure(NOW, message="private")] * 2
+        for raw, reason in (
+            (b'{"private":', b"JSON"),
+            (b"[]", b"object"),
+            (b"{}", b"now"),
+            (payload([], now=True), b"now"),
+            (payload({}), b"failures"),
+            (payload([], existing=None), b"existing"),
+            (payload(rows + [None]), b"failure"),
+            (payload(rows + [failure(-1)]), b"at"),
+            (payload(rows + [failure(False)]), b"at"),
+            (payload(rows + [failure(NOW, repaired=1)]), b"repaired"),
+            (payload(rows + [failure(NOW, message={})]), b"message"),
+            (payload(rows, [{"state": "private", "body": ""}]), b"state"),
+            (payload(rows, [{"state": "open", "body": []}]), b"body"),
+        ):
+            with self.subTest(raw=raw):
+                self.rejected(raw, reason)
+
+    def test_reject_ambiguous_or_non_json_input(self):
+        for extra in (b'"now":0', b'"private":NaN', b'"private":Infinity'):
+            with self.subTest(extra=extra):
+                self.rejected(b"{" + extra + b"," + payload([])[1:], b"JSON")
