@@ -281,3 +281,92 @@ fn a_made_up_record_with_two_restarts_shows_two_and_a_stop_is_not_counted() {
     let kept = fs::read_to_string(dir.join("restarts.jsonl")).unwrap();
     assert_eq!(kept.lines().count(), 3);
 }
+
+#[test]
+fn a_stopped_shift_restarts_after_the_clock_moves_back() {
+    let f = Factory::new();
+    // The app that starts it, which then ends with all in its group.
+    let mut app = Command::new("sh");
+    app.args(["-c", "\"$@\"; sleep 60", "app"]);
+    let shift = f.command(&SHIFT);
+    app.arg(shift.get_program()).args(shift.get_args());
+    app.current_dir(f.root()).env("HOME", f.root());
+    std::os::unix::process::CommandExt::process_group(&mut app, 0);
+    let mut app = app
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    soon("the shift works", || f.working());
+    let group = format!("-{}", app.id());
+    assert!(
+        Command::new("kill")
+            .args(["-9", "--", &group])
+            .status()
+            .unwrap()
+            .success()
+    );
+    app.wait().unwrap();
+    assert!(f.working());
+
+    f.kill("queue work");
+    soon("the shift is gone", || !f.working());
+
+    let note = f.root().join(".spool/again/queue.json");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let later = now + 2 * 86_400;
+    let mut run: Value = serde_json::from_slice(&fs::read(&note).unwrap()).unwrap();
+    run["tries"] = json!(6);
+    run["tried"] = json!(later);
+    run["back"] = json!(later);
+    fs::write(&note, run.to_string()).unwrap();
+
+    // The loop comes, and looks at what ended.
+    let mut watch = f
+        .command(&LOOP)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    soon("the saved times come back", || {
+        let Ok(raw) = fs::read(&note) else {
+            return false;
+        };
+        let Ok(run) = serde_json::from_slice::<Value>(&raw) else {
+            return false;
+        };
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        run["back"] == 0 && run["tried"].as_u64().is_some_and(|tried| tried <= at)
+    });
+    let run: Value = serde_json::from_slice(&fs::read(&note).unwrap()).unwrap();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tried = run["tried"].as_u64().unwrap();
+    assert!(tried <= at && at - tried < 60, "{run}");
+    assert_eq!(run["back"], 0);
+    assert!(!f.working());
+
+    // Six tries wait the last of the restart pauses.
+    let pause = 10 * 60;
+    let mut run: Value = serde_json::from_slice(&fs::read(&note).unwrap()).unwrap();
+    run["tried"] = json!(tried.saturating_sub(pause));
+    fs::write(&note, run.to_string()).unwrap();
+    soon("it starts again", || f.working());
+    assert_eq!(f.says(), "");
+
+    // Somebody ends both, and that is an end.
+    assert!(f.cli(&["queue", "stop"]).status.success());
+    assert!(watch.wait().unwrap().success());
+    soon("the shift ends", || !f.working());
+    assert_eq!(f.says(), "");
+    assert_eq!(f.json(&["queue", "again"])["started"], json!([]));
+    assert!(!f.working());
+}
