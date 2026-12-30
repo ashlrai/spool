@@ -4016,6 +4016,41 @@ fn an_issue_without_an_area_is_sorted_once_by_a_worker() {
     assert_eq!(f.requests("area").len(), 1);
 }
 
+/// Only an agent can say that it fits nowhere.
+#[cfg(unix)]
+#[test]
+fn an_issue_that_nobody_looked_at_still_finds_its_area() {
+    let f = with_issues(&[issue(12, "An empty list fails", &[])]);
+    f.sorts("mean");
+    let sorting = || {
+        f.pass();
+        assert!(f.waits(12).contains("find its area"), "{}", f.waits(12));
+        let mut job = Value::Null;
+        f.remember(|old| job = old["tracker"]["issues"]["12"]["sorting"].clone());
+        job
+    };
+    let first = sorting();
+    f.json(&["queue", "cancel", first.as_str().unwrap()]);
+    let second = sorting();
+    assert_ne!(first, second);
+    // The line breaks, and the job waits for it. When that happened twice, it can pay for
+    // no other call, so another one asks.
+    let away = f.root().join("away");
+    fs::write(&away, "").unwrap();
+    f.json(&["queue", "work", "--live"]);
+    if f.requests("area").len() == 1 {
+        assert_eq!(sorting(), second);
+        f.json(&["queue", "retry", second.as_str().unwrap()]);
+        f.json(&["queue", "work", "--live"]);
+    }
+    assert_eq!(f.requests("area").len(), 2);
+    fs::remove_file(&away).unwrap();
+    assert_eq!(sorting(), second);
+    f.turns(4);
+    assert_eq!(f.requests("area").len(), 3);
+    assert_eq!(f.asked_for("An empty list fails"), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_issue_edited_back_to_a_sorted_text_is_not_sorted_again() {

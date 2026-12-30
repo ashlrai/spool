@@ -2,7 +2,7 @@
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
 use super::{
-    Idea, Progress, Round, State, line,
+    Idea, Progress, Round, State, Status, line,
     offer::{self, DAY},
     ship::Hub,
     solo,
@@ -10,7 +10,7 @@ use super::{
 use crate::{
     show,
     spec::{Map, digest, read},
-    store::now,
+    store::{Record, now},
     teammates, transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -682,25 +682,44 @@ pub fn answered() -> Result<bool> {
     Ok(area.is_some_and(|a| a == NONE || areas.contains_key(&a)))
 }
 
-/// Take in its answer. A job that gave none is not repeated either.
+/// Whether an agent gave any answer in this run, also one that was refused.
+fn spoken(run: Record) -> bool {
+    const KINDS: [&str; 4] = ["reply", "asked", "edit_rejected", "proposal_rejected"];
+    run.events
+        .iter()
+        .any(|e| KINDS.iter().any(|kind| e["event"] == *kind))
+}
+
+/// Take in its answer. A job that gave none is not repeated either. One whose call broke
+/// off goes on by itself.
 fn hear(p: &mut Round) -> Result<bool> {
     let mut issues = p.progress.tracker.issues.iter();
     let out = issues.find_map(|(n, i)| Some((*n, i.sorting.clone()?)));
     let Some((number, job)) = out else {
         return Ok(false);
     };
-    let Some(ended) = p.over(&job, false)? else {
+    let Some(ended) = p.over(&job, true)? else {
         return Ok(false);
     };
-    let area = match ended {
-        Ok(entry) => named(p.q.verified(&entry)?.1[AREA].as_bytes()),
+    let area = match &ended {
+        Ok(entry) => named(p.q.verified(entry)?.1[AREA].as_bytes()),
         Err(_) => None,
+    };
+    // Nobody has looked at the issue if somebody took the job back, if it began with other
+    // options or if all its calls broke off. Then another one asks again.
+    let unseen = match ended {
+        Ok(_) => false,
+        Err(Some(why)) => why == "requires_original_mode",
+        Err(None) => !p.q.get(&job).is_ok_and(|e| {
+            e.status != Status::Cancelled && (e.units == 0 || p.q.record(&e).is_some_and(spoken))
+        }),
     };
     let issue = p.progress.tracker.issues.entry(number).or_default();
     issue.sorting = None;
-    issue
-        .sorted
-        .insert(issue.text.clone(), area.unwrap_or_else(|| NONE.into()));
+    if !unseen {
+        let area = area.unwrap_or_else(|| NONE.into());
+        issue.sorted.insert(issue.text.clone(), area);
+    }
     Ok(true)
 }
 
