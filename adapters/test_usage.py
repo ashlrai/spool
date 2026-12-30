@@ -910,6 +910,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check(raw.encode(), *CLAUDE, short=6799)
         self.check(json.dumps(data).replace("32.001", "32.01").encode(), *CLAUDE, short=6799)
 
+    def test_codex_without_a_default_says_how_to_select_a_bucket(self):
+        bucket = {"primary": {"usedPercent": 5, "resetsAt": RESET}}
+        data = {"rateLimitsByLimitId": {PRIVATE: bucket}}
+        why = ("Codex reported no default bucket. Use --limit-id with a bucket ID "
+               "from rateLimitsByLimitId.")
+        self.assertEqual(self.reject(data, *CODEX, why=why), 1)
+        self.check(data, *CODEX, "--limit-id", PRIVATE, short=9500)
+        self.reject({"rateLimitsByLimitId": {}}, *CODEX)
+
     def test_codex_single_and_rpc_with_explicit_bucket(self):
         default = {"limitId": "codex", "primary": {"usedPercent": 5, "resetsAt": RESET}}
         self.check({"rateLimits": default}, *CODEX, short=9500)
