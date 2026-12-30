@@ -153,11 +153,15 @@ fn a_moment_without_an_answer_does_not_end_a_login_and_the_end_of_its_code_does(
         pending.clone(),
         Value::Null,
         json!({"error":"unavailable"}),
+        json!({"error":"slow_down"}),
         json!({"device_token":TOKEN}),
     ]);
+    let began = Instant::now();
     let out = factory.spool(&url, "login");
     assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(asked.lock().unwrap().len(), 5);
+    assert_eq!(asked.lock().unwrap().len(), 6);
+    // Told that it asks too often, it waits longer.
+    assert!(began.elapsed() > Duration::from_secs(6));
     let began = Instant::now();
     let (url, _) = answers(vec![start(2), pending]);
     let out = factory.spool(&url, "login");
