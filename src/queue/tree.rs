@@ -1558,12 +1558,27 @@ pub(super) mod tests {
             self.tree.head()
         }
 
+        /// Forty changes, each with a file of its own. One program writes them all, because
+        /// Windows takes long to start three for each.
         pub(in crate::queue) fn many(&self, name: &str) -> Result<()> {
-            (0..40).try_for_each(|n| {
-                let file = format!("{name}{n}");
-                self.change(&format!("Add {file}"), &[(&file, "x\n")])
-                    .map(drop)
-            })
+            let branch = self.tree.text(&["symbolic-ref", "HEAD"])?;
+            let who = format!("Op <op@localhost> {} +0000", crate::store::now());
+            let mut from = format!("from {}\n", self.tree.head()?);
+            let commits = (0..40).map(|n| {
+                let (file, title) = (format!("{name}{n}"), format!("Add {name}{n}"));
+                let from = std::mem::take(&mut from);
+                format!(
+                    "commit {branch}\ncommitter {who}\ndata {}\n{title}\n{from}\
+                     M 100644 inline {file}\ndata 2\nx\n\n",
+                    title.len()
+                )
+            });
+            let commits: String = commits.collect();
+            let made = self
+                .tree
+                .git(&["fast-import", "--quiet"], commits.as_bytes())?;
+            ensure!(made.success, "cannot write the changes");
+            self.tree.text(&["reset", "-q", "--hard"]).map(drop)
         }
 
         pub(in crate::queue) fn upstream(&self, files: &[(&str, &str)]) -> Result<String> {
