@@ -205,19 +205,26 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
 }
 
 async function sample(profile, ticket) {
-  // Store a boolean before opening. If Chrome kills this worker, or ownership
+  // Store a mark before opening. If Chrome kills this worker, or ownership
   // changes, a later alarm cannot accumulate unattended tabs for this source.
   // Session storage ends with Chrome, so quitting during a read pauses nothing.
   const key = marker(profile.source);
-  if ((await chrome.storage.session.get(key))[key]) return paused;
+  const left = (await chrome.storage.session.get(key))[key];
+  // After a lost tab the mark names it. The pause ends once that tab is closed.
+  const kept = left === true || (left !== undefined &&
+    await chrome.tabs.get(left).then(() => true, () => false));
+  if (kept) return paused;
   if (generation !== ticket) return "off";
+  if (left !== undefined) await chrome.storage.session.remove(key);
   await chrome.storage.session.set({ [key]: true });
   const lease = {};
   const reading = await capture(profile, ticket, lease).catch(() => null);
   // The tab may also be gone because the person closed it or its window.
   const open = lease.id !== undefined && await chrome.tabs.get(lease.id).then(() => true, () => false);
   if (generation !== ticket) return "off";
-  if (!open) await chrome.storage.session.remove(key);
+  // The tab left behind keeps the pause only while it stays open.
+  if (open) await chrome.storage.session.set({ [key]: lease.id });
+  else await chrome.storage.session.remove(key);
   if (generation !== ticket) return "off";
   const payload = {
     version: 1, source: profile.source,
