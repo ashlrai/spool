@@ -200,6 +200,12 @@ class Repairs(unittest.TestCase):
             "spool <queue> <describe> <job>",
             f"spool <queue> <revise> <job> <--id> <{sent['id']}>"])
 
+    def test_fetch_without_a_project_takes_the_one_of_this_folder(self):
+        (self.home / "gh.json").write_text(json.dumps(pull("h" * 40, [])))
+        self.ask("job", "--fetch", "--pr", "7")
+        # `gh` knows {owner} and {repo}, and puts them in only after -F.
+        self.assertIn(" <-F> <owner={owner}> <-F> <name={repo}> <-F> <number=7>\n", (self.home / "gh-calls").read_text())
+
     def test_fetch_reads_them_through_gh_and_posts_nothing(self):
         doc = pull("d" * 40, [thread("T1", "mean.py", 9,
                                      [comment(101, "keeper", "Prefer sum().")])])
@@ -213,6 +219,7 @@ class Repairs(unittest.TestCase):
         self.assertEqual(gh.count("gh <api>"), 1)
         self.assertTrue(gh.startswith("gh <api> <graphql>"))
         self.assertNotIn("<-X>", gh)
+        self.assertIn(" <-f> <owner=owner> <-f> <name=name> <-F> <number=7>\n", gh)
         sent = self.ask("job", "--threads", str(self.save(doc)), "--submit", fetched["sha256"])
         self.assertEqual(sent["state"], "submitted")
         self.assertEqual((self.home / "gh-calls").read_text().count("gh <api>"), 1)

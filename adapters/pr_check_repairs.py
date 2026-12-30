@@ -204,20 +204,14 @@ def draft_text(number, head, failing, hints):
     return text
 
 
-def safe_path():
-    return os.pathsep.join(
-        entry for entry in os.defpath.split(os.pathsep) if os.path.isabs(entry)
-    )
-
-
 def gh(binary, endpoint):
+    # It finds its sign-in in the owner's environment, like in a terminal.
     try:
         out = subprocess.run(
             [str(binary), "api", endpoint],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env={"PATH": safe_path()},
             timeout=60,
         )
     except (OSError, subprocess.SubprocessError):
@@ -246,10 +240,16 @@ def pull_request(binary, repo, number):
 
 def fetch(binary, repo, number):
     head = pull_request(binary, repo, number)
-    runs = gh(binary, f"repos/{repo}/commits/{head}/check-runs")
-    checks = runs.get("check_runs") if isinstance(runs, dict) else None
-    if not (isinstance(checks, list) and all(isinstance(c, dict) for c in checks)):
-        raise Refused("gh_failed", "gh")
+    checks = []
+    # GitHub keeps at most 1,000 checks of a commit.
+    for page in range(1, 11):
+        runs = gh(binary, f"repos/{repo}/commits/{head}/check-runs?per_page=100&page={page}")
+        rows = runs.get("check_runs") if isinstance(runs, dict) else None
+        if not (isinstance(rows, list) and all(isinstance(c, dict) for c in rows)):
+            raise Refused("gh_failed", "gh")
+        checks += rows
+        if len(rows) < 100:
+            break
     return number, head, checks
 
 
@@ -283,7 +283,6 @@ def revise(app, rid, text):
             input=json.dumps({"text": text}).encode(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env={"PATH": safe_path()},
             timeout=30,
         )
     except (OSError, subprocess.SubprocessError):

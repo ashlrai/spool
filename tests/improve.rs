@@ -2291,6 +2291,25 @@ fn a_change_that_came_to_nothing_always_keeps_a_reason() {
 }
 
 #[test]
+fn a_red_base_asks_no_writer() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/check.py"), "assert False\n").unwrap();
+    f.commit("The tests fail without a change");
+    let done = f.pass();
+    assert_eq!(done["open"], json!([]), "{done}");
+    assert!(f.asked(false).is_empty(), "{:?}", f.asked(false));
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(
+        status["areas"],
+        json!([{"id":"mean","failing":"The test command fails without a change."}]),
+        "{status}"
+    );
+    fs::write(f.root().join("app/check.py"), TEST).unwrap();
+    f.commit("The tests pass again");
+    assert_eq!(f.pass()["open"][0]["area"], "mean");
+}
+
+#[test]
 fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
     let f = Factory::new();
     let paused = f.json(&["improve", "pause"]);

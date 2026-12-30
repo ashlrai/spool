@@ -1,0 +1,40 @@
+import { fail, json, origin, readJson } from '../../lib/cloud.mjs'
+import { currentSession, pricingOf, readEntitlement, requireCsrf } from '../../lib/account.mjs'
+import { guard, runtime } from '../../lib/runtime.mjs'
+import { stripeForm } from '../../lib/stripe.mjs'
+
+export function handler(options = {}) {
+  return async function POST(request) {
+    const ctx = runtime(options)
+    const blocked = await guard(request, '/api/billing/checkout', 'POST', ctx, { browser: true, limit: 10, bucket: 'billing-checkout' })
+    if (blocked) return blocked
+    const body = await readJson(request)
+    if (body.error) return fail('Invalid request', body.error)
+    const current = await currentSession(request, ctx.store, ctx.now(), ctx.env.SESSION_SECRET)
+    if (!current) return fail('Sign in required', 401)
+    const csrf = requireCsrf(request, current.session, body.value)
+    if (csrf) return csrf
+    const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
+    const planId = typeof body.value.plan === 'string' ? body.value.plan : ''
+    const plan = pricing?.plans.find(item => item.id === planId)
+    if (!plan?.stripePriceId || !ctx.env.STRIPE_SECRET_KEY) return fail('Checkout is unavailable', 503)
+    const entitlement = await readEntitlement(ctx.store, current.user.user_id, pricing)
+    try {
+      const session = await stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/checkout/sessions', {
+        mode: 'subscription',
+        success_url: origin + '/account?checkout=success',
+        cancel_url: origin + '/account?checkout=cancel',
+        client_reference_id: current.user.user_id,
+        customer: entitlement.stripeCustomerId || undefined,
+        line_items: [{ price: plan.stripePriceId, quantity: 1 }],
+        metadata: { user_id: current.user.user_id, plan_id: plan.id },
+        subscription_data: { metadata: { user_id: current.user.user_id, plan_id: plan.id } },
+      })
+      if (typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) {
+        return fail('Checkout is unavailable', 503)
+      }
+      return json({ url: session.url })
+    } catch { return fail('Checkout is unavailable', 503) }
+  }
+}
+export const POST = handler()
