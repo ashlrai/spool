@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -72,7 +73,9 @@ def request_json(url, headers, payload):
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as reply:
             raw = reply.read(INPUT_LIMIT + 1)
-    except Exception as exc:  # The response can echo secrets; keep the reason static.
+    except urllib.error.HTTPError as exc:  # The response can echo secrets; its number cannot.
+        raise Refused(f"fetch failed with HTTP {exc.code}") from exc
+    except Exception as exc:
         raise Refused("fetch failed") from exc
     require(len(raw) <= INPUT_LIMIT, "page too large")
     try:
@@ -115,17 +118,19 @@ def fetch_jira(site, project, email, secret):
     headers = {"Authorization": f"Basic {basic}", "Accept": "application/json"}
     jql = f"project = {project} AND statusCategory != Done ORDER BY key ASC"
     pages = []
-    start = 0
+    after = None
     for _ in range(PAGE_LIMIT):
-        query = urllib.parse.urlencode({"jql": jql, "startAt": start, "maxResults": RESULTS,
-                                        "fields": JIRA_FIELDS})
-        page = request_json(f"https://{site}/rest/api/3/search?{query}", headers, None)
+        # Jira's cloud no longer has `search`, which counted with `startAt`.
+        query = urllib.parse.urlencode({"jql": jql, "maxResults": RESULTS, "fields": JIRA_FIELDS,
+                                        **({"nextPageToken": after} if after else {})})
+        page = request_json(f"https://{site}/rest/api/3/search/jql?{query}", headers, None)
         require(isinstance(page, dict) and isinstance(page.get("issues"), list), "page is not JSON")
         pages.append(page)
-        start += len(page["issues"])
-        total = page.get("total")
-        if not page["issues"] or (isinstance(total, int) and start >= total):
+        end = page.get("nextPageToken")
+        if page.get("isLast") is True or not end:
             return pages
+        require(isinstance(end, str) and end != after, "pagination did not advance")
+        after = end
     raise Refused("pagination did not end")
 
 

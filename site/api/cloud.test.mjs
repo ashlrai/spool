@@ -1,11 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {handler as device} from './cloud/device.mjs'
-import {handler as link} from './cloud/link.mjs'
-import {handler as status} from './cloud/status.mjs'
-import {handler as heartbeat} from './cloud/heartbeat.mjs'
-import {handler as lease} from './cloud/lease.mjs'
-import {handler as checkpoint} from './cloud/checkpoint.mjs'
+import {handler as device, POST as devicePost} from './cloud/device.mjs'
+import {POST as tokenPost} from './cloud/device/token.mjs'
+import {POST as confirmPost} from './cloud/device/confirm.mjs'
+import {handler as link, POST as linkPost} from './cloud/link.mjs'
+import {handler as status, GET as statusGet} from './cloud/status.mjs'
+import {handler as heartbeat, POST as heartbeatPost} from './cloud/heartbeat.mjs'
+import {handler as lease, POST as leasePost} from './cloud/lease.mjs'
+import {handler as checkpoint, POST as checkpointPost} from './cloud/checkpoint.mjs'
+import {GET as grantsGet, POST as grantsPost} from './cloud/grants.mjs'
 import {reset} from './cloud/device.mjs'
 
 const origin = 'https://spoolsf.com'
@@ -42,6 +45,30 @@ test('routes match the cloud contract', async () => {
     const out = await handler(req(method, path))
     assert.notEqual(out.status, 404, path)
   }
+})
+
+test('each published route exports the method Vercel calls', async () => {
+  reset()
+  const published = [
+    [devicePost, 'POST', '/api/cloud/device'],
+    [tokenPost, 'POST', '/api/cloud/device/token'],
+    [confirmPost, 'POST', '/api/cloud/device/confirm'],
+    [linkPost, 'POST', '/api/cloud/link'],
+    [statusGet, 'GET', '/api/cloud/status'],
+    [heartbeatPost, 'POST', '/api/cloud/heartbeat'],
+    [leasePost, 'POST', '/api/cloud/lease'],
+    [checkpointPost, 'POST', '/api/cloud/checkpoint'],
+  ]
+  for (const [method, verb, path] of published) {
+    assert.equal(typeof method, 'function', path)
+    const out = await method(req(verb, path))
+    assert.notEqual(out.status, 404, path)
+    assert.notEqual(out.status, 500, path)
+  }
+  const grants = await grantsPost(req('POST', '/api/cloud/grants'))
+  assert.equal(grants.status, 503)
+  assert.equal((await grants.json()).error, 'unavailable')
+  assert.equal((await grantsGet(req('GET', '/api/cloud/grants'))).status, 503)
 })
 
 test('a stale epoch is refused', async () => {
