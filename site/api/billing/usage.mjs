@@ -52,6 +52,25 @@ function outcomeEstimate(settings, used, billable) {
   return { used, estimated_cents: estimated, billable_cents: billable ? estimated : 0, capped: fees < used }
 }
 
+// The same monthly overage cap in cents that POST /api/cloud/lease enforces. Enterprise has none.
+function spendCap(plan, seats) {
+  if (plan.id === 'enterprise') return null
+  return (plan.id === 'payg' ? 50 : 100) * seats * 100
+}
+
+function spendCapReport(plan, seats, overage, projection) {
+  const cap = spendCap(plan, seats)
+  if (cap === null) {
+    return { cap_cents: null, remaining_cents: null, state: 'unlimited', projected_to_reach: false }
+  }
+  return {
+    cap_cents: cap,
+    remaining_cents: Math.max(0, cap - overage),
+    state: overage >= cap ? 'reached' : overage * 100 >= cap * 80 ? 'warning' : 'ok',
+    projected_to_reach: projection !== null && projection.overage_cents >= cap,
+  }
+}
+
 function reportMonth(query, now) {
   const current = now.toISOString().slice(0, 7)
   const periods = query.getAll('period')
@@ -76,7 +95,7 @@ function csv(period, usage) {
   } })
 }
 
-function summary(pricing, plan, entitlement, totals, now, month, format) {
+function summary(pricing, plan, entitlement, totals, now, month, format, withCap) {
   const interval = entitlement?.interval === 'year' ? 'year' : 'month'
   const { seats, known } = seatsOf(plan, entitlement)
   if (!count(seats) || !seats) return unavailable()
@@ -126,6 +145,7 @@ function summary(pricing, plan, entitlement, totals, now, month, format) {
     meters: usage, overage_cents: overageCents, alerts,
     invoice_preview: { interval, annual, outcome, lines, total_cents: total(overageCents) },
     projection,
+    ...(withCap ? { spend_cap: spendCapReport(plan, seats, overageCents, projection) } : {}),
   })
 }
 
@@ -155,7 +175,7 @@ async function report(request, options) {
   const plan = planById(pricing, entitlement?.plan || ctx.pricing.defaultPlan)
   if (!plan) return unavailable()
   const totals = await ctx.store.meterTotals(userId, month.period)
-  return summary(pricing, plan, entitlement, totals, date, month, formats[0])
+  return summary(pricing, plan, entitlement, totals, date, month, formats[0], query.get('spend_cap') === '1')
 }
 
 export function handler(options = {}) {
