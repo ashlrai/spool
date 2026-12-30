@@ -1977,10 +1977,7 @@ fn consume(
                             entries: jobs.as_slice(),
                             slots: room(&active),
                         };
-                        ledger.leaves_last = e.ordinary()
-                            && e.units == 0
-                            && e.binding.is_none()
-                            && e.identity.revises.is_none();
+                        ledger.leaves_last = e.leaves_last() && e.binding.is_none();
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.

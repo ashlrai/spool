@@ -490,6 +490,7 @@ impl Engine<'_> {
         let mut pending: Vec<Vec<&str>> = Vec::new();
         let mut had_rejection = false;
         let mut plan_busy = false;
+        let leaves_last = !ledger.last.is_empty() && attempt.leaves_last(rec);
         let mut unaffordable: Option<u64> = None;
         let mut seen = BTreeSet::new();
         let mut cheapest = teams
@@ -554,6 +555,14 @@ impl Engine<'_> {
             if rec.units == before
                 && checked.contains_key(key)
                 && health::require(&checked, self.permissions, keys.iter()).is_err()
+            {
+                pending.push(vec![key]);
+                continue;
+            }
+            // The queue did not send it there for that reason. It comes back when that changes.
+            if leaves_last
+                && name != &rec.action
+                && ledger.last.contains(&pool.resources[key].group)
             {
                 pending.push(vec![key]);
                 continue;
