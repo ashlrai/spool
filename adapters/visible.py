@@ -489,7 +489,16 @@ def observe(argv):
         raise _Problem("The reset time is out of range. Set --reset-at to a future Unix "
                        "timestamp in seconds and retry.")
     check_reset(now)
-    bps = remaining(read_visible(args.browser, args.url, args.label), args)
+    value = read_visible(args.browser, args.url, args.label)
+    try:
+        bps = remaining(value, args)
+    except ValueError:
+        if not value:
+            raise
+        raise _Problem("The amount beside the label does not fit the options. Check that "
+                       "--limit-cents is the full grant for a dollar amount, or use "
+                       "--percent-used or --percent-remaining to match a percentage, "
+                       "and retry.") from None
     finished = int(time.time())
     if finished < now:
         raise _Problem("The system clock moved backward during the browser read. "

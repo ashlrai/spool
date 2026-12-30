@@ -16,6 +16,9 @@ LABEL = "Promotional credits remaining"
 NOW = 1_798_700_000
 RESET = NOW + 1000
 AMOUNT = ["--limit-cents", "50000"]
+UNFIT_AMOUNT = ("The amount beside the label does not fit the options. Check that "
+                "--limit-cents is the full grant for a dollar amount, or use "
+                "--percent-used or --percent-remaining to match a percentage, and retry.\n")
 PRIVATE = "PRIVATE_BROWSER_DATA"
 NO_OBSERVATION = ("No visible amount matched the case-sensitive label exactly once. "
                   "Open the exact page given by --url in the front tab, keep that tab "
@@ -1318,14 +1321,22 @@ class VisibleTests(unittest.TestCase):
     def test_ambiguous_missing_private_or_invalid_output(self):
         # The automation returns empty for missing focus, changed URL,
         # mismatched labels and multiple visible matches.
-        for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
-                       b"$500.01\n", b"$1,2.0\n", b"-$12\n", b"$1.999\n",
-                       b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
+        for result in (b"", b"\n", b"$1\n$2\n", b"$1.25", b"$1\xff\n",
+                       PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
-        for result in (b"101%\n", b"$45\n", b"30% remaining\n", b"-0.5%\n"):
+        for result in (b"$10.99 $20.00\n", b"$1,2.0\n", b"-$12\n", b"$1.999\n"):
             self.read.return_value = result
-            self.observe(["--percent-used"])
+            self.observe(error=UNFIT_AMOUNT)
+        for result in (b"101%\n", b"$45\n", b"-0.5%\n"):
+            self.read.return_value = result
+            self.observe(["--percent-used"], error=UNFIT_AMOUNT)
+
+    def test_amount_that_does_not_fit_the_options_says_what_to_check(self):
+        for result, mode in ((b"$500.01\n", AMOUNT), (b"9%\n", AMOUNT),
+                             (b"30% remaining\n", ["--percent-used"])):
+            self.read.return_value = result
+            self.observe(mode, error=UNFIT_AMOUNT)
 
     def test_timeout_failure_and_expired_sample(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
