@@ -20,3 +20,5 @@ export async function handler(request) {
   memory().beats.set(factory, Date.now())
   return json({ok: true, factory_id: factory})
 }
+
+export const POST = handler

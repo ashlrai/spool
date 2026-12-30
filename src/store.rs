@@ -237,6 +237,18 @@ fn patiently(take: impl Fn() -> Result<(), fs::TryLockError>) -> Result<(), fs::
     take()
 }
 
+/// For a test that looks right after it gave up a lock. What `patiently` waits for, a mere look
+/// at the lock does not.
+#[cfg(test)]
+pub(crate) fn soon(free: impl Fn() -> bool) -> bool {
+    (0..2000).any(|_| {
+        free() || {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            false
+        }
+    })
+}
+
 pub fn run_dir(state: &Path, id: &str) -> Result<PathBuf> {
     identifier(id)?;
     Ok(state.join("runs").join(id))

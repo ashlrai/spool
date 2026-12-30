@@ -31,3 +31,5 @@ export async function handler(request) {
     lease: lease ? {holder: lease.holder, epoch: lease.epoch} : null,
   })
 }
+
+export const GET = handler
