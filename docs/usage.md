@@ -94,6 +94,11 @@ a period that nobody read has `null` for what was left, which is not nothing.
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
 
+Before you start a long run, `spool plan mission.json --forecast` says it for each
+plan in **Plans**: what is likely left when it starts over (`left_bps`) and how many
+jobs of the usual size that is (`jobs_left`). The size is what at least five recent jobs
+took of the plan. What is not known is `null`. This changes nothing about who gets a job.
+
 To use only that, or to keep a part of every plan for yourself, [say how much Spool may
 use](all-in.md#how-much-it-may-use).
 
