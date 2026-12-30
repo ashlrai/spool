@@ -227,7 +227,7 @@ _METERS = r"""
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
             if (!p || p === dialog || shared.has(p)) break;
-            if (p.querySelectorAll('div[role="meter"]').length !== 1) {
+            if (p.querySelectorAll('meter,[role="meter"]').length !== 1) {
                 shared.add(p);
                 break;
             }

@@ -951,7 +951,8 @@ if (checks !== 1) process.exit(2);
         harness = r"""
 const all = e => [e, ...e.kids.flatMap(all)];
 const node = (text, ...kids) => {
-    const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+    const self = {text, kids, querySelectorAll:s => all(self).filter(e =>
+        e.meter && (!e.selector || s.split(",").includes(e.selector))),
         closest(s) {
             if (!s.includes("busy")) return panel;
             for (let e = self; e; e = e.parentElement) if (e.busy) return e;
@@ -969,11 +970,11 @@ function project(...cards) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
     const group = node("", ...cards), scan = group.querySelectorAll;
     scans = 0;
-    group.querySelectorAll = () => { scans++; return scan(); };
+    group.querySelectorAll = s => { scans++; return scan(s); };
     panel = node("", group);
     node("", panel).busy = loading;
     const meters = panel.querySelectorAll;
-    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters(s);
     const document = {querySelectorAll:() => [panel]};
     BODY
     return JSON.stringify(rows);
@@ -987,6 +988,11 @@ if (project(...incomplete, week()) !== read) process.exit(6);
 if (scans !== 1) process.exit(7);
 // A reset beside another meter says nothing about a card that is still loading.
 if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "[]") process.exit(3);
+// A native meter or a non-div ARIA meter also makes the reset ambiguous.
+for (const selector of ["meter", '[role="meter"]']) {
+    const other = node("", Object.assign(meter(), {selector}), node("Resets Monday 3:30 PM"));
+    if (project(card("This week", ""), other) !== "[]") process.exit(8);
+}
 // A page that says it is loading can show 0% before the real number.
 if (project(week(), Object.assign(card("Extra usage", ""), {busy:true})) !== "") process.exit(4);
 loading = true;
