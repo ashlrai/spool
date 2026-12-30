@@ -1194,6 +1194,11 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
   await expect(page.locator('.intro p')).toHaveText(['The queue failed','Spool keeps trying until you stop it: No space left.'])
   await expect(page.locator('.systemState')).toHaveText('Failing')
   await shot(page,'queue-fails')
+  // Two computers can share a queue, and only one of them works.
+  queue.kept={error:null,waits:'The laptop works. This computer goes on once it is quiet.'}
+  await button(page,'Refresh usage and probes').click()
+  await expect(page.locator('.intro p')).toHaveText(['Another computer has the queue','The laptop works. This computer goes on once it is quiet.'])
+  await expect(page.locator('.systemState')).toHaveText('Elsewhere')
   queue.consumer_active=true
   await button(page,'Refresh usage and probes').click()
   await expect(page.locator('.systemState')).toHaveText('Listening')
