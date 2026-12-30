@@ -26,6 +26,9 @@ function address(text) {
   return url.href
 }
 
+/** What was answered with an error. Chrome does not tell the number if no text came with it. */
+const refused = new Map()
+
 /**
  * All that a page asks for goes through here, also what a redirect or a socket
  * leads to, and nothing else than this computer is asked.
@@ -34,6 +37,7 @@ const guard = createServer((asked, answer) => {
   const url = URL.canParse(asked.url) && new URL(asked.url)
   if (!url || !local(url)) return answer.writeHead(403).end()
   const on = request(url, { method: asked.method, headers: asked.headers }, came => {
+    if (came.statusCode >= 400) refused.set(url.href, came.statusCode)
     answer.writeHead(came.statusCode, came.rawHeaders)
     pipeline(came, answer, () => {})
   })
@@ -116,7 +120,10 @@ async function look(browser, page, { width, colors }, at, blocked) {
       if (asked.isNavigationRequest() && asked.frame() === tab.mainFrame()) answer = came
     })
     const fails = why => new Error(`${page} did not load: ${why}`)
-    await tab.goto(page).catch(error => { throw fails(String(error.message).split('\n')[0]) })
+    await tab.goto(page).catch(error => {
+      const status = refused.get(page)
+      throw fails(status ? `the answer was ${status}` : String(error.message).split('\n')[0])
+    })
     // What still moves would be a difference too.
     const shoot = () => tab.screenshot({ fullPage: true, animations: 'disabled', scale: 'css' })
     let picture = await shoot(), steady = false
