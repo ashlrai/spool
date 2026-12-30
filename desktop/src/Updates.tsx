@@ -285,66 +285,91 @@ function hint(tool:Tool,now:number){
   if((behind||tool.state==='running')&&app&&waits>=86400)return 'Not downloaded for '+duration(waits)
   return advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null)
 }
-function ToolInventory({report,now,unavailable}:Data){
-  const hosts=hostsOf(report)
-  const [selected,select]=useLasting('upkeep.host','local')
-  const host=hosts.includes(selected)?selected:'local'
+function ToolInventory({report,now,unavailable,spool}:Data&{spool:Renewal}){
+  // Reported cloud/worker receipts are visible here too. They must never
+  // expand the machine set eligible for a maintenance policy.
+  const hosts=[...new Set([...hostsOf(report),...spool.computers.map(c=>c.id)])]
+  const [selected,select]=useLasting('upkeep.host','*')
+  const host=hosts.includes(selected)?selected:'*'
+  const shown=host==='*'?hosts:[host]
   const [filter,setFilter]=useLasting<Filter>('upkeep.filter','Installed')
-  const item=report.machines[host], machine=prior(item), tools=machine?.tools??{}
+  const machine=(h:string)=>prior(report.machines[h])
   const failed=(h:string)=>report.machines[h]?.scan_failed||report.checked?.machines[h]?.scan_failed&&
-    (prior(report.machines[h])?.observed_at??0)<=report.checked.as_of
-  const selectedTools=report.policy?.hosts.includes(host)?report.policy.tools:[]
-  const ids=report.tools.filter(id=>shows(tools[id],filter))
-  const offers=(h:string)=>Object.values(prior(report.machines[h])?.tools??{}).filter(t=>shows(t,'Available')).length
-  const seen=machine?.observed_at
-  const ordering=(id:string)=>tools[id]?.state==='available'?0:shows(tools[id],'Review')?1:tools[id]?.current?2:3
-  ids.sort((a,b)=>ordering(a)-ordering(b)||(names[a]??a).localeCompare(names[b]??b))
+    (machine(h)?.observed_at??0)<=report.checked.as_of
+  const rows=shown.flatMap(h=>machine(h)?report.tools.filter(id=>shows(machine(h)?.tools[id],filter)).map(id=>({h,id,tool:machine(h)?.tools[id]})):[])
+  const offers=(h:string)=>Object.values(machine(h)?.tools??{}).filter(t=>shows(t,'Available')).length
+  const ordering=(tool?:Tool)=>tool?.state==='available'?0:shows(tool,'Review')?1:tool?.current?2:3
+  rows.sort((a,b)=>ordering(a.tool)-ordering(b.tool)||hosts.indexOf(a.h)-hosts.indexOf(b.h)||(names[a.id]??a.id).localeCompare(names[b.id]??b.id))
+  const systems=spool.computers.filter(c=>shown.includes(c.id))
+  const observations=shown.flatMap(h=>{
+    const at=machine(h)?.observed_at
+    return at?[at]:[]
+  })
+  const seen=observations.length?Math.min(...observations):null
   return <section className="upInventory">
     <div className="sectionHead">
-      <h2>Provider software</h2>
-      {seen&&<span className="secondary" title={absolute(seen)}>Last scan, {elapsed(seen,now)}</span>}
+      <h2>Software updates</h2>
+      {seen&&<span className="secondary" title={absolute(seen)}>Oldest inventory scan, {elapsed(seen,now)}</span>}
     </div>
     <div className="upMachines" role="group" aria-label="Machines">
+      <button aria-pressed={host==='*'} onClick={()=>select('*')}>All machines</button>
       {hosts.map(h=><button key={h} aria-pressed={h===host} onClick={()=>select(h)}>
         <Host name={h==='local'?null:h}/>
         {failed(h)?<AlertCircle className="warn" size={15} aria-label="Check failed"/>:
           offers(h)>0&&<span className="upOffer" aria-label={count(offers(h),'update')}>{offers(h)}</span>}
       </button>)}
     </div>
-    {failed(host)&&<p className="upAttention">This machine could not be checked.{machine?' Showing earlier observations.':''}</p>}
-    {!machine?<Empty icon={MonitorCog} title="No software inventory yet" body="Choose Check for updates to read installed versions and look for releases."/>:
-      <>
-        <div className="upLine upFilters">
-          <div className="segmented" role="group" aria-label="Filter software">
-            {filterLabels.map(label=><button key={label} aria-pressed={label===filter} onClick={()=>setFilter(label)}>{label}
-              <span>{report.tools.filter(id=>shows(tools[id],label)).length}</span>
-            </button>)}
-          </div>
-          <span className="secondary">{machine.platform==='macos'?'macOS':pretty(machine.platform)}</span>
-        </div>
-        {!ids.length?<p className="caption upNone">No tools match this filter on {host==='local'?'this computer':host}.</p>:
-          <div className="tableWrap upTable"><table aria-label={'Software on '+hostName(host)}>
-            <thead><tr><th>Software</th><th>Installed</th><th>Available</th><th>Status</th><th>Scope</th></tr></thead>
-            <tbody>{ids.map(id=>{
-              const tool=tools[id]
-              const selected=selectedTools.includes(id)
-              const state=tool?.state
-              const extra=tool&&hint(tool,now)
-              const checked=tool?.observed_at
-              return <tr key={id}>
-                <td><div className="upSoftware"><ToolName id={id}/><small title={tool?(managers[tool.manager]??tool.manager):undefined}>{tool&&(managers[tool.manager]??tool.manager)}</small></div></td>
-                <td className="upInstalled">{tool?.current??'—'}</td>
-                <td className="upTarget"><ArrowRight size={13} aria-hidden/><span className={state==='available'?'blue':''}>{tool?.available??'—'}</span></td>
-                <td className="upStatus">{tool?<State state={state} text={restarts(tool)?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
-                  {extra&&<small>{extra}</small>}</td>
-                <td className="upScope"><span className={!unavailable&&selected&&report.authorized?'good':'secondary'}>
-                  {unavailable?'Unknown':selected?report.authorized?'Approved':'Selected':'Excluded'}</span>
-                  {!!checked&&<small title={absolute(checked)}>{elapsed(checked,now)}</small>}
-                </td>
-              </tr>
-            })}</tbody>
-          </table></div>}
-      </>}
+    {shown.filter(failed).map(h=><p className="upAttention" key={h}>{hostName(h)} could not be checked.{machine(h)?' Showing earlier observations.':''}</p>)}
+    {shown.filter(h=>!machine(h)&&!failed(h)).map(h=><p className="caption" key={h}>{hostName(h)}: provider software not checked.</p>)}
+    {observations.length>0&&<div className="upLine upFilters">
+      <div className="segmented" role="group" aria-label="Filter provider software">
+        {filterLabels.map(label=><button key={label} aria-pressed={label===filter} onClick={()=>setFilter(label)}>{label}
+          <span>{shown.reduce((n,h)=>n+(machine(h)?report.tools.filter(id=>shows(machine(h)?.tools[id],label)).length:0),0)}</span>
+        </button>)}
+      </div>
+      {host!=='*'&&machine(host)&&<span className="secondary">{machine(host)?.platform==='macos'?'macOS':pretty(machine(host)!.platform)}</span>}
+    </div>}
+    {!systems.length&&!rows.length?<Empty icon={MonitorCog} title="No software inventory yet" body="Choose Check for updates to read installed versions and look for releases."/>:
+      <div className="tableWrap upTable"><table aria-label={'Software on '+(host==='*'?'all machines':hostName(host))}>
+        <thead><tr><th>Software</th><th>Installed</th><th>Available</th><th>Status</th><th>Scope</th></tr></thead>
+        <tbody>{systems.map(c=>{
+          // The self-update receipt can cover multiple installations on a
+          // computer. Its state "current" also covers unmanaged builds and
+          // missing workers, and hosted rows may be self-reported. Don't turn
+          // those into an inferred version match or an approval.
+          const current=c.id==='local'&&spool.on===true&&!spool.registered&&
+            c.state==='current'&&spool.answer.startsWith('Everything is current.')
+          const words=unavailable?'Last report':c.waits?'Waiting':current?'Up to date':c.state==='current'?'Reported':'Status not reported'
+          const waits=c.waits&&!spool.answer.includes(c.waits)?c.waits:null
+          return <tr key={c.id+'/spool'}>
+            <td><div className="upSoftware"><ResourceName id="spool">Spool</ResourceName><small title={hostName(c.id)}>{hostName(c.id)}</small></div></td>
+            <td className="upInstalled upSpoolVersions" colSpan={2}>{c.has}</td>
+            <td className="upStatus"><State state={unavailable?'unknown':c.waits?'held':current?'current':'unknown'} text={words}/>{waits&&<small>{waits}</small>}</td>
+            <td className="upScope"><span className="secondary">{c.id==='local'&&!unavailable&&spool.on!=null?spool.on?'Self-update on':'Self-update off':'Not reported'}</span>
+              {!!c.at&&<small title={absolute(c.at)}>{elapsed(c.at,now)}</small>}</td>
+          </tr>
+        })}{rows.map(({h,id,tool})=>{
+          const selected=!!report.policy?.hosts.includes(h)&&report.policy.tools.includes(id)
+          const state=tool?.state
+          const extra=tool&&hint(tool,now)
+          const checked=tool?.observed_at
+          const earlier=unavailable||failed(h)
+          const status=tool&&(restarts(tool)?'Waits for a restart':states[tool.state]??pretty(tool.state))
+          const detail=[hostName(h),tool&&(managers[tool.manager]??tool.manager)].filter(Boolean).join(', ')
+          return <tr key={h+'/'+id}>
+            <td><div className="upSoftware"><ToolName id={id}/><small title={detail}>{detail}</small></div></td>
+            <td className="upInstalled">{tool?.current??'—'}</td>
+            <td className="upTarget"><ArrowRight size={13} aria-hidden/><span className={!earlier&&state==='available'?'blue':''}>{tool?.available??'—'}</span></td>
+            <td className="upStatus">{tool?<State state={earlier?'unknown':tool.state} text={earlier?'Last: '+status:status}/>:<span className="secondary">Not checked</span>}
+              {extra&&<small>{extra}</small>}</td>
+            <td className="upScope"><span className={!unavailable&&selected&&report.authorized?'good':'secondary'}>
+              {unavailable?'Unknown':selected?report.authorized?'Approved':'Selected':'Excluded'}</span>
+              {!!checked&&<small title={absolute(checked)}>{elapsed(checked,now)}</small>}
+            </td>
+          </tr>
+        })}</tbody>
+      </table></div>}
+    {observations.length>0&&!rows.length&&<p className="caption upNone">No provider tools match this filter.</p>}
   </section>
 }
 
@@ -418,7 +443,7 @@ function Board({app}:Props){
     (report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
-    {spool?<Itself app={app} spool={spool}><button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
+    {spool?<Itself app={app} spool={spool} showComputers={!report||mismatch}><button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
       <RefreshCw className={busy==='check'?'spin':''} size={15}/>{busy==='check'?'Checking…':spool.failed?'Try again':'Check for updates'}
     </button></Itself>:<h1>Updates</h1>}
     {problem?<div className="upLine upError" role="alert"><span>{problem}</span>
@@ -429,7 +454,7 @@ function Board({app}:Props){
         <WhatsNew app={app} locked={locked||mismatch}/>
         <Schedule app={app} key={report.policy_sha256??'none'} report={report} now={app.now} allIn={!!session?.access.allIn} unavailable={!!problem} busy={locked||!!problem}
           running={running} onSave={p=>void app.configureMaintenance(p)} onRun={()=>void load('run')}/>
-        <ToolInventory report={report} now={app.now} unavailable={!!problem}/>
+        <ToolInventory report={report} now={app.now} unavailable={!!problem} spool={spool??report.spool}/>
       </>}
   </div>
 }

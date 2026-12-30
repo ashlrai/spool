@@ -329,6 +329,7 @@ test('the three Grok Build software entries keep their own existing versions and
   fixture.policy!.tools.push('cursor-cli')
   await page.goto('/')
   await visit(page,'Updates')
+  await page.getByRole('button',{name:/^This computer/}).click()
   const table=page.getByRole('table',{name:'Software on This computer'})
   for(const [name,version,scope] of [
     ['Grok Build TUI','1.1.1','Excluded'],
@@ -398,14 +399,14 @@ test('changelogs are collected without a model, read by one worker and shown as 
   expect(fixture.calls.filter(c=>c.op.startsWith('news')).map(c=>c.op)).toEqual(['news','newsCheck','newsRead','newsDismiss'])
 })
 
-test('the page Updates begins with the answer, one line for each computer, and the switch',async({page,fixture})=>{
+test('the page Updates begins with the answer, one list of software, and the self-update switch',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Updates')
   const itself=page.getByRole('region',{name:'Spool itself'}),turned=itself.getByRole('switch',{name:'Spool updates itself'})
   await expect(itself.getByRole('heading',{name:'Everything is current',exact:true})).toBeVisible()
   await expect(itself.getByText('Checked 5m ago.',{exact:true})).toBeVisible()
-  await expect(itself.getByRole('listitem').filter({hasText:'This computer'})).toContainText('App 0.1.0, command line 0.1.0')
-  await expect(itself.getByRole('listitem').filter({hasText:'studio'})).toContainText('Worker 0.1.0')
+  await expect(page.getByRole('table').getByRole('row').filter({hasText:'App 0.1.0, command line 0.1.0'})).toContainText('This computer')
+  await expect(page.getByRole('table').getByRole('row').filter({hasText:'Worker 0.1.0'})).toContainText('studio')
   await itself.getByText('New in Spool 0.1.0').click()
   await expect(itself.getByText('Jobs start twice as fast')).toBeVisible()
   await shot(page,'desk-updates')
@@ -421,7 +422,7 @@ test('the page Updates begins with the answer, one line for each computer, and t
   await tell(page,fixture.spool)
   await expect(itself.getByRole('heading',{name:'0.2.0 is ready for the app',exact:true})).toBeVisible()
   await expect(itself.getByText(/It starts once nobody uses the old one/)).toHaveCount(1)
-  await expect(itself.getByRole('listitem').filter({hasText:'studio'})).toContainText('An agent works there')
+  await expect(page.getByRole('table').getByRole('row').filter({hasText:'Worker 0.1.0'})).toContainText('An agent works there')
   await expect(button(itself,'Restart now')).toBeVisible()
   await shot(page,'desk-updates-ready')
   // A version that did not start is not tried again without a click.
@@ -430,6 +431,49 @@ test('the page Updates begins with the answer, one line for each computer, and t
   await tell(page,fixture.spool)
   await button(itself,'Try again').click()
   await expect.poll(()=>fixture.calls.filter(c=>c.op==='upkeep'&&c.refresh).length).toBe(1)
+})
+
+test('one inventory brings all machine receipts together without expanding maintenance scope',async({page,fixture})=>{
+  const now=fixture.snapshot.as_of
+  fixture.spool.computers=[
+    {id:'local',has:'App 0.1.0, command line 0.1.0',waits:null,state:'current'},
+    {id:'studio',has:'Worker 0.1.0',waits:'The old worker is in use',state:'waiting',at:now},
+    {id:'hosted example',has:'Spool 0.1.0, as it said 1h ago',waits:null,state:'current',at:now-3600},
+  ]
+  fixture.workspace.maintenance=approval
+  await page.goto('/')
+  await visit(page,'Updates')
+  const table=page.getByRole('table',{name:'Software on all machines'})
+  await expect(page.getByRole('table')).toHaveCount(1)
+  const row=(text:string)=>table.getByRole('row').filter({hasText:text})
+  await expect(row('App 0.1.0, command line 0.1.0')).toContainText('Self-update on')
+  await expect(row('Worker 0.1.0')).toContainText('The old worker is in use')
+  await expect(row('as it said 1h ago')).toContainText('Not reported')
+  await expect(row('as it said 1h ago')).not.toContainText(/Up to date|Approved/)
+  await expect(row('1.2.3')).toContainText('Approved')
+  await expect(table.getByRole('row').filter({hasText:'Codex CLI'}).filter({hasText:'studio'})).toContainText('Excluded')
+  await page.getByRole('button',{name:/^hosted example/}).click()
+  await expect(page.getByRole('table',{name:'Software on hosted example'})).toContainText('as it said 1h ago')
+  await expect(page.getByText('hosted example: provider software not checked.')).toBeVisible()
+  await page.getByRole('button',{name:'All machines'}).click()
+  await expect(table).toContainText('App 0.1.0, command line 0.1.0')
+  // The read-only inventory includes reported machines, but the existing
+  // approved-host editor must not include any new machine from those receipts.
+  await button(page,'Edit scope').click()
+  await expect(page.getByRole('checkbox',{name:/Include connected machines/}).locator('..')).toContainText('studio')
+  await expect(page.getByRole('checkbox',{name:/Include connected machines/}).locator('..')).not.toContainText('hosted example')
+  await button(page,'Cancel').click()
+  expect(fixture.calls.filter(c=>c.op==='maintenance'||c.op==='maintain'||c.op==='restart'||c.op==='updateItself')).toEqual([])
+  await shot(page,'desk-updates-unified-light')
+  await page.evaluate(()=>{document.documentElement.dataset.theme='dark'})
+  await shot(page,'desk-updates-unified-dark')
+  const hide=button(page,'Hide leader')
+  if(await hide.isVisible())await hide.click()
+  await page.setViewportSize({width:480,height:800})
+  await row('App 0.1.0, command line 0.1.0').scrollIntoViewIfNeeded()
+  expect(await page.locator('.upTable').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
+  await expect(row('App 0.1.0, command line 0.1.0')).toBeVisible()
+  await shot(page,'desk-updates-unified-narrow-dark')
 })
 
 test('without a trusted factory the page still says whether Spool is current',async({page,fixture})=>{
@@ -478,7 +522,7 @@ test('Updates withdraws Restart now when work begins for the same staged version
   await expect(restart).toHaveCount(0)
   await expect(conditions).toHaveCount(0)
   await expect(itself).toContainText('It starts once the agents make a pause.')
-  await expect(itself).toContainText('Worker 0.1.0')
+  await expect(page.getByRole('table')).toContainText('Worker 0.1.0')
   await shot(page,'desk-updates-working')
   release()
   await expect(check).toBeEnabled()
@@ -486,7 +530,7 @@ test('Updates withdraws Restart now when work begins for the same staged version
   // A later poll sees work too. The next idle announcement should refresh it at once.
   studio.has='Worker 0.1.1'
   await page.clock.fastForward(20_000)
-  await expect(itself).toContainText(studio.has)
+  await expect(page.getByRole('table')).toContainText(studio.has)
   await expect(restart).toHaveCount(0)
   await read(false)
   await expect(restart).toBeVisible()
@@ -521,8 +565,8 @@ for(const change of ['withdrawn','new target','off','changed pool','changed pool
   const view=async()=>{
     await expect(itself.getByRole('heading',{level:1})).toHaveText(next.answer.split('. ')[0])
     await expect(restart).toHaveCount(newReady?1:0)
-    if(changedPool)await expect(itself).not.toContainText(studio.has)
-    else await expect(itself).toContainText(studio.has)
+    if(changedPool)await expect(page.locator('main')).not.toContainText(studio.has)
+    else await expect(page.getByRole('table')).toContainText(studio.has)
   }
   try{
     await tell(page,{...next,computers:change==='changed pool ready'?[local,studio]:[local]})

@@ -12,7 +12,7 @@ export type Renewal={
   ready:string|null; works:boolean
   /** macOS will ask what a new version may read, so it only comes once a person said yes. */
   asks:boolean; agreed:boolean; failed:string|null; registered:boolean
-  computers:{id:string;has:string;waits:string|null}[]
+  computers:{id:string;has:string;waits:string|null;state?:string;at?:number}[]
 }
 
 const signs=['pointermove','pointerdown','keydown','wheel','input','focus'], MINUTE=60_000, opened=Date.now()
@@ -120,7 +120,7 @@ export function RenewalLine({app}:{app:App}){
 }
 
 /** The answer is the head of the page Updates. Then comes each computer. */
-export function Itself({app,spool,children}:{app:App;spool:Renewal;children?:ReactNode}){
+export function Itself({app,spool,children,showComputers=true}:{app:App;spool:Renewal;children?:ReactNode;showComputers?:boolean}){
   const {on,notes,computers,answer}=spool,[head]=answer.split(/\.( |$)/)
   const turn=(on:boolean)=>void app.perform(async()=>app.hear(await app.call<Renewal>({op:'updateItself',on})))
   return <section className="upItself" aria-label="Spool itself">
@@ -129,8 +129,8 @@ export function Itself({app,spool,children}:{app:App;spool:Renewal;children?:Rea
       <div className="upActions">{children}<RestartNow app={app} spool={spool} kind="btn"/></div>
     </div>
     {spool.ready&&on===true&&!spool.works&&<p className="caption">Automatic restart also waits for {spool.agreed?'1 minute':'5 minutes (1 minute when hidden)'} of inactivity, no open dialogs or unsaved text, and unfinished app operations to end. After an update restart, another automatic attempt can wait up to an hour.</p>}
-    <ul className="upComputers">{computers.map(c=><li key={c.id} title={c.id==='local'?undefined:c.id}>
-      <Host name={c.id==='local'?null:c.id}/><div>{c.has}</div>{c.waits&&!answer.includes(c.waits)&&<p>{c.waits}</p>}</li>)}</ul>
+    {showComputers&&<ul className="upComputers">{computers.map(c=><li key={c.id} title={c.id==='local'?undefined:c.id}>
+      <Host name={c.id==='local'?null:c.id}/><div>{c.has}</div>{c.waits&&!answer.includes(c.waits)&&<p>{c.waits}</p>}</li>)}</ul>}
     {computers.length>1&&!app.session?.access.allIn&&<p className="caption">Spool looks after the other computers once you give it <button className="link" onClick={()=>app.open({type:'access'})}>all-in access</button>.</p>}
     {notes.length>0&&<details className="upReceipts"><summary>New in Spool {spool.latest}<ChevronDown size={14}/></summary>
       <ul>{notes.map((note,i)=><li key={i}>{note}</li>)}</ul></details>}
