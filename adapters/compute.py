@@ -349,7 +349,7 @@ def proc(name):
                 read += len(line)
                 if read > 1024 * 1024:
                     raise ValueError
-                yield line.decode("ascii")
+                yield line.decode("ascii", "replace")
 
     return lines()
 

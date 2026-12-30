@@ -857,6 +857,13 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_memory(raw)["swap_used_bytes"], 3072)
         self.assertEqual(scanned, needed)
 
+    def test_a_bad_byte_in_meminfo_leaves_other_counters_readable(self):
+        raw = b"MemTotal: 10 kB\nMemAvailable: 1\xff kB\nSwapTotal: 4 kB\nSwapFree: 1 kB\n"
+        with patch.object(m.Path, "open", return_value=io.BytesIO(raw)):
+            values = m.linux_memory(m.proc("meminfo"))
+        self.assertEqual(values, dict(ram_total_bytes=10240, ram_available_bytes=None,
+                                      swap_total_bytes=4096, swap_used_bytes=3072))
+
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
         self.assertIsNone(short["ram_available_bytes"])
