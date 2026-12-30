@@ -701,6 +701,16 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
+    def test_list_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        for first, second in (("-", "-"), ("+", "+"), ("*", "*"), ("1.", "2."), ("1)", "2)")):
+            answer = second + " Assistant: " + ANS
+            self.note.write_text(first + " User: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(first=first), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_bold_speaker_headings_require_a_single_selected_answer(self):
         self.note.write_text("### **User**\nPRIVATE_QUESTION\n### **Assistant**\n" + ANS, encoding="utf-8")
         args = self.args("markdown", self.note)
