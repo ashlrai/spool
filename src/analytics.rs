@@ -163,6 +163,8 @@ struct Call {
 #[derive(Clone, Copy, PartialEq)]
 enum Outcome {
     Reply,
+    /// It asked a person something, and the job waits for the answer.
+    Asked,
     Quota,
     Rejected,
     Unknown,
@@ -359,6 +361,7 @@ impl Receipt {
                             call.elapsed = d.elapsed_ms;
                             Outcome::Reply
                         }
+                        "asked" => Outcome::Asked,
                         "quota_paused" => Outcome::Quota,
                         "unknown" => Outcome::Unknown,
                         _ => Outcome::Rejected,
@@ -370,7 +373,10 @@ impl Receipt {
                     let one = calls.len() == start + 1;
                     for call in &mut calls[start..] {
                         ensure!(call.outcome.is_some());
-                        if one && matches!(call.outcome, Some(Outcome::Reply | Outcome::Unknown)) {
+                        let timed = |of: &Outcome| {
+                            matches!(of, Outcome::Reply | Outcome::Asked | Outcome::Unknown)
+                        };
+                        if one && call.outcome.as_ref().is_some_and(timed) {
                             call.elapsed = call.elapsed.or(d.elapsed_ms);
                             if call.outcome == Some(Outcome::Reply) && call.writer {
                                 writer = Some((start, d.step));
@@ -378,6 +384,8 @@ impl Receipt {
                         }
                     }
                 }
+                // A leader looked something up for it, and is asked again.
+                "looked" => writer = None,
                 "check" => {
                     // Nobody wrote a job that was put together from smaller ones.
                     let whole = self.action == "split" && calls.is_empty();
@@ -457,7 +465,8 @@ impl Stats {
         self.calls += 1;
         self.writer_calls += u64::from(c.writer);
         self.reader_calls += u64::from(!c.writer);
-        self.replies += u64::from(c.outcome == Some(Outcome::Reply));
+        let answers = matches!(c.outcome, Some(Outcome::Reply | Outcome::Asked));
+        self.replies += u64::from(answers);
         self.units += c.units.unwrap_or_default();
         if overall {
             self.units += c.unsplit;
@@ -572,10 +581,11 @@ impl Report {
         }
     }
 
-    fn include(&mut self, calls: Vec<Call>, lead: bool) {
+    /// `whole` says whether these are all calls of the run.
+    fn include(&mut self, calls: Vec<Call>, lead: bool, whole: bool) {
         self.coverage.records += 1;
         let serial = self.coverage.records;
-        self.spend.add(&calls, &mut self.coverage.truncated);
+        self.spend.add(&calls, whole, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, true);
@@ -770,7 +780,9 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                 record_head(&dir.join("record.json"), MAX_BODY)?
             };
             let mut calls = receipt.calls(id, pool, &revision)?;
+            let all = calls.len();
             calls.retain(|c| (since..=as_of).contains(&c.at));
+            let whole = calls.len() == all;
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
                 return Ok(None);
             }
@@ -783,10 +795,10 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         true
                     }
                 };
-            Ok(Some((calls, lead, receipt)))
+            Ok(Some((calls, lead, whole, receipt)))
         })();
         match row {
-            Ok(Some((calls, lead, receipt))) => {
+            Ok(Some((calls, lead, whole, receipt))) => {
                 kept.insert(
                     id.clone(),
                     Head {
@@ -796,7 +808,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         receipt,
                     },
                 );
-                report.include(calls, lead);
+                report.include(calls, lead, whole);
             }
             Ok(None) => {
                 report.coverage.truncated = true;

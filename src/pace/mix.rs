@@ -35,7 +35,8 @@ impl Budget {
 struct Writer<'a> {
     id: &'a str,
     group: &'a str,
-    windows: BTreeSet<&'a str>,
+    /// What each call takes from them.
+    windows: Vec<(&'a str, u64)>,
     units: u64,
     deadline: u64,
     target: u64,
@@ -62,7 +63,7 @@ fn last_use(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> LastUse 
             let mut keys = a.readers.iter().chain([&a.writer]);
             keys.all(|id| workers.contains_key(id))
         })
-        .map(|a| demand(pool, &a.readers, &a.writer))
+        .map(|a| demand(pool, source, at, &a.readers, &a.writer))
         .filter(|(groups, windows)| {
             groups.iter().all(|(id, d)| {
                 let slots: u64 = pool.groups[id].slots.into();
@@ -70,7 +71,10 @@ fn last_use(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> LastUse 
             }) && windows.iter().all(|(id, units)| {
                 let most = match pool.windows[id] {
                     Window::Expires { .. } => source.window(pool, id, at).0,
-                    _ => data["windows"][id]["limit"].as_u64().unwrap_or(u64::MAX),
+                    _ => match source.credit(id) {
+                        Some((_, of)) => of,
+                        None => data["windows"][id]["limit"].as_u64().unwrap_or(u64::MAX),
+                    },
                 };
                 most >= *units
             })
@@ -130,10 +134,12 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
         {
             continue;
         }
+        let limits: BTreeSet<_> = pool.limits(r).map(String::as_str).collect();
+        let price = |id| (id, source.price(r, id, at));
         writers.push(Writer {
             id,
             group: &r.group,
-            windows: pool.limits(r).map(String::as_str).collect(),
+            windows: limits.into_iter().map(price).collect(),
             units: u64::from(r.units),
             deadline,
             target,
@@ -153,8 +159,8 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
     let mut window_costs = BTreeMap::new();
     for writer in &writers {
         include(&mut group_costs, writer.group, writer.units);
-        for &key in &writer.windows {
-            include(&mut window_costs, key, writer.units);
+        for &(key, price) in &writer.windows {
+            include(&mut window_costs, key, price);
         }
     }
     let last = last_use(pool, data, workers, at);
@@ -180,17 +186,14 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
     let mut calls = BTreeMap::new();
     for writer in &writers {
         let group = groups.get_mut(writer.group).unwrap();
-        let left = writer
-            .windows
-            .iter()
-            .fold(group.remaining(), |n, &id| n.min(windows[id].remaining()));
         // Divide before multiplying. The debit fits in every residual
         // balance even when an allowance contains u64::MAX units.
-        let count = writer.target.min(left / writer.units);
-        let debit = count * writer.units;
-        group.planned += debit;
-        for &id in &writer.windows {
-            windows.get_mut(id).unwrap().planned += debit;
+        let covered = |n: u64, &(id, price): &(&str, u64)| n.min(windows[id].remaining() / price);
+        let funded = writer.target.min(group.remaining() / writer.units);
+        let count = writer.windows.iter().fold(funded, covered);
+        group.planned += count * writer.units;
+        for &(id, price) in &writer.windows {
+            windows.get_mut(id).unwrap().planned += count * price;
         }
         calls.insert(writer.id, count);
     }

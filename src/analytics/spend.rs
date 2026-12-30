@@ -109,8 +109,8 @@ pub(super) struct Spend {
 }
 
 impl Spend {
-    pub(super) fn add(&mut self, calls: &[Call], full: &mut bool) {
-        let (mut all, mut gap) = (Sums::new(), false);
+    pub(super) fn add(&mut self, calls: &[Call], whole: bool, full: &mut bool) {
+        let (mut all, mut gap) = (Sums::new(), !whole);
         for call in calls {
             // It still works, so nobody knows yet.
             let Some(end) = &call.ended else {
@@ -120,7 +120,7 @@ impl Spend {
             let outcome = match end.event.as_str() {
                 _ if call.verified => "passed",
                 _ if call.check.is_some() => "failed_check",
-                "reply" => "answered",
+                "reply" | "asked" => "answered",
                 "edit_rejected" | "proposal_rejected" => "bad_answer",
                 _ => "no_answer",
             };
