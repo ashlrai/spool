@@ -2,7 +2,6 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Stdio},
     thread,
@@ -248,8 +247,10 @@ fn a_job_that_never_got_there_keeps_no_later_one_away() {
     assert_eq!(example.jobs(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_mission_for_a_public_project_finds_out_that_it_is_public() {
+    use std::os::unix::fs::PermissionsExt;
     let example = Example::new("");
     let root = example.root();
     let mission = root.join("mission.json");
