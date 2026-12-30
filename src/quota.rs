@@ -601,6 +601,16 @@ impl Usage {
         Ok(pool.limits(r).collect())
     }
 
+    /// Whether a limit leaves no further call to this worker. A reading can be some
+    /// minutes old, and one call can take more than a hundredth.
+    pub(crate) fn used_up(&self, pool: &Pool, id: &str, key: &str, at: u64) -> bool {
+        self.remaining(pool, id, at).is_ok_and(|left| {
+            let limit = pool.windows[id].limit();
+            let little = matches!(pool.windows[id], Window::Observed { .. }) && left < limit / 100;
+            little || left < u64::from(pool.resources[key].units)
+        })
+    }
+
     pub(crate) fn remaining(&self, pool: &Pool, id: &str, at: u64) -> Result<u64> {
         let window = *pool.windows.get(id).context("unknown quota window")?;
         Ok(self.balance(id, window, at)?.remaining)
