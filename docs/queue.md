@@ -346,7 +346,8 @@ spool queue land empty-mean none-mean empty-total
 `--plan` names the files that several of these jobs change, and changes nothing. Without it,
 each job becomes one commit on the branch `spool/ready`, in the order you give. **Next** in
 the answer is the command that shows them. Your checkout and your own branch stay as they
-are.
+are. You can stop it at any time, and the branch has what landed until then. While you have
+the branch checked out yourself, nothing lands on it.
 
 The branch starts at your newest commit, so first commit what the jobs started from. Before
 the branch takes a change, Spool runs the [checks](checks.md) it can affect, on that
