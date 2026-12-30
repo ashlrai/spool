@@ -103,6 +103,14 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_mongolian_variation_selectors_are_rejected_before_the_shortcut(self):
+        for text in ["approve\u180bnow", "approve\u180cnow", "approve\u180dnow", "approve\u180fnow"]:
+            data = json.dumps(dict(self.row, text=text)).encode()
+            output = SimpleNamespace(returncode=0, stdout=data)
+            with patch.object(bus.subprocess, "run", return_value=output):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
+
     def test_variation_selectors_are_rejected_before_the_shortcut(self):
         for text in ["approve\ufe00 now", "approve\ufe0f now",
                      "approve\U000e0100 now", "approve\U000e01ef now"]:
