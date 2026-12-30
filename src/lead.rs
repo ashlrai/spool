@@ -531,6 +531,16 @@ fn u8_is_zero(n: &u8) -> bool {
     *n == 0
 }
 
+/// No writer that may have this message can read so much at once. Another one can still fit.
+#[derive(Debug)]
+pub(crate) struct TooLong;
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the complete message and fleet exceed the selected writers' context")
+    }
+}
+impl std::error::Error for TooLong {}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -727,7 +737,7 @@ impl Snapshot {
             self.resources
                 .iter()
                 .any(|id| pool.resources[id].input_limit() >= size),
-            "the complete message and fleet exceed the selected writers' context"
+            TooLong
         );
         Ok(())
     }

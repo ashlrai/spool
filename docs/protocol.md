@@ -255,7 +255,8 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
   and code. Spool takes out the keys that it gave this worker.
 - `failed`, `tokens`, `undone` and `digest` are optional. `undone` marks an edit that
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
-  with the same `target`.
+  with the same `target`. Send one with `reading` too if `target` names a program and
+  not a file, so that two files do not count as one that was read again.
 - `ends` in the first line says that the worker ends its agent within a minute once
   nobody reads its output any more. Spool then frees the account of a cancelled job
   sooner. Leave it out if the agent can go on alone.
