@@ -34,14 +34,16 @@ struct Input {
 
 pub(crate) fn stdin() -> Result<String> {
     // JSON can spend six bytes on one escaped character.
-    let limit = MAX_BYTES * 6 + 64;
+    Ok(input::<Input>(MAX_BYTES * 6 + 64)?.text)
+}
+
+pub(super) fn input<T: serde::de::DeserializeOwned>(limit: usize) -> Result<T> {
     let mut raw = vec![];
     std::io::stdin()
         .take(limit as u64 + 1)
         .read_to_end(&mut raw)?;
     ensure!(raw.len() <= limit, "the text can have {MAX_BYTES} bytes");
-    let input: Input = crate::transport::object(&raw).context("expected JSON text on stdin")?;
-    Ok(input.text)
+    crate::transport::object(&raw).context("expected JSON text on stdin")
 }
 
 pub(super) fn clean(text: &str) -> Result<String> {
