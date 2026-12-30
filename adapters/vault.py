@@ -452,7 +452,9 @@ class Door(BaseHTTPRequestHandler):
                 send(b"0\r\n\r\n")
             try:
                 answer = upstream.getresponse()
-            except (ConnectionError, ssl.SSLEOFError, http.client.HTTPException):
+            except socket.timeout:
+                raise
+            except (OSError, http.client.HTTPException):
                 # It was reached, so asking again could repeat work.
                 raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             # A service may quote any key it knows, not only the one it was sent.

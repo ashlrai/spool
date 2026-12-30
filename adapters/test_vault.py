@@ -1065,6 +1065,15 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
+    def test_a_network_lost_while_waiting_is_not_called_unreachable(self):
+        class Unplugged(http.client.HTTPConnection):
+            def getresponse(self):
+                raise OSError("Network is down")
+
+        with patch.object(vault, "connect", lambda host: Unplugged(host, timeout=10)):
+            reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
     def test_uncertain_service_failures_say_to_check_before_retrying(self):
         reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
         error = json.loads(reply.read())["error"]
