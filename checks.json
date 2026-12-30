@@ -56,7 +56,7 @@
     },
     {
       "id": "unused",
-      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "unused.py"],
+      "run": ["python3", "-B", "tests/unused.py"],
       "needs": ["tests/unused.py", "**/*.py", "*.json", "action.yml", ".github/workflows/*", "desktop/*.html", "desktop/*.ts", "desktop/scripts/**", "desktop/src/**", "site/*", "brand/**", "src/**", "adapters/*.json", "examples/**"]
     },
     {

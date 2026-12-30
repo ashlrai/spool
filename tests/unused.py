@@ -12,8 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 # A step that waits for its caller, with the issue that asks for it.
-WAITS = {"codex_execution_proof": 704}
-
+WAITS = {"codex_execution_proof": 704, "stop_idle": 1176}
 
 APP = "desktop/src/**/*.ts desktop/src/**/*.tsx".split()
 PAGES = "desktop/*.html desktop/*.ts desktop/scripts/*.mjs desktop/src/**/*.mjs site/*.html site/*.mjs brand/*.py brand/*.mjs".split()
