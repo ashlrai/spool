@@ -686,6 +686,14 @@ print(json.dumps(packet))
         self.assertIn("`sha256` from spool_team_brief",
                       remember["inputSchema"]["properties"]["expect"]["description"])
 
+    def test_later_inbox_pages_explain_the_missing_revision(self):
+        [refused] = self.exchange(call(1, "inbox", offset=16))
+        self.assertTrue(refused["result"]["isError"])
+        self.assertIn("revision from the first inbox page", refused["result"]["content"][0]["text"])
+        self.native.call.assert_not_called()
+        [page] = self.exchange(call(2, "inbox", offset=16, revision=7))
+        self.assertFalse(page["result"]["isError"])
+
     def test_brief_publishes_how_to_continue_a_ranked_page(self):
         [listing] = self.exchange(request(1, "tools/list"))
         [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]

@@ -44,7 +44,7 @@ FIELDS = {
                   "No control or bidi characters except tab, LF and CRLF."),
     "offset": dict(type="integer", minimum=0, maximum=512),
     "revision": dict(type="integer", minimum=1, maximum=2**63 - 1,
-                     description="Revision from the first inbox page. Required when offset is above 0."),
+                     description="When offset is above 0, pass the revision from the first inbox page."),
     "query": dict(type="string", maxLength=128, pattern=QUERY, description="Up to 12 public search terms."),
     "id": dict(type="string", pattern=KEY),
     "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
@@ -197,7 +197,8 @@ def arguments(name, fields, actor, proposal=None):
         require(len(fields) < 2)
         return [op, *("--find=" + value if key == "find" else value for key, value in fields.items())], b""
     # Without its revision, a later inbox page could skip a handoff.
-    require(op != "inbox" or not fields.get("offset") or "revision" in fields)
+    if op == "inbox" and fields.get("offset") and "revision" not in fields:
+        raise Told(FIELDS["revision"]["description"])
     # A forged relay ID would make the recipient reject its whole inbox page.
     if op == "send" and re.match("reply-|inbound-|" + RELAY, fields["id"]):
         raise Told("That ID is reserved. Choose another one.")
