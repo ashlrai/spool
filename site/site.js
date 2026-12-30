@@ -8,22 +8,24 @@ function system({userAgent, maxTouchPoints}) {
   return name === 'iPhone' || name === 'Mac' && maxTouchPoints > 1 ? undefined : name
 }
 
-/* The hero offers the visitor's system and processor, when known. */
+/* A file only when both system and processor are known. */
 async function get(part) {
   const name = system(navigator)
   if (!name) return
   const choice = one(`[value="${name}"]`, part), hero = one('#download')
   choice.checked = true
-  const files = one(`[data-system="${name}"] .files`, part), show = () => { hero.href = one('.button', files).href }
-  hero.replaceChildren(one('.mark', choice.parentNode).cloneNode(), one('.button b', files).textContent)
-  hero.onclick = () => part.scrollIntoView() // What happens at the first start is told there.
-  show()
-  const {architecture} = await navigator.userAgentData?.getHighEntropyValues(['architecture']) ?? {}
-  const link = one(`[data-chip="${architecture}"]`, files)
-  if (!link) return
-  for (const el of all('a', files)) el.classList.toggle('button', el === link)
-  files.prepend(link)
-  show()
+  hero.textContent = 'Choose installer'
+  const files = one(`[data-system="${name}"] .files`, part)
+  try {
+    const {architecture} = await navigator.userAgentData?.getHighEntropyValues(['architecture']) ?? {}
+    const links = all('a', files), link = links.find(el => el.dataset.chip === architecture)
+    if (!link || !choice.checked) return
+    for (const el of links) el.classList.toggle('button', el === link)
+    files.prepend(link)
+    hero.replaceChildren(one('.mark', choice.parentNode).cloneNode(), one('b', link).textContent)
+    hero.href = link.href
+    hero.onclick = () => part.scrollIntoView()
+  } catch {}
 }
 if (one('#get')) get(one('#get'))
 

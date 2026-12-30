@@ -179,17 +179,65 @@ describe('site pages', { concurrency: 6 }, () => {
   for (const [who, userAgent, architecture, system, target] of [
     ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
     ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],
+    ['A Mac that says Arm', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'arm', 'macOS', 'aarch64-apple-darwin'],
     ['Windows', 'Windows NT 10.0; Win64; x64; rv:140.0) Firefox/140.0', undefined, 'Windows', 'x86_64-pc-windows-msvc'],
     ['Windows that says Arm', 'Windows NT 10.0; Win64; x64) Edg/140.0.0.0', 'arm', 'Windows', 'aarch64-pc-windows-msvc'],
     ['Ubuntu', 'X11; Ubuntu; Linux x86_64; rv:140.0) Firefox/140.0', undefined, 'Linux', 'x86_64-unknown-linux-gnu'],
-  ]) test(`${who} gets its file with one click`, () => withPage({ userAgent: `Mozilla/5.0 (${userAgent}` }, async page => {
+    ['Ubuntu that says Arm', 'X11; Ubuntu; Linux aarch64) Chrome/140.0.0.0', 'arm', 'Linux', 'aarch64-unknown-linux-gnu'],
+  ]) test(`${who} gets ${architecture ? 'its known file with one click' : 'both processor choices'}`, () => withPage({ userAgent: `Mozilla/5.0 (${userAgent}` }, async page => {
     await expect(page.getByLabel(system)).toBeChecked()
-    await expect(page.locator('#download')).toHaveText(`Download for ${system}`)
-    await expect(page.locator('#download .mark')).toHaveCSS('mask-image', new RegExp(`/systems/${system.toLowerCase()}.svg`))
-    // One button here too. The file for the other processor stays beside it.
-    for (const button of ['#download', '.files .button:visible']) await expect(page.locator(button)).toHaveAttribute('href', apps[target].url)
+    const hero = page.locator('#download')
+    if (architecture) {
+      await expect(hero).toHaveText(`Download for ${system}`)
+      await expect(hero.locator('.mark')).toHaveCSS('mask-image', new RegExp(`/systems/${system.toLowerCase()}.svg`))
+      await expect(hero).toHaveAttribute('href', apps[target].url)
+    } else {
+      await expect(hero).toHaveText('Choose installer')
+      await expect(hero).toHaveAttribute('href', '#get')
+    }
+    // One button in the chooser. The file for the other processor stays beside it,
+    // even when we cannot tell which it is.
+    await expect(page.locator('.files .button:visible')).toHaveAttribute('href', apps[target].url)
     await expect(page.locator('.files a:visible')).toHaveCount(2)
   }, says(architecture)))
+
+  const macUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15'
+  for (const [caseName, hint] of [['rejected', 'async () => { throw Error("hint unavailable") }'], ['unknown', 'async () => ({architecture:"other"})']])
+    test(`${caseName === "unknown" ? "An" : "A"} ${caseName} processor hint leaves the chooser, not a guessed file`, () => withPage({ userAgent: macUA }, async page => {
+      await expect(page.getByLabel('macOS')).toBeChecked()
+      await expect(page.locator('#download')).toHaveText('Choose installer')
+      await expect(page.locator('#download')).toHaveAttribute('href', '#get')
+      await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
+    }, `Object.defineProperty(navigator,'userAgentData',{value:{getHighEntropyValues:${hint}}})`))
+
+  for (const changed of [false, true]) test(`A late processor hint ${changed ? 'does not undo another platform choice' : 'offers the known file only when ready'}`, () => withPage({
+    viewport: { width: 393, height: 844 }, userAgent: macUA,
+  }, async page => {
+    const hero = page.locator('#download')
+    await expect.poll(() => page.evaluate(() => typeof window.processorHint)).toBe('function')
+    await expect(hero).toHaveText('Choose installer')
+    await expect(hero).toHaveAttribute('href', '#get')
+    await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
+    if (changed) {
+      await page.locator('.systems label', { hasText: 'Windows' }).click()
+      await expect(page.getByLabel('Windows')).toBeChecked()
+    }
+    await page.evaluate(() => window.processorHint({architecture:'x86'}))
+    if (changed) {
+      await expect(hero).toHaveAttribute('href', '#get')
+      await expect(page.getByLabel('Windows')).toBeChecked()
+      await expect(page.locator('.files a:visible span')).toHaveText(['Intel and AMD', 'Arm'])
+      await expect(page.locator('.files .button:visible')).toHaveAttribute('href', apps['x86_64-pc-windows-msvc'].url)
+    } else {
+      await expect(hero).toHaveText('Download for macOS')
+      await expect(hero).toHaveAttribute('href', apps['x86_64-apple-darwin'].url)
+      await expect(page.locator('.files .button:visible span')).toHaveText('Intel chips')
+      await expect(page.locator('.files a:visible')).toHaveCount(2)
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+  }, `Object.defineProperty(navigator,'userAgentData',{value:{
+    getHighEntropyValues: () => new Promise(resolve => window.processorHint = resolve)
+  }})`))
 
   test('A phone and a browser without scripts can choose every file', async () => {
     for (const options of [{ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' }, { javaScriptEnabled: false }]) {

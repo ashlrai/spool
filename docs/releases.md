@@ -21,8 +21,9 @@ that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
 app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
 password. On Windows, its setup program runs without questions and puts it in the Start
 menu. From then on Spool [keeps itself up to date](#keep-spool-up-to-date). You can still
-run the line again, for the app after you quit it. When you have the newest version, or a
-newer one than GitHub names, nothing changes. To go back to an older one, delete yours first.
+run the line again, for the app after you quit it. It always selects the newest release
+on GitHub and does not replace a newer version. To go back to a previous release that
+Spool kept, use [rollback](#go-back) rather than deleting your current installation.
 
 If there is no file for your computer, or it does not open, build Spool yourself. The
 [command line](start.md#1-install-it) takes one command, the
@@ -233,9 +234,12 @@ your pool, it can also [say which version it has](bus.md#record-who-works-where)
 spool upkeep self rollback
 ```
 
-This brings back the version from before the last update. Spool then waits for one that is
-newer than the one you left. With `--kind desktop` it is about the app, which you quit
-first. Pools, limits and waiting jobs stay as they are.
+If Spool's updater kept a previous version, this brings it back while the program is idle.
+Spool then waits for a release newer than the one you left. With `--kind desktop` it is
+about the app, which you quit first. Pools, limits and waiting jobs stay as they are.
+It does not select any older release by version number. If no previous version is recorded,
+see [how to choose a download](#choose-a-download) and [verify it](#check-a-download-before-you-run-it).
+For a Homebrew-managed installation, use Homebrew rather than Spool's rollback.
 
 If the computer went off during an update, the next look settles that. To do it at once, run
 `spool upkeep self recover`, or the same with `--kind desktop`.
