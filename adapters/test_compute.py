@@ -1481,6 +1481,10 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
 
+    def test_label_drops_host_names_with_or_without_a_separator(self):
+        for key in ("Hostname", "Host Name", "host_name", "host-name"):
+            self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
+
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")
         self.assertIsNone(m.label("MacBook Pro\nsecret-value"))
