@@ -880,6 +880,16 @@ class Import(unittest.TestCase):
         self.note.write_text("GitLab CI job tokens use the glcbt- prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_telegram_bot_token_in_base_url_is_refused(self):
+        args = self.args("markdown", self.note)
+        url = "https://example.invalid/bot123456789"
+        self.note.write_text(url + ":PRIVATEABC0123456789abcdefghijABCDE", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text(url, encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_telegram_bot_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Bot 123456789:ABCDEFGHIJ0123456789abcdefghijABCDE", encoding="utf-8")
