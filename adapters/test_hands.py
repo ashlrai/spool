@@ -142,7 +142,10 @@ exec {shutil.which("git")} "$@"
             with self.subTest(trusts):
                 (self.home / ".gitconfig").write_text(f"[safe]\n\tdirectory = {trusts}\n")
                 # The computers of GitHub trust everything in the settings of the system.
-                done = self.start("pathlib.Path('sum.py').write_text('a + b\\n')", env={"GIT_CONFIG_NOSYSTEM": "1"})
+                env = {"GIT_CONFIG_NOSYSTEM": "1"}
+                probe = self.start("pass", options=("--probe",), env=env)
+                self.assertEqual(json.loads(probe.stdout)["evidence"], "cli_present" if copied else "project_invalid")
+                done = self.start("pathlib.Path('sum.py').write_text('a + b\\n')", env=env)
                 self.assertEqual(done.returncode == 0, copied, done.stderr)
                 self.assertEqual(bool(self.seen), copied)
 
