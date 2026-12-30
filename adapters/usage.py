@@ -164,6 +164,9 @@ def codex_limits(data, limit_id):
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
     require(buckets is None or isinstance(buckets, dict))
+    if limit_id is None and default is None and buckets:
+        raise Reason("Codex reported no default bucket. Use --limit-id with a bucket ID "
+                     "from rateLimitsByLimitId.")
     key = limit_id
     if limit_id is None or buckets is None:
         require_codex_access(default)
