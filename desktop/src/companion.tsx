@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
-import { draw } from './looks/characters'
+import { draw as characters } from './looks/characters'
+import { draw as drawn } from './looks/drawn'
 import { LeaderAvatar, leaderName, useLeaderIdentity } from './LeaderProfile'
-import { moves, type Scene } from './looks/look'
+import { chosenLook, moves, type Look, type Scene } from './looks/look'
 import { Tips } from './Tip'
 import './style.css'
 import './companion.css'
+
+const looks:Record<string,Look>={characters,drawn}
 
 const FRAME=1000/12,ASK=2500
 const wish=<T,>(wish:'look'|'drag'|'open')=>invoke<T>('companion',{wish})
@@ -30,6 +33,12 @@ function Companion(){
   const {profile}=useLeaderIdentity(),custom=profile.name.trim()||profile.avatar||profile.image
   const [scene,setScene]=useState<Picture>({...unknown})
   const canvas=useRef<HTMLCanvasElement>(null),pressed=useRef<[number,number]>(null)
+  const [look,setLook]=useState(chosenLook)
+  useEffect(()=>{
+    const sync=()=>setLook(chosenLook())
+    window.addEventListener('storage',sync)
+    return()=>window.removeEventListener('storage',sync)
+  },[])
   // The bridge already knows it. A scene like the last one draws nothing.
   useEffect(()=>{
     let last='',timer=0,expiry=0,alive=true
@@ -73,7 +82,8 @@ function Companion(){
       to.setTransform(dense,0,0,dense,0,0)
       const room=scene.caption?44:0
       if(room)to.clearRect(0,h-room,w,room)
-      draw(to,scene,now,w,h-room,calm.matches,dark.matches)
+      ;(looks[look]??characters)(to,scene,now,w,h-room,calm.matches,dark.matches)
+      element.dataset.look=look
       element.dataset.drawn=String(Number(element.dataset.drawn??0)+1)
       if(!calm.matches&&moves(scene,now))timer=window.setTimeout(show,FRAME)
     }
@@ -81,7 +91,7 @@ function Companion(){
     window.addEventListener('resize',show);document.addEventListener('visibilitychange',show);calm.addEventListener('change',show)
     dark.addEventListener('change',show)
     return()=>{clearTimeout(timer);window.removeEventListener('resize',show);document.removeEventListener('visibilitychange',show);calm.removeEventListener('change',show);dark.removeEventListener('change',show)}
-  },[scene])
+  },[scene,look])
   // A press that moves drags the window, and one that does not opens Spool.
   const {caption}=scene
   const note=custom&&!caption?words(scene)+'\nLeader: '+leaderName(profile):words(scene)

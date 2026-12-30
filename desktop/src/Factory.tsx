@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode, FolderOpen, Ga
 import { commandLine, count, displayName, running, soloWriters, waitingJobs, workerName } from './model'
 import { TextSizes } from './Customize'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { chosenLook, keepLook, type LookName } from './looks/look'
 import { Tell } from './Inbox'
 import { mac } from './MacAccess'
 import { Markdown, Phrase } from './Reading'
@@ -31,10 +32,16 @@ function Beside({app:{lookOutside,report}}:{app:App}){
 /** Its window opens and closes at once, whatever this one does. */
 function Companion({app:{call,report}}:{app:App}){
   const [on,setOn]=useState<boolean>()
+  const [look,setLook]=useState<LookName>(chosenLook)
   useEffect(()=>{call<boolean>({op:'companion'}).then(setOn,()=>undefined)},[call])
-  return <CheckRow title="Show the companion on the desktop" checked={!!on} disabled={on===undefined}
+  const choose=(name:LookName)=>{keepLook(name);setLook(name);window.dispatchEvent(new StorageEvent('storage',{key:'spool.companion-look'}))}
+  return <><CheckRow title="Show the companion on the desktop" checked={!!on} disabled={on===undefined}
     onChange={on=>void call<boolean>({op:'companion',on}).then(setOn,report)}
     detail="A small spool above your other windows. Each job at work is a thread, a change that passed ends in a knot and one that failed in a frayed end. Drag it where you like."/>
+    <div className="choice"><span>Look</span><div className="segmented" role="group" aria-label="Companion look">
+      <button type="button" aria-pressed={look==='characters'} onClick={()=>choose('characters')}>Characters</button>
+      <button type="button" aria-pressed={look==='drawn'} onClick={()=>choose('drawn')}>Drawn</button>
+    </div></div></>
 }
 export function Settings({app}:{app:App}){
   const ws=app.session!

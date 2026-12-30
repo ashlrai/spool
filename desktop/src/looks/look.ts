@@ -20,6 +20,16 @@ export type Scene={
  * other one, and only what is true may move: `still` says that nothing may. The window
  * is transparent, and what is behind it can have any color. */
 export type Look=(to:CanvasRenderingContext2D,scene:Scene,now:number,wide:number,high:number,still:boolean,dark:boolean)=>void
+export const LOOKS=['characters','drawn'] as const
+export type LookName=typeof LOOKS[number]
+export const LOOK_KEY='spool.companion-look'
+export function chosenLook():LookName{
+  try{const name=localStorage.getItem(LOOK_KEY);return name==='drawn'?'drawn':'characters'}
+  catch{return 'characters'}
+}
+export function keepLook(name:LookName){
+  try{localStorage.setItem(LOOK_KEY,name)}catch{/* A remembered look is optional. */}
+}
 
 /** The colors of the makers, bright enough for a dark background. */
 export const dyes:Record<string,string>={claude:'#e8937a','claude-code':'#e8937a','claude-duet':'#e8937a',anthropic:'#cfa183',gemini:'#6aa6ff',

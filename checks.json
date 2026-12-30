@@ -160,7 +160,7 @@
       "id": "ui",
       "each": "desktop/tests/{name}.spec.ts",
       "run": ["sh", "-c", "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node npx playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "docs/*.md", "CHANGELOG.md", "desktop/**", "!desktop/README.md"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "docs/*.md", "CHANGELOG.md", "desktop/**", "!desktop/README.md", "tests/characters/*"],
       "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
       "env": ["SPOOL_TEST_CHROME", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],

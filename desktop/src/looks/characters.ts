@@ -1,4 +1,5 @@
 import { ARRIVES, dye, type Look, type Scene } from './look'
+import { factory, paint, picture } from './picture'
 
 /** One sign of the picture, its color and how bright it is, from 0 to 1. */
 export type Cell={sign:string;color:string;light:number}
@@ -86,8 +87,19 @@ const shadowed=(color:string)=>{
 export const draw:Look=(to,scene,now,w,h,still,dark)=>{
   const wide=Math.floor(w/WIDE),high=Math.floor(h/HIGH),x0=Math.floor((w-wide*WIDE)/2),y0=Math.floor((h-high*HIGH)/2)
   to.clearRect(0,0,w,h)
+  const time=still?Math.max(0,...scene.threads.map(t=>t.at))+ARRIVES:now
+  if(wide>=50&&high>=14){
+    paint(to,picture(factory(scene),time,wide,high),wide,high,w,h,dark)
+    if(scene.waits){
+      to.font='600 11px ui-monospace,Menlo,Consolas,monospace';to.textAlign='left';to.textBaseline='top'
+      to.lineJoin='round';to.lineWidth=2;to.strokeStyle=dark?'#141522':'#f2f4fa'
+      to.globalAlpha=.72;to.strokeText('(!)',4,2)
+      to.globalAlpha=1;to.fillStyle=dark?'#f2f4fa':'#171a3d';to.fillText('(!)',4,2)
+    }
+    return
+  }
   to.font='600 11px ui-monospace,Menlo,Consolas,monospace';to.textAlign='center';to.textBaseline='middle'
-  const rows=characters(scene,still?Math.max(0,...scene.threads.map(t=>t.at))+ARRIVES:now,wide,high)
+  const rows=characters(scene,time,wide,high)
   // Follow the shape of each sign so it also reads across a change in the wallpaper.
   to.lineJoin='round';to.lineWidth=2;to.strokeStyle=dark?'#141522':'#f2f4fa'
   rows.forEach((row,y)=>row.forEach((cell,x)=>{

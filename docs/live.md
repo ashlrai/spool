@@ -83,7 +83,15 @@ Point at it to read the same in words. Drag it where you like, and pull its edge
 another size. A click opens Spool, on what waits for you if there is something.
 
 How it looks is one function in a file of its own under `desktop/src/looks`. It gets the
-jobs and the time, and draws.
+jobs and the time, and draws. Settings, This app, chooses the look below the companion
+switch. Characters is the first look. Drawn is the spool of the logo. Once the window is
+large enough, Characters shows the same picture as `spool activity`.
+
+To add a look, put one file in `desktop/src/looks` that exports `draw` of type `Look`
+from `look.ts`. Show jobs at work in their makers' colors, a knot, a frayed end, rest,
+and that something waits. Move only what is true, and keep a fixed state as the same
+picture. Make it readable on a light and a dark wallpaper from 140 to 480 px. Name it
+in the choice in the settings, and send that as a pull request.
 
 ## From the command line
 
