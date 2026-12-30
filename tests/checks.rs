@@ -2121,6 +2121,62 @@ fn a_repair_finds_the_packages_that_its_group_shares() {
 }
 
 #[test]
+fn a_repair_leaves_no_link_in_the_project_however_it_ends() {
+    let group = |fix: Value| {
+        json!({"version":1,"groups":[{"id":"format","run":["grep","-q","good","a"],"fix":fix,
+            "needs":["*"],"keep":["node_modules","tool.lock"],
+            "first":["sh","-c","mkdir -p node_modules && echo 1 > tool.lock"]}]})
+        .to_string()
+    };
+    let repo = Repo::new(
+        json!([]),
+        &[("a", "bad\n"), (".gitignore", "node_modules/\n")],
+    );
+    repo.write("checks.json", &group(json!(["sleep", "10"])));
+    let clean = || repo.git(&["status", "--short"]) == " M checks.json\n";
+    let link = repo.root().join("node_modules");
+    let fixing = |signal: i32| {
+        let mut spool = repo.start(&["--fix"]);
+        let began = Instant::now();
+        while !link.is_symlink() {
+            assert!(began.elapsed() < Duration::from_secs(30));
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop(&mut spool, signal);
+        ended(&mut spool)
+    };
+    // It is stopped, and takes its link along.
+    assert_eq!(fixing(libc::SIGINT), 130);
+    assert!(clean() && !link.is_symlink());
+
+    // Killed, it leaves the link. No later check stumbles over it, also when what it leads
+    // to is gone. A link of somebody else stays.
+    for built in [true, false] {
+        fixing(libc::SIGKILL);
+        assert!(link.is_symlink());
+        if !built {
+            fs::remove_dir_all(repo.memory().join("built/format/0")).unwrap();
+        }
+        assert!(!repo.check(&[]).0);
+        assert!(clean() && !link.is_symlink());
+    }
+    std::os::unix::fs::symlink("elsewhere", &link).unwrap();
+    assert!(repo.check(&["--list"]).0 && link.is_symlink());
+    fs::remove_file(&link).unwrap();
+
+    // What is kept can be a file, and no folder takes its place.
+    let fix = "echo good > a; test ! -e tool.lock";
+    repo.write("checks.json", &group(json!(["sh", "-c", fix])));
+    let (ok, said) = repo.check(&["--fix"]);
+    assert!(ok, "{said}");
+    fs::remove_dir_all(repo.0.path().join("cache")).unwrap();
+    repo.write("a", "bad\n");
+    let (ok, said) = repo.check(&["--fix"]);
+    assert!(ok, "{said}");
+    assert!(!link.is_symlink() && !repo.root().join("tool.lock").exists());
+}
+
+#[test]
 fn a_new_computer_hears_what_is_missing_before_anything_runs() {
     let groups = json!([
         {"id":"made","run":["sh","-c","touch ../../ran"],"needs":["a"]},

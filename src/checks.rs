@@ -2723,38 +2723,81 @@ fn run_on(
     Ok(out)
 }
 
+/// Take away what a repair left in the project that was killed while it had something of a
+/// build there. Git would take such a link for a new file.
+fn unlend(repo: &Path, plan: &Plan) -> Result<()> {
+    for name in plan.groups.iter().flat_map(|g| &g.keep) {
+        let here = repo.join(name);
+        let Ok(there) = fs::read_link(&here) else {
+            continue;
+        };
+        let slot = there.ancestors().nth(name.split('/').count());
+        let slot = slot.filter(|_| there.ends_with(name));
+        // Another repair can be at work with it.
+        let ours = slot.is_some_and(|slot| {
+            let n = slot.file_name().and_then(|n| n.to_str());
+            let built = slot.ancestors().nth(2);
+            n.is_some_and(|n| n.parse::<u8>().is_ok())
+                && built.is_some_and(|at| at.ends_with("built"))
+                && !held(&slot.with_extension("lock"))
+        });
+        if ours {
+            unlink(&here)?;
+            eprintln!("{name} was a link that a stopped repair left here, so it is gone");
+        }
+    }
+    Ok(())
+}
+
 /// Run the repairs of some groups in the project itself. One that fails has
 /// repaired nothing, and the check will tell.
 fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result<()> {
     let plan = Plan::parse(&fs::read(repo.join(FILE)).context("this project has no checks.json")?)?;
     fs::create_dir_all(memory.join("logs"))?;
+    unlend(repo, &plan)?;
     let room = Room {
         source: source(repo, memory)?,
         memory,
         tools: vec![],
     };
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
-    for g in can.filter(|g| wanted(g)) {
+    let can = can.filter(|g| wanted(g));
+    let mend = |g: &Group| {
         let id = format!("{}: fix", g.id);
         // Without what the check keeps, it would build everything first. It waits
         // for no turn, because more waits for it. Of groups that share a build, one has it.
         let build = plan.builder(g).unwrap_or(g);
         let kept = Kept::take(memory, &build.id, &build.keep)?;
-        let lent = build.keep.iter().filter(|name| !repo.join(name).exists());
+        let lent = build.keep.iter().filter(|name| {
+            let there = kept.dir.join(name);
+            // A file, such as a `Cargo.lock`, is the repair's own to make.
+            let folder = there.is_dir() || !there.exists() && there.extension().is_none();
+            folder && repo.join(name).symlink_metadata().is_err()
+        });
         let lent: Vec<_> = lent
             .map(|name| (kept.dir.join(name), repo.join(name)))
             .collect();
-        for (there, here) in &lent {
+        let put = lent.iter().try_for_each(|(there, here)| {
             fs::create_dir_all(there)?;
-            link(there, here)?;
-        }
-        let done = room.command(&id, &g.fix, &g.env, &[], g.seconds, repo);
-        for (_, here) in &lent {
+            link(there, here)
+        });
+        let done = put.and_then(|()| room.command(&id, &g.fix, &g.env, &[], g.seconds, repo));
+        // The repair can have put a folder of its own there.
+        for (_, here) in lent.iter().filter(|(_, here)| here.is_symlink()) {
             unlink(here)?;
         }
-        done?;
-    }
-    Ok(())
+        done
+    };
+    // An interrupt waits until the links are gone.
+    transport::takes_back(|| {
+        for g in can {
+            if transport::interrupted() {
+                break;
+            }
+            mend(g)?;
+        }
+        Ok(())
+    })
 }
 
 /// Which of these checks can repair what they find.
@@ -2869,6 +2912,12 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         cores::own(jobs.into());
     }
     let jobs = cores::jobs();
+    if let Some(plan) = fs::read(repo.join(FILE))
+        .ok()
+        .and_then(|p| Plan::parse(&p).ok())
+    {
+        unlend(&repo, &plan)?;
+    }
     if opts.write {
         return draft::write(&repo, &memory, jobs, opts.list);
     }

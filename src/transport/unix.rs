@@ -16,8 +16,8 @@ static GROUPS: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
 static STARTING: AtomicUsize = AtomicUsize::new(0);
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 static WATCHING: AtomicBool = AtomicBool::new(false);
-/// Whether something has to be taken back before a signal ends Spool.
-static LINGERS: AtomicBool = AtomicBool::new(false);
+/// How many have something to take back before a signal ends Spool.
+static LINGERS: AtomicUsize = AtomicUsize::new(0);
 /// Ctrl-C, a request to end, and a terminal that closes. Then what each did before.
 const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 static BEFORE: [AtomicUsize; SIGNALS.len()] = [const { AtomicUsize::new(0) }; SIGNALS.len()];
@@ -37,6 +37,8 @@ impl Starting {
             // Spool may be gone before this one has a slot, so it must not start.
             STARTING.fetch_sub(1, Ordering::SeqCst);
             leave_if_interrupted();
+            // Something is taken back first. This one is stopped as soon as it has a slot.
+            STARTING.fetch_add(1, Ordering::SeqCst);
         }
         Self
     }
@@ -89,7 +91,7 @@ pub(super) fn interrupted() -> bool {
 
 /// Whether a signal came and what runs now still takes something back.
 pub(super) fn lingers() -> bool {
-    interrupted() && LINGERS.load(Ordering::SeqCst)
+    interrupted() && LINGERS.load(Ordering::SeqCst) > 0
 }
 
 /// `spool check` leaves with the code that a shell expects, everything else by the signal.
@@ -135,7 +137,7 @@ extern "C" fn on_signal(signal: libc::c_int) {
         // SAFETY: async-signal-safe, as everything here.
         unsafe { libc::_exit(128 + signal) };
     }
-    if LINGERS.load(Ordering::SeqCst) {
+    if LINGERS.load(Ordering::SeqCst) > 0 {
         // Long enough for an agent to end and for GitHub to hear of it.
         // SAFETY: async-signal-safe, and no other alarm is set.
         unsafe { libc::alarm(60) };
@@ -189,10 +191,10 @@ pub(super) fn ends_with_spool<T>(run: impl FnOnce() -> T) -> T {
 }
 
 pub(super) fn takes_back<T>(run: impl FnOnce() -> T) -> T {
-    LINGERS.store(true, Ordering::SeqCst);
+    LINGERS.fetch_add(1, Ordering::SeqCst);
     listen();
     let out = run();
-    LINGERS.store(false, Ordering::SeqCst);
+    LINGERS.fetch_sub(1, Ordering::SeqCst);
     leave_if_interrupted();
     out
 }
