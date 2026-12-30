@@ -30,6 +30,7 @@ STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 SCOPE = r"[0-9a-f]{64}"
 FILE = "(A file came with this. It is only in Slack.)"
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+SLACK_TOKEN = r"(?<![A-Za-z0-9])x(?:ox[a-z](?:\.xox[a-z])?|app)-[A-Za-z0-9][A-Za-z0-9._-]{9,}"
 
 
 class Hold(Exception):
@@ -403,6 +404,7 @@ def receive(local, token, msg, after=None, replay=False):
                   and row.get("channel", packet["target"]) == packet["target"])
             continue
         item = proof(packet, row, True, senders)
+        item["text"] = re.sub(SLACK_TOKEN, "[redacted]", item["text"])
         current = stamp(item["external_id"])
         check(current > boundary)
         boundary = current
