@@ -689,6 +689,7 @@ class Import(unittest.TestCase):
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
                        "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
+                       "_api_key_ = PRIVATE", "__password__: PRIVATE",
                        "https://user:PRIVATE@example.invalid", "GITHUB_TOKEN='PRIVATE'"):
             self.note.write_text(secret)
             with self.subTest(length=len(secret)), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
