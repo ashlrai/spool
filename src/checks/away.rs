@@ -537,7 +537,8 @@ impl Work {
         let proof = self.proof.iter();
         let both = proof.flat_map(|p| [Some(&p.with), p.without.as_ref()]);
         let files = both.flatten().chain([&self.files]);
-        files.flat_map(|f| f.values().map(|f| &*f.0)).collect()
+        let files = files.flat_map(|f| f.values());
+        files.filter(|f| f.1 != MODULE).map(|f| &*f.0).collect()
     }
 }
 
@@ -928,7 +929,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         self.board().away.works_here(&id);
         let habit = Habit {
             seconds,
-            wide: false,
+            ..Habit::default()
         };
         self.habits.lock().expect("habits").insert(id, habit);
     }
@@ -1114,7 +1115,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             // It counts also when the check began here meanwhile.
             let files = check.all.as_ref().filter(|_| wide).unwrap_or(&check.files);
             let key = self.room.key_of(&peer.known.tools, check, files)?;
-            fs::write(self.room.pass(&key), format!("{id}\n"))?;
+            self.room.passed(&key, id, &peer.known.tools)?;
             if wide && !check.group.built() {
                 let mut habits = self.habits.lock().expect("habits");
                 if let Some(habit) = habits.get_mut(id) {
@@ -1140,6 +1141,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 wide,
                 late: false,
                 first: None,
+                error: None,
                 log: self.room.log(id),
             });
             board.take_back(n, true);
@@ -1555,6 +1557,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             objects: bare.join("objects"),
             repo: bare,
             memory: &memory,
+            filtered: Files::new(),
         };
         say(&json!({"missing":source.missing(&work.contents())?}));
         let pack = loop {
@@ -1575,7 +1578,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             let why = proof.run(&source, &memory)?;
             let habit = Habit {
                 seconds: began.elapsed().as_secs_f64(),
-                wide: false,
+                ..Habit::default()
             };
             learn(&memory, [(prove::KEPT.into(), habit)].into())?;
             let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, why.is_none())?;
@@ -1590,6 +1593,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
                 Habit {
                     seconds,
                     wide: true,
+                    failed: None,
                 },
             )
         });

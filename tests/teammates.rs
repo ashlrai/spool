@@ -2166,6 +2166,51 @@ fn a_teammate_is_left_alone_everywhere_while_the_person_stops_all_apps() {
     assert!(app.spool("pool.json", &["teammates", "--write", "duet"]).0);
 }
 
+#[test]
+fn what_the_page_of_duet_did_not_take_was_not_sent() {
+    let app = App::new("pool.json");
+    let root = app.place.root();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["teammates"] = json!({"duet":{"kind":"claude-duet","project":"acme/app","web":true}});
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let write = |page: &Value| {
+        fs::write(root.join("web.json"), page.to_string()).unwrap();
+        let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+        let (_, talk) = app.spool("pool.json", &["teammates", "--talk", "duet"]);
+        let last = talk["lines"].as_array().unwrap().last().unwrap().clone();
+        (good, said.to_string(), last)
+    };
+    let page =
+        || -> Value { serde_json::from_slice(&fs::read(root.join("web.json")).unwrap()).unwrap() };
+
+    // Why it did not go out is said in words, and the same words can go out later.
+    for (field, off, why) in [
+        ("Dear all, half a page", false, "somebody began to write"),
+        ("", true, "See there whether a limit is reached"),
+    ] {
+        let before = json!({"reply":"","texts":["Ready."],"field":field,"off":off});
+        let (good, said, last) = write(&before);
+        assert!(!good && said.contains(why), "{said}");
+        assert_eq!(last["sent"], false, "{last}");
+        assert!(last["why"].as_str().unwrap().contains(why), "{last}");
+        assert_eq!(page(), before);
+    }
+    let (good, said, last) = write(&json!({"reply":"","texts":["Ready."]}));
+    assert!(good, "{said}");
+    assert_eq!(last["sent"], true);
+    assert_eq!(page()["log"], json!(["Please look at the check."]));
+
+    // Send was pressed, and what came of it could not be seen. It does not go out again.
+    fs::remove_file(root.join(".spool/talks.json")).unwrap();
+    let lost = json!({"reply":"","texts":["Ready."],"lost":true});
+    let (good, said, last) = write(&lost);
+    assert!(!good && said.contains("Nobody knows whether"), "{said}");
+    assert_eq!(last["sent"], Value::Null, "{last}");
+    let (good, said, _) = write(&lost);
+    assert!(!good && said.contains("within the last day"), "{said}");
+}
+
 /// Only the pool of this command says which app may be used.
 #[test]
 fn a_pool_with_another_name_decides_about_its_apps() {
