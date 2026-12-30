@@ -389,6 +389,15 @@ print(commands[tuple(sys.argv[2:])])
             with self.assertRaises(grok.Problem):
                 grok.decode(raw)
 
+    def test_carriage_return_ends_the_help_line(self):
+        usage = grok.UsageScan()
+        usage.feed(b"  usage    Show totals\r  other    Show the plan\n")
+        self.assertFalse(usage.end())
+        flag = grok.JsonScan()
+        flag.feed(b"  --json   Print totals\r")
+        flag.feed(b"  --other  Print plan JSON\n")
+        self.assertFalse(flag.end())
+
     def test_plan_prefix_does_not_launch_usage(self):
         split = grok.UsageScan()
         split.feed(b"  usage    plan")

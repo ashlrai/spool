@@ -97,6 +97,8 @@ class UsageScan:
             return
         pos = 0
         fast = isinstance(chunk, bytes)
+        if fast and b"\r" in chunk:
+            chunk = chunk.replace(b"\r", b"\n")
         while pos < len(chunk):
             if fast and self.state == 0:
                 match = self.LINE(chunk, pos)
