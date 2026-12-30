@@ -122,6 +122,53 @@ class CloudScalePlanTests(unittest.TestCase):
             "assignments": [], "starts": [], "stops": [], "unassigned": ["one"],
         })
 
+    def assert_invalid(self, raw, message):
+        result = command(raw)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(message, result.stderr.decode())
+        self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_invalid_json_and_nonfinite_numbers(self):
+        for raw in (b"{", b"\xff", b'{"now":0,"now":1,"providers":[],"queued":[]}',
+                    b'{"now":NaN,"providers":[],"queued":[]}',
+                    b'{"now":Infinity,"providers":[],"queued":[]}',
+                    b'{"now":1e500,"providers":[],"queued":[]}'):
+            with self.subTest(raw=raw):
+                self.assert_invalid(raw, "invalid input")
+
+    def test_malformed_records_give_a_field_error_without_a_partial_plan(self):
+        p = provider("a", 3, 3)
+        s = session("s", "idle")
+        first = job("first", "a")
+        data = dict(now=1000, providers=[p], queued=[first])
+        for field, changes in (
+            ("now", dict(now=True)),
+            ("providers", dict(providers={})),
+            ("providers", dict(providers=[p, p])),
+            ("queued", dict(queued=None)),
+            ("queued", dict(queued=[first, first])),
+            ("queued", dict(queued=[first, job(" ", "a")])),
+            ("providers", dict(queued=[first, job("last", None)])),
+            ("providers", dict(queued=[first, dict(id="last", providers="a")])),
+        ):
+            with self.subTest(changes=changes):
+                self.assert_invalid(json.dumps(dict(data, **changes)).encode(), field)
+        for field, changes in (
+            ("allowed", dict(allowed=1)),
+            ("max_sessions", dict(max_sessions=True)),
+            ("max_sessions", dict(max_sessions=-1)),
+            ("remaining", dict(remaining=-1)),
+            ("remaining", dict(remaining="1")),
+            ("sessions", dict(sessions=[s, s])),
+            ("state", dict(sessions=[dict(s, state="other")])),
+            ("idle_since", dict(sessions=[dict(s, idle_since=False)])),
+            ("idle_since", dict(sessions=[dict(id="s", state="busy")])),
+        ):
+            with self.subTest(changes=changes):
+                bad = dict(data, providers=[dict(p, **changes)])
+                self.assert_invalid(json.dumps(bad).encode(), field)
+
 
 if __name__ == "__main__":
     unittest.main()
