@@ -230,6 +230,11 @@ class UpkeepTests(unittest.TestCase):
             "over SSH, retry from a terminal on the Mac's desktop.",
             text,
         )
+        self.assertIn(
+            "For used_elsewhere, a program from the app is running separately. "
+            "Wait for it to finish before retrying.",
+            text,
+        )
         self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
         self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
         self.assertIn(
