@@ -890,6 +890,10 @@ class PersonTests(unittest.TestCase):
             self.assertEqual(list(self.tried()), ["app"])
         self.assertEqual(len(reads), 0)
 
+    def test_an_app_that_loses_execute_permission_on_repeat_is_named(self):
+        self.app = f"if [ -e {newcomer.MAC} ]; then chmod a-x {newcomer.MAC}; else {APP}; fi"
+        self.assertEqual(list(self.tried()), ["app"])
+
     def test_a_failed_repeat_install_reports_the_installed_file(self):
         changed = hashlib.sha256((PROGRAM + "# changed\n").encode()).hexdigest()
         self.installer = (
