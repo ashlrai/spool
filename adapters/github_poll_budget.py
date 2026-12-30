@@ -7,7 +7,7 @@ Read one UTF-8 JSON object from standard input, for example
      "rest": {"remaining": 40, "reset_at": 3600, "reset_allowance": 5000},
      "graphql": {"remaining": 90, "reset_at": 3600, "reset_allowance": 500},
      "targets": [{"id": "events", "api": "rest", "priority": 1,
-                  "last_poll": 1100, "interval": 60, "etag": "\"abc\""},
+                  "last_poll": 1100, "interval": 60, "etag": "abc"},
                  {"id": "search", "api": "both", "priority": 2,
                   "last_poll": 900, "interval": 300}]}
 
@@ -23,7 +23,7 @@ Write one JSON object to standard output. For the example above
 
     {"polls": [{"id": "search", "api": "graphql"},
                {"id": "events", "api": "rest",
-                "headers": {"If-None-Match": "\"abc\""}}],
+                "headers": {"If-None-Match": "abc"}}],
      "deferred": [],
      "next_poll_at": 1260}
 
