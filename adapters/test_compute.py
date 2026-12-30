@@ -98,6 +98,15 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(disk, dict(disk_total_bytes=1000 * m.GIB, disk_free_bytes=500 * m.GIB,
                                     disk_available_bytes=500 * m.GIB, disk_pressure="normal"))
 
+    def test_disk_only_skips_compute_setup_on_linux_and_macos(self):
+        for platform, kind, room in (("linux", m.Linux, 500), ("darwin", m.Mac, 600)):
+            with patch.object(m.sys, "platform", platform), \
+                    patch.object(kind, "__init__", return_value=None) as init, \
+                    patch.object(m, "mac_available", return_value=600 * m.GIB):
+                disk = m.collect(disk_only=True)
+            init.assert_not_called()
+            self.assertEqual(disk["disk_available_bytes"], room * m.GIB)
+
     def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
         with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
             row = sample(Fixture())
@@ -453,7 +462,12 @@ class ComputeTests(unittest.TestCase):
             for name, said, battery in (
                 ("AC", dict(type="Mains", online="0"), False),
                 ("mouse", dict(type="Battery", status="Discharging", scope="Device"), False),
+                ("BAT0", dict(type="Battery"), None),
+                ("BAT0", dict(type="Battery", status="Unknown"), None),
+                ("BAT0", dict(type="Battery", status="Full"), False),
+                ("BAT0", dict(type="Battery", status="Not charging"), False),
                 ("BAT0", dict(type="Battery", status="Charging"), False),
+                ("BAT1", dict(type="Battery"), None),
                 ("BAT0", dict(type="Battery", status="Discharging"), True),
             ):
                 (Path(root) / name).mkdir(exist_ok=True)
@@ -638,6 +652,19 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(m.linux_cpu(ticks, {1, 2}))
         self.assertIsNone(m.linux_cpu("cpu 1 2"))
         self.assertEqual(m.linux_cpu("cpu 1 2 3 4"), (6, 4))
+
+    def test_linux_cpu_splits_only_rows_in_the_affinity_mask(self):
+        splits = []
+
+        class Line(str):
+            def split(self, *args, **kwargs):
+                splits.append(self)
+                return super().split(*args, **kwargs)
+
+        lines = [Line("cpu 2016 0 0 64\n")]
+        lines += [Line(f"  cpu{n}\t{n} 0 0 1\n") for n in range(64)]
+        self.assertEqual(m.linux_cpu(lines, {1, 63}), (64, 2))
+        self.assertEqual(len(splits), 2)
 
     def test_linux_cpu_does_not_scan_stat_for_an_empty_selection(self):
         visited = []
@@ -1276,6 +1303,16 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(["--diskonly"]), 1)
             self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
 
+    def test_missing_stdout_skips_sampling_and_explains_how_to_retry(self):
+        for argv in ([], ["--disk-only"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(None), contextlib.redirect_stderr(err), \
+                    patch.object(m, "collect", return_value={}) as collect:
+                self.assertEqual(m.main(argv), 1)
+            collect.assert_not_called()
+            self.assertEqual(err.getvalue(), "Compute sampling has no standard output. "
+                                             "Redirect stdout to a writable file or pipe and try again.\n")
+
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
         closed.close()
@@ -1377,6 +1414,18 @@ class ComputeTests(unittest.TestCase):
                 f"Compute sampling could not read {expected}. "
                 "Check that system counters are readable (such as /proc on Linux) and try again.\n",
             )
+
+    def test_linux_ram_fallback_keeps_the_stronger_pressure_signal(self):
+        linux = m.Linux.__new__(m.Linux)
+        for available, expected in ((0, "critical"), (4 * 1024**2, "elevated")):
+            host = Fixture()
+            host.memory = linux.memory
+            files = {"meminfo": f"MemAvailable: {available} kB\n", "pressure/memory": "some avg10=1.50\n"}
+            with patch.object(m, "proc", side_effect=lambda name: files[name]), \
+                    patch.object(m.os, "sysconf", side_effect=[2 * 1024 * 1024, 4096], create=True):
+                row = sample(host)
+            self.assertEqual(row["memory_pressure"], expected)
+            self.assertEqual(row["pressure"], expected)
 
     def test_sysconf_ram_fallback_computes_memory_pressure(self):
         host = Fixture()
@@ -1528,9 +1577,24 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
 
+    def test_label_drops_uuids_without_a_key(self):
+        value = "01234567-89AB-4cde-8F01-23456789abcd"
+        for text in (value, f"Model X ({value})", value.replace("-", "")):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("ThinkPad T14 Gen 5"), "ThinkPad T14 Gen 5")
+
+    def test_label_drops_login_and_logon_names(self):
+        for text in ("login-of-alex", "Model X (Login: alex)", "Model X (Logon: alex)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Model X"), "Model X")
+
     def test_label_drops_host_names_with_or_without_a_separator(self):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
+
+    def test_label_drops_asset_tags_with_or_without_a_separator(self):
+        for key in ("AssetTag", "Asset Tag", "asset_tag", "asset-tag"):
+            self.assertIsNone(m.label(f"Model X ({key}: IT-2048)"), key)
 
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")

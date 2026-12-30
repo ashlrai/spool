@@ -338,7 +338,7 @@ class Steps:
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
-        self.spent, self.said = {}, []
+        self.spent, self.said, self.recount = {}, [], False
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -357,6 +357,11 @@ class Steps:
             step.update(more, end=int((time.monotonic() - self.start) * 1000))
             self.changed.append(step)
 
+    def record(self, key, row):
+        if self.spent.get(key) != row:
+            self.spent[key] = row
+            self.recount = True
+
     def spend(self, event):
         """Keep what the agent says it used. Each of its answers counts for itself,
         until the end of the call counts all of them again. A stopped call has no end."""
@@ -367,15 +372,17 @@ class Steps:
             for row in rows:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
-            self.spent = dict(enumerate(rows)) or self.spent
+            if rows:
+                self.spent = dict(enumerate(rows))
+                self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
             row = counts(message.get("usage"), model=message.get("model"))
             if not message.get("stop_reason"):  # Until it is complete, these two only hold a place.
                 row = {k: v for k, v in row.items() if k not in ("output", "thinking")}
-            self.spent[message.get("id")] = row
+            self.record(message.get("id"), row)
         elif change.get("usage"):
-            self.spent[change.get("step_index", len(self.spent))] = counts(change["usage"], model=change.get("model"))
+            self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
 
     def used(self):
         """One row for each model, with the most tokens first."""
@@ -387,12 +394,12 @@ class Steps:
         return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
-        used = self.used()
-        if self.on and used != self.said:
+        if self.on and self.recount and (used := self.used()) != self.said:
             self.said = used
             while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
                 used = used[:-1]
             self.write({"used": used})
+        self.recount = False
         changed, self.changed = self.changed, []
         for step in {id(step): step for step in changed}.values() if self.on else ():
             # A tool can answer in no time. The model cannot, so that is no step.
@@ -566,9 +573,10 @@ class Steps:
             at, rest = 0, b""
             while True:
                 last = done.wait(0.1)
-                while data := os.pread(output.fileno(), 1 << 20, at):
+                while (data := os.pread(output.fileno(), 1 << 20, at)) or (last and rest):
                     at += len(data)
-                    *lines, rest = (rest + data).split(b"\n")
+                    # Only at the end can a line be complete without a newline.
+                    *lines, rest = (rest + (data or b"\n")).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
                             named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
@@ -996,7 +1004,7 @@ def api_request(args, task, role):
         args.steps.tell(model=data.get("model"))
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
-        args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
+        args.steps.record(0, counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1))
         return api_result(provider, data, strict=provider in GATEWAYS or args.replace and role == "writer")
     finally:
         conn.close()
@@ -2287,9 +2295,9 @@ def hands_request(args, request, tmp):
     what it left in the writable files into an ordinary proposal."""
     room, scratch, prompt = tmp / "project", tmp / "scratch", tmp / "input.md"
     scratch.mkdir()
-    # What the operator's pool passed on, except keys. One of those could turn
-    # a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k)}
+    # What the operator's pool passed on, except SSH details and keys. A key
+    # could turn a call on the plan into a paid one.
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k != "SSLKEYLOGFILE"}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
@@ -2370,16 +2378,6 @@ def fenced(args, *folders):
     done = subprocess.run([*fence, "--", "sh", "-c", "exit 7"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     require(done.returncode == 7, "the fence does not start. It needs fence.py beside this file, bubblewrap on Linux, and every --keep folder")
     return fence
-
-
-def any_state(args):
-    if not shutil.which(args.program[0]):
-        return "unavailable", "cli_missing"
-    try:
-        fenced(args)
-    except Refusal:
-        return "unavailable", "settings_missing"
-    return "available", "cli_present"
 
 
 def run_any(args, task, room, env, tmp):
@@ -2703,7 +2701,8 @@ def options():
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
         require(not (args.replace or args.quota_events), "--project returns whole files")
-        require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
+        require(args.project.is_absolute(), "--project needs an absolute path")
+        require(not args.at.startswith("-"), "--at needs a commit or branch without a leading dash")
     require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
     require(
         not args.no_subagents or args.project and args.provider in ("claude", "codex", "grok"),
@@ -2896,6 +2895,11 @@ def prerequisites(args):
             fenced(args)
         if args.project and not project_ready(args):
             return "unavailable", "project_invalid"
+        if args.provider in ANY:
+            if not shutil.which(args.program[0]):
+                return "unavailable", "cli_missing"
+            fenced(args)
+            return "available", "cli_present"
     except Refusal:
         return "unavailable", "settings_missing"
     if args.provider == "devin":
@@ -2903,8 +2907,6 @@ def prerequisites(args):
             require(empty_workspace(args.devin_workspace))
         except (Refusal, OSError):
             return "unavailable", "workspace_invalid"
-    if args.provider in ANY:
-        return any_state(args)
     if not cli_binary("claude" if args.provider == "glm" else args.provider):
         return "unavailable", "cli_missing"
     if args.provider == "devin" and args.devin_included and not devin_companion():

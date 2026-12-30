@@ -6,6 +6,10 @@ account/rateLimits/read result, agy usage --json output, or the usage/refresh
 result of muse serve. Feed fresh events directly. These formats do not establish when a saved copy was
 captured. Every mapping is required. By default read stdin only. With
 --fetch use a trusted, already signed-in Codex, Antigravity or Muse Code.
+
+Reset times must be in the future. Claude Code (resets_at) and Codex
+(resetsAt) use Unix seconds. Muse Code (resetsAtMs) uses Unix milliseconds.
+Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset.
 """
 
 import argparse
@@ -239,6 +243,7 @@ def agy_groups(data, wanted=None):
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
+    require("error" not in command["data"])
     groups = command["data"]["groups"]
     require(isinstance(groups, list))
     # Select by exact name only after ruling out ambiguous labels.
@@ -275,6 +280,8 @@ def agy_reading(bucket, disabled, now):
     try:
         require(bucket.get("disabled", False) is False)
         fraction = bucket.get("remaining_fraction")
+        if fraction is None or "error" in bucket:
+            return {"state": "unknown"}
         bps = remaining_bps(fraction, fraction=True)
         result = {"remaining_bps": bps}
         if bucket.get("reset_time") is not None:
@@ -378,7 +385,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     exhausted = False
     for source, target in mappings.items():
         window = limits[source]
-        require(isinstance(window, dict))
+        require(isinstance(window, dict) and "error" not in window)
         if provider == "agy" and window.get("disabled") is True:
             # When weekly quota is gone the CLI can omit the shorter
             # reset and still show a positive, unusable fraction.
@@ -471,6 +478,7 @@ def read_codex(child, *, want_models=True):
                 if effort in ("ultra", "persistent"):
                     levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
                     if "max" not in levels:
+                        require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
@@ -658,7 +666,8 @@ def fetch(provider, timeout, *, want_models=True):
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     with suppress(Exception):  # The limits count without it.
-                        models = agy_models(command[0], cwd, env, min(10, remaining))
+                        with tempfile.TemporaryDirectory(prefix="spool-usage-") as model_cwd:
+                            models = agy_models(command[0], model_cwd, env, min(10, remaining))
                     # Its timer can end the list at the deadline before the alarm fires.
                     if time.monotonic() >= deadline:
                         raise TimeoutError()
@@ -722,7 +731,7 @@ def main():
         data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
-        if not raw.strip():
+        if not raw or raw.isspace():
             raise Reason("No snapshot arrived on standard input. Pipe a fresh provider snapshot "
                          "into this command.")
         data, models = decode(raw), {}

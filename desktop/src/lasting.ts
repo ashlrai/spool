@@ -39,3 +39,13 @@ export function useDraft(file:string|undefined,name:string){
   const change=useCallback((next:(was:string)=>string)=>{known[name]=next(known[name]??'');set(known[name])},[known,name,set])
   return [text,change] as const
 }
+
+/** What this person chose in a factory. An older version kept it under the content of the pool file, where any change of that file lost it. */
+export function chosenIn(name:string,{file,token}:{file:string;token:string}){
+  const old=localStorage.getItem(name+':'+token)
+  if(old!==null){
+    localStorage.removeItem(name+':'+token)
+    if(localStorage.getItem(name+':'+file)===null)localStorage.setItem(name+':'+file,old)
+  }
+  return localStorage.getItem(name+':'+file)
+}

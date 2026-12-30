@@ -150,6 +150,8 @@ class Readiness(unittest.TestCase):
             ("claude", 0, '{"loggedIn":true,"extra":NaN}'), ("claude", 1, "PRIVATE"),
             ("devin", 0, "Not logged in.\nLogged in as PRIVATE"),
             ("devin", 0, "Logged in as PRIVATE\nNot logged in."),
+            ("devin", 0, "Logged in as PRIVATE\nLogged out."),
+            ("devin", 0, "Logged in as PRIVATE\nSigned out."),
             ("devin", 0, "Not logged in.\nNetwork unavailable"),
             ("devin", 0, "Not logged in.\nFailed to read keychain"),
             ("devin", 0, "Not logged in.\nFailed to fetch from server: Connection failed"),
@@ -162,6 +164,9 @@ class Readiness(unittest.TestCase):
             ("grok", 1, "You are logged in with PRIVATE."), ("grok", 0, "Default model: PRIVATE"),
             ("grok", 0, "You are not authenticated.\nYou are logged in with PRIVATE."),
             ("grok", 0, "2026-12-23T02:41:31Z ERROR name=PRIVATE\nYou are not authenticated."),
+            ("grok", 0, "Could not read keychain\nYou are not authenticated."),
+            ("grok", 0, "You are not authenticated.\nUnable to read keychain"),
+            ("grok", 0, "Keychain lookup timed out\nYou are not authenticated."),
         ]:
             with self.assertRaises((access.Unavailable, ValueError)):
                 access.classify(tool, code, text)
@@ -614,6 +619,34 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.executable("codex"), exe)
             self.assertIsNone(access.executable("claude"))
 
+    def test_observe_keeps_only_requested_programs_in_path_listings(self):
+        files = ["Goose", "Goose.EXE", "Goose.CMD", "Goose.BAT", *[f"other{i}" for i in range(96)]]
+        kept = []
+        real = access.inspect
+
+        def inspect(tool, deadline):
+            row = real(tool, deadline)
+            kept.append(access.PATH_LISTINGS.current(self.root))
+            return row
+
+        for windows in (False, True):
+            with patch.object(access, "WINDOWS", windows), \
+                    patch.object(os, "listdir", return_value=files), \
+                    patch.object(access, "inspect", side_effect=inspect):
+                self.stub("goose")
+                report = access.observe(["goose"])
+            self.assertEqual(report["providers"], {"goose": UNSUPPORTED})
+        self.assertEqual([len(entries) for entries in kept], [1, 3])
+        self.assertEqual(kept, [{"goose"}, {"goose.exe", "goose.cmd", "goose.bat"}])
+
+    def test_unlisted_programs_need_no_candidate_paths(self):
+        entries = access.path_listings()
+        with patch.object(access.PATH_LISTINGS, "current", entries, create=True), \
+                patch.object(Path, "__truediv__") as join:
+            for tool in access.COMMANDS:
+                self.assertIsNone(access.executable(tool))
+        join.assert_not_called()
+
     def test_a_case_only_path_listing_difference_reaches_the_file_check(self):
         program = "codex.exe" if access.WINDOWS else "codex"
         (self.root / ("Codex.exe" if access.WINDOWS else "Codex")).touch()
@@ -686,6 +719,18 @@ class Readiness(unittest.TestCase):
                          [str(real), str(other)])
 
     @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_a_path_link_cannot_add_directories_to_a_probe_path(self):
+        target, link = self.root / "bin:extra", self.root / "link"
+        target.mkdir()
+        link.symlink_to(target)
+        spec = importlib.util.spec_from_file_location("split_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, PATH=os.pathsep.join(map(str, [link, self.root]))):
+            spec.loader.exec_module(fresh)
+        self.assertEqual(fresh.SEARCH, (self.root,))
+        self.assertEqual(fresh.environment(self.root, False)["PATH"], str(self.root))
+
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
     def test_a_retargeted_path_link_cannot_choose_another_command(self):
         real, other = self.root / "real", self.root / "other"
         link = self.root / "link"
@@ -753,6 +798,24 @@ class Readiness(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("PROFILE=" + str(first), calls[0])
         self.assertIn("PROFILE=" + str(second), calls[1])
+
+    def test_windows_builds_shim_names_once_per_path_search(self):
+        suffixes = []
+
+        class Name(str):
+            def __add__(self, suffix):
+                suffixes.append(suffix)
+                return super().__add__(suffix)
+
+        folders = [self.root / f"folder{i}" for i in range(10)]
+        for folder in folders:
+            folder.mkdir()
+        (folders[-1] / "codex.bat").touch()
+        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", folders), \
+                patch.object(access.PATH_LISTINGS, "current", access.path_listings(), create=True):
+            with self.assertRaises(access.Unavailable):
+                access.executable(Name("codex"))
+        self.assertCountEqual(suffixes, [".exe", ".cmd", ".bat"])
 
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
@@ -914,6 +977,19 @@ class Readiness(unittest.TestCase):
                 access.run(self.root, "claude", ("auth", "status"), self.root, 2.0)
             start.assert_not_called()
 
+    def test_probe_rejects_an_exit_code_received_after_the_deadline(self):
+        fake = Mock(returncode=1, stdout=io.BytesIO(b"Not logged in\n"))
+
+        def wait(timeout):
+            clock.return_value = 3.0
+            return 1
+
+        fake.wait.side_effect = wait
+        with patch.object(access.time, "monotonic", return_value=0.0) as clock, \
+                patch.object(access.subprocess, "Popen", return_value=fake):
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "codex", ("login", "status"), self.root, 2.0)
+
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
         with patch.object(access.subprocess, "Popen", return_value=fake) as start:
@@ -1062,11 +1138,14 @@ class Readiness(unittest.TestCase):
         self.assertEqual(ended.exception.code, 2)
 
     def test_extra_arguments_explain_how_to_get_the_report(self):
-        proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
+        proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", "PRIVATE", "claude"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
         self.assertIn(b"No programs were checked", proc.stderr)
+        self.assertIn(b"argument 2", proc.stderr)
+        self.assertIn(b"1 to 32 characters (a-z, 0-9 or hyphens)", proc.stderr)
+        self.assertIn(b"starting with a letter", proc.stderr)
         self.assertIn(b"takes names of programs", proc.stderr)
         for name in access.COMMANDS:
             self.assertIn(name.encode("ascii"), proc.stderr)

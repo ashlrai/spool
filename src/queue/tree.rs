@@ -30,6 +30,16 @@ pub(super) struct ReplayInput {
     change: (Vec<u8>, String),
 }
 
+/// Nothing can be put on commits that fail by themselves.
+fn sound(failing: &[String]) -> Result<()> {
+    ensure!(
+        failing.is_empty(),
+        "the project's latest commits fail its own checks: {}",
+        failing.join(", ")
+    );
+    Ok(())
+}
+
 /// How long that may take, however busy this computer is.
 const LOOK: Duration = Duration::from_secs(60);
 
@@ -220,20 +230,20 @@ impl Tree {
         self.take(String::from_utf8(base.stdout)?.trim())
     }
 
+    /// Whether one commit is part of the history of another one.
+    fn within(&self, a: &str, b: &str) -> Result<bool> {
+        let args = ["merge-base", "--is-ancestor", a, b];
+        Ok(self.git(&args, &[])?.success)
+    }
+
     /// Add another line of work to the branch. It moves once, to a commit that
     /// passed its checks, and keeps its history, so it can always be pushed.
     /// Returns the commits that had to be left out for it.
     pub(super) fn take(&self, base: &str) -> Result<Vec<String>> {
-        let within = |a: &str, b: &str| {
-            Ok::<_, anyhow::Error>(
-                self.git(&["merge-base", "--is-ancestor", a, b], &[])?
-                    .success,
-            )
-        };
-        if within(base, "HEAD")? {
+        if self.within(base, "HEAD")? {
             return Ok(vec![]);
         }
-        self.go(match within("HEAD", base)? {
+        self.go(match self.within("HEAD", base)? {
             true => Ok((base.to_owned(), vec![])),
             false => self.join(base, &[]),
         })
@@ -278,39 +288,22 @@ impl Tree {
     /// break a check there are left out. So are those in `without` in any case.
     fn join(&self, base: &str, without: &[String]) -> Result<(String, Vec<String>)> {
         let head = self.head()?;
-        let commit = |tree: &str, lost: &[String]| {
-            let title = match without {
-                [] => "Merge the project's latest commits",
-                _ => "Leave out what fails elsewhere",
-            };
-            let note: String = lost.iter().map(|c| format!("Left-out: {c}\n")).collect();
-            let message = format!("{title}\n\n{note}");
-            let args = ["commit-tree", tree, "-p", &head, "-p", base, "-F", "-"];
-            let made = self.git(&args, message.as_bytes())?;
-            ensure!(made.success, "cannot commit the merge");
-            Ok::<_, anyhow::Error>(String::from_utf8(made.stdout)?.trim().to_owned())
-        };
         let mut lost = without.to_vec();
-        // Mostly everything else can stay as it is.
-        let mut easy = match without {
-            [] => {
-                self.git(&["merge", "--no-commit", "--no-ff", base], &[])?
-                    .success
-            }
-            _ => true,
-        };
-        for change in without {
-            easy = easy && self.git(&["revert", "--no-commit", change], &[])?.success;
-        }
-        // What clashes is mostly in a few files. Only their changes have to be made again, and
-        // a branch can be thousands of changes ahead. Where checks may fail already, each one
-        // is tried alone further down.
-        if easy || self.strict && self.again(base, &head, &mut lost)? {
-            self.tidy(base)?;
-            let both = commit(&self.text(&["write-tree"])?, &lost)?;
-            if self.broken(&both, base)?.is_empty() {
+        while let Some(both) = self.both(base, without, &mut lost)? {
+            let failing = self.broken(&both, base)?;
+            if failing.is_empty() {
                 return Ok((both, lost));
             }
+            let mut guilty = self.guilty(base, &both, &failing)?;
+            guilty.retain(|change| !lost.contains(change));
+            if guilty.is_empty() {
+                // With all of them made again, it would fail the same way.
+                if self.strict {
+                    sound(&self.failing(base, &failing)?)?;
+                }
+                break;
+            }
+            lost.extend(guilty);
         }
         let mut last = base.to_owned();
         let own = self.made(&format!("{base}..{head}"))?.into_iter();
@@ -356,10 +349,7 @@ impl Tree {
                         last = base.to_owned();
                     }
                 }
-                Trial::Unsound(failing) => bail!(
-                    "the project's latest commits fail its own checks: {}",
-                    failing.join(", ")
-                ),
+                Trial::Unsound(failing) => sound(&failing)?,
             }
         }
         let mut files = format!("{last}^{{tree}}");
@@ -368,7 +358,55 @@ impl Tree {
             self.tidy(base)?;
             files = self.text(&["write-tree"])?;
         }
-        Ok((commit(&files, &lost)?, lost))
+        Ok((self.united(base, without, &files, &lost)?, lost))
+    }
+
+    /// A commit of these files that ends both lines of work and says what was left out.
+    fn united(
+        &self,
+        base: &str,
+        without: &[String],
+        files: &str,
+        lost: &[String],
+    ) -> Result<String> {
+        let title = match without {
+            [] => "Merge the project's latest commits",
+            _ => "Leave out what fails elsewhere",
+        };
+        let note: String = lost.iter().map(|c| format!("Left-out: {c}\n")).collect();
+        let message = format!("{title}\n\n{note}");
+        let args = ["commit-tree", files, "-p", "HEAD", "-p", base, "-F", "-"];
+        let made = self.git(&args, message.as_bytes())?;
+        ensure!(made.success, "cannot commit the merge");
+        Ok(String::from_utf8(made.stdout)?.trim().to_owned())
+    }
+
+    /// Both lines of work as one commit that nobody has checked, without the changes in `lost`
+    /// and without those that clash. None if only making all of them again can tell.
+    fn both(
+        &self,
+        base: &str,
+        without: &[String],
+        lost: &mut Vec<String>,
+    ) -> Result<Option<String>> {
+        // Mostly everything else can stay as it is.
+        let merge = ["merge", "--no-commit", "--no-ff", base];
+        let mut easy = match lost.is_empty() {
+            true => self.git(&merge, &[])?.success,
+            false => self.within(base, "HEAD")?,
+        };
+        for change in &*lost {
+            easy = easy && self.git(&["revert", "--no-commit", change], &[])?.success;
+        }
+        // What clashes is mostly in a few files. Only their changes have to be made again, and
+        // a branch can be thousands of changes ahead. Where checks may fail already, each one
+        // has to be tried alone.
+        if !easy && !(self.strict && self.again(base, &self.head()?, lost)?) {
+            return Ok(None);
+        }
+        self.tidy(base)?;
+        let files = self.text(&["write-tree"])?;
+        self.united(base, without, &files, lost).map(Some)
     }
 
     /// Leaves both lines of work in the worktree, without the changes in `lost`. In a file where
@@ -410,6 +448,9 @@ impl Tree {
                 return Ok(false);
             }
             let there = self.text(&["write-tree"])?;
+            if open.is_empty() {
+                break;
+            }
             let own = own.iter().filter(|(id, _)| !lost.contains(id));
             let own =
                 own.filter(|(id, _)| files.get(id).is_some_and(|all| !all.is_disjoint(&open)));
