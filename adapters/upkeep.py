@@ -382,6 +382,8 @@ def downloaded(install):
         app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
+            and app.is_relative_to(order.parent)
+            and ".." not in app.parts
             and app.resolve(strict=True).is_relative_to(order.parent)
         ):
             apps.append((app, order, order.parent))

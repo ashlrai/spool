@@ -1244,6 +1244,13 @@ class UpkeepTests(unittest.TestCase):
         caches = self.home / "Library/Caches"
         order = caches / "com.anysphere.sand.ShipIt/ShipItState.plist"
         new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        alias = caches / "other.app"
+        alias.symlink_to(new)
+        for path in (alias, order.parent / ".." / alias.name):
+            order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": path.as_uri()}))
+            with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:
+                self.assertIsNone(u.downloaded(install), path)
+            self.assertNotIn(path, [call.args[0] for call in resolve.call_args_list])
         order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}))
         sparkle = caches / "com.anysphere.sand/org.sparkle-project.Sparkle/Installation"
         self.bundle(sparkle / "a/b/Grok Bot.app", "grok-bot", "1.16.0")
