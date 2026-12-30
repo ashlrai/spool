@@ -533,6 +533,28 @@ class Readiness(unittest.TestCase):
             self.assertEqual(report["providers"], {"agy": told("agy", IN)})
             self.assertEqual(run.call_args.args[:3], (exe, "agy", STATUS["agy"]))
 
+    def test_antigravity_fallback_uses_one_path_pass(self):
+        for windows in (False, True):
+            kind = "windows" if windows else "posix"
+            folders = [self.root / f"{kind}-folder{i}" for i in range(10)]
+            for folder in folders:
+                folder.mkdir()
+            program = "antigravity.exe" if windows else "antigravity"
+            exe = folders[0] / program
+            exe.touch()
+            exe.chmod(0o700)
+            lookups = []
+            with patch.object(access, "WINDOWS", windows), patch.object(access, "SEARCH", tuple(folders)):
+                entries = access.path_listings(["agy"])
+
+                def listed(parent):
+                    lookups.append(parent)
+                    return entries(parent)
+
+                with patch.object(access.PATH_LISTINGS, "current", listed, create=True):
+                    self.assertEqual(access.executable("agy"), exe)
+            self.assertEqual(len(lookups), 1)
+
     def test_antigravity_only_uses_an_advertised_status_flag(self):
         exe = self.stub("agy")
         root = "Usage of agy:\nAvailable subcommands:\n  login   Sign in"

@@ -138,7 +138,7 @@ This is evidence about a package import, not whether vulnerable functions run.
 
 Go, Cargo, PyPI and RubyGems use the same report fields. Their methods look
 for Go import paths under the selected module, Rust `use` or `extern crate`
-declarations (hyphens become underscores), Python `import` or `from`
+declarations and paths such as `regex::Regex` (hyphens become underscores), Python `import` or `from`
 declarations, and literal Ruby `require` calls. The Python scan uses
 `top_level.txt` only when the name is recorded in the lock entry. Otherwise
 it marks the normalized distribution name as a guess. Ruby compares the first
@@ -161,15 +161,20 @@ spool news repair path/to/module --ecosystem go --all
 ```
 
 Use Git and Go on Linux or macOS. Start with committed `go.mod` and `go.sum`
-files in a standalone module without replacements or a vendor tree. Spool checks exact direct
-requirements that match Go's selected versions. It accepts an OSV-listed fix
-only if the new module version leaves the rest of the selected module graph
-unchanged. It edits only that requirement and allows new checksums only for
-the fixed version. Run it only if you trust the project's tests: Spool runs
+files in a standalone module without replacements or a vendor tree. Spool checks
+every module that `go.mod` names, also those marked `// indirect`, at the version
+that Go selects. For these it names the modules that ask for them in `brought_by`.
+
+It takes the fixed version with `go get`, and Go raises what that version needs.
+A `go.mod` that was tidy stays tidy. A repair is refused if it changes anything
+else, or if it brings in another vulnerable module. Sometimes a fixed version
+needs a newer Go. Then the `go` line changes too, and the report says so in
+`go_version_upgrade`. Run it only if you trust the project's tests: Spool runs
 `go test -mod=readonly -count=1 ./...` and requires at least one passing test.
 
-`--all` tries each pin independently and suggests removing or replacing a
-module when OSV lists no fix. A failed test produces no patch.
+`--all` tries each module independently and suggests removing or replacing one
+when OSV lists no fix. A failed test produces no patch. After 25 minutes no other
+repair starts, and what is left says `not_tried`.
 To propose or publish passing patches,
 see [Improve](improve.md#propose-tested-npm-repairs).
 
@@ -181,17 +186,24 @@ spool news repair path/to/crate --ecosystem cargo --all
 ```
 
 Use Git and Cargo on Linux or macOS. Start with a standalone package with
-committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool repairs exact
-direct crates.io requirements written as strings, such as
-`example-crate = "=1.2.2"`, or simple renamed dependencies, such as
-`alias = { package = "example-crate", version = "=1.2.2" }`.
-It skips path and Git pins and does not repair
+committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool checks every
+crate in the lockfile that comes from crates.io, also those that only another
+crate brings. It skips crates from a path or from Git and does not repair
 vendored projects or projects with Cargo source configuration.
+
+Where the requirements in place allow the fixed version, only `Cargo.lock`
+changes. Where your own requirement leaves it out, that one moves and keeps its
+form: `"~1.0.0"` becomes `"~2.0.0"`, and every other byte of `Cargo.toml` stays.
+If only another crate asks for the vulnerable version, the report names it in
+`brought_by`. If the requirement of that crate leaves the fix out, there is no
+repair, and the reason says who asks for which version.
 
 Each candidate gets its own checkout of the scanned commit, Cargo home,
 and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
-Cargo makes one. It rejects patches if another locked package changes or if
-`cargo test --locked` fails or runs no passing tests. Run this only if
+Cargo makes one. It rejects patches if anything changes that the repaired crate
+does not need, if they bring in another vulnerable crate, or if
+`cargo test --locked` fails or runs no passing tests. After 25 minutes no other
+repair starts, and what is left says `not_tried`. Run this only if
 you trust the project's tests. The report suggests removing or replacing the
 crate when OSV lists no fix. To propose or
 publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).

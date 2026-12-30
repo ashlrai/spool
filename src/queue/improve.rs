@@ -394,7 +394,8 @@ impl Program {
                 && (1..=8).contains(&p.attempts)
                 && (1000..=1_800_000).contains(&p.timeout_ms)
                 && p.aim.len() <= 4096,
-            "a program needs 1–256 areas, a backlog of 1–32, an at_once of 1–64 or auto, and 1–8 attempts"
+            "a program needs 1–256 areas, a backlog of 1–32, an at_once of 1–64 or auto, 1–8 attempts, \
+             a timeout_ms of 1000–1800000 and an aim of at most 4096 bytes"
         );
         if let Some(ship) = &p.ship {
             ship.check()?;
@@ -541,6 +542,9 @@ struct Progress {
     /// repaired or taken back.
     #[serde(default)]
     faults: (usize, usize),
+    /// How many changes were taken back, of those that the log no longer has.
+    #[serde(default)]
+    undone: usize,
     /// Accounts whose calls ended before they had read what they were to judge.
     /// Until then, others are asked.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -770,11 +774,14 @@ impl Change {
         self.at = now();
     }
 
+    /// Whether this took a change back. It is on the branch then, and nothing new landed.
+    fn undone(&self) -> bool {
+        self.angle == look::UNDO && self.state == State::Landed
+    }
+
     /// Whether this took the change of that job back.
     fn takes_back(&self, job: &str) -> bool {
-        self.angle == look::UNDO
-            && self.state == State::Landed
-            && self.repairs.as_deref() == Some(job)
+        self.undone() && self.repairs.as_deref() == Some(job)
     }
 
     /// Write down how long each part of its way took. `sent` is the request that
@@ -947,12 +954,16 @@ impl Round<'_> {
         format!("{kind}-{name}-{area}-{}", self.progress.serial)
     }
 
-    /// What an area is made of, or the first of its files that is not there.
+    /// What an area is made of, or the first of its files that is not there, or not as text.
     fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
         for name in area.files.iter().chain(&area.tests) {
-            let Ok(text) = fs::read_to_string(self.tree.dir.join(name)) else {
-                return Ok(Err(name.clone()));
+            let text = match fs::read_to_string(self.tree.dir.join(name)) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                    return Ok(Err(format!("{name} as UTF-8 text")));
+                }
+                Err(_) => return Ok(Err(name.clone())),
             };
             files.insert(name.clone(), text);
         }
@@ -1144,6 +1155,27 @@ impl Round<'_> {
         }
         self.program.areas = areas::fit(&self.listed, &self.tree)?;
         self.fitted = head;
+        self.lacks()
+    }
+
+    /// What areas lack, for status. Nobody looks at one that was left out, and one that has its
+    /// files again can be busy for hours. One that the program does not name lacks nothing.
+    fn lacks(&mut self) -> Result<()> {
+        let areas = self.progress.areas.iter();
+        let look = areas.filter(|(id, t)| t.missing.is_some() || self.program.area(id).is_none());
+        for id in look.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            let fits = self.program.area(&id);
+            let left_out = fits.is_none();
+            let lacks = match fits.or_else(|| self.listed.iter().find(|area| area.id == id)) {
+                Some(area) => self.source(area)?.err(),
+                None => None,
+            };
+            let track = self.progress.areas.entry(id).or_default();
+            // What an area of the program lacks now is told when it is its turn.
+            if left_out || track.missing != lacks {
+                track.missing = lacks.filter(|_| left_out);
+            }
+        }
         Ok(())
     }
 
@@ -1296,7 +1328,7 @@ impl Round<'_> {
             let missing = source.as_ref().err().cloned();
             if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
                 let id = &area.id;
-                eprintln!("area {id} waits for a file that the project does not have: {name}");
+                eprintln!("area {id} waits for {name}, which the project does not have");
             }
             track.missing = missing;
             let Ok(source) = source else {
@@ -1658,15 +1690,33 @@ impl Round<'_> {
             .is_some_and(|w| self.pool.resources.contains_key(w))
     }
 
-    /// Who may judge what this worker wrote.
+    /// Who may judge what this worker wrote, if the project may be shown to them.
     fn judges(&self, writer: &Option<String>) -> Vec<String> {
         // It can have left the pool since. Then nobody is known to be on another account.
         let writer = writer.as_ref().and_then(|w| self.pool.resources.get(w));
         let named = &self.program.judges;
         let may = solo(self.pool).filter(|(id, r)| {
-            writer.is_some_and(|w| r.group != w.group) && (named.is_empty() || named.contains(id))
+            writer.is_some_and(|w| r.group != w.group)
+                && (named.is_empty() || named.contains(id))
+                // More than a review is granted.
+                && r.units <= 2
         });
         may.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Those of them who may read the project. An account that is shared may only if everybody
+    /// can. None if that is all there is, and GitHub does not say now whether everybody can.
+    fn readers(&self, judges: Vec<String>) -> Option<Vec<String>> {
+        let shared = |id: &String| self.pool.groups[&self.pool.resources[id].group].shared;
+        if !judges.iter().any(shared) {
+            return Some(judges);
+        }
+        let open = Source::of(&self.tree.dir).visible();
+        let may = judges
+            .into_iter()
+            .filter(|id| open == Some(true) || !shared(id));
+        let may: Vec<_> = may.collect();
+        (open.is_some() || !may.is_empty()).then_some(may)
     }
 
     /// Those whose last calls did not end before they had read anything.
@@ -1736,7 +1786,7 @@ impl Round<'_> {
             return self.save();
         }
         let change = change.clone();
-        let judges = self.judges(&change.by);
+        let judges = self.readers(self.judges(&change.by)).unwrap_or_default();
         if judges.is_empty() {
             self.progress.log[index].turn(State::Refused);
             self.progress.log[index].why = Some(NOBODY.into());
@@ -2447,6 +2497,41 @@ fn blocked_context(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Va
         .map(context_rows)
 }
 
+/// The log says what a job is for until the loop looks again, which can be hours later.
+/// Nobody works on one that has ended.
+fn tell_ended(report: &mut Value, q: &Queue, progress: &Progress) {
+    let phases = [State::Writing, State::Judging];
+    let open = || progress.log.iter().filter(|c| phases.contains(&c.state));
+    // Like the look at blocked ones, this one reads only so many.
+    let Some(rows) = report["open"]
+        .as_array_mut()
+        .filter(|_| open().count() <= 32)
+    else {
+        return;
+    };
+    for change in open() {
+        let judging = change.state == State::Judging;
+        let job = if judging {
+            change.judge.as_ref()
+        } else {
+            Some(&change.job)
+        };
+        let entry = job.and_then(|job| q.get(job).ok());
+        let Some(entry) = entry.filter(|entry| entry.status.finished()) else {
+            continue;
+        };
+        if let Some(row) = rows.iter_mut().find(|row| row["job"] == *change.job) {
+            row["state"] = json!("ended");
+            row["queue_status"] = json!(entry.status);
+            row["why"] = json!(match entry.status {
+                _ if judging => "Its review is over and waits for the loop.",
+                Status::Verified => "It is written and waits for the loop.",
+                _ => "Its job ended without a change and waits for the loop.",
+            });
+        }
+    }
+}
+
 fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool: &Pool) {
     let rows = blocked_routes(q, progress, pool);
     // The improvement phase is still writing, but it is not an active writer.
@@ -2503,7 +2588,9 @@ fn view(
 ) -> Result<Value> {
     let log = &progress.log;
     let past = |s: State| progress.past.get(&s).map_or(0, |(n, _)| *n);
-    let count = |s: State| past(s) + log.iter().filter(|c| c.state == s).count();
+    let ended = |c: &&Change, s: State| c.state == s && !c.undone();
+    let count = |s: State| past(s) + log.iter().filter(|c| ended(c, s)).count();
+    let undone = progress.undone + log.iter().filter(|c| c.undone()).count();
     let lines = log.iter().filter_map(|c| c.lines);
     let lines = lines.chain(progress.past.values().map(|(_, lines)| *lines));
     let mut recent: Vec<_> = log.iter().filter(|c| !c.state.open()).collect();
@@ -2572,11 +2659,11 @@ fn view(
         "waiting":waiting(dir, progress)?,
         "landed":count(State::Landed), "refused":count(State::Refused),
         "nothing":count(State::Nothing), "broke":count(State::Broke),
-        "overtaken":count(State::Overtaken), "granted_units":progress.granted,
+        "overtaken":count(State::Overtaken), "taken_back":undone, "granted_units":progress.granted,
         "lines":lines.sum::<i64>(),
         "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min(),
             "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
-        "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty.len()},
+        "faults":{"found":progress.faults.0, "repaired":progress.faults.1.saturating_sub(undone), "open":faulty.len()},
         "open_faults":faulty,
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "nothing_because":reasons.iter().map(|(why, changes)| json!({"changes":changes, "why":why})).collect::<Vec<_>>(),
@@ -2594,12 +2681,19 @@ fn view(
             let changes = log.iter().filter(|c| c.state == state);
             report[key] = changes.map(row).collect();
         }
-        report["areas"] = progress.areas.iter().map(|(id, t)| json!({
-            "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
-            "landed":log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
-            "closed":log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
-            "missing":t.missing, "resting":resting(t),
-        })).collect();
+        let own: Vec<_> = log.iter().filter(|c| !c.undone()).collect();
+        report["areas"] = progress
+            .areas
+            .iter()
+            .map(|(id, t)| {
+                json!({
+                    "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
+                    "landed":own.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
+                    "closed":own.iter().filter(|c| c.area == *id && !c.state.open()).count(),
+                    "missing":t.missing, "resting":resting(t),
+                })
+            })
+            .collect();
         if let Some(rows) = report["areas"].as_array_mut() {
             for (row, (_, t)) in rows.iter_mut().zip(&progress.areas) {
                 if let Some(failing) = &t.failing {
@@ -2905,6 +2999,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let mut progress = load(&dir)?;
             keep_reasons(&mut progress, &Queue::new(state));
             let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
+            tell_ended(&mut out, &Queue::new(state), &progress);
             tell_blocked_context(&mut out, &Queue::new(state), &progress, pool);
             if progress.serial == 0 && out["running"] == false && out["paused"] == false {
                 out["summary"] = json!(FIRST);
@@ -2974,6 +3069,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     tree.hosts = crate::fleet::checkers(pool);
     tree.follow(&repo)?;
     let listed = program.areas.clone();
+    if !opts.plan {
+        // From here on it hears an idea for any of them, also while it is paused.
+        for area in &listed {
+            progress.areas.entry(area.id.clone()).or_default();
+        }
+    }
     let mut p = Round {
         q: &queue,
         pool,
@@ -3193,7 +3294,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                     moved |= ship::drain(&p.dir, &mut p.progress, &mut watch);
                 }
             } else {
-                moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
+                moved |= ship::step(
+                    p.q,
+                    &p.program,
+                    &p.tree,
+                    &p.dir,
+                    &mut p.progress,
+                    &mut watch,
+                );
                 p.tree.elsewhere = ship::checked(&p.program, &p.progress);
             }
         }
@@ -3231,8 +3339,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             |c: &Change| !c.state.open() && !c.unread() && !look::faulty(log, c) && c.lot.is_none();
         if old.iter().all(ended) {
             for change in p.progress.log.drain(..old.len()) {
+                let undone = usize::from(change.undone());
+                p.progress.undone += undone;
                 let (count, lines) = p.progress.past.entry(change.state).or_default();
-                *count += 1;
+                *count += 1 - undone;
                 *lines += change.lines.unwrap_or(0);
             }
         }

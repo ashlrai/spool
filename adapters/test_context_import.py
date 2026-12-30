@@ -161,6 +161,17 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
         self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
 
+    def test_duplicate_conversation_id_suggests_a_file_with_one_match(self):
+        other = self.root / "conversations-002.json"
+        row = conversation()
+        other.write_bytes(converter.encode([row, dict(row, current_node="branch")]))
+        args = self.args("chatgpt", other, *SCOPE)
+        reason = "duplicate_conversation_id_use_file_with_one_match"
+        with self.assertRaisesRegex(converter.Refused, reason):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertEqual(self.write(self.args("chatgpt", self.chat, *SCOPE))["text"], ANS)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
@@ -853,6 +864,50 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
             converter.safe_text("ghijklmnopqrstuvwxyz0123456789" * 2)
 
+    def test_joiners_of_emoji_and_words_are_kept(self):
+        # A joined emoji, Persian with its usual joiner and a word with a place to break it.
+        for value in ("Ask the \U0001f469\u200d\U0001f4bb first.",
+                      "\u0646\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u06cc\u0645", "Donau\u00addampf"):
+            self.note.write_text(value, encoding="utf-8")
+            with self.subTest(value=ascii(value)):
+                result = self.convert(*self.args("markdown", self.note))
+                self.assertEqual(result["memories"][0]["bytes"], len(value.encode()))
+        for c in ("\u200b", "\u200e", "\u2060", "\u2066", "\ufeff", "\U000e0041"):
+            with self.subTest(c=ascii(c)), self.assertRaisesRegex(converter.Refused, "control_characters"):
+                converter.safe_text("Keep" + c + " it")
+        with self.assertRaisesRegex(converter.Refused, "select_nonempty_note"):
+            converter.safe_text("\u200d \u00ad")
+
+    def test_a_joiner_does_not_hide_a_secret(self):
+        for c in ("\u200c", "\u200d", "\u00ad"):
+            for secret in ("sk-proj-PRI%sVATE_abcdefghj01234", "pass%sword: PRIVATE", "%ssk-proj-PRIVATE_abcdefghj01234",
+                           "x%ssk-proj-PRIVATE_abcdefghj01234", "A1b2C3d4E5f6G7h8%sI9j0K1l2M3n4O5p6Q7r8"):
+                with self.subTest(c=ascii(c), secret=secret), \
+                        self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                    converter.safe_text("Note " + secret % c)
+
+    def test_a_long_path_is_no_secret(self):
+        for path in ("src/components/dashboard/analytics/WeeklyRevenueChart2.tsx",
+                     "/srv/web/tests/e2e/dashboard/analytics_page/weekly-revenue-2.spec.ts",
+                     "https://example.com/acme/shop/blob/main/db/migrations/20261230_add_weekly_revenue.sql"):
+            with self.subTest(path=path):
+                converter.safe_text("Edit " + path + " first.")
+
+    def test_a_key_with_a_slash_is_still_refused(self):
+        for secret in ("mAdeXUpnKEYS/N7OTREAL/bOxTsiNAEXAMPLEONLY",
+                       "A1b2C3d4E5f6G7h8I9j0/K1l2M3n4O5p6Q7r8",
+                       "A1b2C3d4E5f6+G7h8I9j0/K1l2M3n4O5p6Q7r8==",
+                       "abcdefgh/ijklmnop/qrstuvwx/12345678+abcdef=",
+                       # The words around a key do not make it one of them.
+                       "src/components/dashboard/analytics/A1b2C3d4E5f6G7h8I9j0",
+                       "/hooks/T0A1B2C3D4/B5E6F7G8H9/A1b2C3d4E5f6G7h8I9j0",
+                       "docs/a1b2c3d4e5f6g7h8/weekly_revenue_chart",
+                       "/account/recover/A1B2C-D3E4F-G5H6I-J7K8L",
+                       # Neither do slashes around something that is too long by itself.
+                       "docs/abcdefghij-klmnopqrst-uvwxyzabcd-12345678/chart"):
+            with self.subTest(secret=secret), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                converter.safe_text("Use " + secret + " first.")
+
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
@@ -888,6 +943,15 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
             self.convert(*args)
         self.assertEqual(self.write([*args, "--lines", "4-4"])["text"], ANS)
+
+    def test_bold_italic_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        answer = "***Assistant***: " + ANS
+        self.note.write_text("***User***: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
     def test_speaker_headings_with_closing_marks_require_one_answer(self):
         args = self.args("markdown", self.note)

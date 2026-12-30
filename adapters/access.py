@@ -125,22 +125,30 @@ def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
-    program = name + (".exe" if WINDOWS else "")
-    shims = (name + ".cmd", name + ".bat") if WINDOWS else ()
+    aliases = ("agy", "antigravity") if name == "agy" else (name,)
+    suffix = ".exe" if WINDOWS else ""
+    blocked = set()
     for parent in SEARCH:
         listed = entries(parent) if entries else None
         if listed is not None and not listed:
             continue
-        if listed is None or program in listed:
-            candidate = parent / program
-            # Path.is_file can raise on an unreadable PATH entry and end the search.
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                return candidate
-        if shims and any((listed is None or shim in listed)
-                         and os.path.isfile(parent / shim) for shim in shims):
+        for alias in aliases:
+            if alias in blocked:
+                continue
+            program = alias + suffix
+            if listed is None or program in listed:
+                candidate = parent / program
+                # Path.is_file can raise on an unreadable PATH entry and end the search.
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                    return candidate
+            shims = (alias + ".cmd", alias + ".bat") if WINDOWS else ()
+            if shims and any((listed is None or shim in listed)
+                             and os.path.isfile(parent / shim) for shim in shims):
+                blocked.add(alias)
+        if len(blocked) == len(aliases):
             raise Unavailable()
-    if name == "agy":
-        return executable("antigravity")
+    if blocked:
+        raise Unavailable()
     return None
 
 

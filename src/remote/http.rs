@@ -84,8 +84,7 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
     let head = std::str::from_utf8(head).map_err(|_| 400u16)?;
     let mut lines = head.split("\r\n");
     let mut words = lines.next().unwrap_or("").split(' ');
-    // A proxy passes a request on with the older version unless it is told otherwise.
-    let (Some(method), Some(target), Some("HTTP/1.1" | "HTTP/1.0"), None) =
+    let (Some(method), Some(target), Some("HTTP/1.1"), None) =
         (words.next(), words.next(), words.next(), words.next())
     else {
         return Err(400);
@@ -203,10 +202,6 @@ mod tests {
         assert_eq!(get.host, "mac.example.ts.net");
         assert_eq!(get.bearer.as_deref(), Some("abc"));
         assert!(!get.forwarded && get.login.is_some());
-        // As nginx passes it on.
-        let old =
-            "GET /api/state HTTP/1.0\r\nHost: a\r\nX-Forwarded-For: 192.0.2.1\r\nConnection: close";
-        assert!(ok(old).0.forwarded);
         let post = "POST /api/note HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\n";
         assert_eq!(ok(&format!("{post}Content-Length: 12")).1, 12);
 
@@ -214,8 +209,7 @@ mod tests {
         let get = "GET / HTTP/1.1\r\nHost: a\r\n";
         for (head, status) in [
             ("GET / HTTP/1.1\r\n".to_owned() + "Accept: a", 400),
-            ("GET / HTTP/1.0\r\nAccept: a".into(), 400),
-            ("GET / HTTP/0.9\r\nHost: a".into(), 400),
+            ("GET / HTTP/1.0\r\nHost: a".into(), 400),
             ("GET  / HTTP/1.1\r\nHost: a".into(), 400),
             ("GET http://a/ HTTP/1.1\r\nHost: a".into(), 400),
             ("DELETE / HTTP/1.1\r\nHost: a".into(), 405),

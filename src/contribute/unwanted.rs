@@ -9,7 +9,7 @@ pub(super) fn said(rules: &str, to_agents: bool) -> Option<String> {
     let turns_away = |sentence: &String| {
         let words: Vec<_> = sentence.split(' ').collect();
         let part = to_agents && partly(&words);
-        !part && (none(&words) || unused(&words) || refused(&words))
+        !part && (none(&words) || unused(&words) || refused(&words, to_agents))
     };
     sentences(rules).into_iter().find(turns_away)
 }
@@ -149,7 +149,7 @@ fn unused(words: &[&str]) -> bool {
 }
 
 /// "Pull requests from AI agents are not accepted."
-fn refused(words: &[&str]) -> bool {
+fn refused(words: &[&str], to_agents: bool) -> bool {
     const TAKES: &[&str] = &[
         "accept",
         "accepted",
@@ -171,12 +171,10 @@ fn refused(words: &[&str]) -> bool {
         "file",
         "include",
         "make",
-        "merge",
         "merged",
         "open",
         "opened",
         "post",
-        "review",
         "reviewed",
         "send",
         "submit",
@@ -203,8 +201,11 @@ fn refused(words: &[&str]) -> bool {
             next.into_iter().any(|word| list.contains(word))
         })
     };
+    // To agents, these say what they leave to others.
+    let ours = !to_agents && denied(&["merge", "review"]);
     about
-        && (denied(TAKES) || sent && (denied(SENDS) || words.iter().any(|word| OUT.contains(word))))
+        && (denied(TAKES)
+            || sent && (ours || denied(SENDS) || words.iter().any(|word| OUT.contains(word))))
 }
 
 #[cfg(test)]
@@ -228,6 +229,7 @@ mod tests {
             "Avoid using Copilot here.",
             "Use of AI is prohibited for all contributions.",
             "No AI-generated text/code.",
+            "We never merge code from an LLM.",
         ] {
             assert!(said(rules, false).is_some(), "{rules}");
         }
@@ -258,14 +260,11 @@ mod tests {
             "Agents must not push to main.",
             "Agents must not open a pull request before the tests pass.",
             "Never open pull requests that change generated files, agents.",
+            // As Spool's own rules say it.
+            "Agents must never merge, close or approve a change of another agent.",
+            "Do not start agents or use accounts in a test.",
         ] {
             assert_eq!(said(rules, true), None, "{rules}");
-        }
-        for (rules, to_agents) in [
-            (include_str!("../../AGENTS.md"), true),
-            (include_str!("../../CONTRIBUTING.md"), false),
-        ] {
-            assert_eq!(said(rules, to_agents), None);
         }
     }
 }

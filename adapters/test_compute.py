@@ -302,6 +302,17 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(result, [dict(name="Ollama", memory_bytes=10 * m.GIB, cpu_ms=10000),
                                   dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=2000)])
 
+    def test_running_checks_repeated_commands_once_and_keeps_each_reading(self):
+        text = b"524288 00:00:01 ollama serve\n1048576 00:00:02 ollama serve\n" * 10
+        text += b"1024 00:00:03 grep ollama\n" * 20
+        text += b"1048576 00:00:04 vllm serve\n"
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "SERVER", wraps=m.SERVER) as server:
+            rows = list(m.running())
+        self.assertEqual(server.match.call_count, 3)
+        expected = [(m.GIB // 2, 1.0, "ollama serve"), (m.GIB, 2.0, "ollama serve")] * 10
+        self.assertEqual(rows, expected + [(m.GIB, 4.0, "vllm serve")])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"
@@ -812,6 +823,11 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual({call.args[0] for call in read.call_args_list}, set(files))
         self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
         self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
+
+    def test_linux_swap_counters_must_fit_in_64_bits_as_bytes(self):
+        limit = (2**64 - 1) // 4096
+        raw = f"pswpin {limit}\npswpout {limit + 1}\n"
+        self.assertEqual(m.linux_counters(raw, ("pswpin", "pswpout"), [], 4096), [limit * 4096, None])
 
     def test_linux_swap_counters_skip_unrelated_rows_before_splitting(self):
         splits = []
@@ -1590,7 +1606,7 @@ class ComputeTests(unittest.TestCase):
             )
 
     def test_linux_uses_the_ram_fallback_when_memtotal_is_too_large(self):
-        for total in ("9" * 400, str(2**64), "9" * 5000):
+        for total in (str(2**64 // 1024), "9" * 400, str(2**64), "9" * 5000):
             host = Fixture()
             host.memory = m.Linux.__new__(m.Linux).memory
             files = {"meminfo": f"MemTotal: {total} kB\nMemAvailable: 0 kB\n", "pressure/memory": ""}
@@ -1820,6 +1836,11 @@ class ComputeTests(unittest.TestCase):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
 
+    def test_label_drops_device_and_machine_names(self):
+        for key in ("Device Name", "device_name", "MachineName", "machine-name"):
+            self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
+        self.assertEqual(m.label("Model X"), "Model X")
+
     def test_label_drops_asset_tags_with_or_without_a_separator(self):
         for key in ("AssetTag", "Asset Tag", "asset_tag", "asset-tag"):
             self.assertIsNone(m.label(f"Model X ({key}: IT-2048)"), key)
@@ -1843,3 +1864,14 @@ class ComputeTests(unittest.TestCase):
         raw = "some avg10=bad avg60=0.00\nfull avg10=2.50 avg60=0.00\n"
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
+
+    def test_linux_cpu_counters_must_fit_in_64_bits(self):
+        limit = 2**64 - 1
+        self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
+        self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))
+
+    def test_linux_cpu_rejects_oversized_counters_before_conversion(self):
+        counter = "9" * 4301
+        with patch.object(m, "int", wraps=int, create=True) as number:
+            self.assertIsNone(m.linux_cpu(f"cpu {counter} 0 0 0"))
+        number.assert_not_called()
