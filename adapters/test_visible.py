@@ -943,6 +943,33 @@ if (list.reduce((n, table) => n + table.reads, 0) !== 2) process.exit(5);
 """
         self.node(harness, body)
 
+    def test_hidden_tables_skip_cell_visibility_checks(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+let checks = 0;
+function project() {
+    const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
+    const makeTable = () => ({table:true,
+      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell), getAttribute:()=>null}]},
+      tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+          getAttribute:()=>null, querySelector:()=>null}]}],
+      closest:()=>null, querySelector:()=>null, getAttribute:()=>null
+    });
+    const visible = el => { checks++; return !el.table; };
+    const text = item => item.value;
+    const rows = [], accounts = [];
+    const list = [];
+    for (let i = 0; i < 20; i++) list.push(makeTable());
+    const document = {querySelectorAll:s => s === "table" ? list : []};
+    BODY
+    return rows;
+}
+if (project() !== "") process.exit(1);
+if (checks !== 20) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_account_buttons_share_the_pagination_scan(self):
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         body = body.replace("ACCOUNT_CHECK", visible._BUTTONS)

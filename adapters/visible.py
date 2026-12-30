@@ -175,7 +175,7 @@ _TABLE = r"""
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
-            inColumn(headerRows[0], 1) && headers.every(plain) && visible(table);
+            inColumn(headerRows[0], 1) && visible(table) && headers.every(plain);
     };
     let table;
     for (const candidate of document.querySelectorAll('table')) {
