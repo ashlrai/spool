@@ -208,6 +208,44 @@ mod tests {
     }
 
     #[test]
+    fn final_hour_opens_more_places_before_usage_expires() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let (p, at) = (pool(3), now());
+        let end = at + HOUR / 2;
+        let lost = ["plan", "key", "own"].map(|id| (id.to_owned(), end)).into();
+        let mut l = Ledger::default();
+        assert!(look(&p, state, &mut l, &lost)?);
+        assert_eq!(places(&l, &p, "plan", at), 6);
+        assert_eq!(places(&l, &p, "key", at), 3);
+        assert_eq!(places(&l, &p, "own", at), 3);
+        assert_eq!(places(&l, &p, "plan", end), 3);
+        assert!(!look(&p, state, &mut l, &lost)?);
+
+        change(state, |l| {
+            busy(l, 6);
+            refused(l, &p, "plan", None, at);
+            Ok(())
+        })?;
+        let mut l = Ledger::load(state)?;
+        assert_eq!(places(&l, &p, "plan", at), 5);
+        assert!(!look(&p, state, &mut l, &lost)?);
+        assert_eq!(places(&l, &p, "plan", at), 5);
+
+        let mut l = Ledger::default();
+        let later = BTreeMap::from([("plan".to_owned(), at + 2 * HOUR)]);
+        l.extra = plan(&l.extra, &p, &later, at);
+        assert_eq!(places(&l, &p, "plan", at), 4);
+        l.extra = plan(&l.extra, &p, &later, at + HOUR);
+        assert_eq!(places(&l, &p, "plan", at + HOUR), 6);
+
+        let wide = pool(10);
+        l.extra = plan(&Map::new(), &wide, &lost, at);
+        assert_eq!(places(&l, &wide, "plan", at), 14);
+        Ok(())
+    }
+
+    #[test]
     fn after_too_many_calls_there_is_one_fewer_and_never_none() {
         let (pool, at) = (pool(2), 1_000_000);
         let lost = BTreeMap::from([("plan".to_owned(), at + 24 * HOUR)]);
