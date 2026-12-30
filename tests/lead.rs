@@ -3930,8 +3930,8 @@ fn one_turn_can_have_another_model_of_the_account_on_its_own_limit() {
                 {"worker":"primary","pick":{"model":"opus"},"usual":true,"effort":"medium"},
                 {"worker":"primary","pick":{"model":"opus","effort":"max"},"effort":"max"}]},
             {"name":"Fable 5.2","mark":"claude","window":"fable","ways":[
-                {"worker":"primary","pick":{"model":"fable"},"usual":true},
                 {"worker":"primary","pick":{"model":"fable","effort":"low"},"effort":"low"},
+                {"worker":"primary","pick":{"model":"fable"},"usual":true,"effort":"medium"},
                 {"worker":"primary","pick":{"model":"fable","effort":"max"},"effort":"max"}]},
         ])
     );
