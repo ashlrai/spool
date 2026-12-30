@@ -2109,6 +2109,26 @@ fn what_somebody_merged_before_its_checks_passed_is_no_verified_outcome() {
 
 #[cfg(unix)]
 #[test]
+fn a_project_with_a_very_long_history_gets_its_release_too() {
+    let f = Factory::new();
+    // Only their numbers are more than Spool reads of a message.
+    let first = commit("main", "from refs/heads/main^0\n", "");
+    history(&f, &(first + &commit("main", "", "").repeat(51_999)));
+    // Git walks through them faster then.
+    f.git(&["commit-graph", "write", "--reachable"]);
+    f.connect();
+    let then = "echo $SPOOL_COMMIT >> ../../../../released";
+    f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",then]}}));
+    f.ci("SUCCESS");
+    f.round();
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["due"], Value::Null, "{done}");
+    let merged = f.git(&["rev-parse", "origin/main"]);
+    f.until("released", json!(merged));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
     let f = on_github();
     let then = "echo $SPOOL_COMMIT >> ../../../../released";
