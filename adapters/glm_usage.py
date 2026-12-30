@@ -386,7 +386,7 @@ def observe(argv):
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:
-            stdin = sys.stdin
+            stdin = sys.stdin.buffer
             if stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
             else:
@@ -396,7 +396,7 @@ def observe(argv):
                 else:
                     require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
                     try:
-                        read = stdin.buffer.read
+                        read = stdin.read
                         raw = background(lambda: read(MAX_BYTES + 1)).result(timeout=10)
                     except FutureTimeout:
                         # An idle pipe must not hold the one-shot process open, as with --fetch.

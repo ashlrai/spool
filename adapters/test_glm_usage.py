@@ -48,6 +48,8 @@ class GlmTests(unittest.TestCase):
         stdin_fd = os.open(os.devnull, os.O_RDONLY)  # Not a file.
         self.addCleanup(os.close, stdin_fd)
         self.stdin.fileno.return_value = stdin_fd
+        self.stdin.buffer.isatty = self.stdin.isatty
+        self.stdin.buffer.fileno = self.stdin.fileno
         self.tls = self.mock("glm_usage.ssl.SSLContext")
         self.https = self.mock("glm_usage.http.client.HTTPSConnection")
         self.connection = self.https.return_value
@@ -1143,6 +1145,12 @@ class GlmTests(unittest.TestCase):
             for args in ((), ("--summary",), MAPS):
                 with self.subTest(args=args):
                     self.invoke(envelope(SHORT, WEEK), *args, reason="saved file")
+        self.stdin.buffer.read.assert_not_called()
+
+    def test_saved_file_in_stdin_buffer_is_refused_before_reading(self):
+        with tempfile.TemporaryFile() as saved:
+            self.stdin.buffer.fileno = saved.fileno
+            self.invoke(envelope(SHORT, WEEK), *MAPS, reason="saved file")
         self.stdin.buffer.read.assert_not_called()
 
     def test_saved_file_detection_does_not_stat_the_descriptor_as_a_path(self):
