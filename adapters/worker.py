@@ -399,8 +399,12 @@ class Steps:
     def flush(self):
         if self.on and self.recount and (used := self.used()) != self.said:
             self.said = used
-            while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
-                used = used[:-1]
+            size = 0
+            for at, row in enumerate(used):
+                size += len(json.dumps(row)) + 2  # The brackets for the first row, comma and space thereafter.
+                if size > 1000:  # The engine drops a longer line.
+                    used = used[:at]
+                    break
             self.write({"used": used})
         self.recount = False
         changed, self.changed = self.changed, []
