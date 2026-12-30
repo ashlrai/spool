@@ -534,7 +534,8 @@ Nothing below belongs in git.
 
 | Variable | Used by |
 | --- | --- |
-| `DATABASE_URL` | Supabase pooled Postgres URL |
+| `DATABASE_URL` | Supabase pooled Postgres URL. Any other Postgres works too |
+| `DATABASE_CA` | the certificate to trust, as text, where the database has an authority of its own. Supabase does: **Download certificate** in its database settings |
 | `GITHUB_CLIENT_ID` | GitHub OAuth app |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth app |
 | `SESSION_SECRET` | mixed into session hashing |
