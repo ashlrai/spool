@@ -199,6 +199,10 @@ pub struct Program {
     aim: String,
     #[schemars(length(min = 1, max = 256))]
     areas: Vec<Area>,
+    /// Branch on origin to open a pull request against for each tested repair of a vulnerable
+    /// package, in every project of the repository. The keys below do that for a single area.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repair_prs: Option<String>,
     /// Area allowed to propose tested repairs to the root npm pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     npm_repairs: Option<String>,
