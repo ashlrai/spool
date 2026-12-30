@@ -356,8 +356,8 @@ class Native:
                         child.stdin.write(body)
                     raw = child.stdout.read(OUTPUT_LIMIT + 1)
                     if len(raw) <= OUTPUT_LIMIT:
-                        output.append(raw if child.wait(timeout=1) == 0 else None)
-            except (OSError, subprocess.TimeoutExpired):
+                        output.append(raw if child.wait() == 0 else None)
+            except OSError:
                 pass
 
         thread = threading.Thread(target=exchange, daemon=True)

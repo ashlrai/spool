@@ -661,6 +661,25 @@ print(json.dumps(packet))
             self.assertTrue(packet["result"]["isError"])
             self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
 
+    def test_handoff_can_finish_after_stdout_closes(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        receipt = dict(version=1, pool_sha256=SCOPE, agent="alice", revision=2, enabled=True, share_all=True)
+
+        def wait(timeout=None):
+            if timeout is not None and timeout < 2:
+                raise subprocess.TimeoutExpired("spool", timeout)
+            return 0
+
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = m.encode(receipt)
+            child.wait.side_effect = wait
+            child.poll.return_value = 0
+            [reply] = self.exchange(call(1, "send", id="x", to="bob", text="hi"), structured=True)
+        self.assertFalse(reply["result"]["isError"])
+        self.assertEqual(reply["result"]["structuredContent"], {"ok": True, "revision": 2})
+
     def test_slow_reads_say_to_try_again_and_slow_writes_stay_unconfirmed(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))
