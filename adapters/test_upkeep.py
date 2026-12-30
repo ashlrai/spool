@@ -913,6 +913,17 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual((row["current"], row["available"], row["state"]), ("1.0.0", "1.2.0", "manual"))
         self.assertEqual(row["detail"], "use_vendor_updater")
 
+    def test_feed_version_checks_each_distinct_label_once(self):
+        item = b'<item shortVersionString="1.10.0" version="bad"><version> 1.10.0 </version></item>'
+        raw = b'<rss><item version="1.9"/>' + item * 30 + b'<item version="1.10"/></rss>'
+        with (
+            patch.object(u, "version", wraps=u.version) as check,
+            patch.object(u, "number", wraps=u.number) as convert,
+        ):
+            self.assertEqual(u.feed_version("devin-desktop", raw), "1.10.0")
+        self.assertEqual(check.call_count, 4)
+        self.assertEqual(convert.call_count, 3)
+
     def test_cursor_reads_the_update_feed_named_in_its_bundle(self):
         app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
         resources = app / "Contents/Resources"
