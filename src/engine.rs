@@ -10,7 +10,10 @@ use crate::{
     },
     outcomes::Costs,
     pace,
-    queue::{Queue, notes::Note},
+    queue::{
+        Queue,
+        notes::{MAX_NOTES, Note},
+    },
     rests, sandbox, sign_ins,
     spec::*,
     store::*,
@@ -1786,8 +1789,13 @@ impl Engine<'_> {
             };
             match result {
                 Outcome::Asked(question) => {
-                    // Waiting makes no sense if nothing is left for the next call.
-                    let left = rec.units + units <= u64::from(self.mission.budget);
+                    // Waiting makes no sense if nothing is left for the next call, or no
+                    // place for the answer.
+                    let full = |(queue, job): (&Queue, &str)| {
+                        queue.notes(job).is_ok_and(|all| all.len() >= MAX_NOTES)
+                    };
+                    let left = rec.units + units <= u64::from(self.mission.budget)
+                        && !queue.zip(job.as_deref()).is_some_and(full);
                     let put = job
                         .as_deref()
                         .filter(|_| !self.mission.background_answer())

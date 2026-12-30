@@ -1369,9 +1369,15 @@ fn job_view(state: &Path, pool: &Path, job: &str) -> Result<(Mission, Value)> {
 ///
 /// The answer to a persistent agent leaves this computer. So its question has a turn of
 /// its own, where nothing of any job is known.
-pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value> {
+pub(crate) fn ask_agents(
+    pool: &Pool,
+    state: &Path,
+    path: &Path,
+    due: &[(String, inbox::Question)],
+) -> Result<Value> {
     let _guard = lock(&state.join("asks.lock"))?;
-    let open = inbox::open_asks(state)?;
+    let mut open = inbox::open_asks(state)?;
+    open.retain(|(id, _)| due.iter().any(|(due, _)| due == id));
     ensure!(!open.is_empty(), "nothing asks");
     let (away, here): (Vec<_>, Vec<_>) = open.into_iter().partition(|(_, q)| q.mate.is_some());
     let turns = away.into_iter().map(|one| vec![one]).chain([here]);

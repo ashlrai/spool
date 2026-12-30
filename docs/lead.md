@@ -252,7 +252,9 @@ money, accounts, keys, people outside, direction, and what nobody can take back.
 It is one decision in the leader's own words, with what it would do and up to
 three choices, and never the raw text of the agent.
 
-If no leader could answer after three tries, the agent decides itself, as before.
+If no leader could answer a question after three tries, the agent decides itself, as
+before. What the leader itself asks with "Ask the operator:", and what a teammate sends
+to the operator, comes to you.
 When nothing waits, Home says so in one line and shows what came out since the
 person left, with what the leader decided below it and **Undo**. Undo asks the
 person the question and tells the job that the answer no longer holds.

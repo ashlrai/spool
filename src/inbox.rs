@@ -116,8 +116,6 @@ const FAILED: &str = "failed";
 const REVIEW: &str = "review";
 const QUESTION: &str = "question";
 const DECISION: &str = "decision";
-/// Tries of the leader to answer what agents ask, while a shift runs all-in.
-const ASKS: &str = "asks";
 const CLOSED: &str = "closed";
 const SCRIPT: &str = "script";
 const PAGE: &str = "page";
@@ -663,8 +661,16 @@ impl Book {
 
     /// Whether Spool still takes care of it without a person.
     fn covers(&self, entry: &Entry) -> bool {
-        if entry.kind == QUESTION && self.questions.get(&entry.id).is_some_and(|q| q.person) {
-            return false;
+        if entry.kind == QUESTION {
+            // With all-in the leader answers. It hears of no message to the operator, and
+            // it does not answer itself.
+            let person = match self.questions.get(&entry.id) {
+                Some(q) => q.person || self.all_in && q.from == lead::LEADER,
+                None => self.all_in,
+            };
+            if person {
+                return false;
+            }
         }
         self.owns(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
     }
@@ -1201,40 +1207,50 @@ fn mates(pool: &Pool, state: &Path) -> Result<()> {
     })
 }
 
-/// One leader turn for all open questions, or the agent decides after three tries.
+/// One leader turn for the open questions, or the agent decides after three tries. Each
+/// question has its own three, so what went wrong with one takes none from the next.
 fn answer_asks(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     mates(pool, state)?;
-    let open = open_asks(state)?;
-    if open.is_empty() {
+    let book = Book::load(state)?;
+    let mut due = open_asks(state)?;
+    due.retain(|(id, _)| {
+        let (count, last) = book.tried(id);
+        PAUSES.get(count).is_none_or(|pause| now() >= last + pause)
+    });
+    if due.is_empty() {
         return Ok(());
     }
-    let book = Book::load(state)?;
-    let (count, last) = book.tried(ASKS);
-    if count >= PAUSES.len() {
-        return decide_asks(state, path, &open);
-    }
-    if now() < last + PAUSES[count] {
+    let (over, ask): (Vec<_>, Vec<_>) = due
+        .into_iter()
+        .partition(|(id, _)| book.tried(id).0 >= PAUSES.len());
+    decide_asks(state, path, &over)?;
+    if ask.is_empty() {
         return Ok(());
     }
     Book::edit(state, |book| {
-        Ok(book.tries.insert(ASKS.into(), (count + 1, now())))
-    })?;
-    match lead::ask_agents(pool, state, path) {
-        Ok(_) => {
-            let left = open_asks(state)?;
-            if left.is_empty() {
-                Book::edit(state, |book| {
-                    book.tries.remove(ASKS);
-                    Ok(())
-                })?;
-            } else if count + 1 >= PAUSES.len() {
-                decide_asks(state, path, &left)?;
-            }
-            Ok(())
+        for (id, _) in &ask {
+            let (count, _) = book.tried(id);
+            book.tries.insert(id.clone(), (count + 1, now()));
         }
-        Err(_) if count + 1 >= PAUSES.len() => decide_asks(state, path, &open),
-        Err(_) => Ok(()),
-    }
+        Ok(())
+    })?;
+    // A turn that failed says nothing here. The next one comes later.
+    let _ = lead::ask_agents(pool, state, path, &ask);
+    let mut left = open_asks(state)?;
+    let book = Book::load(state)?;
+    left.retain(|(id, _)| {
+        ask.iter().any(|(asked, _)| asked == id) && book.tried(id).0 >= PAUSES.len()
+    });
+    decide_asks(state, path, &left)?;
+    let open = open_asks(state)?;
+    Book::edit(state, |book| {
+        for (id, _) in &ask {
+            if !open.iter().any(|(left, _)| left == id) {
+                book.tries.remove(id);
+            }
+        }
+        Ok(())
+    })
 }
 
 fn decide_asks(state: &Path, path: &Path, open: &[(String, Question)]) -> Result<()> {
@@ -1263,18 +1279,30 @@ fn decide_asks(state: &Path, path: &Path, open: &[(String, Question)]) -> Result
             let _ = pass_on(state, id, theirs(question, about));
             continue;
         }
-        let _ = answered(state, path, id, &told);
+        // What cannot reach it is a person's to settle.
+        if answered(state, path, id, &told).is_err() {
+            Book::edit(state, |book| {
+                if let Some(question) = book.questions.get_mut(id) {
+                    question.person = true;
+                }
+                Ok(())
+            })?;
+        }
     }
     Ok(())
 }
 
-/// Open questions that the leader still has to answer.
+/// Open questions that the leader still has to answer. Its own are for a person, and a job
+/// that has ended hears no answer.
 pub(crate) fn open_asks(state: &Path) -> Result<Vec<(String, Question)>> {
+    let queue = queue::Queue::new(state);
+    let hears = |job: &String| queue.get(job).is_ok_and(|entry| entry.open());
     let book = Book::load(state)?;
     Ok(book
         .questions
         .into_iter()
         .filter(|(_, q)| q.answer.is_none() && !q.person && q.passed.is_none())
+        .filter(|(_, q)| q.from != lead::LEADER && q.job.as_ref().is_none_or(hears))
         .collect())
 }
 

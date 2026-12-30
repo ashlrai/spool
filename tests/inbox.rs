@@ -55,6 +55,8 @@ if 'fleet.json' in files:
     body = dict(answer='The loop ended and is not tried again before noon.', action='none')
     if (root/'steps').exists():
         body['do'] = json.loads((root/'steps').read_text())
+    if (root/'answers').exists():
+        body['answer'] = (root/'answers').read_text(encoding='utf-8')
     print(json.dumps(dict(brief='Said.', edits={'answer.json': json.dumps(body)})))
     raise SystemExit(0)
 says = root/'says'
@@ -2470,6 +2472,89 @@ fn a_question_about_money_reaches_the_person_in_the_leaders_words() {
     assert_eq!(entry["from"], "leader");
     let shown = f.json(&["inbox"]).to_string();
     assert!(!shown.contains("May I spend money"), "{shown}");
+}
+
+/// Whether a call was a turn that answers what agents ask.
+fn asks_turns(f: &Factory) -> usize {
+    let asks = |call: &Value| call["files"].to_string().contains("questions.json");
+    f.calls().iter().filter(|call| asks(call)).count()
+}
+
+#[test]
+fn what_no_leader_answers_reaches_the_person_with_all_in_too() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    f.add("job", json!({}));
+    f.json(&["queue", "work", "--all-in"]);
+    let to = ["--from", "builder", "--to", "operator", "--id", "ask"];
+    f.say(&[&["team", "send"][..], &to].concat(), QUESTION);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.waiting(), ["question"]);
+    f.answer(&f.entry("question"), "quiet");
+    assert_eq!(f.waiting(), [""; 0]);
+
+    // The leader asks too, and it does not answer itself.
+    let asks = "Two ways are open.\n\nAsk the operator: Should version 2 drop Windows 10?";
+    fs::write(f.root().join("answers"), asks).unwrap();
+    let lead = ["lead", "--id", "lead-1", "--resource", "a", "--all-in"];
+    let request = json!({"version":1,"message":"What is next?"});
+    assert!(f.told(f.command(&lead), &request).status.success());
+    for _ in 0..2 {
+        let entry = f.entry("question");
+        assert_eq!(entry["ask"], "Should version 2 drop Windows 10?");
+        f.json(&["queue", "work", "--all-in"]);
+    }
+    assert_eq!(asks_turns(&f), 0);
+}
+
+#[test]
+fn a_question_that_failed_three_times_takes_no_try_from_the_next() {
+    let f = Factory::new(&["a"]);
+    let fails = f.root().join("fail-asks");
+    fs::write(&fails, "").unwrap();
+    let first = ["ask", "Which name?", "--from", "one"];
+    f.json(&first);
+    for _ in 0..3 {
+        f.json(&["queue", "work", "--all-in"]);
+        hurry(&f);
+    }
+    let answer = f.json(&first)["answer"].take();
+    assert!(answer.to_string().contains("Decide this yourself"));
+    fs::remove_file(&fails).unwrap();
+    let next = ["ask", "Which color?", "--from", "two"];
+    f.json(&next);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.json(&next)["answer"], "yes");
+}
+
+#[test]
+fn the_leader_gets_no_question_of_a_job_that_is_over() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    for _ in 0..2 {
+        f.json(&["queue", "work", "--all-in"]);
+    }
+    assert_eq!(f.job("name")["status"], "verified");
+    assert_eq!((asks_turns(&f), f.waiting()), (0, vec![]));
+}
+
+#[test]
+fn a_job_that_can_hear_no_more_answers_waits_for_none() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":40}));
+    let asks = |n: usize| json!({"brief":format!("Ask the operator: Which way? {n}"),"edits":{}});
+    f.says(&(0..9).map(asks).collect::<Vec<_>>());
+    for n in 0..8 {
+        f.work();
+        assert_eq!(f.job("name")["reason"], "asked", "{n}");
+        f.answer(&f.entry("question"), &format!("Take way {n}."));
+    }
+    f.work();
+    // The ninth answer goes to a new job, which has place for it.
+    assert_eq!(f.job("name")["status"], "failed");
+    f.answer(&f.entry("question"), "Take way 8.");
+    assert_eq!(f.job("name-r2")["status"], "queued");
 }
 
 #[test]
