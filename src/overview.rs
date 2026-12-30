@@ -482,6 +482,19 @@ pub fn table(data: &Value) -> String {
     if !data["windows"].as_object().unwrap().is_empty() {
         out += &format!("\n\n{}", report::table(data));
     }
+    if let Some(mates) = data["teammates"].as_object() {
+        for (name, row) in mates {
+            let issue = row["assignment"]
+                .as_u64()
+                .map(|n| format!("#{n}"))
+                .unwrap_or_else(|| "-".into());
+            let answer = row["answer"]
+                .as_str()
+                .or(row["reply"].as_str())
+                .unwrap_or("-");
+            out += &format!("\nTeammate {name}  {issue}  {answer}");
+        }
+    }
     let width = workers.keys().map(String::len).fold(12, usize::max);
     let mut rows: Vec<_> = workers.iter().collect();
     rows.sort_by_key(|(key, row)| {
@@ -513,5 +526,6 @@ pub fn table(data: &Value) -> String {
         let free = cap["free_slots"].as_u64().unwrap();
         out += &format!("\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}");
     }
-    out + &format!("\n\n{routes} eligible routes before mission checks. Funded calls can overlap.")
+    let routes = crate::trace::many(routes as u64, "eligible route");
+    out + &format!("\n\n{routes} before mission checks. Funded calls can overlap.")
 }

@@ -17,6 +17,8 @@ import './stars.test.mjs'
 import './contact.test.mjs'
 import './auth.test.mjs'
 import './cloud/schema.test.mjs'
+import './api/cloud.test.mjs'
+import './api/cloud/grants.test.mjs'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
@@ -1642,26 +1644,48 @@ describe('site pages', { concurrency: 6 }, () => {
 })
 
 // After all others, because it measures time. A phone is about four times slower than what runs this.
-describe('site speed', () => {
-  test('No task holds up the thumb', { skip: browser.browserType().name() !== 'chromium' && 'only Chromium says how long a task takes' }, async () => {
-    let longest = Infinity
-    for (let i = 0; i < 5 && longest > 50; i++) {
-      await withPage(phone, async page => {
-        const story = await page.locator('.story').evaluate(el => {
-          const height = el.offsetHeight
-          window.scrollFrom = performance.now()
-          return height
-        })
-        for (let y = 0; y < story; y += 60) {
-          await page.evaluate(top => scrollTo({ top, behavior: 'instant' }), y)
-          await wait(16)
-        }
-        // Loading the page on a busy computer can block once. Count what the thumb waits for.
-        longest = Math.min(longest, await page.evaluate(() => Math.max(0, ...[...tasks, ...observer.takeRecords()]
-          .filter(task => task.startTime >= window.scrollFrom).map(task => task.duration))))
-      }, `window.tasks = []; window.observer = new PerformanceObserver(list => tasks.push(...list.getEntries())); observer.observe({ type: 'longtask', buffered: true })`)
+describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'only Chromium says how long a task takes' }, () => {
+  const watch = `window.tasks = []; window.observer = new PerformanceObserver(list => tasks.push(...list.getEntries())); observer.observe({ type: 'longtask', buffered: true })`
+  /** The longest task while the thumb goes down that far. What else the computer does makes a task look
+   * longer than it is, so the shorter of two times counts: how long it took, and how long the page worked. */
+  const longest = async (page, height) => {
+    const client = await page.context().newCDPSession(page)
+    await client.send('Performance.enable', { timeDomain: 'threadTicks' })
+    const worked = async () => 1000 * (await client.send('Performance.getMetrics')).metrics.find(row => row.name === 'TaskDuration').value
+    // Loading the page can block once. Count what the thumb waits for.
+    await page.evaluate(() => { window.scrollFrom = performance.now() })
+    const work = [await worked()]
+    let most = 0
+    for (let y = 0; y < height; y += 60) {
+      await page.evaluate(top => scrollTo({ top, behavior: 'instant' }), y)
+      await wait(16)
+      const took = await page.evaluate(() => Math.max(0, ...[...tasks.splice(0), ...observer.takeRecords()]
+        .filter(task => task.startTime >= window.scrollFrom).map(task => task.duration)))
+      work.push(await worked())
+      // The page can hear of a task one step late.
+      most = Math.max(most, Math.min(took, work.at(-1) - (work.at(-3) ?? work[0])))
     }
-    assert.ok(longest <= 50, `the longest task takes ${longest} ms`)
+    return most
+  }
+
+  test('No task holds up the thumb', async () => {
+    let most = Infinity
+    for (let i = 0; i < 5 && most > 50; i++) {
+      await withPage(phone, async page => {
+        most = Math.min(most, await longest(page, await page.locator('.story').evaluate(el => el.offsetHeight)))
+      }, watch)
+    }
+    assert.ok(most <= 50, `the longest task takes ${most} ms`)
+  })
+
+  test('A task that does hold it up is found', async () => {
+    await withPage(phone, async page => {
+      await page.evaluate(() => addEventListener('scroll', () => {
+        for (const from = performance.now(); performance.now() - from < 200;);
+      }, { once: true }))
+      const most = await longest(page, 600)
+      assert.ok(most > 50, `the longest task takes ${most} ms`)
+    }, watch)
   })
 })
 

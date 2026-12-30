@@ -9,7 +9,7 @@ use crate::{
     rehearsal,
     report::countdown,
     show,
-    spec::{Map, Pool},
+    spec::{Map, Pool, Resource, unlimited},
     storage::trial,
     store::{Ledger, change, lock_file, now},
     topology, trace,
@@ -169,6 +169,61 @@ pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {
         }
     }
     ledger.signed_out.retain(|_, tools| !tools.is_empty());
+}
+
+/// Why a worker in the cloud cannot start a session now, or nothing if it can as far as
+/// Spool knows. It says variables by their names only, and asks nobody.
+pub(crate) fn sessions(pool: &Pool, ledger: &Ledger, at: u64) -> Map<Option<String>> {
+    let hosted = |worker: &Resource| {
+        let target = worker.target.as_ref();
+        let hosted = |t: &topology::Target| t.kind == topology::Environment::HostedSession;
+        !worker.disabled && target.is_some_and(hosted)
+    };
+    let all = pool.resources.iter().filter(|(_, worker)| hosted(worker));
+    all.map(|(id, worker)| (id.clone(), held_back(pool, ledger, at, id, worker)))
+        .collect()
+}
+
+fn held_back(
+    pool: &Pool,
+    ledger: &Ledger,
+    at: u64,
+    id: &String,
+    worker: &Resource,
+) -> Option<String> {
+    let missing = worker.env.iter().filter(|name| !crate::vault::has(name));
+    let missing: Vec<_> = missing.map(|name| format!("`{name}`")).collect();
+    if !missing.is_empty() {
+        let is = if missing.len() == 1 { "is" } else { "are" };
+        let names = missing.join(" and ");
+        return Some(format!(
+            "{names} {is} not set here, and not in Spool's vault either."
+        ));
+    }
+    let group = &pool.groups[&worker.group];
+    // The loop starts none then, because nobody said how much that may cost.
+    if matches!(&*group.billing, "api" | "credit") && group.limit >= unlimited() {
+        return Some("It is paid for each use, so its group needs a `limit` in the pool.".into());
+    }
+    let units = u64::from(worker.units);
+    let spent = ledger.spent.get(&worker.group).copied().unwrap_or(0);
+    if group.limit.saturating_sub(spent) < units {
+        return Some(format!(
+            "The `limit` of its group `{}` is used up.",
+            worker.group
+        ));
+    }
+    let window = |id: &String| match ledger.usage.remaining(pool, id, at) {
+        Ok(left) if left >= units => None,
+        Ok(_) => Some(format!("Nothing is left of `{id}` before it starts over.")),
+        Err(_) => Some(format!(
+            "Nobody read lately what is left of `{id}`. `spool usage --refresh` does."
+        )),
+    };
+    pool.limits(worker).find_map(window).or_else(|| {
+        let why = ledger.clone().stage_at(pool, std::slice::from_ref(id), at);
+        why.err().map(|why| format!("It has to wait: {why}."))
+    })
 }
 
 /// Write to the ledger only what is new. Whoever asks next says it again.
@@ -676,6 +731,85 @@ mod tests {
         // What nobody needs is no reason to sign in.
         assert!(!said.contains("--sign-in gemini"), "{said}");
         assert_eq!(said.matches("--sign-in").count(), 1);
+    }
+
+    #[test]
+    fn a_worker_in_the_cloud_says_what_keeps_it_from_starting_a_session() {
+        let pool = |change: &dyn Fn(&mut Value)| -> Pool {
+            let mut pool = json!({"version":1,"default":"here",
+                "groups":{"here":{"billing":"local","slots":1,"limit":9},
+                    "cloud":{"billing":"subscription","slots":1,"limit":10,"windows":["week"]}},
+                "windows":{"week":{"kind":"observed","limit":100,"max_age_seconds":300}},
+                "resources":{"here":{"group":"here","command":["true"],"units":1,"context_bytes":9},
+                    "far":{"group":"cloud","command":["true"],"units":2,"context_bytes":9,"probe":true,
+                        "env":["PATH"],"target":{"kind":"hosted_session","provider":"claude"}}},
+                "actions":{"here":{"writer":"here"}}});
+            change(&mut pool);
+            serde_json::from_value(pool).unwrap()
+        };
+        let at = 1000;
+        let says = |pool: &Pool, ledger: &Ledger, at: u64| {
+            let mut all = sessions(pool, ledger, at);
+            // The others start none, and one that is not in use is no route yet.
+            assert_eq!(all.keys().collect::<Vec<_>>(), ["far"]);
+            all.remove("far").unwrap().unwrap_or_default()
+        };
+        let plain = pool(&|_| {});
+        let mut read = Ledger::default();
+        assert_eq!(
+            says(&plain, &read, at),
+            "Nobody read lately what is left of `week`. `spool usage --refresh` does."
+        );
+        read.usage
+            .observe(&plain, "week", 5000, 9000, at, at)
+            .unwrap();
+        assert_eq!(says(&plain, &read, at), "");
+        assert_eq!(
+            says(&plain, &read, at + 301),
+            "Nobody read lately what is left of `week`. `spool usage --refresh` does."
+        );
+        let mut empty = Ledger::default();
+        empty
+            .usage
+            .observe(&plain, "week", 100, 9000, at, at)
+            .unwrap();
+        assert_eq!(
+            says(&plain, &empty, at),
+            "Nothing is left of `week` before it starts over."
+        );
+        let mut spent = read.clone();
+        spent.spent.insert("cloud".into(), 9);
+        assert_eq!(
+            says(&plain, &spent, at),
+            "The `limit` of its group `cloud` is used up."
+        );
+        let mut off = read.clone();
+        off.off.insert("far".into());
+        assert_eq!(says(&plain, &off, at), "It has to wait: far is turned off.");
+
+        let missing = pool(&|pool| {
+            pool["resources"]["far"]["env"] = json!(["PATH", "NOBODY_SET_THIS", "NOR_THIS"]);
+        });
+        assert_eq!(
+            says(&missing, &read, at),
+            "`NOBODY_SET_THIS` and `NOR_THIS` are not set here, and not in Spool's vault either."
+        );
+        let credit = |limit: Value| {
+            pool(&|pool| {
+                pool["groups"]["cloud"] = json!({"billing":"credit","slots":1});
+                if !limit.is_null() {
+                    pool["groups"]["cloud"]["limit"] = limit.clone();
+                }
+            })
+        };
+        let nothing = Ledger::default();
+        assert_eq!(
+            says(&credit(Value::Null), &nothing, at),
+            "It is paid for each use, so its group needs a `limit` in the pool."
+        );
+        assert_eq!(says(&credit(json!(5)), &nothing, at), "");
+        let unused = pool(&|pool| pool["resources"]["far"]["disabled"] = json!(true));
+        assert!(sessions(&unused, &read, at).is_empty());
     }
 
     #[test]

@@ -451,6 +451,7 @@ spool activity --minutes 60
 spool activity --still
 spool factories
 spool factories --name "Night shift"
+spool factories --everywhere
 spool trace first
 spool trace --summary --days 7
 spool analytics

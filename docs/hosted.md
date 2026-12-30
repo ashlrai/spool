@@ -9,9 +9,10 @@ computer sleeps, but the queue, [phone page](phone.md) and [chat](chat.md) need 
 
 Sign in with GitHub at [spoolsf.com/account](https://spoolsf.com/account). The
 account page shows who is signed in, the plan, and linked factories. The command
-line starts a device code at `/api/auth/device/start`, the person approves it at
-[spoolsf.com/account/device](https://spoolsf.com/account/device), and the command
-line polls `/api/auth/device/poll`. Plans, prices and Stripe price IDs come from
+line starts a device code at `/api/cloud/device` or `/api/auth/device/start`, the
+person approves it at [spoolsf.com/cloud/device](https://spoolsf.com/cloud/device)
+or [spoolsf.com/account/device](https://spoolsf.com/account/device), and the
+command line polls `/api/cloud/device/token` or `/api/auth/device/poll`. Plans, prices and Stripe price IDs come from
 the pricing config, not from this page. The site needs `GITHUB_CLIENT_ID`,
 `GITHUB_CLIENT_SECRET`, `SESSION_SECRET`, `DATABASE_URL`, `STRIPE_SECRET_KEY`,
 `STRIPE_WEBHOOK_SECRET` and the price IDs named by that config. The provider-hosted
@@ -150,6 +151,10 @@ spool doctor --allow subscription --live
 spool topology --allow subscription --live --focus worker:claude-cloud
 spool improve run improve.json --plan
 ```
+
+Under **Sessions in the cloud**, `spool doctor` says in one sentence why each of these workers can
+start none now: a variable that is not set, a plan with nothing left, a reading that is too old or
+missing, or a paid group without a `limit`. It says names of variables, never their values.
 
 To check a `hosted_session` target, use `--live`. With the supplied `hosted.py` adapter,
 `spool doctor --live` and `spool topology --live` run only `--probe`, which starts no session. `--allow subscription` checks
