@@ -59,9 +59,12 @@ impl Others {
                 Some(files) => files.clone(),
                 None => {
                     let since = format!("{into}...{commit}");
-                    let files = tree.text(&["diff", "--name-only", &since]);
-                    let files = files.unwrap_or_default();
-                    files.lines().map(str::to_owned).collect()
+                    let diff = ["diff", "--name-only", "--no-renames", "-z", &since];
+                    match tree.git(&diff, &[]) {
+                        Ok(out) if out.success => paths(&out.stdout),
+                        // Leave the commit out so the next poll retries it.
+                        _ => continue,
+                    }
                 }
             };
             branches.insert(commit.to_owned(), files);
@@ -70,9 +73,25 @@ impl Others {
     }
 }
 
+fn paths(raw: &[u8]) -> BTreeSet<String> {
+    raw.split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_only_the_invalid_utf8_path() {
+        assert_eq!(
+            paths(b" leading\0bad\xff\0\"quoted\"\n \0"),
+            BTreeSet::from([" leading".to_owned(), "\"quoted\"\n ".to_owned()])
+        );
+    }
 
     #[test]
     fn other_branch_files_keep_their_exact_names() -> Result<()> {
