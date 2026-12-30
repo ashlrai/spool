@@ -944,6 +944,18 @@ class PersonTests(unittest.TestCase):
             self.assertEqual(kept, f"$ docker exec spool-newcomer sh\n{self.root / 'spool-newcomer'}\n{words}")
         self.assertEqual(len(logs), 1)
 
+    def test_sibling_path_sharing_working_directory_prefix_is_not_normalized(self):
+        with patch.object(tempfile, "tempdir", str(self.root)):
+            person = newcomer.Person("sh", None, None)
+        cwd = person.at["cwd"]
+        sibling = f"{cwd}-old/spool"
+        inside = os.path.join(cwd, "spool")
+        normalized = os.path.join(os.path.dirname(cwd), "spool-newcomer")
+        self.assertEqual(
+            person.clean(f"{cwd}\n{inside}\n{sibling}"),
+            f"{normalized}\n{os.path.join(normalized, 'spool')}\n{sibling}",
+        )
+
 
 class LookTests(unittest.TestCase):
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
