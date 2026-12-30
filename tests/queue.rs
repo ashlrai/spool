@@ -3719,7 +3719,9 @@ fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
         (&json!(5), &json!(1)),
         "{day}"
     );
-    let landed = q.json(&["land", "again"]);
+    let mut land = q.command(&["land", "again"]);
+    let landed = land.env("HOME", q.root()).output().unwrap().stdout;
+    let landed: Value = serde_json::from_slice(&landed).unwrap();
     assert_eq!(landed["landed"][0]["id"], "again", "{landed}");
 }
 
