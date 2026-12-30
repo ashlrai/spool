@@ -656,7 +656,8 @@ def advisories(path, fixes=False):
 
 def repair_command(root, args, *, capture=False, check=True, timeout=240, env=None, data=None):
     try:
-        with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE if data is not None else None,
+        with subprocess.Popen(args, cwd=root, env=env,
+                              stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
             try:
