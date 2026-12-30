@@ -1061,8 +1061,8 @@ class Import(unittest.TestCase):
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
     def test_copied_chat_page_requires_a_single_selected_answer(self):
-        for mark in ("", "##### "):
-            self.note.write_text(mark + "You said:\nPRIVATE_QUESTION\n" + mark + "ChatGPT said:\n" + ANS)
+        for mark, close in (("", ""), ("##### ", ""), ("**", "**"), ("##### _", "_"), ("***", "***")):
+            self.note.write_text(f"{mark}You{close} said:\nPRIVATE_QUESTION\n{mark}ChatGPT{close} said:\n{ANS}")
             with self.subTest(mark=mark), self.assertRaisesRegex(converter.Refused, "select_one_note"):
                 self.convert(*self.args("markdown", self.note))
             chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))
