@@ -146,15 +146,22 @@ impl Places {
     }
 
     fn turn_at(&mut self, now_ms: u64, elapsed_ms: u64) {
-        let hour = now_ms / HOUR_MS;
-        for (group, what, places) in &self.now {
-            let row = self
-                .hours
-                .entry(hour)
-                .or_default()
-                .entry(group.clone())
-                .or_default();
-            *row.entry((*what).into()).or_default() += elapsed_ms * places;
+        // Skip expired hours before walking the interval, even after a long sleep.
+        let first = (now_ms / HOUR_MS).saturating_sub(HOURS - 1);
+        let mut start = now_ms.saturating_sub(elapsed_ms).max(first * HOUR_MS);
+        while start < now_ms {
+            let hour = start / HOUR_MS;
+            let ms = (now_ms - start).min(HOUR_MS - start % HOUR_MS);
+            for (group, what, places) in &self.now {
+                let row = self
+                    .hours
+                    .entry(hour)
+                    .or_default()
+                    .entry(group.clone())
+                    .or_default();
+                *row.entry((*what).into()).or_default() += ms * places;
+            }
+            start += ms;
         }
     }
 
@@ -645,5 +652,30 @@ mod tests {
             "The places of the agents were at work for 62% of the last day. Most of the rest, 37%: no job was waiting."
         );
         assert_eq!(said["accounts"][0]["places"][1]["does"], "no_job");
+    }
+
+    #[test]
+    fn place_time_is_divided_between_the_hours_it_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let mut places = Places::new(dir.path());
+        places.turn(vec![("a".into(), WORKS, 2)]);
+        let hour = now() / 3600;
+        places.turn_at(hour * HOUR_MS + 30_000, 90_000);
+        assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
+        assert_eq!(places.hours[&(hour - 1)]["a"][WORKS], 120_000);
+
+        // A long interval ending on the hour adds nothing to the current hour.
+        places.turn_at(hour * HOUR_MS, (HOURS + 1) * HOUR_MS);
+        assert!(places.hours.keys().copied().eq(hour + 1 - HOURS..=hour));
+        assert_eq!(places.hours[&(hour + 1 - HOURS)]["a"][WORKS], 2 * HOUR_MS);
+        assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
+
+        // Save only the measured intervals, excluding time spent running the test.
+        places.now.clear();
+        drop(places);
+        let full_hours = 23 - (now() / 3600 - hour);
+        let said = report(dir.path()).unwrap();
+        assert_eq!(said["ms"], 2 * (full_hours * HOUR_MS + 90_000));
     }
 }
