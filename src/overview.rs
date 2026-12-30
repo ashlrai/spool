@@ -143,14 +143,15 @@ fn too_large(state: &Path, job: &Value) -> bool {
         && !job["id"].as_str().is_some_and(|id| split(id).is_file())
 }
 
-/// How much of the time of all places was idle in the last day, and what took most of
-/// that. The same numbers as in `spool analytics`.
+/// How much of the time of all places was idle while the queue ran in the last day, and
+/// what took most of that. The same numbers as in `spool analytics`.
 fn idle(state: &Path) -> Value {
     // A damaged record must not hide the status.
     let report = places::report(state).unwrap_or_default();
     let Some(whole) = report["ms"].as_u64() else {
         return json!({"says":"no record of the last day"});
     };
+    let of = report["of"].as_str().unwrap_or_default();
     let rows = report["places"].as_array().into_iter().flatten();
     let rows: Vec<_> = rows.filter(|row| row["does"] != places::WORKS).collect();
     let ms = rows
@@ -159,11 +160,11 @@ fn idle(state: &Path) -> Value {
         .sum::<u64>();
     // What took most of it is the first.
     let Some(most) = rows.first() else {
-        return json!({"ms":0,"share_bps":0,"says":"none in the last day"});
+        return json!({"ms":0,"share_bps":0,"says":format!("none in {of}")});
     };
     let share = ms * 10_000 / whole;
     let says = format!(
-        "{}% of the last day. Most of it, {}%: {}",
+        "{}% of {of}. Most of it, {}%: {}",
         share / 100,
         most["share_bps"].as_u64().unwrap_or(0) / 100,
         most["what"].as_str().unwrap_or_default()

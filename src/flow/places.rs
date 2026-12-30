@@ -5,6 +5,7 @@ use super::DAY;
 use crate::{
     health,
     queue::{Queue, Status},
+    report::countdown,
     spec::{Map, Pool, read},
     store::{Ledger, now, run_dir, save},
 };
@@ -27,6 +28,7 @@ pub(crate) const WORKS: &str = "works";
 const NO_JOB: &str = "no_job";
 /// Idle time that could have been used.
 const OPEN_ISSUE: &str = "open_issue";
+const RAN: &str = "ran";
 /// Why a shift gives out no more jobs.
 pub(crate) const NEW_VERSION: &str = "new_version";
 pub(crate) const SHIFT_ENDS: &str = "shift_ends";
@@ -98,7 +100,8 @@ const BEYOND: [(&str, &str, &str); 7] = [
     ("paused", "the queue was paused", "Let it go on"),
 ];
 
-/// Milliseconds by hour, account and what its places did.
+/// Milliseconds by hour, account and what its places did. The account without a name says
+/// how long a shift looked.
 type Hours = BTreeMap<u64, Map<Map<u64>>>;
 
 /// A job that waits: which accounts may do it, if that is known, and whether it
@@ -154,7 +157,9 @@ impl Places {
         while start < now_ms {
             let hour = start / HOUR_MS;
             let ms = (now_ms - start).min(HOUR_MS - start % HOUR_MS);
-            for (group, what, places) in &self.now {
+            let ran = (String::new(), RAN, 1);
+            let ran = (!self.now.is_empty()).then_some(&ran);
+            for (group, what, places) in self.now.iter().chain(ran) {
                 let row = self
                     .hours
                     .entry(hour)
@@ -434,7 +439,11 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let hours = hours.split_off(&((now() - DAY) / 3600 + 1));
     let mut sum = Map::<u64>::new();
     let mut accounts = Map::<Map<u64>>::new();
-    for (group, row) in hours.into_values().flatten() {
+    // An older version did not note how long it looked.
+    let looked = |hour: &Map<Map<u64>>| hour.get("")?.get(RAN).copied();
+    let ran = hours.values().map(looked).sum::<Option<u64>>();
+    let rows = hours.into_values().flatten();
+    for (group, row) in rows.filter(|(group, _)| !group.is_empty()) {
         for (what, ms) in row {
             *sum.entry(what.clone()).or_default() += ms;
             *accounts
@@ -460,7 +469,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     }
     let all = rows(&sum);
     let work = sum.get(WORKS).copied().unwrap_or(0) * 100 / whole;
-    let mut says = format!("The places of the agents were at work for {work}% of the last day.");
+    let long = ran.map_or("time".into(), |ms| countdown((ms / 1000).max(1)));
+    let of = format!("the {long} that the queue ran in the last day");
+    let mut says = format!("The places of the agents were at work for {work}% of {of}.");
     if let Some(most) = all.iter().find(|row| row["does"] != WORKS) {
         let share = most["share_bps"].as_u64().unwrap_or(0) / 100;
         let what = most["what"].as_str().unwrap_or_default();
@@ -469,7 +480,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let accounts = accounts
         .iter()
         .map(|(id, did)| json!({"account":id, "ms":did.values().sum::<u64>(), "places":rows(did)}));
-    Ok(json!({"says":says, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}))
+    Ok(
+        json!({"says":says, "of":of, "ran_ms":ran, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}),
+    )
 }
 
 #[cfg(test)]
@@ -743,9 +756,10 @@ mod tests {
         assert_eq!(said["ms"].as_u64().unwrap() / 1000, 80);
         assert_eq!(
             said["says"],
-            "The places of the agents were at work for 62% of the last day. Most of the rest, 37%: no job was waiting."
+            "The places of the agents were at work for 62% of the 20s that the queue ran in the last day. Most of the rest, 37%: no job was waiting."
         );
         assert_eq!(said["accounts"][0]["places"][1]["does"], "no_job");
+        assert_eq!(said["accounts"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -771,5 +785,6 @@ mod tests {
         let full_hours = 23 - (now() / 3600 - hour);
         let said = report(dir.path()).unwrap();
         assert_eq!(said["ms"], 2 * (full_hours * HOUR_MS + 90_000));
+        assert_eq!(said["ran_ms"], full_hours * HOUR_MS + 90_000);
     }
 }
