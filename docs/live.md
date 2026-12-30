@@ -79,8 +79,10 @@ Spool already has and shows no job or account names in the summary.
 The signs are dark in light mode and bright in dark mode. They have a thin outline
 to stay readable on a photo. Spool does not read your wallpaper or screen.
 
-Point at it to read the same in words. Drag it where you like, and pull its edge for
-another size. A click opens Spool, on what waits for you if there is something.
+Point at it to read the same in words, even while another app is in front. Drag it
+where you like, and pull its edge for another size. It comes back in the same place
+and size after a restart. A click or a drag does not take the keyboard from the app
+in front. A click opens Spool, on what waits for you if there is something.
 
 How it looks is one function in a file of its own under `desktop/src/looks`. It gets the
 jobs and the time, and draws. Settings, This app, chooses the look below the companion
