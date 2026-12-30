@@ -32,10 +32,8 @@ NO_READING = ("The CLI stopped or sent no usable reading. Check that it is signe
               "to date.")
 NO_GROUP = ("The configured agy group is not in the usage report. List the exact group "
             "names with --inventory.")
-TWO_LIMITS = ("Your plan has a second limit. Start over in a new folder with codex-dual in "
-              "place of codex.")
-ONE_LIMIT = ("Your plan has only one limit. Start over in a new folder with codex in place "
-             "of codex-dual.")
+TWO_LIMITS = ("Your plan has a second limit, which this pool does not know. Start over in a new "
+              "folder with spool init.")
 # usage.py prints this and exits when main() raises. Kept here so a direct call
 # still produces the same stderr the process would.
 OBSERVATION = "No observation. Check the snapshot, mappings and reset times with --help."
@@ -191,7 +189,7 @@ assert sys.stdin.read() == ""
         self.check(PRIVATE, *CODEX, "--limit-id", "codex", "--fetch", short=4500)
         self.assertEqual(
             self.codex_inventory(PRIVATE, "--fetch"),
-            {"recommended_track": "codex", "primary": {"remaining_bps": 4500, "reset_at": RESET}},
+            {"primary": {"remaining_bps": 4500, "reset_at": RESET}},
         )
         self.assertTrue((home / "finished").is_file())
         self.assertFalse(Path((home / "called").read_text()).exists())
@@ -861,10 +859,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             data = {"rateLimits": row, "accountId": PRIVATE}
             self.check(data, *strict, short=8500)
             self.assertEqual(self.codex_inventory(data), {
-                "recommended_track": "codex",
                 "primary": {"remaining_bps": 8500, "reset_at": RESET, "duration_minutes": 10080},
             })
-            self.reject(data, *strict, "--map", "secondary=week", why=ONE_LIMIT)
 
         for secondary in ({"usedPercent": 100, "resetsAt": RESET}, primary, False, {}, PRIVATE):
             dual = dict(single, secondary=secondary)
@@ -876,7 +872,18 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         # A different bucket can neither add a constraint nor supply a missing one.
         data = {"rateLimits": dict(dual, limitId="other"), "rateLimitsByLimitId": {"codex": single}}
         self.check(data, *strict, short=8500)
-        self.assertEqual(self.codex_inventory(data)["recommended_track"], "codex")
+        self.assertEqual(list(self.codex_inventory(data)), ["primary"])
+
+    def test_a_pool_that_knows_both_codex_limits_takes_a_plan_with_only_one(self):
+        both = (*CODEX, "--map", "secondary=week", "--limit-id", "codex", "--require-complete")
+        for minutes, there, absent in ((10080, "week", "short"), (None, "week", "short"), (300, "short", "week")):
+            primary = {"usedPercent": 15, "resetsAt": RESET, "windowDurationMins": minutes}
+            with self.subTest(minutes=minutes):
+                result = self.invoke({"rateLimits": {"limitId": "codex", "primary": primary}}, *both)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reading = json.loads(result.stdout)
+                self.assertEqual(reading["windows"], {there: {"remaining_bps": 8500, "reset_at": RESET}})
+                self.assertEqual(reading["absent_windows"], [absent])
 
     def test_codex_inventory_and_admission_agree_on_dual_limits(self):
         primary = {"usedPercent": 50, "resetsAt": RESET}
@@ -891,7 +898,6 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         dual = (*CODEX, "--limit-id", "codex", "--require-complete", "--map", "secondary=week")
         self.check(data, *dual, short=5000, week=0)
         self.assertEqual(self.codex_inventory(data), {
-            "recommended_track": "codex-dual",
             "primary": {"remaining_bps": 5000, "reset_at": RESET, "duration_minutes": 300},
             "secondary": {"remaining_bps": 0, "reset_at": RESET, "duration_minutes": 10080},
         })
@@ -929,7 +935,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         for default, named in ((empty, single), (single, empty)):
             data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}}
             self.check(data, *strict, short=8500)
-            self.assertEqual(self.codex_inventory(data)["recommended_track"], "codex")
+            self.assertEqual(list(self.codex_inventory(data)), ["primary"])
 
         # Explicit legacy mappings still use a window omitted or null in the other view.
         for default in (single, empty):
@@ -1258,7 +1264,7 @@ assert sys.stdin.read() == ""
         self.env["SPOOL_MODELS"] = "1"
         self.assertEqual(
             self.codex_inventory(PRIVATE, "--fetch"),
-            {"recommended_track": "codex", "primary": {"remaining_bps": 4500, "reset_at": RESET}},
+            {"primary": {"remaining_bps": 4500, "reset_at": RESET}},
         )
         self.assertTrue((home / "finished").is_file())
 

@@ -243,6 +243,9 @@ struct Observation {
     /// The first reading that does not go with this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     doubt: Option<Doubt>,
+    /// The plan has no such limit, so nothing is counted in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    absent: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -516,7 +519,8 @@ impl Usage {
                 });
             }
             let last = prior.and_then(|c| c.observation);
-            if estimate && last.is_none_or(|o| at >= o.reset_at) {
+            let absent = last.is_some_and(|o| o.absent);
+            if absent || estimate && last.is_none_or(|o| at >= o.reset_at) {
                 // Nobody knows this period yet, so nothing is counted in it.
                 return Ok(Balance {
                     used: 0,
@@ -813,6 +817,9 @@ impl Usage {
                 }
                 if observation.is_some_and(|o| o.doubt.is_some()) {
                     row["doubt"] = json!(true);
+                }
+                if observation.is_some_and(|o| o.absent) {
+                    row["absent"] = json!(true);
                 }
                 row["observed_remaining_bps"] = json!(observation.and_then(|o| o.remaining_bps));
                 row["valid_until"] = json!(observation.map(|o| {
