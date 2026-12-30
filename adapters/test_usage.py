@@ -344,6 +344,19 @@ print(json.dumps(%r))
         self.check(PRIVATE, *AGY, "--fetch", "--timeout", "3", short=9876)
         self.assertFalse(Path((home / "called").read_text()).exists())
 
+    def test_failed_agy_usage_stops_before_the_model_request(self):
+        failed = agy()
+        failed["command"]["data"]["error"] = PRIVATE
+        for data in (dict(agy(), status="ERROR"), failed):
+            home = self.fake_cli("agy", """
+(home / sys.argv[1]).touch()
+print(json.dumps(%r))
+""" % data)
+            self.env["SPOOL_MODELS"] = "1"
+            self.assertEqual(self.reject({}, *AGY, "--fetch", why=NO_READING), 1)
+            self.assertTrue((home / "usage").is_file())
+            self.assertFalse((home / "models").exists())
+
     def test_the_models_of_antigravity_come_along_only_when_asked_for(self):
         rows = ["Fetching available models...", "gemini-4-neon-low\tGemini Neon (Low)", "claude-opus-5-5-low\tPRIVATE",
                 "gemini-pro-orchestrator\tPRIVATE", "gemini-helium-high\tGemini Helium (High)"]

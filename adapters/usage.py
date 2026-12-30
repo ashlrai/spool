@@ -241,13 +241,17 @@ def codex_inventory(data, now):
     return {"version": 1, "source": "codex", "observed_at": now, **report}
 
 
-def agy_groups(data, wanted=None):
+def require_agy_success(data):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
     require("error" not in command["data"])
-    groups = command["data"]["groups"]
+
+
+def agy_groups(data, wanted=None):
+    require_agy_success(data)
+    groups = data["command"]["data"]["groups"]
     require(isinstance(groups, list))
     if wanted is None:  # Only inventory has a group limit.
         require(1 <= len(groups) <= 32)
@@ -696,6 +700,7 @@ def fetch(provider, timeout, *, want_models=True):
             if read:
                 return read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
+            require_agy_success(result)
             require(child.wait() == 0)
             if want_models and os.environ.get("SPOOL_MODELS") == "1":
                 remaining = deadline - time.monotonic()
