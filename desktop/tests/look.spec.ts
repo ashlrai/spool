@@ -30,7 +30,10 @@ async function countDates(page:Page){
 /** Starts the app on this fleet. What it returns is what the page asked so far. */
 async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',outside:Outside[]=[],cloudFeed:{on:boolean;reported_cloud?:unknown;respond?:(on:boolean|undefined)=>unknown}={on:true}){
   const asked:Operation[]=[]
-  const snapshot={pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
+  // What the engine says counts for half a minute, and `now` can be older than that when the turn of a
+  // test comes. So it is as new as the clock of this page.
+  const as_of=await page.evaluate(()=>Math.floor(Date.now()/1000))
+  const snapshot={pool_sha256:'b'.repeat(64),as_of,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':reading(5400),'codex-primary':reading(0)},
     workers:{claude:agent('claude',{windows:['claude-week']}),grok:agent('grok'),codex:agent('codex',{windows:['codex-primary']}),sonnet:agent('claude',{windows:['claude-week']})},
