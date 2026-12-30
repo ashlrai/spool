@@ -1832,8 +1832,9 @@ class Keeper:
         keep = {"cache-" + app.state[key]["slot"] for key in SLOTS if app.state[key]}
         beside = app.destination.parent.iterdir() if app.destination else ()
         for folder in [*app.base.iterdir(), *beside]:
-            if (re.fullmatch(r"(cache-|\.spool-update-)[0-9a-f]{32}", folder.name) and folder.name not in keep
-                    and folder.lstat().st_mtime < time.time() - 86400):
+            prefix = "cache-" if folder.parent == app.base else ".spool-update-"
+            if (folder.name.startswith(prefix) and is_hex(folder.name[len(prefix):], 32)
+                    and folder.name not in keep and folder.lstat().st_mtime < time.time() - 86400):
                 directory(folder)
                 shutil.rmtree(folder, ignore_errors=True)
 
