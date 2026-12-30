@@ -174,6 +174,10 @@ pub fn deliver<T: DeserializeOwned>(
                 "-oPermitLocalCommand=no".into(),
                 "-oStrictHostKeyChecking=yes".into(),
                 "-oConnectTimeout=8".into(),
+                // These for the same reasons as in `transport::ssh`.
+                "-oServerAliveInterval=15".into(),
+                "-oServerAliveCountMax=4".into(),
+                "-oControlPath=none".into(),
                 "--".into(),
                 host.to_owned(),
                 cmd,
@@ -200,7 +204,7 @@ pub fn deliver<T: DeserializeOwned>(
             )
         } else {
             format!(
-                "machine inventory unavailable: SSH or python3 failed on {host}; check ssh -oBatchMode=yes {host} python3 --version"
+                "machine inventory unavailable: SSH or python3 failed on {host}; check ssh -oBatchMode=yes -oControlPath=none {host} python3 --version"
             )
         }
     );

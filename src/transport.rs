@@ -232,6 +232,9 @@ pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
+/// How Spool calls another computer. A line that died is noticed within about a minute, and
+/// not only when the time of the call is over. Every call has a connection of its own: one
+/// that a person's settings share would end for all calls when Spool ends the first of them.
 pub(crate) fn ssh(alias: &str) -> Vec<String> {
     vec![
         "ssh".into(),
@@ -242,6 +245,7 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
         "-oForwardAgent=no".into(),
         "-oServerAliveInterval=15".into(),
         "-oServerAliveCountMax=4".into(),
+        "-oControlPath=none".into(),
         "--".into(),
         alias.into(),
     ]

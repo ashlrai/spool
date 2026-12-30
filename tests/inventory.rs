@@ -2948,6 +2948,39 @@ fn a_peer_scan_opens_no_configured_port_forwards() {
     assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
 }
 
+/// The stand-in is ssh with a shared connection whose other end is gone, and then with a
+/// line that dies during the call. In both it waits as long as ssh would, unless it was
+/// told better.
+#[cfg(unix)]
+#[test]
+fn a_peer_scan_has_its_own_connection_and_notices_when_it_is_dead() {
+    let p = Pool::new();
+    let answer = sign_ins(p.now).to_string();
+    let ssh = |name: &str, body: &str| {
+        let bin = p.root().join("bin/ssh");
+        write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *' {name} '*) {body};; esac\nexec /bin/sleep 100\n"
+            ),
+        );
+        private(&bin, 0o700);
+        let said = p.ok(&["access", "--host", PEER, "--refresh"]);
+        said["machines"][PEER].clone()
+    };
+    let own = ssh(
+        "-oControlPath=none",
+        &format!("while IFS= read -r line; do :; done; echo '{answer}'; exit"),
+    );
+    assert_eq!(own["scan_failed"], false, "{own}");
+    let dead = ssh(
+        "-oServerAliveInterval=15 -oServerAliveCountMax=4",
+        "exit 255",
+    );
+    let error = dead["scan_error"].as_str().unwrap();
+    assert!(error.contains("SSH or python3 failed"), "{error}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failed_machine_scan_says_how_to_recover() {
@@ -3296,7 +3329,7 @@ fn unavailable_inventory_says_whether_local_python_or_peer_ssh_failed() {
     );
     assert!(
         error.contains(&format!(
-            "check ssh -oBatchMode=yes {PEER} python3 --version"
+            "check ssh -oBatchMode=yes -oControlPath=none {PEER} python3 --version"
         )),
         "{error}"
     );

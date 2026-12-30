@@ -12,8 +12,10 @@ Spool itself, your pool and your project stay on the first computer.
 ## Add them
 
 Use names from `~/.ssh/config`. Each must connect without a question, and its
-host key must be known: try `ssh spool-mini true`. This example has a model on
-this computer, one in Ollama on a second and one in another server on a third:
+host key must be known: try `ssh -oControlPath=none spool-mini true`. Spool opens a
+connection of its own for every call, also where your settings share one with
+`ControlMaster`. This example has a model on this computer, one in Ollama on a second
+and one in another server on a third:
 
 ```sh
 spool init my-pool --model qwen3:4b --peer spool-mini=qwen3:4b --peer spool-studio@8000=MODEL_ID
