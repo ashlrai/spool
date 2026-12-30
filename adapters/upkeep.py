@@ -2044,6 +2044,8 @@ def parse(argv):
             f"for {REST // 60} minutes before retrying. "
             "For busy_inside, the app or one of its subprocesses started recently. "
             f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
+            "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
+            "over SSH, retry from a terminal on the Mac's desktop. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),

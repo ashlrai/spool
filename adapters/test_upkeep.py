@@ -225,6 +225,11 @@ class UpkeepTests(unittest.TestCase):
             "Retry when all have run for at least 15 minutes.",
             text,
         )
+        self.assertIn(
+            "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
+            "over SSH, retry from a terminal on the Mac's desktop.",
+            text,
+        )
         self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
         self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
         self.assertIn(
