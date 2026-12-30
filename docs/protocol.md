@@ -331,7 +331,7 @@ without it gets nothing to do under `--live`.
 | `state` | `evidence` |
 | --- | --- |
 | `available` | `worker_ready`, `model_listed`, `cli_present`, `settings_present` |
-| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `placeholder` |
+| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `project_invalid`, `placeholder` |
 | `unknown` | `inventory_unknown` |
 
 Only the first gets work. `spool doctor --all-in --live` asks every worker that is

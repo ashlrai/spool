@@ -2751,6 +2751,16 @@ def console_signed_out(args):
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"
 
 
+def project_ready(args):
+    """Whether a job can begin with a copy of this commit. Git clones a repository
+    from its top folder only, and with the same settings as here."""
+    env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    done = subprocess.run(
+        ["git", "-C", str(args.project), "rev-parse", "--show-prefix", args.at + "^{commit}"],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    return done.returncode == 0 and done.stdout.startswith(b"\n")
+
+
 def prerequisites(args):
     if args.model in {
         "MODEL_ID",
@@ -2789,6 +2799,8 @@ def prerequisites(args):
             key("ZAI_CODING_PLAN_KEY")
         if args.shell:
             fenced(args)
+        if args.project and not project_ready(args):
+            return "unavailable", "project_invalid"
     except Refusal:
         return "unavailable", "settings_missing"
     if args.provider == "devin":
