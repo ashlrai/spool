@@ -12,7 +12,7 @@ use std::{
     process::{Command, Output, Stdio},
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Reads an entry as the real one does, and starts what it says with hardly
@@ -84,6 +84,13 @@ def keep(name, argv, again):
             signal.pause()
         time.sleep(0.5)
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
 def unload(name, how=signal.SIGTERM):
     here = jobs / name
     if not here.exists():
@@ -98,6 +105,11 @@ def unload(name, how=signal.SIGTERM):
             os.kill(child, how)
         except ProcessLookupError:
             pass
+        # A process that is killed still ends the write it is in. So nothing
+        # may change its files before it is gone.
+        for pid in (keeper, child):
+            while alive(pid):
+                time.sleep(0.01)
 
 if args[0] == "keep":
     keep(args[1], *json.loads(args[2]))
@@ -383,9 +395,15 @@ impl Place {
 
     /// Another program at the same path, as an update leaves it.
     fn update(&self) {
+        self.update_from(SystemTime::now());
+    }
+    fn update_from(&self, date: SystemTime) {
         let new = self.tools().join("newer");
         fs::write(self.tools().join("kept"), "").unwrap();
         executable(&new, NEWER);
+        let file = File::options().write(true).open(&new).unwrap();
+        file.set_modified(date).unwrap();
+        drop(file);
         fs::rename(new, self.program()).unwrap();
     }
     /// How the newer program was called: process, umask, folder, `PATH` and
@@ -1249,6 +1267,39 @@ fn upkeep_does_not_take_flags_from_positional_arguments() {
 }
 
 #[test]
+fn what_homebrew_brought_goes_on_after_its_folder_is_gone() {
+    let place = Place::new();
+    // PREFIX/bin/spool is a link into the folder of this version.
+    let prefix = place.0.path();
+    let version = |name: &str| {
+        let bin = prefix.join("Cellar/spool").join(name).join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        bin.join("spool")
+    };
+    let (old, new) = (version("0.1.1"), version("0.1.2"));
+    fs::rename(place.program(), &old).unwrap();
+    let link = prefix.join("bin/spool");
+    symlink("../Cellar/spool/0.1.1/bin/spool", &link).unwrap();
+    let args = ["service", "start", "usage", "--watch", "60"];
+    let out = place.output(place.command(&link, &args));
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(place.record()["program"], json!(link));
+
+    // brew upgrade
+    let old_run = place.pid("usage");
+    support::install_cli(&new);
+    symlink("../Cellar/spool/0.1.2/bin/spool", prefix.join("bin/next")).unwrap();
+    fs::rename(prefix.join("bin/next"), &link).unwrap();
+    fs::remove_dir_all(prefix.join("Cellar/spool/0.1.1")).unwrap();
+    place.until("usage from the new folder", || {
+        place.pid("usage") != old_run
+    });
+    symlink(&link, place.program()).unwrap();
+    place.until_status("usage", "running");
+    place.end();
+}
+
+#[test]
 fn stopping_one_command_does_not_report_another_as_finishing() {
     let place = Place::new();
     place.hold();
@@ -1586,11 +1637,10 @@ exec "$here/real" "$@"
     executable(&new, noisy);
     fs::rename(new, place.program()).unwrap();
 
-    assert!(kill(place.pid("usage"), libc::SIGKILL));
-    place.until_status("usage", "failed");
-    place.hurry();
-    place.until_status("usage", "running");
-    place.until("json output", || place.tools().join("printed").exists());
+    // The supervisor sees the new program and starts it by itself.
+    place.until("json output", || {
+        place.tools().join("printed").exists() && place.events("started").len() == 2
+    });
 
     assert!(kill(place.pid("usage"), libc::SIGKILL));
     let row = place.until_status("usage", "failed");
@@ -2180,29 +2230,30 @@ fn an_update_ends_no_shift_that_somebody_else_started() {
 fn status_names_the_older_process_a_kept_command_waits_on() {
     let place = Place::new();
     place.start("usage --watch 60");
-    place.until_status("usage", "running");
     let old = place.pid("usage");
     assert!(kill(old, libc::SIGSTOP));
     let _wake = Wake(old);
-    place.update();
+    // An installer keeps the date of the download.
+    place.update_from(SystemTime::now() - Duration::from_secs(3600));
 
     let mut status = Value::Null;
     place.until("word of the older process", || {
         status = place.status();
-        says(&status, "summary", &old.to_string())
-            && (says(&status, "summary", env!("CARGO_PKG_VERSION"))
-                || says(&status, "summary", "older"))
+        !status["commands"]["usage"]["waiting_on"].is_null()
     });
-    let summary = status["summary"].as_str().unwrap_or_default();
-    assert!(summary.contains(&old.to_string()), "{status}");
-    assert!(
-        summary.contains(env!("CARGO_PKG_VERSION")) || summary.contains("older"),
-        "{status}"
-    );
+    let version = cfg!(target_os = "linux").then_some(env!("CARGO_PKG_VERSION"));
+    let row = &status["commands"]["usage"]["waiting_on"];
+    assert_eq!(row, &json!({"pid":old,"version":version}));
+    let who = version.map_or("an older Spool".into(), |version| {
+        format!("Spool {version}")
+    });
+    let line = format!("waits on {who} (pid {old}), then starts on this version");
+    assert!(says(&status, "summary", &line), "{status}");
 
     assert!(kill(old, libc::SIGCONT));
     place.until("usage on the new program", || {
         !kill(old, 0) && place.pid("usage") != old
     });
+    assert!(place.status()["commands"]["usage"]["waiting_on"].is_null());
     place.end();
 }

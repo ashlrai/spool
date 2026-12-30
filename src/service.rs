@@ -193,6 +193,9 @@ struct Kept {
     since: Option<u64>,
     /// The process of that run.
     pid: Option<u32>,
+    /// The program was replaced since then, so it runs the one before.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    older: bool,
     ended_at: Option<u64>,
     ended: Option<String>,
     error: Option<String>,
@@ -325,23 +328,17 @@ impl Kept {
         format!("{name:wide$}  {}\n", lines.join(&gap))
     }
 
-    fn older(
-        &self,
-        name: &str,
-        state: &Path,
-        program: &Path,
-        alive: bool,
-    ) -> Option<handover::Older> {
-        if !alive {
-            return None;
-        }
-        let pid = self.pid.or_else(|| handover::last_pid(state, name))?;
-        handover::older(pid, self.since, program)
+    fn older(&self, alive: bool) -> Option<handover::Older> {
+        (alive && self.older)
+            .then_some(self.pid)
+            .flatten()
+            .and_then(handover::older)
     }
 
     /// Writes down how a run ended and when the next one may start.
     fn finish(&mut self, status: Option<String>, error: Option<String>, quick: bool) {
         (self.since, self.ended_at, self.after, self.pid) = (None, Some(now()), false, None);
+        self.older = false;
         (self.ended, self.error) = (status, error);
         let busy = self.error.is_some() && self.failure().is_none();
         if self.failure().is_some() {
@@ -498,7 +495,8 @@ fn log(state: &Path, mut row: Value) {
             .and_then(|_| file.read_exact(&mut last))
             .is_ok();
     let prefix = if end && last[0] != b'\n' { "\n" } else { "" };
-    let _ = writeln!(file, "{prefix}{row}");
+    // One write, so that whoever reads along never gets half a row.
+    let _ = file.write_all(format!("{prefix}{row}\n").as_bytes());
 }
 
 pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Result<Value> {
@@ -538,7 +536,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let alive = held(&life);
     // One that cannot be understood has nothing left to keep.
     let (mut book, _) = load_or_empty(state)?;
-    let program = absolute(env::current_exe()?)?;
+    let program = crate::upkeep::lasting(absolute(env::current_exe()?)?);
     let moved = book.program != program;
     book.program = program;
     let old = book.commands.remove(name);
@@ -617,7 +615,7 @@ fn status(entry: &Entry, state: &Path) -> Value {
     for (name, kept) in &book.commands {
         let mut row = kept.row(alive);
         let mut text = kept.text(name, wide, alive);
-        if let Some(older) = kept.older(name, state, &book.program, alive) {
+        if let Some(older) = kept.older(alive) {
             row["waiting_on"] = json!({"pid": older.pid, "version": older.version});
             let gap = format!("\n{:wide$}  ", "");
             text = text.replacen('\n', &format!("{gap}{}\n", older.text()), 1);
@@ -922,6 +920,7 @@ impl Note {
                     kept.starts += 1;
                     (kept.since, kept.next_at, kept.after, kept.pid) =
                         (Some(at), None, false, Some(pid));
+                    kept.older = false;
                 }
             }
             Self::Ended {
@@ -1185,6 +1184,16 @@ impl<'a> Keeper<'a> {
                     (run.leaves, run.child.stdin) = (true, None);
                 }
                 self.log(json!({"event":"handover"}));
+                if !self.edit(|book| {
+                    for (name, run) in &runs {
+                        let kept = book.commands.get_mut(name);
+                        if let Some(kept) = kept.filter(|kept| kept.order == run.order) {
+                            kept.older = true;
+                        }
+                    }
+                })? {
+                    return Ok(false);
+                }
             }
             if runs.values().any(|run| run.leaves) {
                 // A shift that let go of the queue finishes its jobs beside the next one.

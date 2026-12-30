@@ -10,22 +10,27 @@ import { openStore } from './store.mjs'
 const site = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const env = { DATABASE_URL: 'postgres://nobody@ep-test.eu-central-1.aws.neon.tech/spool' }
 
-/** A database that knows which tables it has, and refuses to make one twice. */
+/** A database that knows which tables it has and which of them keep their rows to
+ * themselves, and refuses to make one twice. */
 function database(down = []) {
-  const tables = new Set(), asked = []
+  const tables = new Set(), closed = new Set(), columns = new Map(), asked = []
   const fetcher = async (url, { body }) => {
     const { query } = JSON.parse(body)
     asked.push(query)
     if (down.shift()) return new Response('', { status: 500 })
-    if (query.includes('information_schema')) return Response.json({ rows: [...tables].map(table_name => ({ table_name })) })
+    if (query.includes('pg_class')) return Response.json({ rows: [...tables].map(name => ({ name, closed: closed.has(name), columns: columns.get(name) ?? '' })) })
     const [, sure, made] = /^create table (if not exists )?(\w+)/i.exec(query) ?? []
     if (made && tables.has(made) && !sure) return new Response('', { status: 400 })
     if (made) tables.add(made)
     const about = /^(?:alter table|create policy \w+ on) (\w+)/i.exec(query)?.[1]
-    return about && !tables.has(about) ? new Response('', { status: 400 }) : Response.json({ rows: [] })
+    if (about && !tables.has(about)) return new Response('', { status: 400 })
+    if (/enable row level security$/.test(query)) closed.add(about)
+    const [, added] = /add column if not exists (\w+)/.exec(query) ?? []
+    if (added) columns.set(about, `${columns.get(about) ?? ''} ${added}`)
+    return Response.json({ rows: [] })
   }
   // With a function of its own to ask, each is a process of its own.
-  return { tables, asked, fetcher, open: () => openStore({ env, fetcher: (...args) => fetcher(...args) }) }
+  return { tables, closed, asked, fetcher, open: () => openStore({ env, fetcher: (...args) => fetcher(...args) }) }
 }
 
 /** The files that a function has on Vercel: its modules and what they name for reading. */
@@ -75,7 +80,25 @@ test('a second process finds the tables of the first one', async () => {
   db.tables.delete('checkpoints')
   db.asked.length = 0
   await db.open().ready()
-  assert.deepEqual(db.asked.slice(1).map(text => text.split('(')[0].trim()), ['create table if not exists checkpoints'])
+  assert.deepEqual(db.asked.slice(1).map(text => text.split('(')[0].trim()), ['create table if not exists checkpoints', 'alter table checkpoints enable row level security'])
+})
+
+test('no table shows its rows to anybody but its owner, also one that was there before', async () => {
+  const db = database()
+  await db.open().ready()
+  assert.deepEqual([...db.tables].filter(name => !db.closed.has(name)), [])
+  // A database from before that rule gets it once, and nothing else.
+  for (const name of ['sessions', 'checkpoints']) db.closed.delete(name)
+  db.asked.length = 0
+  await db.open().ready()
+  assert.deepEqual(db.asked.slice(1), ['sessions', 'checkpoints'].map(name => `alter table ${name} enable row level security`))
+  // Whoever may not change that can sign in all the same, and the log says so.
+  db.closed.delete('sessions')
+  const said = []
+  const { error } = console
+  console.error = (...words) => said.push(words.join(' '))
+  try { await openStore({ env, fetcher: (url, options) => options.body.includes('alter table') ? new Response('', { status: 400 }) : db.fetcher(url, options) }).ready() } finally { console.error = error }
+  assert.deepEqual(said, ['The table sessions may show its rows to others: no reason given'])
 })
 
 test('a database that was away for a moment is asked again', async () => {
