@@ -27,7 +27,7 @@ use super::{
     *,
 };
 use crate::{checks, cores, engine::billing, flow, pace, transport};
-pub(crate) use issues::ready;
+pub(crate) use issues::{ready, ready_issues};
 pub(crate) use issues::{seen, unlinked};
 pub(crate) use offer::code;
 pub(crate) use ship::Hub;

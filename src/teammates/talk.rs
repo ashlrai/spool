@@ -3,16 +3,24 @@
 use super::{DAY, Seen, Teammate};
 use crate::{
     agents,
-    queue::improve::{Hub, ready},
+    queue::{
+        self,
+        improve::{Hub, ready, ready_issues},
+    },
     show,
-    spec::{Map, Pool, read},
+    spec::{Map, Pool, read, source_path},
     store::{lock, now, save},
     transport,
 };
 use anyhow::{Context, Error, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 /// So many lines are kept of each conversation.
 const KEPT: usize = 400;
@@ -21,6 +29,8 @@ const HOUR: u64 = 3600;
 const LONG: usize = 4000;
 /// How long nothing happens before Spool asks, asks once more, and gives up.
 const PATIENCE: [u64; 3] = [4 * HOUR, DAY, DAY];
+/// The job that keeps what an unlimited teammate was given and what it answered.
+const JOBS: &str = "teammate-jobs.json";
 /// It reads the database of Messages, and only the talks that it is told.
 const READER: &str = include_str!("../../adapters/answers.py");
 const NO_MAC: &str = "Only a Mac can write in Messages.";
@@ -215,6 +225,71 @@ fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize, reads
     )
 }
 
+/// Write to it on the channel the pool names.
+fn send_on(
+    pool: &Pool,
+    state: &Path,
+    of: &Teammate,
+    name: &str,
+    text: &str,
+) -> Result<Result<(), String>> {
+    match of.feed().map(|(_, _, channel)| channel) {
+        Some("app") => send_app(pool, state, name, of, text),
+        _ => {
+            let to = of.messages.as_deref().context("messages")?;
+            send(state, to, text)
+        }
+    }
+}
+
+/// Talk through the desktop app of a worker that may use it.
+fn send_app(
+    pool: &Pool,
+    state: &Path,
+    name: &str,
+    of: &Teammate,
+    text: &str,
+) -> Result<Result<(), String>> {
+    let app = of.app.as_deref().context("app")?;
+    let worker = pool.resources.iter().find(|(_, r)| {
+        !r.disabled
+            && r.apps.iter().any(|listed| {
+                let file = listed.rsplit(['/', '\\']).next().unwrap_or(listed);
+                file.strip_suffix(".app").unwrap_or(file) == app || listed == app
+            })
+    });
+    let Some((worker, _)) = worker else {
+        return Ok(Err(format!(
+            "no worker may use {app}. Put it in the apps of one."
+        )));
+    };
+    let pool_path = state.parent().unwrap_or(state).join("pool.json");
+    let exe = std::env::current_exe()?;
+    let mut command = Command::new(exe);
+    command
+        .args([
+            "--pool",
+            pool_path.to_str().unwrap_or("pool.json"),
+            "hands",
+            "--worker",
+            worker,
+            "talk",
+            name,
+            app,
+            text,
+        ])
+        .current_dir(state.parent().unwrap_or(state))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = command.output()?;
+    Ok(if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().into())
+    })
+}
+
 /// Give it to Messages on this Mac. An error means that nobody knows whether it went out.
 fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
     let text = text.replace('\\', "\\\\").replace('"', "\\\"");
@@ -258,6 +333,16 @@ fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
 /// Write it down, send it once, and write down how that went. A crash in between can
 /// lose a message but never repeat it.
 fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Result<()> {
+    post_with(state, all, name, line, |text| send(state, to, text))
+}
+
+fn post_with(
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    line: Line,
+    send: impl FnOnce(&str) -> Result<Result<(), String>>,
+) -> Result<()> {
     let text = line.text.clone();
     let lines = all.entry(name.into()).or_default();
     // What never went out makes room for the next try.
@@ -267,13 +352,111 @@ fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Resu
     lines.drain(..old);
     let path = state.join("talks.json");
     save(&path, all)?;
-    let went = send(state, to, &text)
+    let went = send(&text)
         .context("Nobody knows whether it went out. Look in Messages before you write again")?;
     let last = all.get_mut(name).and_then(|lines| lines.last_mut());
     let last = last.context("line")?;
     (last.sent, last.why) = (Some(went.is_ok()), went.clone().err());
     save(&path, all)?;
     went.map_err(Error::msg)
+}
+
+/// One assignment of an unlimited teammate, kept as a job.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Job {
+    issue: u64,
+    status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply: Option<String>,
+    updated_at: u64,
+}
+
+fn jobs(state: &Path) -> Map<Job> {
+    read(&state.join(JOBS)).unwrap_or_default()
+}
+
+fn save_job(state: &Path, name: &str, job: Job) -> Result<()> {
+    let mut all = jobs(state);
+    all.insert(name.into(), job);
+    save(&state.join(JOBS), &all)
+}
+
+/// The issue it has now, for `spool status`.
+pub(super) fn assignment(state: &Path, name: &str) -> Option<u64> {
+    if let Some(job) = jobs(state).get(name)
+        && job.status == "running"
+    {
+        return Some(job.issue);
+    }
+    talks(state)
+        .ok()
+        .and_then(|all| has(all.get(name).map(Vec::as_slice).unwrap_or_default()).map(|(n, ..)| n))
+}
+
+/// The last thing it answered, for `spool status`.
+pub(super) fn reply(state: &Path, name: &str) -> Option<String> {
+    if let Some(reply) = jobs(state).get(name).and_then(|job| job.reply.clone()) {
+        return Some(reply);
+    }
+    let lines = talks(state).ok()?.remove(name)?;
+    lines
+        .iter()
+        .rev()
+        .find(|l| l.by == name)
+        .map(|l| line_of(&l.text))
+}
+
+fn line_of(text: &str) -> String {
+    crate::queue::improve::line(text, 160)
+}
+
+/// Paths that a text names, such as `src/teammates.rs`.
+fn files_in(text: &str) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c))) {
+        let word = word.trim_matches('.');
+        if source_path(word) && (word.contains('/') || word.contains('.')) && word.len() <= 200 {
+            files.insert(word.into());
+        }
+    }
+    files
+}
+
+fn overlaps(files: &BTreeSet<String>, busy: &BTreeSet<String>) -> bool {
+    files.iter().any(|file| busy.contains(file))
+}
+
+/// Files of open pull requests of this project.
+fn pull_files(state: &Path, project: &str, open: &[Value]) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    for pull in open {
+        let Some(number) = pull["number"].as_u64() else {
+            continue;
+        };
+        let path = format!("repos/{project}/pulls/{number}/files");
+        let out = Hub::call(state, &["gh", "api", &path, "--jq", ".[].filename"], &[]);
+        if let Ok(out) = out
+            && out.success
+        {
+            for name in String::from_utf8_lossy(&out.stdout).lines() {
+                if source_path(name) {
+                    files.insert(name.into());
+                }
+            }
+        }
+    }
+    files
+}
+
+/// Files that another unlimited teammate holds.
+fn leased(state: &Path, except: &str) -> BTreeSet<String> {
+    jobs(state)
+        .into_iter()
+        .filter(|(name, job)| name != except && job.status == "running")
+        .flat_map(|(_, job)| job.files)
+        .collect()
 }
 
 /// What came back in Messages.
@@ -359,10 +542,19 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
             why: None,
             guid: Some(guid.into()),
         };
+        let said = line_of(&answer.text);
         lines.insert(end, answer);
         let old = lines.len().saturating_sub(KEPT);
         lines.drain(..old);
         new = true;
+        let mut held = jobs(state);
+        if let Some(job) = held.get_mut(name)
+            && job.status == "running"
+        {
+            job.reply = Some(said);
+            job.updated_at = at.min(now());
+            let _ = save(&state.join(JOBS), &held);
+        }
     }
     if new {
         save(&state.join("talks.json"), &all)?;
@@ -413,7 +605,11 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
 /// ask where nothing moves. At most one message to each, and only where the pool
 /// names a label for it.
 pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
-    if pool.teammates.values().all(|of| of.work.is_none()) {
+    if pool
+        .teammates
+        .values()
+        .all(|of| of.work.is_none() && of.feed().is_none())
+    {
         return Ok(());
     }
     let seen: Map<Seen> = read(&super::path(state))?;
@@ -425,9 +621,13 @@ pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
             .get(name)
             .filter(|seen| seen.of.leaves() == of.leaves());
         let seen = seen.filter(|seen| seen.failed.is_none());
-        if let (Some(work), Some(seen)) = (of.work(), seen) {
-            // It stands in the talk, and one of them keeps nobody else waiting.
-            if !rests(all.get(name)) {
+        if !rests(all.get(name))
+            && let Some(seen) = seen
+        {
+            if let Some(feed) = of.feed() {
+                let _ = keep(pool, state, &mut all, name, of, feed, seen);
+            } else if let Some(work) = of.work() {
+                // It stands in the talk, and one of them keeps nobody else waiting.
                 let _ = supply(pool, state, &mut all, name, of, work, seen);
             }
         }
@@ -502,7 +702,7 @@ pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
         last.issue?;
         // Another computer can do nothing about Messages on a Mac.
         let refused = last.sent == Some(false) && last.why.as_deref() != Some(NO_MAC);
-        let silent = last.step == Step::Back && of.work().is_some();
+        let silent = last.step == Step::Back && (of.work().is_some() || of.feed().is_some());
         (of.messages.is_some() && (refused || silent)).then(|| Stop {
             name: name.clone(),
             issue: last.issue,
@@ -547,15 +747,22 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
             });
             save(&state.join("talks.json"), &all)?;
         }
-        match (of.work(), &of.messages) {
-            (Some(work), _) => {
+        match (of.feed(), of.work(), &of.messages) {
+            (Some(feed), _, _) => {
+                let seen = seen.get(name).context("teammate")?;
+                if let Some(why) = &seen.failed {
+                    bail!("{why}");
+                }
+                keep(pool, state, &mut all, name, of, feed, seen)?;
+            }
+            (None, Some(work), _) => {
                 let seen = seen.get(name).context("teammate")?;
                 if let Some(why) = &seen.failed {
                     bail!("{why}");
                 }
                 supply(pool, state, &mut all, name, of, work, seen)?;
             }
-            (None, Some(to)) if refused => {
+            (None, None, Some(to)) if refused => {
                 let line = all.get_mut(name).and_then(Vec::pop).context("line")?;
                 let line = Line {
                     at: now(),
@@ -574,6 +781,171 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
         }
     }
     Ok(json!({"resumed":names,"sent":sent}))
+}
+
+/// Keep an unlimited teammate productive: lease free work, hear it, nudge once,
+/// and release the lease if it stays silent.
+fn keep(
+    pool: &Pool,
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    of: &Teammate,
+    (project, label, _channel): (&str, &str, &str),
+    seen: &Seen,
+) -> Result<()> {
+    let at = now();
+    let idle = of.idle_for();
+    let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
+    let last = lines.last();
+    let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
+    let reply = lines
+        .iter()
+        .rev()
+        .find(|l| l.by == name)
+        .map_or(0, |l| l.at);
+    let own = has(lines);
+    let ready = ready_issues(state, project, label)?;
+    let is_open = |issue: u64| {
+        let path = format!("repos/{project}/issues/{issue}");
+        let out = Hub::call(state, &["gh", "api", &path, "--jq", ".state"], &[]);
+        !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
+    };
+    let mut line = None;
+    match own {
+        Some((issue, told, asked)) if is_open(issue) => {
+            let heard = told.at.max(sign).max(reply);
+            let quiet = at.saturating_sub(heard);
+            let busy = matches!(seen.state(at), "waits" | "working") && quiet < idle;
+            if busy || quiet < idle {
+                if let Some(text) = lines.iter().rev().find(|l| l.by == name) {
+                    let mut job = jobs(state).get(name).cloned().unwrap_or(Job {
+                        issue,
+                        status: "running".into(),
+                        files: vec![],
+                        reply: None,
+                        updated_at: at,
+                    });
+                    job.reply = Some(line_of(&text.text));
+                    job.updated_at = text.at;
+                    let _ = save_job(state, name, job);
+                }
+                return Ok(());
+            }
+            if asked >= 1 {
+                let text = format!(
+                    "No sign of it for {} minutes. Others may take the issue now.",
+                    quiet / 60
+                );
+                let lines = all.entry(name.into()).or_default();
+                lines.push(Line::new(text, project, issue, Step::Back));
+                save(&state.join("talks.json"), all)?;
+                let mut job = jobs(state).get(name).cloned().unwrap_or_default();
+                job.issue = issue;
+                job.status = "released".into();
+                job.updated_at = at;
+                return save_job(state, name, job);
+            }
+            let quiet = format!("{} minutes", quiet / 60);
+            line = Some(Line::new(
+                again(
+                    name,
+                    project,
+                    issue,
+                    &quiet,
+                    asked,
+                    of.answers && !seen.closed,
+                ),
+                project,
+                issue,
+                Step::Again,
+            ));
+        }
+        None if matches!(seen.state(at), "waits" | "working")
+            && at.saturating_sub(sign.max(reply)) < idle =>
+        {
+            return Ok(());
+        }
+        None if last.is_some_and(|l| l.step == Step::Back && sign <= l.at && reply <= l.at) => {
+            return Ok(());
+        }
+        Some((issue, ..)) => {
+            let mut job = jobs(state).get(name).cloned().unwrap_or_default();
+            job.issue = issue;
+            job.status = "done".into();
+            job.updated_at = at;
+            let _ = save_job(state, name, job);
+        }
+        None => {}
+    }
+    let over = own.map(|(issue, ..)| issue);
+    let line = line.or_else(|| {
+        let theirs = |(other, lines): (&String, &Vec<Line>)| {
+            let same = pool
+                .teammates
+                .get(other)
+                .is_some_and(|o| o.project == of.project);
+            has(lines).filter(|_| same).map(|(issue, ..)| issue)
+        };
+        let theirs: Vec<_> = all.iter().filter_map(theirs).collect();
+        let mut busy = queue::busy_files(state);
+        busy.extend(pull_files(state, project, &seen.open));
+        busy.extend(leased(state, name));
+        let had = |n: &u64| {
+            lines
+                .iter()
+                .any(|l| l.issue == Some(*n) && l.sent != Some(false))
+        };
+        let next = ready
+            .into_iter()
+            .find(|(n, text)| !theirs.contains(n) && !had(n) && !overlaps(&files_in(text), &busy));
+        match (next, over) {
+            (Some((next, text)), _) => {
+                let files: Vec<_> = files_in(&text).into_iter().collect();
+                let _ = save_job(
+                    state,
+                    name,
+                    Job {
+                        issue: next,
+                        status: "running".into(),
+                        files,
+                        reply: None,
+                        updated_at: at,
+                    },
+                );
+                let text = words(name, of, project, next, lines, over);
+                Some(Line::new(text, project, next, Step::Hand))
+            }
+            (None, Some(over)) => Some(Line::new(
+                format!(
+                    "This is Spool. Issue #{over} is closed, thank you. Nothing else is ready for \
+                     you now. I write when there is."
+                ),
+                project,
+                over,
+                Step::Done,
+            )),
+            (None, None) => None,
+        }
+    });
+    match line {
+        Some(line) => {
+            let handed = line.step == Step::Hand;
+            let issue = line.issue;
+            let sent = post_with(state, all, name, line, |text| {
+                send_on(pool, state, of, name, text)
+            });
+            if handed && sent.is_err() {
+                let mut job = jobs(state).get(name).cloned().unwrap_or_default();
+                job.issue = issue.unwrap_or(0);
+                job.status = "released".into();
+                job.updated_at = at;
+                let _ = save_job(state, name, job);
+            }
+            sent
+        }
+        None => Ok(()),
+    }
 }
 
 fn supply(

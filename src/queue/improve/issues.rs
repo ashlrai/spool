@@ -377,6 +377,14 @@ fn ask(dir: &Path, label: &str) -> Result<BTreeMap<u64, Found>> {
 
 /// The issues of any project that somebody can begin with now, the oldest first.
 pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
+    Ok(ready_issues(dir, project, label)?
+        .into_iter()
+        .map(|(number, _)| number)
+        .collect())
+}
+
+/// The same issues, each with the text that names its files.
+pub fn ready_issues(dir: &Path, project: &str, label: &str) -> Result<Vec<(u64, String)>> {
     let (owner, name) = project.split_once('/').context("project")?;
     let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
     let raw = asked(dir, ["-f", &owner, "-f", &name], label)?;
@@ -399,7 +407,10 @@ pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
             found.remove(&number);
         }
     }
-    Ok(found.into_keys().collect())
+    Ok(found
+        .into_iter()
+        .map(|(number, found)| (number, found.text))
+        .collect())
 }
 
 fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
@@ -451,6 +462,10 @@ fn look(
 /// Make an idea of each issue that is ready, and note how all of them stand.
 /// Returns the first one without an area.
 pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
+    // Unlimited teammates take free work before a metered worker does.
+    if p.pool.teammates.values().any(|of| of.unlimited()) {
+        let _ = teammates::feed(p.pool, p.q.state);
+    }
     watch.teammates = match watch.found.values().find_map(|f| f.project.as_deref()) {
         Some(project) => teammates::claims(p.pool, p.q.state, project)?,
         None => BTreeMap::new(),
