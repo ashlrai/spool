@@ -701,6 +701,30 @@ fn a_failed_check_that_the_list_leaves_out_is_seen_before_the_merge() {
 
 #[test]
 fn what_one_merge_closes_is_not_merged_for_a_second_time() {
+    let f = two_ready_in_one_look();
+    f.pass();
+    assert_eq!((f.state(50), f.state(51)), ("MERGED".into(), "OPEN".into()));
+    f.pass();
+    assert!(
+        f.said(51)[0].starts_with("Somebody closed #42"),
+        "{:?}",
+        f.said(51)
+    );
+}
+
+#[test]
+fn what_one_request_in_the_merge_queue_closes_is_not_merged_for_a_second_time() {
+    let f = two_ready_in_one_look();
+    f.write("queue", &json!([]));
+    for _ in 0..3 {
+        f.pass();
+        f.later(60);
+    }
+    assert_eq!(f.read("queue"), json!([50]));
+}
+
+/// 50 closes the jobs 41 and 42, and 51 is an answer to 42 too.
+fn two_ready_in_one_look() -> Outside {
     let f = three(json!({"cloud":[],"offer":2,"backlog":1}));
     f.pass();
     f.pass();
@@ -726,13 +750,7 @@ fn what_one_merge_closes_is_not_merged_for_a_second_time() {
         f.pass();
     }
     fs::remove_file(f.root().join("rule")).unwrap();
-    f.pass();
-    assert_eq!((f.state(50), f.state(51)), ("MERGED".into(), "OPEN".into()));
-    assert!(
-        f.said(51)[0].starts_with("Somebody closed #42"),
-        "{:?}",
-        f.said(51)
-    );
+    f
 }
 
 #[test]
