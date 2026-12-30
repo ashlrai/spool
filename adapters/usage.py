@@ -750,7 +750,8 @@ def main():
     else:
         result = normalize(data, args.provider, mappings, selected, group, now,
                            require_complete=args.require_complete)
-        if models:
+        # At 41 bytes or more per entry, a full agy list cannot fit in 64 KiB.
+        if models and (args.provider != "agy" or len(models) < _MODEL_ROWS):
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
     if len(wire) + 1 > 65536 and "models" in result:
