@@ -198,6 +198,65 @@ fn a_person_says_how_many_cores_checks_may_use() {
 }
 
 #[test]
+fn compute_says_how_much_of_today_a_computer_was_idle() {
+    let at = 1_800_000_000;
+    let mut host = Machine::default();
+    assert_eq!(host.idle_today(at), json!({"says": "unknown"}));
+    // Three quiet samples that could have taken work, and one that was busy.
+    host.trend = [1000, 2000, 9000, 500]
+        .into_iter()
+        .enumerate()
+        .map(|(n, cpu)| reading(at - 180 + n as u64 * 60, cpu))
+        .collect();
+    assert_eq!(
+        host.idle_today(at),
+        json!({"share_bps": 7500, "idle": 3, "samples": 4, "says": "75% of today"})
+    );
+    // A sample from yesterday does not count, and neither does one that could not take work.
+    host.trend.insert(0, reading(at - 90_000, 100));
+    let mut battery = reading(at - 30, 100);
+    battery.on_battery = Some(true);
+    host.trend.push(battery);
+    assert_eq!(
+        host.idle_today(at),
+        json!({"share_bps": 6000, "idle": 3, "samples": 5, "says": "60% of today"})
+    );
+}
+
+#[test]
+fn compute_json_says_idle_today_for_each_computer() {
+    let pool: Pool = serde_json::from_value(json!({
+        "version":1,"default":"work",
+        "groups":{"local":{"billing":"local","slots":1,"limit":10}},
+        "resources":{"work":{"group":"local","units":1,"command":["work"],"context_bytes":1024}},
+        "actions":{"work":{"writer":"work"}}
+    }))
+    .unwrap();
+    pool.validate().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let file = History::path(state.path(), &pool).unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let at = now();
+    let mut history = History::default();
+    history.machines.entry("local".into()).or_default().trend =
+        vec![reading(at, 1000), reading(at, 2000)];
+    fs::write(&file, serde_json::to_vec(&history).unwrap()).unwrap();
+    let report = report(&pool, state.path(), vec!["local".into()], false).unwrap();
+    assert_eq!(
+        report["machines"]["local"]["idle_today"]["says"],
+        "100% of today"
+    );
+    let empty = report_without_samples(&pool, state.path());
+    assert_eq!(empty["machines"]["local"]["idle_today"]["says"], "unknown");
+}
+
+fn report_without_samples(pool: &Pool, state: &Path) -> Value {
+    let file = History::path(state, pool).unwrap();
+    fs::write(&file, b"{\"machines\":{}}").unwrap();
+    report(pool, state, vec!["local".into()], false).unwrap()
+}
+
+#[test]
 fn a_sample_keeps_the_model_a_person_knows_and_refuses_a_serial_or_a_user_name() {
     let mut sample = reading(200, 100);
     sample.model = Some("MacBook Pro, M5 Max".into());
