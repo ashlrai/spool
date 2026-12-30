@@ -1861,7 +1861,8 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.label("Model X Home/Pro"), "Model X Home/Pro")
 
     def test_label_drops_explicit_user_and_owner_fields(self):
-        for text in ("User: alex", "Model X (USER = alex)", "Owner=Alex", "Model X (owner : Alex)"):
+        for text in ("User: alex", "Model X (USER = alex)", "Owner=Alex", "Model X (owner : Alex)",
+                     "SUDO_USER=alex", "Model X (device_owner: Alex)"):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("Multi-User Workstation"), "Multi-User Workstation")
 
