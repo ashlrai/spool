@@ -204,6 +204,11 @@ pub fn count(p: &mut Progress) {
         let Some(lot) = change.lot else { continue };
         let known = now() >= change.at + STAY && !look::faulty(&p.log, change);
         let stayed = change.state == State::Landed && !look::repaired(&p.log, change);
+        // Even counting just the unsuccessful searches in the second call gives a lower bound.
+        #[cfg(test)]
+        if stayed && change.fault.is_some() {
+            tests::REPAIR_CHECKS.set(tests::REPAIR_CHECKS.get() + p.log.len());
+        }
         if change.state == State::Overtaken || running != Some(lot.part) {
             p.log[index].lot = None;
         } else if !change.state.open() && known {
@@ -216,6 +221,10 @@ pub fn count(p: &mut Progress) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        pub(super) static REPAIR_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn begun(part: Part) -> Trials {
         let mut trials = Trials::default();
@@ -348,5 +357,62 @@ mod tests {
         p.trials.follow(None);
         count(&mut p);
         assert!(p.log.iter().all(|c| c.lot.is_none()));
+    }
+
+    #[test]
+    fn many_trial_faults_share_one_repair_index() {
+        use State::*;
+        let old = now() - STAY;
+        let part = Part::Landed;
+        let fault = |job: &str, state, at| Change {
+            job: job.into(),
+            state,
+            at,
+            fault: Some("It fails.".into()),
+            lot: Some(Lot {
+                part,
+                left_out: false,
+            }),
+            ..Change::default()
+        };
+        let mut p = Progress {
+            trials: begun(part),
+            log: (0..1000)
+                .map(|i| fault(&format!("job-{i}"), Landed, old))
+                .collect(),
+            ..Progress::default()
+        };
+        p.log.extend((0..1000).step_by(2).map(|i| Change {
+            job: format!("repair-{i}"),
+            state: Landed,
+            at: old,
+            repairs: Some(format!("job-{i}")),
+            ..Change::default()
+        }));
+        p.log.extend([
+            fault("new", Landed, now()),
+            fault("open", Writing, old),
+            fault("overtaken", Overtaken, now()),
+        ]);
+
+        REPAIR_CHECKS.set(0);
+        count(&mut p);
+        let half = p.trials.0[&part].with;
+        assert_eq!((half.all, half.stayed), (500, 0));
+        let pending: Vec<_> = p
+            .log
+            .iter()
+            .filter(|c| c.lot.is_some())
+            .map(|c| c.job.as_str())
+            .collect();
+        let mut expected: Vec<_> = (1..1000).step_by(2).map(|i| format!("job-{i}")).collect();
+        expected.extend(["new".into(), "open".into()]);
+        assert_eq!(pending, expected);
+        let checks = REPAIR_CHECKS.get();
+        let limit = 20 * p.log.len();
+        assert!(
+            (1..=limit).contains(&checks),
+            "{checks} repair checks, limit {limit}"
+        );
     }
 }
