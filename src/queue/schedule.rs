@@ -115,7 +115,7 @@ impl Inputs {
     fn refresh(&mut self, file: &Path) -> Option<&BTreeSet<String>> {
         let current = stamp(file);
         if self.schedules != current {
-            // A broken edit counts as a change too. Keep watching the last known missions.
+            // A broken edit counts as a change too.
             self.schedules = current;
             self.names = None;
             if current?.1 > spec::MAX as u64 {
@@ -173,9 +173,15 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
     let begun = queue.stop_generation()?;
     let end = Instant::now() + Duration::from_secs(options.for_seconds);
     let (mut added, mut all) = (vec![], Map::<Value>::new());
-    let mut inputs = Inputs::default();
+    let mut missions = BTreeSet::new();
     let mut watching = false;
     loop {
+        // Read afresh even if the stamp is unchanged. While the file is broken,
+        // keep watching the last known missions.
+        let mut inputs = Inputs {
+            missions,
+            ..Inputs::default()
+        };
         // A precheck may take long enough for another edit.
         let before = inputs.stamps(&file);
         let last_look = match look(&argv, &file) {
@@ -217,6 +223,7 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
             last_look?;
             break;
         }
+        missions = inputs.missions;
     }
     let mut lines: Vec<_> = all.iter().map(|(name, row)| sentence(name, row)).collect();
     if lines.is_empty() {
