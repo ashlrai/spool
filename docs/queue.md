@@ -553,7 +553,8 @@ None of this moves a job past a limit, to a paid API you did not allow or from a
 [model of your own](all-in.md#models-of-your-own). Spool leaves out what says nothing about
 an agent: a used-up plan, a refusal, an unknown end, a job with a note or one you sent
 back, and an attempt that already had help from a failed check. An agent counts by its name
-and model. A new model begins anew, another limit in the pool changes nothing. An agent
+and model, and a model that Spool picked for a job counts as picked, whatever its tool says
+it used. A new model begins anew, another limit in the pool changes nothing. An agent
 that got the longer jobs of a `family` still looks slower than it is.
 
 **Why** in `spool queue status ID` says what decided, with the model and its effort: what
