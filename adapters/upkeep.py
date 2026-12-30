@@ -475,6 +475,8 @@ def feed_release(install):
     return feed_version(install.tool, raw)
 
 
+# Seconds without a key or a pointer before a quiet restart. The same wait as Quit uses.
+REST = 300
 # What Quit in the menu of an app does. macOS asks nobody for a permission, and an app
 # with something that is not saved can stay open. A person may have come back meanwhile.
 QUIT = """ObjC.import('AppKit'); ObjC.import('CoreGraphics')
@@ -489,6 +491,17 @@ function run([id, now]) {
   }
   app.terminate()
   return String(app.processIdentifier)
+}"""
+# Over SSH the program is not on that person's desktop. Ask whether the apps can be
+# seen, and never quit from this look.
+LOOK = """ObjC.import('AppKit')
+function run([id, now]) {
+  const all = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id)
+  if (Number(all.count) === 0) return 'open_app_before_retry'
+  if (Number(all.count) !== 1) return 'close_extra_instances_before_retry'
+  const front = $.NSWorkspace.sharedWorkspace.frontmostApplication
+  if (!now && !front.isNil() && ObjC.unwrap(front.bundleIdentifier) === id) return 'app_in_front'
+  return 'ready'
 }"""
 
 
@@ -511,6 +524,41 @@ def path_key(value, platform_name=None):
     if platform_name != "macos":
         return value
     return macos_key(value)
+
+
+def over_ssh():
+    """Whether this process reached the computer through SSH."""
+    return bool(
+        os.environ.get("SSH_CONNECTION")
+        or os.environ.get("SSH_CLIENT")
+        or os.environ.get("SSH_TTY")
+    )
+
+
+def hid_idle(cwd):
+    """Seconds since a key or pointer, from the HID system. None if it cannot be read.
+
+    SSH can read this without sitting on the desktop. CoreGraphics idle time can
+    look like a long rest from an SSH session that never saw a key, so it is not
+    used here.
+    """
+    try:
+        raw = command(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4"], cwd)
+        found = re.search(rb'"?HIDIdleTime"?\s*=\s*(\d+)', raw)
+        require(found, "idle_unknown")
+        return int(found.group(1)) / 1_000_000_000
+    except Exception:
+        return None
+
+
+def desktop_ready(install, cwd, now):
+    """Whether this session can see the app. Does not end it."""
+    words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", LOOK, APPS[install.tool][1]]
+    try:
+        said = command([*words, "now"] if now else words, cwd, timeout=30).decode().strip()
+    except Exception:
+        return "desktop_unseen"
+    return said
 
 
 def quiet(install, cwd, now):
@@ -555,7 +603,26 @@ def restart(install, target, now):
         with tempfile.TemporaryDirectory(prefix="spool-restart-") as scratch:
             cwd = Path(scratch)
             require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
+            remote = over_ssh()
+            if remote and not now:
+                idle = hid_idle(cwd)
+                # Nobody here can see when the person last typed. Leave the app.
+                # The Spool on that computer can restart it from its own desktop.
+                require(idle is not None, "idle_unknown")
+                require(idle >= REST, "person_at_work")
             quiet(install, cwd, now)
+            if remote:
+                seen = desktop_ready(install, cwd, now)
+                require(
+                    seen
+                    not in {
+                        "open_app_before_retry",
+                        "close_extra_instances_before_retry",
+                        "app_in_front",
+                    },
+                    seen,
+                )
+                require(seen == "ready", "desktop_unseen")
             plist = install.path / "Contents/Info.plist"
             stamp = None
             with suppress(OSError):
@@ -563,7 +630,9 @@ def restart(install, target, now):
                 stamp = item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns
             words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", QUIT, APPS[install.tool][1]]
             asked = True
-            said = command([*words, "now"] if now else words, cwd, timeout=30).decode().strip()
+            said = command(
+                [*words, "now"] if now or remote else words, cwd, timeout=30
+            ).decode().strip()
             if said in {
                 "open_app_before_retry",
                 "close_extra_instances_before_retry",

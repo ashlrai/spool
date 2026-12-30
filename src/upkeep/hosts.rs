@@ -8,16 +8,22 @@
 use super::{
     keep::{self, Place},
     self_update::{INSTALL, VERSION, script},
+    tools::{self, Report},
 };
 use crate::{
-    fleet, peer,
+    fleet::{self, LOCAL, Snapshot},
+    peer,
     spec::{Map, Pool},
-    store::{lock, now, save},
+    store::{Ledger, lock, now, save, saved},
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 const FILE: &str = "hosts.json";
 
@@ -274,6 +280,61 @@ fn host_row(name: &str, host: Option<&Host>) -> Value {
     }
     row["at"] = json!(host.at);
     row
+}
+
+fn older(state: &Path, mark: &str, seconds: u64) -> bool {
+    let age = saved(&state.join(mark)).and_then(|at| at.elapsed().ok());
+    age.is_none_or(|age| age >= Duration::from_secs(seconds))
+}
+
+fn mark(state: &Path, mark: &str) -> Result<()> {
+    Ok(fs::File::create(state.join(mark))?.set_modified(SystemTime::now())?)
+}
+
+/// Apps on other computers that have their update ready. The script there finds
+/// out whether this SSH session can see when somebody last typed, and ends the
+/// app the normal way. If it cannot, the app stays, and the Spool on that
+/// computer has to restart it.
+pub(super) fn restart_apps(
+    state: &Path,
+    pool: &Pool,
+    hosts: &[String],
+    allowed: &[String],
+) -> Result<()> {
+    const TRIED: &str = "software-restarted-hosts";
+    if allowed.is_empty() || !older(state, TRIED, 300) {
+        return Ok(());
+    }
+    let remote: Vec<_> = hosts
+        .iter()
+        .filter(|host| host.as_str() != LOCAL)
+        .cloned()
+        .collect();
+    if remote.is_empty() {
+        return Ok(());
+    }
+    mark(state, TRIED)?;
+    let _guard = super::using_tools(state)?;
+    let hands = pool
+        .resources
+        .values()
+        .any(|worker| !worker.apps.is_empty());
+    if hands && !Ledger::load(state)?.pending.is_empty() {
+        return Ok(());
+    }
+    fleet::parallel(&remote, |host| {
+        let Ok(Some(report)) = Report::cached(state, pool, host) else {
+            return;
+        };
+        for (tool, row) in report.tools.iter().filter(|(_, row)| row.restarts()) {
+            if allowed.iter().any(|id| id == tool)
+                && let (Some(from), Some(to)) = (&row.current, &row.available)
+            {
+                let _ = tools::apply(state, pool, host, tool, [from, to], Some(row), false);
+            }
+        }
+    });
+    Ok(())
 }
 
 /// One line for each computer.

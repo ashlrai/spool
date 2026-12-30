@@ -630,6 +630,7 @@ fn maintain(
     if policy.hosts.iter().any(|host| host == "local") {
         let _ = tools::restart(state, pool, &policy.tools);
     }
+    let _ = hosts::restart_apps(state, pool, &policy.hosts, &policy.tools);
     let next = policy.next(state)?;
     if if_due && now() < next {
         return Ok(json!({"version":1,"status":"not_due","next_at":next,"spool":spool}));
