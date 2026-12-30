@@ -305,6 +305,9 @@ def section(lines, title):
     fence = None
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
+        # Headings and fences allow at most three leading spaces.
+        if line.startswith("    "):
+            continue
         stripped = line.lstrip(" ")
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(("```", "~~~")) else None
         if marker:

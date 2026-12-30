@@ -372,6 +372,16 @@ class Import(unittest.TestCase):
             self.assertEqual(converter.section(lines, "Summary"), chosen)
         self.assertEqual(fullmatch.call_count, 2)
 
+    def test_heading_scan_skips_indented_code(self):
+        chosen = ["   ## Summary", ""] + ["    # comment", "    ---", "    ```"] * 100
+        lines = chosen + ["   ## Other", "PRIVATE_BODY"]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \
+                mock.patch.object(converter.re, "fullmatch", wraps=converter.re.fullmatch) as fullmatch:
+            self.assertEqual(converter.section(lines, "Summary"), chosen)
+        self.assertEqual(match.call_count + fullmatch.call_count, 2)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            converter.section(lines + ["    <!--"], "Summary")
+
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \
