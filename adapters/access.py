@@ -340,7 +340,7 @@ def classify(tool, code, text):
             # With network disabled the CLI still identifies its login method.
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
-            require(not re.search(r"\b(?:(?:logged|signed) (?:in|out)|(?:un)?authenticated|invalid|"
+            require(not re.search(r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|"
                                   r"expired|revoked|unauthorized|forbidden|failed|error|denied|not permitted|"
                                   r"unavailable|timeout|locked|offline|unable)\b"
                                   r"|could not|timed out", body, re.I))
