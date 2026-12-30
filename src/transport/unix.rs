@@ -139,20 +139,70 @@ impl Drop for Group {
     }
 }
 
+/// What a group is known by later: its number, and when the program that leads it began.
+/// The numbers begin again when a computer or a container starts.
+pub(super) fn mark(id: u32) -> String {
+    let began = began(id as i32).map(|at| format!(" {at}"));
+    format!("{id}{}", began.unwrap_or_default())
+}
+
+/// The number that was noted there, and whether the program that leads this group is still
+/// the one from then. Nobody knows once that one is gone.
+fn noted(note: &Path) -> Option<(i32, Option<bool>)> {
+    let text = std::fs::read_to_string(note).ok()?;
+    let (id, at) = text.split_once(' ').unwrap_or((&text, ""));
+    let id = id.parse().ok().filter(|id| *id > 1)?;
+    let same = began(id).filter(|_| !at.is_empty());
+    Some((id, same.map(|began| began.to_string() == at)))
+}
+
 /// Whether the group that was noted there has ended. Its number can belong to
-/// another program by now, and then the answer is no.
+/// another program by now.
 pub(crate) fn ended(note: &Path) -> bool {
-    let group = std::fs::read_to_string(note).ok();
-    let group = group.and_then(|id| id.parse().ok()).filter(|id| *id > 1);
-    let Some(id) = group else {
+    let Some((id, own)) = noted(note) else {
         return false;
     };
     // SAFETY: signal 0 only asks whether the group is there.
     if unsafe { libc::killpg(id, 0) } < 0 {
         return io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
     }
+    if own == Some(false) {
+        return true;
+    }
     // Whoever started another one and ended during the first look is seen in the second.
     cfg!(target_os = "linux") && (0..2).all(|_| only_ended(id).unwrap_or(false))
+}
+
+/// When a program began, in a number that stays the same when somebody sets the clock.
+/// Linux counts from its own start.
+#[cfg(target_os = "linux")]
+fn began(id: i32) -> Option<u64> {
+    let stat = std::fs::read(format!("/proc/{id}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    fields(&stat).get(20)?.parse().ok()
+}
+
+/// A Mac keeps the time that its clock showed then.
+#[cfg(target_os = "macos")]
+fn began(id: i32) -> Option<u64> {
+    // SAFETY: a plain record of numbers, for which zeros are fine.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of_val(&info) as i32;
+    let to = (&raw mut info).cast();
+    // SAFETY: fills a record of the given size.
+    let used = unsafe { libc::proc_pidinfo(id, libc::PROC_PIDTBSDINFO, 0, to, size) };
+    (used == size).then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn began(_: i32) -> Option<u64> {
+    None
+}
+
+/// What Linux says of a program after its name, which stands in brackets and can hold
+/// anything: its state, who started it, its group and so on.
+fn fields(stat: &str) -> Vec<&str> {
+    stat.rsplit(')').next().unwrap_or("").split(' ').collect()
 }
 
 /// Whether nothing in this group works any more. A program that has ended stays in the
@@ -171,10 +221,9 @@ fn only_ended(group: i32) -> io::Result<bool> {
             Err(err) if matches!(err.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
             Err(err) => return Err(err),
         };
-        // Its name stands in brackets and can hold anything. After it come its state, who
-        // started it and its group, and much later how many threads it has.
+        // Much later comes how many threads it has.
         let stat = String::from_utf8_lossy(&stat);
-        let fields: Vec<_> = stat.rsplit(')').next().unwrap_or("").split(' ').collect();
+        let fields = fields(&stat);
         if fields.get(3) != Some(&group.as_str()) {
             continue;
         }
@@ -187,14 +236,12 @@ fn only_ended(group: i32) -> io::Result<bool> {
     Ok(seen)
 }
 
-/// End the group that was noted there, if it still runs.
+/// End the group that was noted there, if it still runs and is certainly that one.
 pub(crate) fn end(note: &Path) {
     if ended(note) {
         return;
     }
-    let group = std::fs::read_to_string(note).ok();
-    let group = group.and_then(|id| id.parse().ok()).filter(|id| *id > 1);
-    if let Some(id) = group {
+    if let Some((id, Some(true))) = noted(note) {
         // SAFETY: the note is the group this Spool started for that call.
         unsafe { libc::killpg(id, libc::SIGKILL) };
     }

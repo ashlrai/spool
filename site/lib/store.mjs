@@ -18,8 +18,24 @@ const THERE = `SELECT relname AS name, relrowsecurity AS closed FROM pg_class
   WHERE relkind = 'r' AND relnamespace = current_schema()::text::regnamespace`
 const DAY = 24 * 3600_000
 
+// Postgres returns bigint columns as strings.
+const meterKey = ({ user_id, meter, period, sequence }) => JSON.stringify([user_id, meter, period, Number(sequence)])
+
+/** Check repeats against both the batch and the records already stored. */
+function newMeters(records, stored) {
+  const fresh = new Map()
+  for (const row of records) {
+    const key = meterKey(row)
+    const previous = stored.get(key) ?? fresh.get(key)
+    if (!previous) fresh.set(key, row)
+    else if (Number(previous.units) !== row.units) return null
+  }
+  return fresh
+}
+
 function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
+  const meters = new Map()
   const oauth = new Map(), codes = new Map(), byUserCode = new Map()
   const entitlements = new Map(), billing = new Map(), turns = new Map(), factories = new Map(), events = new Set(), limits = new Map()
   const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map(), grants = new Map()
@@ -98,6 +114,21 @@ function memory() {
       if (name === 'factories') return (await this.factories(userId)).length
       return 0
     },
+    async recordUsage(records) {
+      if (records.some(row => !users.has(row.user_id))) return { error: 'unknown_user' }
+      const fresh = newMeters(records, meters)
+      if (!fresh) return { error: 'conflict' }
+      for (const [key, row] of fresh) meters.set(key, { ...row })
+      return { inserted: fresh.size, duplicates: records.length - fresh.size }
+    },
+    async meterTotals(userId, period) {
+      const totals = {}
+      for (const row of meters.values()) {
+        if (row.user_id !== userId || row.period !== period) continue
+        totals[row.meter] = (totals[row.meter] ?? 0) + row.units
+      }
+      return totals
+    },
     async hasEvent(id) { return events.has(id) },
     async takeEvent(id) {
       if (events.has(id)) return false
@@ -143,6 +174,9 @@ function neon(databaseUrl, fetcher) {
 
 /** Only Neon answers over HTTPS. All others, such as the pooled URL of Supabase, speak Postgres. */
 const isNeon = databaseUrl => new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname.endsWith('.neon.tech')
+
+const meterRows = `jsonb_to_recordset($1::jsonb) AS batch(
+  user_id text, meter text, period text, sequence bigint, units bigint)`
 
 function tables(query) {
   let ready
@@ -282,6 +316,44 @@ function tables(query) {
       if (name !== 'factories') return 0
       const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
       return row?.n ?? 0
+    },
+    async recordUsage(records) {
+      const batch = JSON.stringify(records)
+      let attempted, failure
+      for (;;) {
+        const stored = await query(
+          `SELECT batch.user_id, batch.meter, batch.period, batch.sequence, meters.units, users.user_id AS known
+           FROM ${meterRows}
+           LEFT JOIN users USING (user_id)
+           LEFT JOIN meters USING (user_id, meter, period, sequence)
+           WHERE users.user_id IS NULL OR meters.units IS NOT NULL`,
+          [batch],
+        )
+        if (stored.some(row => !row.known)) return { error: 'unknown_user' }
+        const fresh = newMeters(records, new Map(stored.map(row => [meterKey(row), row])))
+        if (!fresh) return { error: 'conflict' }
+        if (failure && fresh.size >= attempted) throw failure
+        if (!fresh.size) return { inserted: 0, duplicates: records.length }
+        // One INSERT rolls back the whole batch if another writer wins a key.
+        // Recheck on a fresh snapshot and retry only if fewer rows remain.
+        attempted = fresh.size
+        try {
+          await query(
+            `INSERT INTO meters (user_id, meter, period, sequence, units)
+             SELECT user_id, meter, period, sequence, units FROM ${meterRows}
+             ORDER BY user_id, meter, period, sequence`,
+            [JSON.stringify([...fresh.values()])],
+          )
+          return { inserted: fresh.size, duplicates: records.length - fresh.size }
+        } catch (error) { failure = error }
+      }
+    },
+    async meterTotals(userId, period) {
+      const rows = await query(
+        'SELECT meter, SUM(units) AS used FROM meters WHERE user_id = $1 AND period = $2 GROUP BY meter',
+        [userId, period],
+      )
+      return Object.fromEntries(rows.map(row => [row.meter, Number(row.used)]))
     },
     hasEvent: async id => Boolean(await one('SELECT id FROM webhook_events WHERE id = $1', [id])),
     async takeEvent(id) {
