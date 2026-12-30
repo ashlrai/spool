@@ -330,13 +330,13 @@ test('each cloud session says whose it is, its issue, since when, and its pull r
   const long='search: Compare the code with its own comments, its help text and every page of its documentation'
   await demo(page,{snapshot:{...snapshot,
     // Its name says nothing of its maker.
-    workers:{...snapshot.workers,'night-shift':{...hosted,target:{kind:'hosted_session',provider:'codex'}}},
+    workers:{...snapshot.workers,'night-shift':{...hosted,target:{kind:'hosted_session',provider:'codex'}},later:{...hosted,target:{kind:'hosted_session',provider:'antigravity'}}},
     queue:{...snapshot.queue,away:[session(41,'claude-cloud',long,1100),session(42,'night-shift','Say which row has no price',480,pull+53),session(43,'claude-cloud','Round each total once',7500,pull+54),
-      session(44,'night-shift','Close the file',60,undefined,{status:'uncertain',calling:undefined}),session(45,'claude-cloud','Keep the order',900,pull+55,{status:'verified'})]}}})
+      session(44,'later','Close the file',60,undefined,{status:'uncertain',calling:undefined}),session(45,'claude-cloud','Keep the order',900,pull+55,{status:'verified'})]}}})
   await visit(page,'Improve')
   const rows=list(page,'Cloud sessions')
   await expect(rows).toHaveText(['Claude#41 '+long+'No pull request yetStarted 18m ago','Codex#42 Say which row has no pricePull request 53Handed in 8m ago',
-    'Claude#43 Round each total oncePull request 54Handed in 2h 5m ago','Codex#44 Close the fileNo pull request yetAsked 1m ago'])
+    'Claude#43 Round each total oncePull request 54Handed in 2h 5m ago','Antigravity#44 Close the fileNo pull request yetAsked 1m ago'])
   await expect(rows.locator('img')).toHaveCount(4)
   await expect(rows.nth(1).locator('img')).toHaveAttribute('data-brand','codex')
   await expect(rows.nth(1).locator('b')).toHaveAttribute('title','night-shift')

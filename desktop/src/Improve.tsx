@@ -4,7 +4,7 @@ import { NeedAccess } from './Benefit'
 import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { Brand } from './brands'
-import { count, elapsed, formatNum, ownName, workerName } from './model'
+import { count, elapsed, formatNum, ownName, pretty, workerName } from './model'
 import { Phrase } from './Reading'
 import type { Issue, Operation } from './types'
 import { useReport, type Report } from './useReport'
@@ -103,7 +103,7 @@ function Sessions({app}:{app:App}){
     <ul className="imList imSessions">{rows.map(({id,status,writer,calling,updated_at,issue})=>{
       // A worker can have any name. Its target says whose session it is.
       const at=calling?.at??updated_at, provider=writer&&app.snapshot!.workers[writer]?.target?.provider
-      return <li key={id}><b title={writer?workerName(writer):undefined}>{provider?<span className="inlineName"><Brand id={provider} size={20}/><span>{ownName(provider)}</span></span>:<WorkerLabel id={writer}/>}</b>
+      return <li key={id}><b title={writer?workerName(writer):undefined}>{provider?<span className="inlineName"><Brand id={provider} size={20}/><span>{pretty(ownName(provider))}</span></span>:<WorkerLabel id={writer}/>}</b>
         <span title={issue.title}>{'#'+issue.id+' '+issue.title}</span>
         <span className="secondary">{issue.pull?<Phrase app={app} text={pullLink(issue.pull)}/>:'No pull request yet'}</span>
         <time dateTime={when(at)}>{(calling?'Started ':status==='uncertain'?'Asked ':'Handed in ')+elapsed(at,app.now).toLowerCase()}</time></li>
