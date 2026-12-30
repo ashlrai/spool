@@ -425,7 +425,8 @@ def answer(args):
             missing = lacks(args)
             if missing:
                 raise Refused(
-                    f"`{args.maker}` is not installed." if missing == "cli_missing" else
+                    f"`{args.maker}` is not installed or not on PATH. Install it and see docs/hosted.md."
+                    if missing == "cli_missing" else
                     f"Missing or invalid {args.maker} setting: {', '.join(missing_settings(args))}. "
                     "See docs/hosted.md."
                 )

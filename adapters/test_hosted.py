@@ -325,6 +325,15 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.say("starts", *codex, "--probe")["evidence"], "cli_missing")
         self.assertEqual(self.called(), [])
 
+    def test_refused_codex_start_says_how_to_fix_a_missing_cli(self):
+        (self.root / "codex").unlink()
+        self.env["PATH"] = str(self.root)
+        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("PATH", said["why"])
+        self.assertIn("docs/hosted.md", said["why"])
+        self.assertEqual(self.called(), [])
+
     def test_codex_rejects_non_positive_seconds(self):
         for bad in ("0", "-1"):
             args = ["codex", "--environment", ENVIRONMENT, "--seconds", bad]
