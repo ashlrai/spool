@@ -443,11 +443,7 @@ class Server:
                 event.set()
 
     def serve_calls(self):
-        while True:
-            work = self.jobs.get()
-            if work is None:
-                return
-            request_id, modern, name, fields, cancelled, checked = work
+        for request_id, modern, name, fields, cancelled, checked in iter(self.jobs.get, None):
             try:
                 if not cancelled.is_set() and not self.disconnected:
                     view = self.native.call(name, fields, cancelled, checked)
