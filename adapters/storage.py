@@ -286,7 +286,9 @@ def clear(top):
                 inner[:] = [name for name in inner if ours(os.lstat(os.path.join(path, name)))]
                 for name in files if WINDOWS else ():
                     file = os.path.join(path, name)
-                    if not os.path.islink(file):
+                    # Another name for the file may lie outside this folder.
+                    info = os.lstat(file)
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                         os.chmod(file, 0o600)
             patiently(shutil.rmtree, item.path)
     os.rmdir(top)

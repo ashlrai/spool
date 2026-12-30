@@ -713,6 +713,7 @@ class StorageTests(unittest.TestCase):
     def test_clear_does_not_chmod_files_behind_a_link(self):
         folder = self.target()
         (folder / "debug/deps/link").symlink_to(self.precious)
+        os.link(self.precious, folder / "debug/deps/hard")
         self.precious.chmod(0o400)
         self.addCleanup(self.precious.chmod, 0o600)
         rmtree, calls = shutil.rmtree, 0
