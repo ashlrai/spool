@@ -386,8 +386,9 @@ fn a_new_commit_of_a_submodule_counts_and_its_files_are_said_to_be_missing() {
     assert_eq!(runs().0, 1);
     let only = json!({"version":1,"groups":[{"id":"lib","run":run,"needs":["deep/lib/**"]}]});
     repo.write("checks.json", &only.to_string());
-    let said = refusal(&repo, &[]);
-    assert!(said.contains("no file matches `needs` in lib"), "{said}");
+    let (_, said) = repo.check(&[]);
+    let why = said["failed"][0]["end"].as_str().unwrap();
+    assert!(why.contains("no file matches `needs` in lib"), "{said}");
 }
 
 #[test]
@@ -732,27 +733,40 @@ fn a_pass_counts_for_the_version_that_the_check_ran_with() {
 }
 
 #[test]
-fn a_check_that_would_look_at_nothing_is_named() {
-    for (needs, on, why) in [
+fn a_check_that_would_look_at_nothing_fails_and_the_others_run() {
+    for (key, value, why) in [
         // There are no such braces.
         (
-            "src/*.{py,pyi}",
-            json!([]),
+            "needs",
+            json!(["src/*.{py,pyi}"]),
             "no file matches `needs` in lint",
         ),
-        ("src/*.py", json!(["Linux"]), "`linux`, `macos`, `windows`"),
+        (
+            "each",
+            json!("test/{name}.py"),
+            "no file matches `each` in lint",
+        ),
+        ("on", json!(["plan9"]), "linux, macos and windows, in lint"),
     ] {
-        let group = json!({"id":"lint","run":["true"],"needs":[needs],"on":on});
-        let repo = Repo::new(json!([group]), &[("src/a.py", "")]);
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .arg("check")
-            .current_dir(repo.root())
-            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && said.contains(why), "{said}");
+        let mut group = json!({"id":"lint","run":["true"],"needs":["src/*.py"]});
+        group[key] = value;
+        let other = json!({"id":"other","run":["true"],"needs":["src/*.py"]});
+        let repo = Repo::new(json!([group, other]), &[("src/a.py", "")]);
+        let (ok, said) = repo.check(&[]);
+        assert!(!ok && said["ran"] == 2, "{said}");
+        let failed = said["failed"].as_array().unwrap();
+        assert_eq!((failed.len(), &failed[0]["id"]), (1, &json!("lint")));
+        assert!(failed[0]["end"].as_str().unwrap().contains(why), "{said}");
     }
+}
+
+#[test]
+fn a_system_has_the_names_that_people_give_it() {
+    let group = |on: &str| json!({"id":on,"run":["true"],"needs":["a"],"on":[on]});
+    let groups = json!([group("Linux"), group("darwin"), group("win32")]);
+    let repo = Repo::new(groups, &[("a", "")]);
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["checks"] == 1, "{said}");
 }
 
 #[test]
