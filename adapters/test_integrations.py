@@ -1128,6 +1128,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_missing_stdout_skips_the_inventory(self):
+        err = io.StringIO()
+        with (
+            patch("integrations.inventory", return_value={}) as inventory,
+            redirect_stdout(None),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(scan.main(["--refresh"]), 1)
+        inventory.assert_not_called()
+        self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
+
     def test_inventory_output_errors_suggest_a_writable_destination(self):
         for method in ("write", "flush"):
             out, err = io.StringIO(), io.StringIO()

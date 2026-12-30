@@ -624,6 +624,17 @@ def main(args):
             file=sys.stderr,
         )
         return 2
+
+    def write_error():
+        print(
+            "Could not write the integration inventory. "
+            "Redirect stdout to a writable file and retry.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if sys.stdout is None:
+        return write_error()
     try:
         result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
     except Exception:
@@ -639,12 +650,7 @@ def main(args):
         print(result, flush=True)
         return 0
     except Exception:
-        print(
-            "Could not write the integration inventory. "
-            "Redirect stdout to a writable file and retry.",
-            file=sys.stderr,
-        )
-        return 1
+        return write_error()
 
 
 if __name__ == "__main__":
