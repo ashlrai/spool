@@ -115,7 +115,8 @@ class ProveTests(unittest.TestCase):
             "adapters/test_news.py": "adapters/news",
             "adapters/browser/page.test.js": "browser",
             "release/test_keep.py": "installer/keep",
-            "desktop/tests/home.spec.ts": "ui/home",
+            "desktop/tests/home.spec.ts": "screens/home",
+            "desktop/tests/engine.spec.ts": "ui/engine",
             "desktop/src/markdown.test.mjs": "markdown",
             "desktop/src/other.test.mjs": None,
             "bench/test_first_change.py": "bench",
@@ -123,8 +124,11 @@ class ProveTests(unittest.TestCase):
             "action/test_run.py": "action",
             "src/map/tests.rs": "unit",
         }.items():
-            with self.subTest(path):
-                self.assertEqual(ci_prove.check_of(path, GROUPS), check)
+            with self.subTest(path), tempfile.TemporaryDirectory() as folder:
+                file = Path(folder) / path
+                file.parent.mkdir(parents=True)
+                file.write_text("import { test } from './native'\n" if "engine" in path else "", encoding="utf-8")
+                self.assertEqual(ci_prove.check_of(path, GROUPS, Path(folder)), check)
 
     def test_a_test_that_names_a_helper_can_be_the_check_of_another_group(self):
         groups = [dict(id=name, each="t/{name}.spec.ts", naming=naming, run=["true"])

@@ -270,6 +270,7 @@
     "tests/support/worker.rs",
     "tests/test_checks_json.py",
     "tests/test_ci_prove.py",
+    "tests/test_rust_build.py",
     "tests/team_cases.rs",
     "tests/team_work.rs",
     "tests/team_work/promote.rs",
