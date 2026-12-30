@@ -2477,6 +2477,14 @@ class NewsTests(unittest.TestCase):
         rows = self.read("devin-cli", "**v3.1**\n\nDecember 20, 2026\n\n### Fixed\n* It\n")["entries"]
         self.assertEqual((rows[0]["title"], time.gmtime(rows[0]["at"])[:3]), ("v3.1", (2026, 12, 20)))
 
+    def test_markdown_skips_html_scans_until_a_tag_appears(self):
+        page = "".join(f"## 2.{n}.0\n[Fix](https://example.org)\n" for n in range(32, 0, -1))
+        page += "&amp;lt;span hidden&amp;gt;old&amp;lt;/span&amp;gt;\n"
+        with patch.object(news, "visible_spans", wraps=news.visible_spans) as spans:
+            rows = self.read("tauri", page)["entries"]
+        self.assertEqual([row["text"] for row in rows], ["Fix"] * 32)
+        self.assertEqual(spans.call_count, 1)
+
     def test_plain_skips_unicode_lookups_for_printable_ascii(self):
         text = "word\n" * 100 + "café"
         with patch.object(news.unicodedata, "category", wraps=news.unicodedata.category) as category:

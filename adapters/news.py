@@ -2436,6 +2436,8 @@ def plain(text, limit):
         # Printable ASCII and whitespace need no Unicode lookup.
         text = re.sub(r"[^\x20-\x7e\s]",
                       lambda match: "" if unicodedata.category(match[0])[0] == "C" else match[0], text)
+        if "<" not in text:
+            continue
         text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|svg)\b.*?(?:</\1\s*>|\Z)", " ", text)
         text = visible_spans(text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
