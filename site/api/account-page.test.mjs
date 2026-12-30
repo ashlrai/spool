@@ -8,6 +8,7 @@ import { handler as account } from './account.mjs'
 import { handler as approve } from './auth/device/approve.mjs'
 import { handler as start } from './auth/device/start.mjs'
 import { handler as signout } from './auth/signout.mjs'
+import { handler as usage } from './billing/usage.mjs'
 import { POST as revoke } from './cloud/connect/revoke.mjs'
 import { handler as device } from './cloud/device.mjs'
 import { GET as resources } from './cloud/resources.mjs'
@@ -20,20 +21,20 @@ const pricing = { defaultPlan: 'free', plans: [{ id: 'free', name: 'Free', quota
 const script = new (Object.getPrototypeOf(async function () {}).constructor)('document', 'location', 'fetch', readFileSync(new URL('../account.js', import.meta.url), 'utf8'))
 
 /** A site with one person. */
-async function world({ signedIn = true, broken = false } = {}) {
+async function world({ signedIn = true, broken = false, plans = pricing } = {}) {
   process.env.SESSION_SECRET = secret
   const store = memoryStore()
   useStore(store)
   await store.upsertUser({ user_id: 'u1', github_id: '1', login: 'octocat', name: 'Octo' })
   await store.createSession({ session_hash: sha256('cookie'), user_id: 'u1', expires_at: Math.floor(Date.now() / 1000) + 600 })
   if (broken) store.ready = async () => { throw new Error('no database') }
-  const options = { env, store, pricing }
+  const options = { env, store, pricing: plans }
   const functions = {
     '/api/account': account(options), '/api/auth/device/approve': approve(options), '/api/auth/device/start': start(options),
     '/api/cloud/device': device, '/api/cloud/device/confirm': device, '/api/cloud/device/token': device,
-    '/api/auth/signout': signout(options), '/api/cloud/resources': resources, '/api/cloud/connect/revoke': revoke, '/api/cloud/unlink': unlink,
+    '/api/billing/usage': usage(options), '/api/auth/signout': signout(options), '/api/cloud/resources': resources, '/api/cloud/connect/revoke': revoke, '/api/cloud/unlink': unlink,
   }
-  const call = (path, { headers = {}, ...rest } = {}) => functions[path](new Request(origin + path, {
+  const call = (path, { headers = {}, ...rest } = {}) => functions[path.split('?')[0]](new Request(origin + path, {
     headers: { 'x-vercel-forwarded-for': '203.0.113.8', ...(rest.method ? { origin } : {}), ...(signedIn ? { cookie: 'spool_session=cookie' } : {}), ...headers },
     ...(rest.method ? { method: rest.method, body: rest.body } : {}),
   }))
@@ -169,4 +170,44 @@ test('a page that could not sign out a lost computer says so', async () => {
   for (let n = 0; n < 2; n++) { everywhere.on.click(); await new Promise(done => setTimeout(done, 20)) }
   assert.match(page.$('account-status').textContent, /still signed in/)
   assert.equal(page.at(), null)
+})
+
+/** Somebody with a plan of the real price list, and what the page says about it. */
+async function customer(plan, status, until, used = {}) {
+  const { store, call } = await world({ plans: null })
+  await store.saveEntitlement({ user_id: 'u1', plan, status, until_at: until, interval: 'month', stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1' })
+  const period = new Date().toISOString().slice(0, 7)
+  await store.recordUsage(Object.entries(used).map(([meter, units]) => ({ user_id: 'u1', meter, period, sequence: 1, units })))
+  const page = await open('/account', call)
+  const text = id => page.$(id).kids.map(({ textContent }) => textContent)
+  const rows = text('account-usage')
+  return {
+    notices: page.$('account-notices').hidden ? [] : text('account-notices'),
+    month: page.$('account-month').hidden ? null : Object.fromEntries(rows.flatMap((name, at) => at % 2 ? [] : [[name, rows[at + 1]]])),
+  }
+}
+const now = () => Math.floor(Date.now() / 1000), week = 7 * 86400
+
+test('a customer sees what the month costs so far, and how near the limit is', async () => {
+  const { month } = await customer('pro', 'active', now() + week, { hosted_factory_hour: 12, agent_run: 230, compute_minute: 4000 })
+  const { 'At this pace': pace, ...rest } = month
+  assert.deepEqual(rest, {
+    'Hosted factory': '12 of 730 hours', 'Agent runs': '230 of 200 runs, $3.60 on top of the plan', Compute: '4,000 of 4,000 minutes',
+    'So far': '$32.60', Limit: '$100.00 on top of the plan, $96.40 left',
+  })
+  assert.match(pace, /^\$\d+\.\d\d for the whole month$/)
+  const { month: full } = await customer('pro', 'active', now() + week, { compute_minute: 14000 })
+  assert.match(full.Limit, /used up, so nothing hosted starts/)
+  // Whoever pays for nothing has no month to look at.
+  assert.equal((await customer('local', 'active', 0)).month, null)
+})
+
+test('a customer hears that a payment failed before the factory stops', async () => {
+  const { notices } = await customer('pro', 'past_due', now() - 3600)
+  assert.equal(notices.length, 1)
+  assert.match(notices[0], /^Your last payment failed\. Your hosted factory stops on \w+ \d+.*, unless you pay\. Press Manage billing\.$/)
+  assert.match((await customer('pro', 'past_due', now() - week)).notices[0], /has stopped/)
+  assert.match((await customer('pro', 'canceled', now() - week)).notices[0], /subscription has ended/)
+  // With nothing to say about paying, the page names the next step.
+  assert.match((await customer('pro', 'active', now() + week)).notices[0], /link the one on your computer/)
 })
