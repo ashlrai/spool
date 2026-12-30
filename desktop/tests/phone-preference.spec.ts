@@ -21,6 +21,21 @@ test('a single allowed leader does not claim a completed answer',async({page})=>
   await expect(row).not.toContainText('Answered by')
 })
 
+test('phone access that cannot start is still on, says why, and keeps what was chosen',async({page})=>{
+  const status={running:false,policy:{start:false,leaders:[]},devices:[],address:null,error:'port 8470 is in use',pairing_expires_at:null}
+  await demo(page,{phone:status,phoneAccess:{...status,policy:null,error:null}})
+  await visit(page,'Phone access')
+  const sheet=page.getByRole('dialog',{name:'Phone access'}),start=sheet.getByRole('checkbox',{name:/Start work/})
+  await expect(sheet.getByRole('alert')).toHaveText('Phone access is on, but no phone can reach it now: port 8470 is in use. Spool tries again every minute.')
+  await expect(start).not.toBeChecked()
+  await expect(sheet.getByRole('button',{name:'Turn on'})).toHaveCount(0)
+  await sheet.getByRole('button',{name:'Turn off'}).click()
+  await expect(sheet.getByRole('button',{name:'Turn on'})).toBeVisible()
+  // Turned on again, it gives a phone no more than before.
+  await expect(start).not.toBeChecked()
+  await expect(sheet.getByRole('checkbox',{name:/Message the leader/})).not.toBeChecked()
+})
+
 test('while a changed pool file waits, phone access can be taken away and nothing more can be given',async({page})=>{
   const phone={id:'lost',name:'Old phone',login:null,chat:false,paired_at:1,seen_at:1},status={running:true,policy:{start:true,leaders:['opus']},devices:[phone],address:null,error:null,pairing_expires_at:null}
   await demo(page,{phone:status,phoneAccess:{...status,running:false,policy:null},phoneRevoke:{...status,devices:[]},

@@ -54,11 +54,13 @@ export function PhoneAccess({app}:{app:App}){
   useEffect(()=>{
     alive.current=true
     setPair(undefined);setPairChecked(false);setStatus(undefined)
-    run('Checking',()=>call<PhoneStatus>({op:'phone'}),s=>{setStatus(s);if(s.running&&trusted)fresh()})
+    run('Checking',()=>call<PhoneStatus>({op:'phone'}),setStatus)
     return()=>{alive.current=false;generation.current++}
-  },[call,run,fresh,trusted])
+  },[call,run])
 
-  const on=!!status?.running
+  // It is on as long as this person wants it. Its server can still be unable to start, and then it comes back by itself.
+  const on=!!status?.policy,running=!!status?.running
+  useEffect(()=>{if(running&&trusted&&!pair)fresh()},[running,trusted,fresh])
   const phones=(status?.devices??[]).filter(d=>!d.chat)
   // Watch for the phone that scans the code while this is open.
   useEffect(()=>{
@@ -73,14 +75,15 @@ export function PhoneAccess({app}:{app:App}){
   const lapsed=!!pair&&!joined&&known&&status?.pairing_expires_at!==pair.expires_at
 
   const save=(policy:PhonePolicy|null)=>run(policy?on?'Saving':'Turning on':'Turning off',()=>call<PhoneStatus>({op:'phoneAccess',policy}),s=>{
-    setStatus(s);if(!policy){setPair(undefined);setApprove(null)}else if(s.running&&!pair)fresh()
+    if(!policy){setPair(undefined);setApprove(null);setDraft(status?.policy??undefined)}
+    setStatus(s)
   })
   const connect=()=>run('Connecting',()=>call<PhoneLink>({op:'phoneConnect',on:true}),link=>{
     setApprove(link.approve);if(link.connected)setPair(p=>p&&{...p,reachable:true,connect:null})
   })
   const remove=(id:string)=>run('Removing',()=>call<PhoneStatus>({op:'phoneRevoke',id}),setStatus)
-  const problem=error||status?.error
-  const missing=/private address|Start Tailscale/.test(problem??'')
+  const problem=error||(on&&!running?`Phone access is on, but no phone can reach it now: ${(status.error??'its server does not run').replace(/\.$/,'')}. Spool tries again every minute.`:'')
+  const missing=/private address|Start Tailscale/.test(problem)
 
   return <Modal app={app} title="Phone access" wide>
     <div className="body phone">
