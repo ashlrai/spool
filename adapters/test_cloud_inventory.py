@@ -147,6 +147,26 @@ class InventoryTests(unittest.TestCase):
             self.assertIn("claude_agents_json", row["evidence"])
             self.assertEqual(self.calls.count(ACTIVE), 1)
 
+    def test_claude_looks_up_each_session_key_once(self):
+        lookups = []
+
+        class Seen(set):
+            def __contains__(self, key):
+                lookups.append(key)
+                return super().__contains__(key)
+
+            def add(self, key):
+                lookups.append(key)
+                super().add(key)
+
+        pids = list(range(1, 17))
+        rows = [{**AGENT, "pid": pid} for pid in pids]
+        with patch.object(cloud, "set", Seen, create=True):
+            self.assertEqual(cloud.active_count(json.dumps(rows)), len(rows))
+        self.assertEqual(lookups, pids)
+        with self.assertRaises(cloud.Invalid):
+            cloud.active_count(json.dumps(rows + [rows[0]]))
+
     def test_claude_ignores_flags_before_agents_usage(self):
         help_text = ("Unsupported options:\n  --setting-sources\n"
                      "Usage: claude agents [options]\n  --json")

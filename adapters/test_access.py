@@ -562,7 +562,19 @@ class Readiness(unittest.TestCase):
 
                 with patch.object(access.PATH_LISTINGS, "current", listed, create=True):
                     self.assertEqual(access.executable("agy"), exe)
-            self.assertEqual(len(lookups), 1)
+            self.assertEqual(lookups, folders)
+
+    def test_agy_wins_over_antigravity_earlier_on_path(self):
+        later = self.root / "later"
+        later.mkdir()
+        for windows in (False, True):
+            with patch.object(access, "WINDOWS", windows), patch.object(access, "SEARCH", (self.root, later)):
+                fallback = self.stub("antigravity")
+                agy = self.stub("later/agy")
+                self.assertEqual(access.executable("agy"), agy)
+                if windows:
+                    (self.root / "agy.cmd").touch()
+                    self.assertEqual(access.executable("agy"), fallback)
 
     def test_antigravity_only_uses_an_advertised_status_flag(self):
         exe = self.stub("agy")

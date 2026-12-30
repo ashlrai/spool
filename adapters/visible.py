@@ -401,8 +401,13 @@ def _read(browser, script, url, limit, extra=None):
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               env={"PATH": "/usr/bin:/bin"}) as process:
             if payload:
-                process.stdin.write(payload)
-                process.stdin.close()
+                try:
+                    process.stdin.write(payload)
+                    process.stdin.close()
+                except OSError:
+                    # Popen waits without a timeout on context exit.
+                    process.kill()
+                    raise
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
             data = b""

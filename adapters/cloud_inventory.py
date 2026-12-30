@@ -316,8 +316,8 @@ def active_count(body):
             key = row.get("id")
             require(row.get("kind") == "background" and row.get("state") in ("working", "blocked")
                     and isinstance(key, str) and key)
-        require(key not in seen)
         seen.add(key)
+    require(len(seen) == len(rows))
     return len(rows)
 
 
