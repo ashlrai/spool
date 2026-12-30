@@ -1999,11 +1999,15 @@ print(json.dumps(%r))
         }
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
         bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
+        tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
         for listing in (
             {"data": [valid], "error": PRIVATE},
             {"data": [valid, failed]},
             {"data": [bad]},
             {"data": [dict(bad, defaultReasoningEffort="ultra")]},
+            {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
+            {"data": [dict(valid, serviceTiers=tiers)]},
+            {"data": [dict(valid, serviceTiers=tiers, defaultServiceTier="priority")]}, 
         ):
             ask = Mock(side_effect=[{}, limits, listing])
             with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
