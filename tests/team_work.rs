@@ -671,10 +671,39 @@ fn a_request_tried_by_another_pass_while_queued_does_not_use_the_allowance() {
     let rows = out["results"].as_array().unwrap();
     assert!(
         rows.iter()
-            .any(|row| row["message_id"] == "b" && row["reason"] == "existing_turn"),
+            .any(|row| row["message_id"] == "b" && row["reason"] == "failed_turn"),
         "{out}"
     );
     assert_eq!(f.events("calls"), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_request_whose_answer_failed_says_how_to_ask_again() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    f.write("a.bad", "");
+    let failed = f.child(&["respond", "--id", "first", "--live"], None);
+    let failed = failed.wait_with_output().unwrap();
+    let failed: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(failed["status"], "failed");
+    assert!(failed["why"].as_str().unwrap().contains("under a new --id"));
+    fs::remove_file(f.path("a.bad")).unwrap();
+    // Before, each of the two sent to the other one.
+    for more in [&[][..], &["--resume"]] {
+        let args = [&["respond", "--id", "first", "--live"], more].concat();
+        let out = f.child(&args, None).wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            !out.status.success() && said.contains("under a new --id"),
+            "{said}"
+        );
+        assert!(said.contains("spool trace answer-"), "{said}");
+    }
+    assert_eq!(f.events("calls"), ["a"]);
+    f.send("again", "operator", "a", None);
+    let answered = f.ok(&["respond", "--id", "again", "--live"]);
+    assert_eq!(answered["status"], "verified");
 }
 
 #[test]
