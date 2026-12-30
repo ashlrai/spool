@@ -1012,7 +1012,8 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         let next=try descendants(view.area,findDialogs:true).filter{!CFEqual($0,view.panel)}
         if next.isEmpty {continue}
         let modal = try only(next)
-        try check(!isBusy(modal))
+        // A confirmation can open before it has loaded. Wait within the same limit.
+        if isBusy(modal) {continue}
         // Walk every allowed role inside the confirmation so nothing hides inside a heading, image or button.
         let allowed = ["AXGroup","AXList","AXListMarker","AXScrollArea","AXStaticText","AXHeading","AXImage","AXButton"]
         var todo = try children(modal).map { ($0, false) }, items = [AXUIElement](), proseNodes = [AXUIElement]()

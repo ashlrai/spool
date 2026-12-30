@@ -1061,8 +1061,13 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     fields[area]!["AXChildren"] = items
     fields[modal]!["AXParent"] = area
 }
+var settling = [AXUIElement:Int]()
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     attrReads += 1
+    if key == kAXElementBusyAttribute, let left = settling[node], left > 0 {
+        settling[node] = left - 1
+        return kCFBooleanTrue
+    }
     if key == "AXRole" { reads[node,default:0] += 1 }
     if key == "AXSubrole" { subroleReads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
@@ -1369,6 +1374,23 @@ onPress = {
 }
 pressed = []
 precondition((try? redeem(morphedView,deadline:deadline,remaining:0)) == nil && pressed == [morphedReset])
+// A confirmation that opens while still loading is confirmed once it settles.
+let lateConfirm = node("AXButton",["AXTitle":"Reset for free"])
+let lateSlot = node("AXGroup")
+let (lateView, lateReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [lateSlot]
+fields[lateSlot]!["AXParent"] = page
+onPress = {
+    fields[lateSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[lateSlot]!["AXChildren"] = [prompt, lateConfirm]
+    fields[prompt]!["AXParent"] = lateSlot
+    fields[lateConfirm]!["AXParent"] = lateSlot
+    settling[lateSlot] = 2
+}
+pressed = []
+precondition((try? redeem(lateView,deadline:deadline,remaining:0)) != nil)
+precondition(pressed == [lateReset, lateConfirm] && settling[lateSlot] == 0)
 onPress = nil
 // Refresh polling skips walking an unchanged document before Chrome swaps it.
 func claudePage(_ used: String, _ count: Int) -> AXUIElement {
