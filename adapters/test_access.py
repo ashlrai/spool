@@ -133,6 +133,16 @@ class Readiness(unittest.TestCase):
         for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
             self.assertEqual(access.classify("claude", 0, said % unknown), IN)
 
+    def test_sign_in_details_cannot_be_blank(self):
+        for tool, text in [
+            ("codex", "Logged in using  "),
+            ("agy", "Signed in as \t"),
+            ("devin", "Logged in as ."),
+            ("grok", "You are logged in with  .\r\nDefault model: PRIVATE"),
+        ]:
+            with self.assertRaises(access.Unavailable):
+                access.classify(tool, 0, text)
+
     def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
         for tool, code, text in [
             ("codex", 0, "Not logged in"), ("codex", 1, "Logged in using ChatGPT"),

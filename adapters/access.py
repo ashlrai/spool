@@ -269,11 +269,13 @@ def unique(pairs):
 def classify(tool, code, text):
     require(code in (0, 1) and text)
     signed_in = code == 0
+    # A trailing period alone cannot identify an account or login method.
+    detail = r"(?![\s.]*$)[^\r\n]{1,512}"
     if tool == "agy":
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"
         notes = rf"(?:{locked}(?:\r?\n|\r))*" if SSH else ""
-        state = r"Signed in as [^\r\n]{1,512}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"
+        state = rf"Signed in as {detail}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"
         require(re.fullmatch(notes + state + r"\r?\n?", text))
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
@@ -282,11 +284,11 @@ def classify(tool, code, text):
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
         warnings = rf"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
-        require(re.fullmatch(warnings + (r"Logged in using [^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
+        require(re.fullmatch(warnings + (rf"Logged in using {detail}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
         said, error = [], False
         for found in re.finditer(
-                r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.\r?$"
+                rf"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with {detail})\.\r?$"
                 r"|(?i:\b(?:error|failed|could not|unable to|timed out)\b)", text):
             if found.group(1):
                 said.append(found.group(1))
@@ -306,7 +308,7 @@ def classify(tool, code, text):
         require(lines)
         first, *rest = lines
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
-            re.fullmatch(r"(?:Logged in|Authenticated)(?: as .{1,512})?\.?", first))
+            re.fullmatch(rf"(?:Logged in|Authenticated)(?: as {detail})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if rest:
             body = "\n".join(rest)
