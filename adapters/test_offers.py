@@ -583,10 +583,15 @@ class OfferReaderTests(unittest.TestCase):
         closed = [sys.executable, "-I", "-S", "-c",
                   "import runpy, sys; sys.stdin = None; runpy.run_path(sys.argv.pop(), run_name='__main__')",
                   str(SCRIPT)]
+        closed_stream = [sys.executable, "-I", "-S", "-c",
+                         "import runpy, sys; sys.stdin.close(); "
+                         "runpy.run_path(sys.argv.pop(), run_name='__main__')",
+                         str(SCRIPT)]
         write_only = os.open(os.devnull, os.O_WRONLY)
         read_fd, write_fd = os.pipe()
         try:
-            cases = [("write only", plain, write_only), ("closed", closed, subprocess.DEVNULL)]
+            cases = [("write only", plain, write_only), ("closed", closed, subprocess.DEVNULL),
+                     ("closed stream", closed_stream, subprocess.DEVNULL)]
             if hasattr(os, "set_blocking"):
                 os.set_blocking(read_fd, False)  # Nothing has arrived and the writer is still open.
                 cases.append(("non-blocking", plain, read_fd))

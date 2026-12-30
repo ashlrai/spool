@@ -168,7 +168,7 @@ if __name__ == "__main__":
                      "Pipe the Usage dialog labels to stdin.")
         try:
             raw = sys.stdin.buffer.read(8193)
-        except (AttributeError, OSError):  # Standard input is closed or cannot be read.
+        except (AttributeError, OSError, ValueError):  # Standard input is closed or cannot be read.
             raw = None
         if raw is None:  # A non-blocking read also gives this before any data arrives.
             sys.exit("Claude offer labels could not be read from standard input. "
