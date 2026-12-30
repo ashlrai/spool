@@ -378,7 +378,6 @@ def _read(browser, script, url, limit, *extra):
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
             data = b""
-            errors = []
             stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
 
@@ -387,8 +386,8 @@ def _read(browser, script, url, limit, *extra):
                 try:
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                         data += chunk
-                except OSError as error:
-                    errors.append(error)
+                except OSError:
+                    data = None
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
@@ -402,12 +401,10 @@ def _read(browser, script, url, limit, *extra):
             if expired is not None:
                 raise expired
             reader.join()
-            if errors:
-                raise errors[0]
     except OSError:
         # A failed kill can retain the original timeout and its command.
         status = None
-    if status != 0:
+    if status != 0 or data is None:
         raise _ReadFailed()
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
     try:
