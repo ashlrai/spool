@@ -72,17 +72,82 @@ class FailoverResumePlan(unittest.TestCase):
              "checkpoint_epoch": 3, "checkpoint_attempt": 2},
         ]})
 
+    def test_replays_and_reordering_keep_the_last_checkpoint_and_highest_attempt(self):
+        saved = dict(job="work", epoch=4, attempt=3, kind="checkpoint", confirmed=True)
+        data = request(
+            jobs=[dict(id="work", attempt=1, checkpoint=True), dict(id="review", attempt=2)],
+            receipts=[saved, dict(saved, epoch=5, attempt=4, kind="failed"),
+                      dict(saved, attempt=2), dict(saved, epoch=5, attempt=5, confirmed=False)],
+            pull_requests=[dict(job="review", number=9, state="open"),
+                           dict(job="review", number=6, state="open")],
+        )
+        output = self.output(data)
+        self.assertEqual(json.loads(output)["jobs"], [
+            {"id": "review", "action": "continue_pr", "pr": 6},
+            {"id": "work", "action": "resume", "next_attempt": 5,
+             "checkpoint_epoch": 4, "checkpoint_attempt": 3},
+        ])
+        for field in ("jobs", "receipts", "pull_requests"):
+            data[field].reverse()
+        data["receipts"].append(saved)
+        self.assertEqual(self.output(data), output)
+
+    def test_unconfirmed_completion_and_unverified_merge_do_not_finish_a_job(self):
+        data = request(
+            jobs=[dict(id="work", attempt=1, checkpoint=False)],
+            receipts=[dict(job="work", epoch=4, attempt=1, kind="completed", confirmed=False)],
+            pull_requests=[dict(job="work", number=8, state="merged", verified=False),
+                           dict(job="work", number=9, state="closed", verified=True)],
+        )
+        self.assertEqual(json.loads(self.output(data))["jobs"], [
+            {"id": "work", "action": "restart", "next_attempt": 2},
+        ])
+
+    def test_epoch_zero_and_empty_snapshot(self):
+        data = request(epoch=0, checkpoint_epoch=0)
+        self.assertEqual(json.loads(self.output(data)), {"epoch": 0, "jobs": []})
+
     def test_future_checkpoint_or_receipt_refuses_the_entire_plan(self):
         self.assert_rejected(request(checkpoint_epoch=6), b"checkpoint_epoch")
         receipt = dict(job="work", epoch=4, attempt=1, kind="completed", confirmed=True)
-        data = request(jobs=[dict(id="work", attempt=1)],
-                       receipts=[receipt, dict(receipt, epoch=6, confirmed=False)])
-        self.assert_rejected(data, b"receipts[1].epoch")
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                data = request(jobs=[dict(id="work", attempt=1)],
+                               receipts=[receipt, dict(receipt, epoch=6, confirmed=confirmed)])
+                self.assert_rejected(data, b"receipts[1].epoch")
 
     def test_malformed_input_writes_only_an_error(self):
-        for data in (b"{", b"\xff", [], {}):
+        for data in (b"{", b"\xff", [], {}, json.dumps(request()).encode() + b"{}"):
             with self.subTest(data=data):
                 self.assert_rejected(data, b"Invalid failover input")
+        repeated = b'{"epoch": 6, ' + json.dumps(request()).encode()[1:]
+        self.assert_rejected(repeated, b"duplicate JSON key")
+
+    def test_bad_records_cannot_produce_a_partial_plan(self):
+        job = dict(id="work", attempt=1)
+        receipt = dict(job="work", epoch=4, attempt=1, kind="completed", confirmed=True)
+        pr = dict(job="work", number=7, state="merged", verified=True)
+        for field, value, reason in [
+            ("epoch", True, b"epoch"),
+            ("checkpoint_epoch", -1, b"checkpoint_epoch"),
+            ("jobs", {}, b"jobs"),
+            ("jobs", [job, job], b"duplicate job id"),
+            ("jobs", [job, dict(id=" ", attempt=2)], b"jobs[1].id"),
+            ("jobs", [dict(job, id="\ud800")], b"Invalid failover input"),
+            ("jobs", [dict(job, attempt=0)], b"attempt"),
+            ("jobs", [dict(job, checkpoint=1)], b"checkpoint"),
+            ("receipts", [dict(receipt, epoch=4.0)], b"epoch"),
+            ("receipts", [dict(receipt, job="other")], b"job"),
+            ("receipts", [dict(receipt, confirmed="true")], b"confirmed"),
+            ("receipts", [dict(receipt, kind="other")], b"kind"),
+            ("pull_requests", [pr, dict(pr, number=True)], b"pull_requests[1].number"),
+            ("pull_requests", [dict(pr, verified=1)], b"verified"),
+            ("pull_requests", [dict(pr, state="other")], b"state"),
+        ]:
+            with self.subTest(field=field, value=value):
+                data = request(jobs=[job])
+                data[field] = value
+                self.assert_rejected(data, reason)
 
 
 if __name__ == "__main__":
