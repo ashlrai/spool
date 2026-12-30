@@ -707,9 +707,25 @@ def npm_repair_files(root):
 
 def npm_project(files):
     manifest, lock = files
-    if "workspaces" in manifest or lock.get("lockfileVersion") not in (2, 3) or not isinstance(lock.get("packages"), dict):
-        raise ValueError("repair needs a standalone npm project with a version 2 or 3 lockfile")
+    if lock.get("lockfileVersion") not in (2, 3) or not isinstance(lock.get("packages"), dict):
+        raise ValueError("repair needs an npm project with a version 2 or 3 lockfile")
     return manifest, lock["packages"]
+
+
+def npm_own(packages):
+    """The folders of the project itself: its root, and those of its workspaces."""
+    return [place for place in packages if "node_modules" not in place.split("/")]
+
+
+def npm_manifests(root, packages):
+    """What each package.json of the project says."""
+    manifests = {}
+    for folder in npm_own(packages):
+        path = root / folder / "package.json"
+        if path.resolve() != path or root not in path.parents or not path.is_file() or path.stat().st_size > LIMIT:
+            raise ValueError("expected a regular package.json in each workspace")
+        manifests[folder] = path.read_bytes()
+    return manifests
 
 
 def npm_places(packages, name, version):
@@ -744,20 +760,18 @@ def npm_reach(packages, places):
 
 def npm_askers(packages, places):
     """Which packages of the lock ask for these, and with which range. The project itself is not among them."""
-    askers = set()
+    askers, own = set(), npm_own(packages)
     for place in packages:
         pin = place and npm_locked(place, packages[place])
         askers |= {("@".join(pin) if pin else "a package from elsewhere", str(spec))
-                   for *_, spec, found in npm_needs(packages, place) if place and found in places}
+                   for *_, spec, found in npm_needs(packages, place) if place not in own and found in places}
     return sorted(askers)
 
 
-def npm_direct(files, name, places):
-    """The groups of package.json that name this package. There are none if only another package brings it."""
-    manifest, _ = files
-    return [group for group in (*NPM_GROUPS, "peerDependencies")
-            if isinstance(manifest.get(group), dict) and name in manifest[group]
-            ] if f"node_modules/{name}" in places else []
+def npm_owners(packages, places):
+    """Where the project itself asks for these: the folder, the group, the name there and the range."""
+    return [(folder, group, key, spec) for folder in npm_own(packages)
+            for group, key, spec, found in npm_needs(packages, folder) if found in places]
 
 
 @contextmanager
@@ -993,7 +1007,7 @@ def npm_repair(project, name, advisory, fixed):
 def npm_brought_by(files, name, version):
     packages = files[1]["packages"]
     places = npm_places(packages, name, version)
-    if npm_direct(files, name, places):
+    if npm_owners(packages, places):
         return {}
     return {"brought_by": [asker for asker, _ in npm_askers(packages, places)]}
 
@@ -1005,84 +1019,112 @@ def require_npm_test(files):
         raise ValueError("repair needs a package.json test script")
 
 
+def npm_moved(text, group, key, spec, asked):
+    """A package.json with another range for one package. Every other byte stays."""
+    data = json.loads(text)
+    data[group][key] = asked
+    pair = re.escape(json.dumps(key)) + r"\s*:\s*" + re.escape(json.dumps(spec))
+    moved = re.sub(pair, lambda found: found[0].removesuffix(json.dumps(spec)) + json.dumps(asked), text.decode("utf-8"))
+    if json.loads(moved) != data:
+        raise ValueError("package.json asks for this package in a way that the repair cannot change")
+    return moved.encode("utf-8")
+
+
 def npm_lock_fix(root, before, name, version, fixed):
-    """Puts the fixed version wherever the vulnerable one is locked. package.json changes only
+    """Puts the fixed version wherever the vulnerable one is locked. A package.json changes only
     where its own range leaves the fix out, and its range keeps its form."""
-    manifest, packages = npm_project(before)
+    _, packages = npm_project(before)
     places = npm_places(packages, name, version)
-    group = npm_direct(before, name, places)
-    if len(group) > 1 or group and (group[0] not in NPM_GROUPS or not isinstance(manifest[group[0]][name], str)):
-        raise ValueError("repair needs a package that package.json names once")
-    group = group[0] if group else None
+    owners, own = npm_owners(packages, places), npm_manifests(root, packages)
+    for folder, group, key, spec in owners:
+        data = json.loads(own[folder])
+        named_in = [(part, data[part][key]) for part in (*NPM_GROUPS, "peerDependencies")
+                    if isinstance(data.get(part), dict) and key in data[part]]
+        if named_in != [(group, spec)] or group not in NPM_GROUPS or not isinstance(spec, str):
+            raise ValueError("repair needs a package that package.json names once")
+    askers = [(place, group, key, spec) for place in packages if place not in own
+              for group, key, spec, found in npm_needs(packages, place) if found in places]
+    lock = root / "package-lock.json"
 
     def npm(*args):
-        repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit",
-                              "--no-fund", *args])
-
-    files = root / "package.json", root / "package-lock.json"
-    own = files[0].read_bytes()
+        repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund",
+                              "--registry=https://registry.npmjs.org", *args])
 
     def ask(for_the_fix):
         """Lets the lock say that its packages ask for the fixed version alone, and then their own range again.
         An override in package.json would be simpler, but npm 10 does not follow it where there is a lock."""
-        text = files[1].read_bytes().decode("utf-8")
-        lock = json.loads(text)
+        text = lock.read_bytes().decode("utf-8")
+        data = json.loads(text)
         for place, group, key, spec in askers:
-            asked = lock["packages"].get(place, {}).get(group, {})
+            asked = data["packages"].get(place, {}).get(group, {})
             if key in asked:
-                asked[key] = (f"npm:{name}@{fixed}" if str(spec).startswith("npm:") else fixed) if for_the_fix else spec
+                asked[key] = named(spec, fixed) if for_the_fix else spec
         indent = re.match(r"\{\r?\n([ \t]*)", text)
-        text = json.dumps(lock, ensure_ascii=False, indent=indent and indent[1]) + "\n"
-        files[1].write_bytes(text.replace("\n", "\r\n" if indent and "\r" in indent[0] else "\n").encode("utf-8"))
+        text = json.dumps(data, ensure_ascii=False, indent=indent and indent[1]) + "\n"
+        lock.write_bytes(text.replace("\n", "\r\n" if indent and "\r" in indent[0] else "\n").encode("utf-8"))
 
-    if group:
-        spec = manifest[group][name]
-        exact = SEMVER_VERSION.fullmatch(spec)
-        npm("--save-exact" if exact else f"--save-prefix={'~' if spec.startswith('~') else '^'}",
-            NPM_GROUPS[group], "--registry=https://registry.npmjs.org", "--", f"{name}@{fixed}")
-        # npm also sets the rest of the file in its own way. Nobody asked for that.
-        data = json.loads(files[0].read_bytes())
-        asked = re.escape(json.dumps(name)) + r"\s*:\s*" + re.escape(json.dumps(spec))
-        moved = re.sub(asked, lambda found: found[0].removesuffix(json.dumps(spec)) + json.dumps(data[group][name]),
-                       own.decode("utf-8"))
-        if json.loads(moved) == data:
-            files[0].write_bytes(moved.encode("utf-8"))
-        if exact:
-            return
-    else:
-        askers = [(place, group, key, spec) for place in packages if place
-                  for group, key, spec, found in npm_needs(packages, place) if found in places]
+    def named(spec, asked):
+        return f"npm:{name}@{asked}" if str(spec).startswith("npm:") else asked
+
+    def form(spec):
+        spec = spec.rpartition("@")[2] if spec.startswith("npm:") else spec
+        return "" if SEMVER_VERSION.fullmatch(spec) else "~" if spec.startswith("~") else "^"
+
+    if askers:
         ask(True)
-        npm("--registry=https://registry.npmjs.org")
+    if owners:
+        folders = [arg for folder, *_ in owners if folder for arg in ("-w", folder)]
+        if folders and any(not folder for folder, *_ in owners):
+            folders.append("--include-workspace-root")
+        targets = sorted({f"{key}@{named(spec, fixed)}" for _, _, key, spec in owners})
+        if len(targets) > 1:
+            raise ValueError("package.json gives this package several names")
+        npm("--save-exact", *folders, "--", *targets)
+    else:
+        npm()
+    if askers:
         ask(False)
-    changed = [file.read_bytes() for file in files]
-    # What npm leaves as it is now fits every range that asks for it.
-    files[0].write_bytes(own)
-    npm("--registry=https://registry.npmjs.org")
-    after = npm_repair_files(root)[1]["packages"]
-    if npm_places(after, name, fixed) and not npm_places(after, name, version):
-        return
-    if not group:
-        asked = ", ".join(f"{asker} asks for {spec}" for asker, spec in npm_askers(packages, places)[:3])
-        raise ValueError(f"the fixed version is outside of a range: {asked or 'package.json gives it another name'}")
-    for file, data in zip(files, changed):
-        file.write_bytes(data)
+    forced = lock.read_bytes()
+    moved = [owner for owner in owners if not form(owner[3])]
+    while True:
+        for folder, text in own.items():
+            (root / folder / "package.json").write_bytes(text)
+        for folder, group, key, spec in moved:
+            path = root / folder / "package.json"
+            path.write_bytes(npm_moved(path.read_bytes(), group, key, spec, named(spec, form(spec) + fixed)))
+        if len(moved) == len(owners) and not askers and not any(form(owner[3]) for owner in owners):
+            return
+        # What npm leaves as it is now fits every range that asks for it.
+        lock.write_bytes(forced)
+        npm()
+        after = npm_repair_files(root)[1]["packages"]
+        left = [owner for owner in owners if owner not in moved
+                and any(owner[::2] == (folder, key) and npm_locked(found, after[found]) != (name, fixed)
+                        for folder in own for _, key, _, found in npm_needs(after, folder))]
+        if not left and npm_places(after, name, fixed) and not npm_places(after, name, version):
+            return
+        if not left:
+            asked = ", ".join(f"{asker} asks for {spec}" for asker, spec in npm_askers(packages, places)[:3])
+            raise ValueError(f"the fixed version is outside of a range: {asked or 'npm took another one'}")
+        moved += left
 
 
-def npm_check_fix(before, after, name, version, fixed):
+def npm_check_fix(before, after, own, new_own, name, version, fixed):
     """Nothing may change but this package and what it needs."""
-    (manifest, old), (new_manifest, new) = npm_project(before), npm_project(after)
+    (_, old), (_, new) = npm_project(before), npm_project(after)
     places = npm_places(new, name, fixed)
     if not places or npm_places(new, name, version):
         raise ValueError("npm kept the vulnerable version, because another package asks for it")
+    names = {owner[2] for owner in npm_owners(old, npm_places(old, name, version))}
 
-    def without(files):
-        """Both files as the project wrote them, but for its range of this package."""
-        rows = json.loads(json.dumps([files[0], files[1]["packages"].get("", {})]))
-        for row in rows:
+    def without(manifests, packages):
+        """All files as the project wrote them, but for its range of this package."""
+        rows = {folder: [json.loads(text), json.loads(json.dumps(packages.get(folder)))]
+                for folder, text in manifests.items()}
+        for row in (row for pair in rows.values() for row in pair if isinstance(row, dict)):
             for group in NPM_GROUPS:
                 if isinstance(row.get(group), dict):
-                    row[group].pop(name, None)
+                    row[group] = {key: value for key, value in row[group].items() if key not in names}
         return rows
 
     # Whether something is only needed for tests, or only by a peer, can follow from the change.
@@ -1091,8 +1133,8 @@ def npm_check_fix(before, after, name, version, fixed):
                 if key not in ("dev", "optional", "devOptional", "peer")}
 
     needed = npm_reach(old, npm_places(old, name, version)) | npm_reach(new, places)
-    changed = {place for place in {*old, *new} - {""} if entry(old, place) != entry(new, place)}
-    if without(before) != without(after) or changed - needed:
+    changed = {place for place in {*old, *new} - set(own) if entry(old, place) != entry(new, place)}
+    if without(own, old) != without(new_own, new) or changed - needed:
         raise ValueError("npm changed more than the selected dependency pin")
     for place in changed & set(new):
         integrity = new[place].get("integrity")
@@ -1105,13 +1147,16 @@ def npm_check_fix(before, after, name, version, fixed):
 
 def npm_test_fix(clone, relative, before, name, version, fixed):
     root = clone / relative
+    own = npm_manifests(root, npm_project(before)[1])
     npm_lock_fix(root, before, name, version, fixed)
-    npm_check_fix(before, npm_repair_files(root), name, version, fixed)
+    after = npm_repair_files(root)
+    npm_check_fix(before, after, own, npm_manifests(root, npm_project(after)[1]), name, version, fixed)
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    both = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
+    allowed = {os.fsencode((relative / folder / "package.json").as_posix()) for folder in own}
+    lock = os.fsencode((relative / "package-lock.json").as_posix())
     changed = set(changed.split(b"\0")) - {b""}
-    if not os.fsencode((relative / "package-lock.json").as_posix()) in changed <= both:
+    if not lock in changed <= {lock, *allowed}:
         raise ValueError("npm changed files outside the dependency")
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:

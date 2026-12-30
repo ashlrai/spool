@@ -1570,12 +1570,15 @@ class NpmRangeRepairTests(unittest.TestCase):
         self.fixes = {"direct": ["1.0.1"], "deep": ["1.0.1"]}
         self.affected = {("direct", "1.0.0"), ("deep", "1.0.0")}
 
-    def project(self, dependencies, **locked):
-        text = json.dumps({"name": "fixture", "files": ["dist", "src"], "scripts": {"test": "true"}})
-        text = text[:-1] + ',\n  "dependencies": ' + json.dumps(dependencies) + "\n}\n"
-        (self.root / "package.json").write_text(text, encoding="utf-8")
-        entries = {f"node_modules/{name}": self.entry(name, version) for name, version in locked.items()}
-        self.save(self.root, {"": {"dependencies": dependencies}, **entries})
+    def project(self, dependencies, workspaces={}, **locked):
+        packages = {f"node_modules/{name}": self.entry(name, version) for name, version in locked.items()}
+        for folder, needs in {"": dependencies, **workspaces}.items():
+            text = json.dumps({"name": "fixture", "files": ["dist", "src"], "scripts": {"test": "true"}})
+            text = text[:-1] + ',\n  "dependencies": ' + json.dumps(needs) + "\n}\n"
+            (self.root / folder).mkdir(parents=True, exist_ok=True)
+            (self.root / folder / "package.json").write_text(text, encoding="utf-8")
+            packages[folder] = {"dependencies": needs}
+        self.save(self.root, packages)
         for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                                                     "commit", "-qm", "Fixture"]):
             subprocess.run(["git", *args], cwd=self.root, check=True)
@@ -1600,25 +1603,35 @@ class NpmRangeRepairTests(unittest.TestCase):
             return self.command(root, args, **options)
         if args[1] != "install":
             return subprocess.CompletedProcess(args, 0)
-        manifest, lock = news.npm_repair_files(root)
-        wanted, asked = manifest["dependencies"], args[-1].partition("@")
+        _, lock = news.npm_repair_files(root)
+        asked = args[-1].partition("@")
         locked = {place.removeprefix("node_modules/"): entry["version"]
-                  for place, entry in lock["packages"].items() if place}
-        if "--" in args:
-            prefix = next((arg[-1] for arg in args if arg.startswith("--save-prefix=")), "")
-            wanted[asked[0]], locked[asked[0]] = prefix + asked[2], asked[2]
-            (root / "package.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        packages, todo = {"": {"dependencies": wanted}}, list(wanted.items())
+                  for place, entry in lock["packages"].items() if place.startswith("node_modules/")}
+        folders = [folder for flag, folder in zip(args, args[1:]) if flag == "-w"]
+        if not folders or "--include-workspace-root" in args:
+            folders.append("")
+        packages, todo = {}, []
+        for folder in news.npm_own(lock["packages"]):
+            manifest = json.loads((root / folder / "package.json").read_text(encoding="utf-8"))
+            if "--" in args and folder in folders:
+                self.assertIn("--save-exact", args)
+                manifest["dependencies"][asked[0]] = locked[asked[0]] = asked[2]
+                (root / folder / "package.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            packages[folder] = {"dependencies": manifest["dependencies"]}
+            todo.extend((folder, *needed) for needed in manifest["dependencies"].items())
+        # Whoever fits what is locked comes first. Another version goes into the folder of who asks for it.
+        todo.sort(key=lambda needed: self.fits(locked.get(needed[1], ""), needed[2]))
         while todo:
-            name, spec = todo.pop()
+            folder, name, spec = todo.pop()
             place, version = f"node_modules/{name}", locked.get(name)
             if self.fits(version or "", spec):
                 # npm believes what the lock says a package needs.
                 packages[place] = lock["packages"].get(place, {}) if name != asked[0] else self.entry(name, version)
             else:
                 version = [version for version in self.PACKAGES[name] if self.fits(version, spec)][-1]
+                place = f"{folder}/{place}".lstrip("/") if place in packages else place
                 packages[place] = self.entry(name, version)
-            todo.extend(packages[place].get("dependencies", {}).items())
+            todo.extend((folder, *needed) for needed in packages[place].get("dependencies", {}).items())
         self.save(root, packages)
         return subprocess.CompletedProcess(args, 0)
 
@@ -1659,6 +1672,18 @@ class NpmRangeRepairTests(unittest.TestCase):
         text = (self.root / "package.json").read_text(encoding="utf-8")
         self.assertIn('"files": ["dist", "src"]', text)
         self.assertIn('"dependencies": {"direct": "~2.0.0", "middle": "^1.0.0"}', text)
+
+    def test_workspaces_share_a_lock_and_only_the_one_whose_range_is_too_narrow_changes(self):
+        self.fixes["direct"] = ["1.4.0"]
+        self.affected.add(("direct", "1.0.1"))
+        self.project({"middle": "^1.0.0"}, {"packages/wide": {"direct": "^1.0.0"}, "packages/narrow": {"direct": "~1.0.0"}},
+                     direct="1.0.0", middle="1.0.0", deep="1.0.1")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual((repair["package"], repair["status"], repair["fixed"]), ("direct", "tested", "1.4.0"))
+        self.assertNotIn("brought_by", repair)
+        changed = re.findall(r"(?m)^\+\+\+ b/(.+)$", repair["patch"])
+        self.assertEqual(changed, ["package-lock.json", "packages/narrow/package.json"])
+        self.assertIn('+  "dependencies": {"direct": "~1.4.0"}\n', repair["patch"])
 
     def test_what_another_package_brings_is_locked_anew_without_a_word_in_package_json(self):
         self.project({"middle": "^1.0.0"}, middle="1.0.0", deep="1.0.0")

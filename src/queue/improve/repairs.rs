@@ -75,7 +75,11 @@ impl Ecosystem {
     }
 
     /// With the names of the files as they are in the folder of the project.
-    fn accepts(self, files: &[String]) -> bool {
+    fn accepts(self, mut files: Vec<String>) -> bool {
+        // The workspaces of a project of npm share its lock, and each has a package.json.
+        if matches!(self, Self::Npm) {
+            files.retain(|file| !file.ends_with("/package.json"));
+        }
         // Where its range allows the fixed version, only the lock of npm or Cargo changes.
         let alone = match self {
             Self::Npm => "package-lock.json",
@@ -186,7 +190,7 @@ pub(super) fn pass(
         if let (Some(id), into) = ecosystem.settings(program) {
             let area = program.area(id).context("unknown repair area")?;
             let folders = ecosystem.projects(area);
-            projects.extend(folders.into_iter().map(|at| (ecosystem, id, into, at)));
+            projects.extend(folders.into_iter().map(|at| (ecosystem, area, into, at)));
         }
     }
     let single = projects.len() == 1;
@@ -290,7 +294,7 @@ fn combine(reports: Vec<(String, Result<Value>)>) -> Value {
 fn finish(
     repo: &Path,
     ecosystem: Ecosystem,
-    area: &str,
+    area: &Area,
     folder: &str,
     into: Option<&str>,
     mut report: Value,
@@ -331,7 +335,7 @@ fn finish(
 fn propose(
     repo: &Path,
     ecosystem: Ecosystem,
-    area: &str,
+    area: &Area,
     folder: &str,
     into: Option<&str>,
     report: &Value,
@@ -373,7 +377,7 @@ fn propose(
                 )
                 .unwrap_or_else(|error| {
                     json!({
-                        "area":area, "package":repair["package"], "version":repair["version"],
+                        "area":area.id, "package":repair["package"], "version":repair["version"],
                         "status":"failed", "reason":format!("{error:#}")
                     })
                 }),
@@ -387,7 +391,7 @@ fn proposal(
     tree: &Tree,
     base: &str,
     ecosystem: Ecosystem,
-    (area, folder): (&str, &str),
+    (area, folder): (&Area, &str),
     repair: &Value,
     delivery: Option<(&ship::Hub<'_>, &(String, String))>,
     stopped: &dyn Fn() -> Result<bool>,
@@ -408,7 +412,7 @@ fn proposal(
     let id = hash(&(base, &package_here, version, fixed))?;
     let branch = format!("spool/{name}-repairs/{id}");
     let reference = format!("refs/heads/{branch}");
-    let mut row = json!({"area":area, "package":package, "version":version, "branch":branch});
+    let mut row = json!({"area":area.id, "package":package, "version":version, "branch":branch});
     let exists = || {
         tree.git(&["show-ref", "--verify", "--quiet", &reference], &[])
             .map(|out| out.success)
@@ -430,14 +434,15 @@ fn proposal(
         .flatten()
         .with_context(|| format!("tested {name} repair no longer applies"))?;
     let inside = |file: String| {
-        let folder = Path::new(folder);
         let name = Path::new(&file).strip_prefix(folder).ok()?;
-        Some(name.to_str()?.to_owned())
+        area.files
+            .contains(&file)
+            .then(|| name.to_str().map(str::to_owned))?
     };
     let changed = tree.files(&commit)?;
     let files: Option<Vec<_>> = changed.iter().cloned().map(inside).collect();
     ensure!(
-        files.is_some_and(|files| ecosystem.accepts(&files)),
+        files.is_some_and(|files| ecosystem.accepts(files)),
         "{name} repair changed files outside its area"
     );
     if let Some((_, (_, tip))) = delivery {
@@ -1359,6 +1364,26 @@ esac
             changed("npm in app")?,
             "Repair npm a from 1.0.0 to 1.0.1 in app\n\napp/package-lock.json"
         );
+
+        // The workspaces of a project share its lock. The area says which of them may change.
+        for (files, status) in [
+            (
+                json!([lock, "package.json", "app/package.json"]),
+                "proposed",
+            ),
+            (json!([lock, "package.json"]), "failed"),
+        ] {
+            config["areas"][0]["files"] = files;
+            save(&program, &config)?;
+            let report = prepare(&program, |_| {
+                fs::write(root.join(lock), "{\"a\": \"1.0.2\"}\n")?;
+                let both = patch(Path::new("app/package.json"))?;
+                Ok(json!({"base":base,"repairs":[
+                    {"status":"tested","package":"c","version":"1.0.0","fixed":status,"patch":both}
+                ]}))
+            })?;
+            assert_eq!(report["proposals"][0]["status"], status, "{report}");
+        }
 
         // A repair of one project may not change another one.
         config["areas"][0]["files"] = json!(["app/package-lock.json", "app/package.json"]);

@@ -165,10 +165,11 @@ This does not skip or replace the landing checks.
 
 ## Propose tested npm repairs
 
-For a standalone npm project, name the area allowed to change both its
+For an npm project, name the area allowed to change both its
 `package.json` and its `package-lock.json`. The project may be in a folder, such as
 `desktop/package.json` and `desktop/package-lock.json`. With more than one in the
-area, each gets its own repairs:
+area, each gets its own repairs. If the project has workspaces, add the
+`package.json` of each one that a repair may change:
 
 ```json
 "npm_repairs": "dependencies"

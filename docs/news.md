@@ -98,8 +98,8 @@ use `--all` to find and try repairs for every package in the lockfile that comes
 from the public registry, also for those that only another package brings.
 This opt-in step needs Git and npm on Linux or macOS. It uses the project's
 committed files, without touching its checkout. The npm project may be inside
-a larger Git repository. It must be a standalone project with a version 2 or 3
-lockfile. Both versions are checked with OSV. Installation scripts are disabled;
+a larger Git repository. It needs a version 2 or 3 lockfile, and it may have
+workspaces, which share that lockfile. Both versions are checked with OSV. Installation scripts are disabled;
 run this only on a project whose own `npm test` command you trust.
 
 A repair changes as little as it can:
@@ -107,7 +107,8 @@ A repair changes as little as it can:
 - If the ranges in place allow the fixed version, only `package-lock.json`
   changes.
 - If the range in `package.json` leaves it out, that range moves and keeps its
-  form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact.
+  form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact. With
+  workspaces, only those change whose range is too narrow.
 - If only another package asks for the vulnerable version, the report names it
   in `brought_by`. If the range of that package leaves the fix out, there is no
   repair, and the reason says who asks for which version. Update that package.
