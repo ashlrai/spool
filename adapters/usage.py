@@ -467,6 +467,7 @@ def read_codex(child, *, want_models=True):
         # limits count without it.
         with suppress(Exception):
             found = {}
+            names = set()
             # Spool's worker always goes to OpenAI, whatever the settings name.
             for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 require(len(found) < 800)
@@ -475,6 +476,8 @@ def read_codex(child, *, want_models=True):
                 default = row.get("isDefault", False)
                 require(type(default) is bool)
                 require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
+                require(model not in names)
+                names.add(model)
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours. A new model with only those is left out,
                 # and the others are as good as before.
@@ -501,7 +504,6 @@ def read_codex(child, *, want_models=True):
                             require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
-                require(model not in found)
                 found[model] = uses
                 if default:
                     require("default" not in found)

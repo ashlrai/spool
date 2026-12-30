@@ -1983,7 +1983,14 @@ print(json.dumps(%r))
                 usage.os.environ, {"SPOOL_MODELS": "1"}
             ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
                 _, models = usage.read_codex(Mock())
+                # A skipped row must not hide a duplicate in either order.
+                rows[1]["model"] = valid["model"]
+                _, skipped_last = usage.read_codex(Mock())
+                rows.reverse()
+                _, skipped_first = usage.read_codex(Mock())
             self.assertEqual(list(models), ["gpt-6.3-astra", "default"])
+            self.assertEqual(skipped_last, {})
+            self.assertEqual(skipped_first, {})
 
     def test_missing_stdout_is_an_error_for_a_valid_reading(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
