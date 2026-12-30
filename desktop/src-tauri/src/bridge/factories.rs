@@ -224,7 +224,7 @@ impl Bridge {
                             .json(Some(&ws.file), &["pool", "--trust-policy"], None)
                             .is_ok_and(|reply| reply["auto_trust_safe_updates"] == true);
                 if unchanged_access {
-                    ws.configure(prior.workspace.access)?;
+                    ws.inherit(prior.workspace)?;
                 }
             }
         }
@@ -234,7 +234,8 @@ impl Bridge {
     /// Give a changed pool the access that the version before it had.
     pub(super) fn allow(&self, mut ws: Workspace) -> Result<Value> {
         let prior = self.allowed(&ws.file).context("Review this pool first")?;
-        ws.answer(prior.workspace.access)?;
+        ws.found = false;
+        ws.inherit(prior.workspace)?;
         self.select(ws)
     }
 

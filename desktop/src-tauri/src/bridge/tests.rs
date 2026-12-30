@@ -1914,6 +1914,48 @@ fn what_goes_on_in_the_background_goes_on_with_a_new_version_that_nobody_looks_a
 }
 
 #[test]
+fn regular_checks_of_a_usage_page_stay_after_an_edit_so_that_the_window_can_say_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    let openai = crate::session::GrantSource::OpenAi;
+    ws.maintenance = Some("c".repeat(64));
+    ws.grok_binding = Some("a".repeat(64));
+    ws.grant_bindings.insert(openai, "b".repeat(64));
+    ws.grant_pools.insert(openai, "d".repeat(64));
+    app.select(ws.clone())?;
+    let checks = |now: &Value| {
+        let of = |name: &str| now[name]["openai"].clone();
+        json!([
+            now["grokBinding"],
+            of("grantBindings"),
+            of("grantPools"),
+            now["maintenance"]
+        ])
+    };
+    let [grok, grant, pool, upkeep] = ["a", "b", "d", "c"].map(|digit| json!(digit.repeat(64)));
+    let all = json!([grok, grant, pool, upkeep]);
+    assert_eq!(checks(&app.handle("", Request::Bootstrap {})?), all);
+    // The upkeep asks anew for each version. These say in the window that they ended.
+    let kept = json!([grok, grant, pool, null]);
+    let limit = |to: u64| rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(to));
+    limit(2)?;
+    assert_eq!(checks(&app.handle("", Request::Bootstrap {})?), kept);
+    // A version that waits for a yes has none, and with the yes they are there again.
+    limit(9)?;
+    let now = app.handle("", Request::Bootstrap {})?;
+    assert_eq!(now["access"]["trusted"], false);
+    assert_eq!(checks(&now), json!([null, null, null, null]));
+    let token = now["token"].as_str().unwrap();
+    assert_eq!(checks(&app.handle(token, Request::Allow {})?), kept);
+    // Without access nothing of it is left.
+    let access = Access::default();
+    let now = app.handle(token, Request::Settings { access })?;
+    assert_eq!(checks(&now), json!([null, null, null, null]));
+    Ok(())
+}
+
+#[test]
 fn a_changed_pool_that_waits_for_a_yes_is_told_once_and_with_it_what_else_waits() -> Result<()> {
     let root = tempfile::tempdir()?;
     let app = setup(root.path())?;

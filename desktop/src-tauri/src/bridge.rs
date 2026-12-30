@@ -1190,9 +1190,11 @@ impl Bridge {
                 if let Some(pin) = binding_sha256 {
                     Meter::Grant(source).inspect(&pool_sha256, Some(&pin), checked_call)?;
                     ws.grant_bindings.insert(source, pin);
+                    ws.grant_pools.insert(source, pool_sha256.clone());
                 } else {
                     // A removed browser mapping must never prevent revocation.
                     ws.grant_bindings.remove(&source);
+                    ws.grant_pools.remove(&source);
                 }
                 self.select_checked(ws, Some(&pool_sha256), true)
                     .map_err(|_| {
