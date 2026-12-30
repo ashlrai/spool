@@ -742,6 +742,34 @@ impl History {
         rows
     }
 
+    /// For each week, worker and kind of job: how many passed and how many were tried.
+    /// A week without jobs is left out. This changes no choice.
+    pub(crate) fn weeks(&self) -> Vec<Value> {
+        const WEEK: u64 = 7 * 86_400;
+        let mut sums: BTreeMap<(u64, &str, &str), (u64, u64)> = BTreeMap::new();
+        for ((kind, way), tries) in &self.tries {
+            // Two that did a job together say nothing about one of them.
+            if way.contains(", ") {
+                continue;
+            }
+            let worker = way.split(' ').next().unwrap_or(way);
+            for t in tries {
+                let week = t.at / WEEK * WEEK;
+                let sum = sums.entry((week, worker, kind)).or_default();
+                sum.0 += 1;
+                sum.1 += u64::from(t.passed);
+            }
+        }
+        sums.into_iter()
+            .map(|((week, worker, kind), (tried, passed))| {
+                json!({
+                    "week": week, "worker": worker, "kind": kind,
+                    "tried": tried, "passed": passed,
+                })
+            })
+            .collect()
+    }
+
     /// Why somebody does not work as the pool has it, for a person.
     pub(crate) fn took_over(
         &self,
@@ -1415,6 +1443,57 @@ mod tests {
                 (&json!("GPT-6.3-Astra"), &json!(["high"])),
             ]
         );
+    }
+
+    #[test]
+    fn a_made_up_history_shows_who_passed_which_kind_by_week() {
+        const WEEK: u64 = 7 * 86_400;
+        let job = |family: &str, way: &str, n: usize, at: u64, passed: bool| {
+            Line::Try(Try {
+                job: format!("{family}-{way}-{n}"),
+                family: family.into(),
+                way: way.into(),
+                at,
+                ms: 1,
+                passed,
+                micro_usd: None,
+            })
+        };
+        let mut history = History::default();
+        // Two models of one worker count as that worker. A later week is separate.
+        history.take(job("fix", "fast gpt-6.2-sol low", 0, 10 * WEEK + 100, true));
+        history.take(job(
+            "fix",
+            "fast gpt-6.3-astra high",
+            1,
+            10 * WEEK + 200,
+            false,
+        ));
+        history.take(job("fix", "slow", 0, 10 * WEEK + 300, true));
+        history.take(job("review", "fast", 0, 10 * WEEK + 400, false));
+        // A week with no jobs is left out. The next week has its own counts.
+        history.take(job("fix", "fast", 2, 12 * WEEK + 50, true));
+        history.take(job("fix", "fast", 3, 12 * WEEK + 60, true));
+        // Two that did a job together say nothing about one of them.
+        history.take(job("fix", "fast, slow", 0, 12 * WEEK + 70, true));
+        let row = |week: u64, worker: &str, kind: &str, tried: u64, passed: u64| json!({"week": week, "worker": worker, "kind": kind, "tried": tried, "passed": passed});
+        assert_eq!(
+            history.weeks(),
+            [
+                row(10 * WEEK, "fast", "fix", 2, 1),
+                row(10 * WEEK, "fast", "review", 1, 0),
+                row(10 * WEEK, "slow", "fix", 1, 1),
+                row(12 * WEEK, "fast", "fix", 2, 2),
+            ]
+        );
+        assert!(History::default().weeks().is_empty());
+        // Reading the weeks changes no later choice.
+        let (pool, ledger) = tools();
+        let open = pick::open(&pool, &ledger, AT);
+        let before = history.picked(&pool, &open, &ledger, FAMILY, (AT, true));
+        let _ = history.weeks();
+        let after = history.picked(&pool, &open, &ledger, FAMILY, (AT, true));
+        assert_eq!(ways(&before, &ledger), ways(&after, &ledger));
     }
 
     #[test]

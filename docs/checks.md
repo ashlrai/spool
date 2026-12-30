@@ -269,6 +269,15 @@ The same action runs on [a small example](../examples/checks) in
 [This project's own workflow](../.github/workflows/ci.yml) still does the same
 by hand.
 
+A pull request does not have to run what it cannot change. With `--since` and the commit
+that it begins at, `spool check` leaves out each check that finds all of its files as they
+are there, and `same` says how many that are. Then a red `main` turns no other request red.
+Run everything on `main` after each merge, because only that run looks at them.
+
+```sh
+spool check --since origin/main
+```
+
 CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no
 check and stays in a workflow of its own.

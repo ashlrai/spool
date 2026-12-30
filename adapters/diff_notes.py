@@ -57,25 +57,19 @@ def run(binary, args, data=b""):
 
 
 def unquote(label):
-    # Git puts a path with special characters in C-style quotes.
-    if not label.startswith('"') or not label.endswith('"') or len(label) < 2:
+    # Git ends a name that has a space with a tab. A name with other special
+    # characters is in C-style quotes, with each byte of a letter by itself.
+    label = label[:-1] if label.endswith("\t") else label
+    if len(label) < 2 or label[0] != '"' or label[-1] != '"':
         return label
-    out, i, end = [], 1, len(label) - 1
-    simple = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r",
-              "t": "\t", "v": "\v", '"': '"', "'": "'", "\\": "\\"}
-    while i < end:
-        c = label[i]
-        if c == "\\" and i + 1 < end:
-            i += 1
-            if label[i].isdigit():
-                out.append(chr(int(label[i:i + 3], 8)))
-                i += 3
-                continue
-            out.append(simple.get(label[i], label[i]))
-        else:
-            out.append(c)
-        i += 1
-    return "".join(out)
+    simple = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r",
+              b"t": b"\t", b"v": b"\v"}
+
+    def byte(found):
+        one = found[1]
+        return bytes([int(one, 8)]) if len(one) == 3 else simple.get(one, one)
+    raw = re.sub(rb"\\([0-7]{3}|.)", byte, label[1:-1].encode())
+    return raw.decode("utf-8", "replace")
 
 
 def parse_diff(patch):

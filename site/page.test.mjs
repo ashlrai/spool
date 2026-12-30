@@ -15,6 +15,10 @@ import { starSnapshot } from './latest-numbers.mjs'
 import './pace.test.mjs'
 import './stars.test.mjs'
 import './contact.test.mjs'
+import './auth.test.mjs'
+import './cloud/schema.test.mjs'
+import './api/cloud.test.mjs'
+import './api/cloud/grants.test.mjs'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
@@ -1228,6 +1232,14 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  test('Account sign-in is a GitHub link without JavaScript', () => withPage({ javaScriptEnabled: false }, async page => {
+    await page.goto('/account')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Account')
+    await expect(page.getByRole('link', { name: 'Sign in with GitHub' })).toHaveAttribute('href', '/api/auth/github')
+    await page.goto('/account/device')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Allow the command line')
+  }))
+
   test('Enterprise contact has a direct link without JavaScript', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
     const section = page.locator('#contact')
     await expect(section.locator('form')).toHaveCount(0)
@@ -1515,8 +1527,8 @@ describe('site pages', { concurrency: 6 }, () => {
     const model = await group('Models').locator('img').first().boundingBox()
     await expect(places.getByRole('link', { name: /^Claude Cloud/ })).toHaveCount(1)
     await expect(chat.locator('p')).toContainText('You choose whether it can start jobs or ask the leader.')
-    await expect(places.locator('p').first()).toContainText('Spool Cloud is in private beta.')
-    await expect(places.getByRole('link', { name: 'Request access', exact: true })).toHaveAttribute('href', '/contact?topic=spool-cloud')
+    await expect(places.locator('p').first()).toContainText('Spool Cloud is available with GitHub sign-in.')
+    await expect(places.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/account')
     await expect(places.locator('.hosts a')).toHaveCount(17)
     await expect(places.locator('.guides')).toHaveCount(0)
     await expect(places.locator('.hosts')).toContainText('Colab GPUs')
@@ -1541,7 +1553,7 @@ describe('site pages', { concurrency: 6 }, () => {
         assert.equal(lines, 1, name)
         assert.ok(fits, name + ' must fit a tap target without a visible caption')
         await expect(section.getByRole('link', { name, exact: true })).toHaveAccessibleDescription(tip)
-        assert.ok(plain.includes('- ' + name + ': ' + (name === 'Spool Cloud' ? 'Private beta. ' : '') + tip), name)
+        assert.ok(plain.includes('- ' + name + ': ' + (name === 'Spool Cloud' ? 'Sign in. ' : '') + tip), name)
         assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
         const [file, id] = target.split('#')
         assert.ok(file.startsWith('/docs/'))
@@ -1559,7 +1571,7 @@ describe('site pages', { concurrency: 6 }, () => {
         ['Slack channels', 'slack', '/docs/bus#write-to-a-slack-channel', /Review.*replies/],
         ['iMessage', 'apple', '/docs/bus#send-through-imessage', /Mac shortcut.*reviewed.*one way/],
       ] : [
-        ['Spool Cloud', 'spool', '/docs/hosted#spool-cloud-private-beta', /Contact.*hosted Spool factory continuity/],
+        ['Spool Cloud', 'spool', '/docs/hosted#spool-cloud', /Sign in.*hosted Spool factory/],
         ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', /Ollama.*compatible.*untested/],
         ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', /CPU, memory and disk.*approved SSH peers/],
         ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
@@ -1581,9 +1593,9 @@ describe('site pages', { concurrency: 6 }, () => {
     }
     for (const name of ['Mac', 'Linux', 'Windows', 'Tailscale', 'GitHub']) await expect(places.getByRole('link', { name: new RegExp('^' + name) })).toHaveCount(1)
     await places.getByRole('link', { name: 'Spool Cloud', exact: true }).click()
-    await expect(page).toHaveURL(/\/docs\/hosted#spool-cloud-private-beta$/)
-    await expect(page.getByText('Public hosted signup is not available', { exact:false })).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Contact the Spool team' })).toHaveAttribute('href', 'https://spoolsf.com/contact?topic=spool-cloud')
+    await expect(page).toHaveURL(/\/docs\/hosted#spool-cloud$/)
+    await expect(page.getByRole('link', { name: 'spoolsf.com/account', exact: true })).toHaveAttribute('href', 'https://spoolsf.com/account')
+    await expect(page.getByText('Public hosted signup is not available', { exact:false })).toHaveCount(0)
   }))
 
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit on one line at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
@@ -1632,26 +1644,48 @@ describe('site pages', { concurrency: 6 }, () => {
 })
 
 // After all others, because it measures time. A phone is about four times slower than what runs this.
-describe('site speed', () => {
-  test('No task holds up the thumb', { skip: browser.browserType().name() !== 'chromium' && 'only Chromium says how long a task takes' }, async () => {
-    let longest = Infinity
-    for (let i = 0; i < 5 && longest > 50; i++) {
-      await withPage(phone, async page => {
-        const story = await page.locator('.story').evaluate(el => {
-          const height = el.offsetHeight
-          window.scrollFrom = performance.now()
-          return height
-        })
-        for (let y = 0; y < story; y += 60) {
-          await page.evaluate(top => scrollTo({ top, behavior: 'instant' }), y)
-          await wait(16)
-        }
-        // Loading the page on a busy computer can block once. Count what the thumb waits for.
-        longest = Math.min(longest, await page.evaluate(() => Math.max(0, ...[...tasks, ...observer.takeRecords()]
-          .filter(task => task.startTime >= window.scrollFrom).map(task => task.duration))))
-      }, `window.tasks = []; window.observer = new PerformanceObserver(list => tasks.push(...list.getEntries())); observer.observe({ type: 'longtask', buffered: true })`)
+describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'only Chromium says how long a task takes' }, () => {
+  const watch = `window.tasks = []; window.observer = new PerformanceObserver(list => tasks.push(...list.getEntries())); observer.observe({ type: 'longtask', buffered: true })`
+  /** The longest task while the thumb goes down that far. What else the computer does makes a task look
+   * longer than it is, so the shorter of two times counts: how long it took, and how long the page worked. */
+  const longest = async (page, height) => {
+    const client = await page.context().newCDPSession(page)
+    await client.send('Performance.enable', { timeDomain: 'threadTicks' })
+    const worked = async () => 1000 * (await client.send('Performance.getMetrics')).metrics.find(row => row.name === 'TaskDuration').value
+    // Loading the page can block once. Count what the thumb waits for.
+    await page.evaluate(() => { window.scrollFrom = performance.now() })
+    const work = [await worked()]
+    let most = 0
+    for (let y = 0; y < height; y += 60) {
+      await page.evaluate(top => scrollTo({ top, behavior: 'instant' }), y)
+      await wait(16)
+      const took = await page.evaluate(() => Math.max(0, ...[...tasks.splice(0), ...observer.takeRecords()]
+        .filter(task => task.startTime >= window.scrollFrom).map(task => task.duration)))
+      work.push(await worked())
+      // The page can hear of a task one step late.
+      most = Math.max(most, Math.min(took, work.at(-1) - (work.at(-3) ?? work[0])))
     }
-    assert.ok(longest <= 50, `the longest task takes ${longest} ms`)
+    return most
+  }
+
+  test('No task holds up the thumb', async () => {
+    let most = Infinity
+    for (let i = 0; i < 5 && most > 50; i++) {
+      await withPage(phone, async page => {
+        most = Math.min(most, await longest(page, await page.locator('.story').evaluate(el => el.offsetHeight)))
+      }, watch)
+    }
+    assert.ok(most <= 50, `the longest task takes ${most} ms`)
+  })
+
+  test('A task that does hold it up is found', async () => {
+    await withPage(phone, async page => {
+      await page.evaluate(() => addEventListener('scroll', () => {
+        for (const from = performance.now(); performance.now() - from < 200;);
+      }, { once: true }))
+      const most = await longest(page, 600)
+      assert.ok(most > 50, `the longest task takes ${most} ms`)
+    }, watch)
   })
 })
 
