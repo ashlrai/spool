@@ -320,8 +320,10 @@ def python_sdks():
             return
         with entries:
             for entry in entries:
+                if entry.name[-10:].lower() != ".dist-info":
+                    continue
                 lower = entry.name.lower()
-                if not lower.endswith(".dist-info") or not lower.startswith(PYTHON_PREFIXES):
+                if not lower.startswith(PYTHON_PREFIXES):
                     continue
                 version = re.search(r"-[0-9]", lower)
                 if not version:
