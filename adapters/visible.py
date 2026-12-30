@@ -168,14 +168,13 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 
 _TABLE = r"""
     const expected = HEADERS;
-    const inColumn = (el, column) => {
-        const index = el.getAttribute('aria-colindex');
-        return index === null || index === String(column);
+    const matchesIfPresent = (el, attr, value) => {
+        const actual = el.getAttribute(attr);
+        return actual === null || actual === String(value);
     };
-    const positioned = (el, row, column) => {
-        const index = el.getAttribute('aria-rowindex');
-        return (index === null || index === String(row)) && inColumn(el, column);
-    };
+    const positioned = (el, row, column) =>
+        matchesIfPresent(el, 'aria-rowindex', row) &&
+        matchesIfPresent(el, 'aria-colindex', column);
     const plain = row => (c, i) => c.colSpan === 1 && c.rowSpan === 1 &&
         positioned(c, row, i + 1) && visible(c);
     const matches = table => {
@@ -194,15 +193,13 @@ _TABLE = r"""
         table = candidate;
     }
     if (!table) return '';
-    const columns = table.getAttribute('aria-colcount');
-    if (columns !== null && columns !== String(expected.length)) return '';
+    if (!matchesIfPresent(table, 'aria-colcount', expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies, body => body.rows);
     const count = bodies.reduce((n, body) => n + body.length, 0);
     if (!count || count > 32) return '';
-    const total = table.getAttribute('aria-rowcount');
-    if (total !== null && total !== String(count + 1)) return '';
+    if (!matchesIfPresent(table, 'aria-rowcount', count + 1)) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
