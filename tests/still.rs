@@ -109,6 +109,43 @@ fn says(row: &Value) -> &str {
 }
 
 #[test]
+fn a_place_that_is_idle_while_an_issue_is_open_does_not_count_as_out_of_work() {
+    let factory = Factory::new();
+    let issue = |status: &str| json!({"title":"","text":"","status":status});
+    let places = |statuses: &[&str]| {
+        let _ = fs::remove_file(factory.state().join("queue/places.json"));
+        let issues = statuses.iter().enumerate();
+        let issues = issues.map(|(n, status)| (n.to_string(), issue(status)));
+        let issues: serde_json::Map<_, _> = issues.collect();
+        factory.loop_is(&[], json!({"tracker":{"why":null,"issues":issues}}));
+        factory.finds();
+        let report = factory.status(&["analytics"])["places"]["places"].clone();
+        let rows = report.as_array().unwrap().iter();
+        rows.map(|row| (row["does"].clone(), row["share_bps"].clone()))
+            .collect::<Vec<_>>()
+    };
+    // Sixteen places are free. Nobody can begin with the last two.
+    assert_eq!(
+        places(&[
+            "In line for a.",
+            "A worker has to find its area first.",
+            "In line for b.",
+            "It is taken.",
+            "It is being worked on.",
+        ]),
+        [
+            (json!("no_job"), json!(8125)),
+            (json!("open_issue"), json!(1875))
+        ]
+    );
+    let none = [(json!("no_job"), json!(10_000))];
+    assert_eq!(places(&["It is taken."]), none);
+    // Nor while a person has paused the loop.
+    fs::write(factory.state().join("improve/main/paused"), "").unwrap();
+    assert_eq!(places(&["In line for a."]), none);
+}
+
+#[test]
 fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
     let factory = Factory::new();
     // Something landed every other minute. Then one change failed a check, and 43

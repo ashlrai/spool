@@ -416,6 +416,11 @@ impl Looker {
         }
     }
 
+    /// How many open issues could have been work at the last look.
+    pub(crate) fn issues(&self) -> usize {
+        self.loops.issues()
+    }
+
     /// Look, if it is time. `idle` counts the agents that could work now and do not.
     pub(crate) fn look(&mut self, pool: &Pool, state: &Path, idle: impl FnOnce(&Ledger) -> u32) {
         if self.next.is_some_and(|next| Instant::now() < next) {
