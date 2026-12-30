@@ -716,6 +716,13 @@ impl Change {
         self.at = now();
     }
 
+    /// Whether this took the change of that job back.
+    fn takes_back(&self, job: &str) -> bool {
+        self.angle == look::UNDO
+            && self.state == State::Landed
+            && self.repairs.as_deref() == Some(job)
+    }
+
     /// Write down how long each part of its way took. `sent` is the request that
     /// brought it to the branch `to`, if it did not only land here.
     fn arrived(&self, state: &Path, to: &str, sent: Option<flow::Sent>) -> Result<()> {

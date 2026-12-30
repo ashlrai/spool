@@ -1290,7 +1290,9 @@ impl<'a> Hub<'a> {
                 .log
                 .iter()
                 .find(|c| c.commit.as_deref() == Some(commit));
-            if let Some(issue) = change.and_then(|c| c.issue) {
+            // Taken back since then, also if that only goes out with the next request.
+            let kept = |c: &&Change| !self.log.iter().any(|other| other.takes_back(&c.job));
+            if let Some(issue) = change.filter(kept).and_then(|c| c.issue) {
                 body.push_str(&format!("\n\nCloses #{issue}"));
             }
         }
