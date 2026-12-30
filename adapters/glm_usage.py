@@ -17,7 +17,6 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
 from decimal import Decimal
-from fractions import Fraction
 from functools import lru_cache
 import http.client
 import json
@@ -67,7 +66,8 @@ def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
-    pending = background(lambda: fetch(connections))
+    key = plan_key()  # A delayed worker must not read another job's key.
+    pending = background(lambda: fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
@@ -94,11 +94,17 @@ def refuse(status):
     raise QuotaError(NO_READING)
 
 
-def fetch(connections=None):
-    key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+def plan_key():
+    return os.environ.get("ZAI_CODING_PLAN_KEY", "")
+
+
+def fetch(connections=None, key=None):
+    if key is None:
+        key = plan_key()
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
-            "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
+            "ZAI_CODING_PLAN_KEY is missing or invalid. Use the personal Coding Plan key "
+            "(1 to 1024 printable ASCII characters) without a prefix, spaces or line breaks."
         )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
@@ -182,11 +188,12 @@ def limits(raw):
         require(type(code) is int)
         if code not in (0, 200):
             refuse(code)
-    if data.get("success") is False:
+    success = data.get("success", True)
+    if success is False:
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    require(data.get("success", True) is True)
+    require(success is True)
     rows = data["data"]["limits"]
     require(isinstance(rows, list) and len(rows) <= 32)
     return rows
@@ -207,7 +214,7 @@ def summary_state(row, used, reset, now, period):
         return "exhausted" if used == 100 else "reported"
     milliseconds = row.get("nextResetTime")
     if milliseconds is None:
-        return "reset_missing"
+        return "reported" if used == 0 else "reset_missing"
     if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
         return "reset_elapsed"
     return "reset_invalid"
@@ -244,19 +251,17 @@ def readings(rows, now, *, summary=False, mapped=False):
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        if type(used) is int:
-            remaining = (100 - used) * 100
-        else:
-            remaining = int((100 - Fraction(used)) * 100)
+        numerator, denominator = used.as_integer_ratio()
+        remaining = (100 * denominator - numerator) * 100 // denominator
         reset = reset_time(row.get("nextResetTime"), now, period)
         if mapped and used == 0 and row.get("nextResetTime") is None:
             # Keep this. Z.ai names a reset only after the first use. Without a reading Spool
             # gives the plan no job, so nothing uses it, and no reading would ever come.
             # It claims no reset. It stands in until the next reading.
-            reset = now + 300
+            reset = int(now) + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, used, reset, now, period)
+            windows[period]["state"] = summary_state(row, used, reset, int(now), period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
@@ -359,9 +364,9 @@ def observe(argv):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
             raise QuotaError(problem + suffix)
-    now = int(time.time())
+    now = time.time()  # Keep milliseconds when checking the end of the window.
     windows = readings(limits(raw), now, summary=args.summary, mapped=bool(mappings))
-    sample = {"version": 1, "observed_at": now}
+    sample = {"version": 1, "observed_at": int(now)}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.
         return dict(sample, source="glm-coding-plan", periods=windows)
@@ -381,8 +386,11 @@ def observe(argv):
 
 def show(line):
     try:
-        require(sys.stdout is not None)
-        print(line, flush=True)
+        out = sys.stdout
+        require(out is not None)
+        line += "\n"
+        require(out.write(line) == len(line))
+        out.flush()
     except (OSError, ValueError):
         try:
             print("Could not write the quota result to standard output.", file=sys.stderr)

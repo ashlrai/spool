@@ -30,6 +30,7 @@ DEADLINE = 18
 CLEANUP = 3  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
+WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
 IDENTITIES = {
     "codex": rf"codex-cli {VERSION}",
@@ -65,7 +66,10 @@ def folder_entries(folder, windows):
         return frozenset()
     except OSError:
         return None
-    return frozenset(name.casefold() if windows else name for name in names)
+    if windows:
+        return frozenset(name for name in map(str.casefold, names)
+                         if name.endswith(WINDOWS_SUFFIXES))
+    return frozenset(names)
 
 
 @lru_cache(maxsize=1)
@@ -100,7 +104,7 @@ def executable(name):
 
 @lru_cache(maxsize=16)
 def executable_in(name, entries, windows):
-    suffixes = (".exe", ".cmd") if windows else ("",)
+    suffixes = WINDOWS_SUFFIXES if windows else ("",)
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
         for suffix in suffixes:
@@ -193,6 +197,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         profile = Path(profile)
         require(local_path(profile))
         profile = profile.resolve()
+        require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
@@ -202,6 +207,10 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
             options = ["-D", "PROFILE=" + str(profile)]
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
+    elif MAC:
+        require(profile is None)
+    if until <= time.monotonic():
+        raise TimeoutError()
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
@@ -267,7 +276,7 @@ def help_fields(text, usage):
             heading = line.strip().lower()
             section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
                        or (usage == "devin" and heading == "sessions:"))
-        if section:
+        elif section:
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
@@ -315,18 +324,14 @@ def inspect(tool, exe, folder, deadline):
 
     flags, commands = help_for()
 
-    answered = set()
-
     def optional(*path):
         # Never request nested help for a command the top-level help omits.
         try:
             if path[0] in commands:
-                result = help_for(*path)
-                answered.add(path)
-                return result
+                return (*help_for(*path), True)
         except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
-        return set(), set()
+        return set(), set(), False
 
     evidence = []
     active = None
@@ -337,8 +342,8 @@ def inspect(tool, exe, folder, deadline):
         return found
 
     if tool == "codex":
-        command_flags, _ = optional("exec")
-        local = record(("exec",) in answered, "codex_exec")
+        command_flags, _, answered = optional("exec")
+        local = record(answered, "codex_exec")
         cloud = record("cloud" in command_flags, "codex_exec_cloud")
         record(cloud and "env" in command_flags, "codex_env")
         record("json" in command_flags, "codex_json")
@@ -350,7 +355,7 @@ def inspect(tool, exe, folder, deadline):
         cloud = record("cloud" in flags, "claude_cloud")
         record("environment" in flags, "claude_environment")
         record("remote-control" in flags | commands, "claude_remote_control")
-        agent_flags, _ = optional("agents")
+        agent_flags = optional("agents")[0]
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = user_home() / ".claude"
@@ -413,19 +418,25 @@ def report():
 
 
 def write_report(data):
+    message = "cloud inventory could not write its report; run it again with an open stdout"
+    if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
+        sys.exit(message)
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except OSError as error:
+        if error.errno == errno.ENOSPC:
+            message = ("cloud inventory could not write its report because the disk is full. "
+                       "Free space or redirect stdout to another disk and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
-        if (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+        elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         if devnull != sys.stdout.fileno():
             os.close(devnull)
-        sys.exit("cloud inventory could not write its report; run it again with an open stdout")
+        sys.exit(message)
 
 
 if __name__ == "__main__":

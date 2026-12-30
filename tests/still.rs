@@ -513,6 +513,39 @@ fn a_shift_that_hangs_itself_is_noticed_by_whoever_asks() {
     assert_eq!(look(1), Value::Null);
 }
 
+/// Half a second after somebody opens the laptop, before the shift has looked again.
+#[cfg(unix)]
+#[test]
+fn a_queue_did_not_stand_still_while_the_computer_slept() {
+    let factory = Factory::new();
+    factory.finds();
+    let path = factory.state().join("still.json");
+    let mut look: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let shift = File::create(factory.state().join("queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let night = 9 * 60 * MINUTE;
+    look["as_of"] = json!(look["as_of"].as_u64().unwrap() - night);
+    look["events"] = json!([{"kind":"landing","key":"main","since":now() - night - 30 * MINUTE,
+        "places":3,"why":"a check fails","does":"Spool set it aside."}]);
+    let began = File::create(factory.state().join("queue/worker.json")).unwrap();
+    began
+        .set_modified(SystemTime::now() - Duration::from_secs(2 * night))
+        .unwrap();
+    let still = |look: &Value| {
+        fs::write(&path, look.to_string()).unwrap();
+        factory.status(&["queue", "status"])["still"].clone()
+    };
+    // Only the clock on the wall went on.
+    assert_eq!(still(&look), Value::Null);
+    // The other one began anew, or nobody wrote it down. Then it may well be a standstill.
+    for awake in [json!(1_u64 << 40), Value::Null] {
+        look["awake"] = awake;
+        let found = still(&look);
+        assert_eq!(found.as_array().unwrap().len(), 2, "{found}");
+        assert!(says(&found[0]).starts_with("The queue stood still for 9 hours: "));
+    }
+}
+
 #[test]
 fn a_shift_that_has_just_begun_is_not_blamed_for_the_night_before() {
     let factory = Factory::new();

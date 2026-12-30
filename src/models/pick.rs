@@ -178,15 +178,19 @@ fn named<'a>(pool: &'a Pool, ledger: &Ledger, fleet: &Map<Value>) -> Vec<Way<'a>
                 continue;
             }
             let (name, known) = (read(id), own.map(|own| &fleet[*own]));
-            let usual = name.effort.as_deref();
-            let usual = usual.or_else(|| known?["effort"].as_str());
-            let usual = usual.or(offer.usual.effort.as_deref());
-            let quick = known.is_some_and(|known| known["fast"] == true)
-                || name.fast
-                || offer.usual.fast == Some(true);
+            // The name of a way is the one that its call gets, so what it did counts for it.
+            let works = |uses: &Use| name::works(worker, uses, list, ledger);
+            let alone = works(&Use {
+                model: Some(key.clone()),
+                ..Use::default()
+            });
+            let usual = known.unwrap_or(&alone);
+            let (usual, quick) = (usual["effort"].as_str(), usual["fast"] == true);
             let mut efforts: Vec<_> = offer.efforts.iter().map(Some).collect();
+            // A tool takes what the pool asks for even if its list has no efforts.
+            let told = own.and_then(|own| name::asked(&pool.resources[*own]).effort);
             if usual.is_none_or(|usual| offer.efforts.iter().all(|effort| effort != usual)) {
-                efforts.push(None);
+                efforts.push(told.as_ref());
             }
             for faster in [false, true]
                 .into_iter()
@@ -198,10 +202,10 @@ fn named<'a>(pool: &'a Pool, ledger: &Ledger, fleet: &Map<Value>) -> Vec<Way<'a>
                         effort: effort.cloned(),
                         fast: faster.then_some(true),
                     };
-                    let effort = effort.map(String::as_str).or(usual);
-                    let fast = faster || name.fast || offer.usual.fast == Some(true);
+                    let row = works(&uses);
+                    let (effort, fast) = (row["effort"].as_str(), row["fast"] == true);
                     let exact = Use {
-                        model: Some(id.to_owned()),
+                        model: row["model"].as_str().map(|id| bare(id).to_owned()),
                         effort: effort.map(str::to_owned),
                         fast: fast.then_some(true),
                     };
@@ -619,7 +623,7 @@ mod tests {
             ),
             [
                 "Gemini 4 Neon: *low agy gemini-4-neon-low, high agy gemini-4-neon-high",
-                "Grok 4.7: *high grok grok-4.7, - fast grok grok-4.7-build-fast",
+                "Grok 4.7: *high grok grok-4.7, high fast grok grok-4.7-build-fast",
             ]
         );
         // Who has no list here offers what its pool names, on its own computer.
@@ -669,7 +673,7 @@ mod tests {
         let new = |options: &str| new_for(&format!("worker.py devin {options}"), &listed, None);
         assert_eq!(
             new("--model swe-high --devin-included --devin-free"),
-            ["glm-5.3", "glm-5.4", "swe-2-1-high high"]
+            ["glm-5.3", "glm-5.4 max", "swe-2-1-high high"]
         );
         assert_eq!(
             new("--model swe-high --devin-included"),
@@ -797,6 +801,49 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_has_the_name_that_its_call_gets() {
+        let sol =
+            json!({"model":"gpt-6.2-sol","effort":"low","efforts":["low","high"],"faster":true});
+        let listed = json!({
+            "claude":{"opus":{"model":"claude-opus-5-6[1m]","efforts":["low","high"]},
+                "haiku":{"model":"claude-haiku-4-5-20251001"}},
+            "codex":{"gpt-6.2-sol":sol,"default":sol},
+            "grok":{"grok-4.7":{"model":"grok-4.7"},"grok-4.6":{"model":"grok-4.6"},
+                "grok-4.7-build-fast":{"model":"grok-4.7-build-fast"},"default":{"model":"grok-4.7"}},
+            "agy":{"gemini-4-neon-low":{"model":"gemini-4-neon-low"},"gemini-4-neon":{"model":"gemini-4-neon"}}
+        });
+        for command in [
+            "worker.py claude",
+            "worker.py claude --model opus --effort max",
+            "worker.py codex --effort xhigh",
+            "worker.py grok",
+            "worker.py grok --effort low",
+            "worker.py agy --model gemini",
+        ] {
+            let (pool, ledger) = given(json!({"w":command}), listed.clone());
+            for way in ways(&pool, &ledger).iter().filter(|way| way.pick.is_some()) {
+                let mut taken = pool.clone();
+                way.take(&mut taken);
+                let r = &taken.resources["w"];
+                let mut call = json!({});
+                name::note(&mut call, r, &[], &ledger);
+                assert_eq!(way.id(), name::way("w", &call), "{command}");
+                let row = &name::fleet(&taken, &ledger)["w"];
+                assert_eq!(way.id(), name::way("w", row), "{command}");
+            }
+        }
+        // What the pool asks for can be chosen too, where the tool lists no efforts.
+        let (pool, ledger) = given(json!({"w":"worker.py grok --effort low"}), listed);
+        let ways = ways(&pool, &ledger);
+        let own = ways.iter().find(|way| way.usual).unwrap();
+        assert_eq!(own.id(), "w grok-4.7 low");
+        assert_eq!(
+            own.pick.as_ref().unwrap().uses.effort.as_deref(),
+            Some("low")
+        );
+    }
+
+    #[test]
     fn a_model_with_a_limit_of_its_own_needs_room_there() {
         let model = |id: &str| json!({"model":id});
         let listed = json!({"claude":{"opus":model("claude-opus-5-6"),
@@ -813,7 +860,7 @@ mod tests {
         pool.windows.insert("fable".into(), window);
         assert_eq!(
             ways(&pool, 5),
-            ["w claude-opus-5-6 medium", "w claude-fable-5-2"]
+            ["w claude-opus-5-6 medium", "w claude-fable-5-2 medium"]
         );
         assert_eq!(ways(&pool, 10), opus, "nothing is left of it");
         // An organization pays for each use, so that limit of the plan is not its own.

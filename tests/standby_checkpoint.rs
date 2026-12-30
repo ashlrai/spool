@@ -578,6 +578,36 @@ fn a_file_that_nobody_knows_still_refuses_the_export() {
     export(root);
 }
 
+/// Otherwise the standby gets nothing any more, and pays for finished jobs a second time.
+#[test]
+fn what_the_finder_or_a_crash_leaves_in_the_queue_stops_no_checkpoint() {
+    let tmp = factory();
+    let root = tmp.path();
+    fs::create_dir(root.join("home")).unwrap();
+    seed_workload(root);
+    let own = state(root).join("queue/jobs").join(JOB);
+    write(&own.join("source/.hidden"), "of the project");
+    let mut before = export(root);
+    for place in [
+        "queue/jobs/.DS_Store",
+        "queue/active/.DS_Store",
+        "queue/plans/.DS_Store",
+        "queue/discovery/nightly.json.4711.tmp",
+        &format!("queue/jobs/{JOB}/.DS_Store"),
+        &format!("runs/{RUN}/.DS_Store"),
+    ] {
+        write(&state(root).join(place), "\u{0}Bud1");
+    }
+    let mut after = export(root);
+    (before["made_at"], after["made_at"]) = (Value::Null, Value::Null);
+    assert_eq!(after, before);
+    // A file of the project with such a name belongs to its job.
+    assert_eq!(
+        after["jobs"][0]["files"]["source/.hidden"],
+        "of the project"
+    );
+}
+
 fn restore(root: &Path, checkpoint: &Value) -> std::process::Output {
     let path = root.join("from-elsewhere.json");
     fs::write(&path, checkpoint.to_string()).unwrap();

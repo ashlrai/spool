@@ -98,6 +98,8 @@ PYTHON = {
     "openai_agents": "openai-agents",
     "xai_sdk": "xai",
 }
+# SDK names may use hyphens or underscores after the first component.
+PYTHON_PREFIXES = tuple({name.partition("_")[0] for name in PYTHON})
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
     "@anthropic-ai/claude-agent-sdk": "claude-agent",
@@ -286,9 +288,10 @@ def python_sdks():
         site.getusersitepackages(),
         *(site.getsitepackages() or ()), 
     ):
-        if root and os.path.isabs(root):
+        root = Path(root or "")
+        if root.is_absolute():
             # Keep ".." intact in case it follows a symlink.
-            roots.add(str(Path(root)))
+            roots.add(str(root))
 
     def scan(root):
         try:
@@ -298,7 +301,7 @@ def python_sdks():
         with entries:
             for entry in entries:
                 lower = entry.name.lower()
-                if not lower.endswith(".dist-info"):
+                if not lower.endswith(".dist-info") or not lower.startswith(PYTHON_PREFIXES):
                     continue
                 version = re.search(r"-[0-9]", lower)
                 if not version:
@@ -326,8 +329,13 @@ def python_sdks():
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(filter(os.path.isabs, entries))
-    return filtered or os.pathsep.join(filter(os.path.isabs, os.defpath.split(os.pathsep)))
+
+    def absolute(entry):
+        # Before Python 3.13, Windows isabs accepted \bin on the current drive.
+        return os.path.isabs(entry) and (not WINDOWS or Path(entry).is_absolute())
+
+    filtered = os.pathsep.join(filter(absolute, entries))
+    return filtered or os.pathsep.join(filter(absolute, os.defpath.split(os.pathsep)))
 
 
 def executable(name, path=None):
@@ -346,11 +354,13 @@ def node_sdks(path=None):
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
-    roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
-    if WINDOWS:
-        appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata) and real_directory(Path(appdata)):
-            roots.add(Path(appdata) / "npm")
+    roots = {Path(binary).parent}
+    if not WINDOWS:
+        roots.add(Path(os.path.realpath(binary)).parent)
+    else:
+        appdata = Path(os.environ.get("APPDATA", ""))
+        if appdata.is_absolute() and real_directory(appdata):
+            roots.add(appdata / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
     scope_directory = cache(real_directory)
@@ -379,7 +389,7 @@ def server(child, found):
         index += 1
         send(method, id=index, params=params)
         for _ in range(128):
-            raw = child.stdout.readline(budget + 1)
+            raw = child.stdout.readline(budget)
             budget -= len(raw)
             require(budget >= 0 and raw.endswith(b"\n"))
             frame = decode(raw)
@@ -389,15 +399,13 @@ def server(child, found):
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
-            if "error" in frame:
-                if "result" in frame or not isinstance(frame["error"], dict):
-                    raise MethodFailed()
-                if frame["error"].get("code") == -32601:
-                    raise Unsupported()
-                raise MethodFailed()
-            if not isinstance(frame.get("result"), dict):
-                raise MethodFailed()
-            return frame["result"]
+            result = frame.get("result")
+            if isinstance(result, dict) and "error" not in frame:
+                return result
+            error = frame.get("error")
+            if isinstance(error, dict) and "result" not in frame and error.get("code") == -32601:
+                raise Unsupported()
+            raise MethodFailed()
         raise ValueError()
 
     client = dict(name="spool", title="Spool", version="1")
@@ -498,14 +506,14 @@ def scan(cli, binary, keys, deadline, path=None):
     try:
         # Background services may start without HOME; use the account's own.
         home = os.environ.get("HOME", os.path.expanduser("~"))
-        if not home or not os.path.isabs(home):
+        if not home or not Path(home).is_absolute():
             if WINDOWS:
                 home = os.environ.get("USERPROFILE")
             else:
                 import pwd
 
                 home = pwd.getpwuid(os.getuid()).pw_dir
-        require(home and os.path.isabs(home))
+            require(home and Path(home).is_absolute())
         # Relative or empty entries resolve against the scratch directory below.
         env = {"HOME": home, "PATH": path or search_path()}
         if WINDOWS:

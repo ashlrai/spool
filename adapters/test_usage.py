@@ -310,6 +310,12 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         self.reject({"error": PRIVATE, "usage": muse}, "muse", "--map", "window=short")
         self.reject({"usage": dict(muse, error=PRIVATE)}, "muse", "--map", "window=short")
 
+    def test_errors_beside_mapped_windows_never_authorize_work(self):
+        five_hour = {"used_percentage": 0, "resets_at": RESET}
+        self.reject({"rate_limits": {"error": PRIVATE, "five_hour": five_hour}}, *CLAUDE)
+        bucket = {"remaining_fraction": 1, "reset_time": STAMP}
+        self.reject({"quota": {"error": PRIVATE, "bucket": bucket}}, *GOOGLE)
+
     def test_errors_in_mapped_windows_never_authorize_work(self):
         five_hour = {"used_percentage": 0, "resets_at": RESET, "error": PRIVATE}
         self.reject({"rate_limits": {"five_hour": five_hour}}, *CLAUDE)
@@ -1197,6 +1203,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
         )
 
+    def test_agy_group_error_invalidates_only_its_own_balances(self):
+        data = agy()
+        data["command"]["data"]["groups"][-1]["error"] = PRIVATE
+        self.reject(data, *AGY)
+        self.check(data, "agy", "--group", "Other", "--map", "5h=short", short=10000)
+        other, failed = self.inventory(data)
+        self.assertEqual(other["5h"]["remaining_bps"], 10000)
+        for period in ("5h", "weekly"):
+            self.assertEqual(failed[period], {"state": "unknown"})
+
     def test_agy_inventory_and_collector_reject_conflicting_evidence(self):
         data = agy()
         collision = agy()
@@ -1246,6 +1262,10 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data = agy()
         rows = Rows(data["command"]["data"]["groups"])
         data["command"]["data"]["groups"] = rows
+        rows.extend(dict(rows[0], name=f"Group {i}") for i in range(len(rows), 33))
+        with self.assertRaises(ValueError):
+            usage.agy_inventory(data, RESET - 60)
+        self.assertEqual(scans, [])
         self.assertIn("5h", usage.agy_limits(data, "Gemini Models"))
         self.assertEqual(scans, [1])
 
@@ -1494,6 +1514,11 @@ print(json.dumps(%r))
         buckets[-1]["disabled"] = True
         self.reject(data, *AGY)
 
+    def test_help_shows_how_to_map_both_codex_limits(self):
+        result = self.invoke({}, "codex", "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"--map primary=short --map secondary=week", b" ".join(result.stdout.split()))
+
     def test_help_says_how_to_check_reset_times(self):
         result = self.invoke({}, *CODEX, "--fetch", "--help")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1729,6 +1754,24 @@ print(json.dumps(%r))
                 "gemini-helium-high": {"model": "gemini-helium-high", "place": 1},
             },
         )
+
+    def test_agy_models_scans_all_rows_with_one_pattern_call(self):
+        names = [f"gemini-model-{i}" for i in range(60)]
+        payload = (
+            b"Fetching available models...\n"
+            b"other gemini-embedded\tLabel\n"
+            b"gemini-empty\t\n"
+            b"gemini-space\t\xc2\xa0Label\n"
+            + "".join(f"  {name}\tLabel\n" for name in names).encode()
+        )
+        child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
+        pattern = Mock(wraps=usage._AGY_MODEL)
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock(), _AGY_MODEL=pattern
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(list(models), names)
+        self.assertEqual(len(pattern.method_calls), 1)
 
     def test_agy_models_reuses_compiled_model_pattern(self):
         payload = b"gemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-high\tGemini Helium (High)\n"

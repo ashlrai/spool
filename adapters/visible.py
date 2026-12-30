@@ -49,24 +49,25 @@ _PREAMBLE = r"""
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
-    const concealed = new Map(), blank = new Map(), invisible = new Map();
+    const concealed = new Map(), invisible = new Set();
     const hidden = el => {
-        if (invisible.get(el)) return true;
+        if (invisible.has(el)) return true;
         let result = false;
         const path = [];
         for (let p = el; p; p = p.parentElement) {
             if (concealed.has(p)) { result = concealed.get(p); break; }
             path.push(p);
             const style = getComputedStyle(p);
-            if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
-            if (p === el && invisible.get(p)) return true;
-            if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
+            if (style.visibility !== 'visible') invisible.add(p);
+            if (p === el && invisible.has(p)) return true;
+            if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
+                /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
             const fill = style.webkitTextFillColor || style.color;
-            blank.set(p, !!fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
-                fill.endsWith(' / 0)')));
+            if (fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
+                fill.endsWith(' / 0)'))) invisible.add(p);
         }
         for (const p of path) concealed.set(p, result);
-        return invisible.get(el) || result;
+        return result || invisible.has(el);
     };
 """
 
@@ -78,7 +79,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     const range = document.createRange(), excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,[role="button"],[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
         return excluded.get(el);
     };
     const hit = r => document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
@@ -105,7 +106,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
-        if (hidden(el) || blank.get(el)) continue;
+        if (hidden(el)) continue;
         if (!match) {
             previous = {text:label, el:el, rect:r};
             continue;
@@ -135,8 +136,7 @@ _PROFILES = {
 }
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
-        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-        if (hidden(el) || blank.get(el)) return false;
+        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]') || hidden(el)) return false;
         const r = el.getBoundingClientRect();
         const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
         const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
@@ -162,12 +162,13 @@ _TABLE = r"""
         const headers = Array.from(table.tHead.rows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                  : text(cell) === expected[i]) && plain(cell)) && visible(table);
+                                  : text(cell) === expected[i])) &&
+            headers.every(plain) && visible(table);
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
     if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies);
     const count = bodies.reduce((n, body) => n + body.rows.length, 0);
     if (count > 32) return '';
@@ -222,7 +223,6 @@ _METERS = r"""
     const shared = new Set();
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
         if (meter.closest('form,[role="dialog"]') !== dialog || !visible(meter)) continue;
-        const percent = clean(meter.getAttribute('aria-valuetext') || '');
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
@@ -238,6 +238,7 @@ _METERS = r"""
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
             if (names.length === 1 && resets.length === 1) {
+                const percent = clean(meter.getAttribute('aria-valuetext') || '');
                 if (!percent) return '';
                 rows.push([names[0], percent, resets[0]]);
                 break;
@@ -393,7 +394,12 @@ def _read(browser, script, url, limit, *extra):
     except OSError:
         raise _ReadFailed() from None
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
-    result = data[:-1].decode("utf-8")
+    try:
+        result = data[:-1].decode("utf-8")
+    except UnicodeDecodeError:
+        result = None
+    # Raise outside the handler to keep the raw bytes out of the exception chain.
+    require(result is not None)
     require(len(result.encode("utf-16-le")) // 2 <= limit)
     return result
 
@@ -489,7 +495,9 @@ def observe(argv):
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
-    require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
+        raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
+                       "underscores and retry.")
     require_option(_valid_label(args.label))
     require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     def check_reset(at):

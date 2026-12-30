@@ -526,6 +526,49 @@ mod brief {
         text.lines().map(str::to_owned).collect()
     }
 
+    /// It is the only tool with a list of sessions of its own, in a database.
+    #[test]
+    fn a_session_of_devin_is_not_summed_up_by_another_tool() {
+        let home = Home::outside_temp();
+        home.put("work/shop/a", &[json!("x")], 0);
+        let at = home.path(".local/share/devin/cli");
+        fs::create_dir_all(&at).unwrap();
+        let folder = home.path("work/shop");
+        let script = format!(
+            "import sqlite3\ndb = sqlite3.connect('sessions.db')\n\
+             db.execute('create table sessions(id text, working_directory text, created_at int, last_activity_at int, title text)')\n\
+             db.execute('insert into sessions values(?,?,?,?,?)', ('devin-abc-1', {:?}, {}, {}, 'Fix the cart'))\n\
+             db.commit()",
+            folder.display().to_string(),
+            now() - 15 * MINUTE,
+            now() - 20,
+        );
+        let mut python = Command::new("python3");
+        assert!(
+            python
+                .current_dir(&at)
+                .args(["-c", &script])
+                .status()
+                .unwrap()
+                .success()
+        );
+        tool(
+            &home,
+            "grok",
+            r#"printf '%s' '{"text":"We talked about something else."}'"#,
+        );
+        let (good, said) = brief(&home, "devin-abc-1");
+        assert!(!good, "{said}");
+        assert!(
+            said["error"]
+                .as_str()
+                .unwrap()
+                .contains("Spool cannot ask Devin"),
+            "{said}"
+        );
+        assert!(!home.path("called").exists());
+    }
+
     #[test]
     fn a_copy_of_the_session_sums_it_up_and_the_session_stays_as_it_is() {
         let home = Home::new();

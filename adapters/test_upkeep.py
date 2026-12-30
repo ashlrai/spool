@@ -165,6 +165,12 @@ class UpkeepTests(unittest.TestCase):
         for args, problem in (
             (["--tool", "PRIVATE"], "The --tool value is not one of the supported tool names."),
             (["--app"], "An option or positional value is not part of this command."),
+            (["--check=true"], "The --check option takes no value."),
+            (["--now=PRIVATE"], "The --now option takes no value."),
+            (
+                ["--apply=false", "--tool", "codex"],
+                "The --apply option takes no value. Include it for true or omit it for false.",
+            ),
             (
                 ["--claude-channel", "beta"],
                 "The --claude-channel value is neither latest nor stable.",
@@ -733,6 +739,15 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(len(keys), 1)
         self.assertEqual(calls, ["/usr/bin/python3"])
 
+    def test_a_process_row_without_a_name_blocks_the_update(self):
+        with (
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "command", return_value=b"1 /sbin/launchd\n22") as launch,
+        ):
+            receipt = u.apply(self.claude, "2.1.354")
+        self.assertEqual((receipt["state"], receipt["detail"]), ("blocked", "process_state_unavailable"))
+        launch.assert_called_once()
+
     def test_process_starting_during_preflight_blocks_the_update(self):
         with (
             patch.object(u, "process_images", side_effect=[["/usr/bin/python3"], ["claude"]]),
@@ -851,6 +866,23 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaises(u.Refusal):
             u.validate_pair(receipt, "1.261220")
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_mac_app_refuses_linked_cask_directories_before_listing_receipts(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        (cask / "1.261214,123").mkdir(parents=True)
+        for folder in (cask, cask.parent, self.brew):
+            outside = folder.rename(self.root / "outside")
+            folder.symlink_to(outside)
+            with (
+                self.subTest(folder=folder),
+                patch.object(Path, "iterdir", side_effect=AssertionError("outside directory was listed")),
+                self.assertRaisesRegex(u.Refusal, "manager_version_mismatch"),
+            ):
+                u.mac_app("claude-duet")
+            folder.unlink()
+            outside.rename(folder)
+
     def test_a_cask_managed_app_never_uses_a_downloaded_self_update(self):
         app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         (self.brew / "Caskroom/claude-duet/1.261214,123").mkdir(parents=True)
@@ -957,6 +989,15 @@ class UpkeepTests(unittest.TestCase):
     def test_rss_without_a_release_has_no_app_version(self):
         with self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
             u.feed_version("devin-desktop", b'<rss version="2.0"><channel/></rss>')
+
+    def test_feed_version_accepts_a_utf8_byte_order_mark(self):
+        for raw in (
+            b'<rss><item version="1.2.0"/></rss>',
+            b'{"productVersion":"1.2.0"}',
+            b"version: 1.2.0\n",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(u.feed_version("cursor", b"\xef\xbb\xbf" + raw), "1.2.0")
 
     def test_feed_version_checks_each_distinct_label_once(self):
         item = b'<item shortVersionString="1.10.0" version="bad"><version> 1.10.0 </version></item>'
@@ -1283,6 +1324,10 @@ class UpkeepTests(unittest.TestCase):
                 self.assertEqual(go(), ("available", why))
                 self.assertEqual(calls, [], "nobody may end it")
             self.assertEqual(go("--now"), ("available", "asked_from_inside"))
+            for table in ([], [rests[-1]]):
+                for mode in ((), ("--now",)):
+                    self.assertEqual(go(*mode), ("available", "process_state_unavailable"))
+                    self.assertEqual(calls, [])
             table = rests
             for said in (
                 "person_at_work",
@@ -1332,7 +1377,7 @@ class UpkeepTests(unittest.TestCase):
         def command(argv, cwd, **rest):
             name = Path(argv[0]).name
             if name == "ps":
-                return b""
+                return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
                 (bot / "Contents/Info.plist").write_bytes(b"<plist")
                 return b"10"
@@ -1367,7 +1412,7 @@ class UpkeepTests(unittest.TestCase):
         def command(argv, cwd, **rest):
             name = Path(argv[0]).name
             if name == "ps":
-                return b""
+                return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
                 return b"10"
             if name in {"codesign", "open"}:
@@ -1874,6 +1919,24 @@ time.sleep(60)"""
                         u.ensure_stopped(gemini, self.root)
                 finally:
                     child.communicate()
+
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    @patch.object(u, "PLATFORM", "linux")
+    def test_linux_stops_reading_node_arguments_after_the_script(self):
+        # The script path crosses a read boundary.
+        prefix = b"node\0-r\0" + b"x" * 4080 + b"\0/nowhere/bin/gemini\0"
+        args = io.BytesIO(prefix.ljust(128 * 1024 - 1, b"x") + b"\0")
+        with (
+            patch.object(Path, "exists", return_value=True),
+            patch.object(Path, "glob", return_value=[Path("/proc/100/exe")]),
+            patch.object(os, "readlink", return_value="/usr/bin/node"),
+            patch.object(Path, "open", return_value=contextlib.nullcontext(args)),
+            patch.object(os.path, "realpath", return_value="/nowhere/gemini.js") as resolve,
+        ):
+            images = u.process_images(self.root)
+        resolve.assert_called_once_with("/nowhere/bin/gemini")
+        self.assertEqual(images, ["/usr/bin/node", "/nowhere/gemini.js"])
+        self.assertEqual(args.tell(), 8192)
 
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):

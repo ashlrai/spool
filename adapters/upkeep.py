@@ -159,11 +159,7 @@ def get(conn, path):
 
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
-        response = get(conn, path)
-        raw = online(read_upto, response, LIMIT)
-        require(len(raw) <= LIMIT, "release_unavailable")
-        require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
-        return raw
+        return read_metadata(get(conn, path))
 
 
 def read_feed(host, path):
@@ -175,10 +171,14 @@ def read_feed(host, path):
             online(read_upto, response, LIMIT)
             return None
         require(response.status == 200, "release_unavailable")
-        raw = online(read_upto, response, LIMIT)
-        require(len(raw) <= LIMIT, "release_unavailable")
-        require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
-        return raw
+        return read_metadata(response)
+
+
+def read_metadata(response):
+    raw = online(read_upto, response, LIMIT)
+    require(len(raw) <= LIMIT, "release_unavailable")
+    require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
+    return raw
 
 
 def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=False, package_files=False):
@@ -346,6 +346,7 @@ def mac_app(tool):
         for prefix in BREW_ROOTS:
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
+                require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
                 markers = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")]
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
@@ -485,6 +486,7 @@ def named_feed(install):
 
 def feed_version(tool, raw):
     require(raw, "invalid_metadata")
+    raw = raw.removeprefix(b"\xef\xbb\xbf")
     start = raw.lstrip()[:32].lower()
     require(not start.startswith((b"<!doctype html", b"<html")), "invalid_metadata")
     found = []
@@ -650,6 +652,8 @@ def quiet(install, cwd, now):
     if not now:
         require(not any(own and pid not in inside for pid, (_, own) in rows.items()), "used_elsewhere")
         require(not any(rows[pid][0] for pid in inside), "busy_inside")
+    # Even --now needs the app's process tree to rule out a request from inside.
+    require(inside, "process_state_unavailable")
 
 
 def restart(install, target, now):
@@ -972,6 +976,20 @@ def node_script(words, resolve=os.path.realpath):
     return []
 
 
+def proc_words(file):
+    # Linux separates arguments with NUL. A word can span several reads.
+    parts = []
+    while block := file.read(4096):
+        start = 0
+        while (end := block.find(b"\0", start)) >= 0:
+            parts.append(block[start:end])
+            yield b"".join(parts)
+            parts.clear()
+            start = end + 1
+        parts.append(block[start:])
+    yield b"".join(parts)
+
+
 def process_images(cwd):
     # Never request the environment, and arguments only of Node.js, whose processes all have
     # the same image. Both can contain private input.
@@ -985,14 +1003,16 @@ def process_images(cwd):
             try:
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
                 if os.path.basename(images[-1]) == "node":
-                    words = path.with_name("cmdline").read_bytes().split(b"\0")
-                    images.extend(node_script(map(os.fsdecode, words[1:]), resolve))
+                    with path.with_name("cmdline").open("rb", buffering=0) as file:
+                        words = proc_words(file)
+                        next(words, None)  # Skip Node itself.
+                        images.extend(node_script(map(os.fsdecode, words), resolve))
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
         return images
     raw = command(["/bin/ps", "-ww", "-axo", "pid=,comm="], cwd)
     rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]
-    rows = [row for row in rows if len(row) == 2]
+    require(all(len(row) == 2 for row in rows), "process_state_unavailable")
     images = [image for _, image in rows]
     nodes = [pid for pid, image in rows if os.path.basename(image.strip()) == "node"]
     if nodes:
@@ -1924,11 +1944,14 @@ class Parser(argparse.ArgumentParser):
             problem = "The --claude-channel value is neither latest nor stable."
         elif message.startswith("unrecognized arguments:"):
             problem = "An option or positional value is not part of this command."
-        elif message.startswith("argument --") and message.endswith(": expected one argument"):
-            option = message.split(":", 1)[0].removeprefix("argument ")
-            problem = f"The {option} option is missing its value. Add a value or remove the option."
         elif message.startswith("argument --"):
-            problem = "An option is missing its value or has an unexpected value."
+            option, _, reason = message.removeprefix("argument ").partition(": ")
+            if reason == "expected one argument":
+                problem = f"The {option} option is missing its value. Add a value or remove the option."
+            elif reason.startswith("ignored explicit argument "):
+                problem = f"The {option} option takes no value. Include it for true or omit it for false."
+            else:
+                problem = "An option is missing its value or has an unexpected value."
         else:
             problem = "The command line is incomplete or inconsistent."
         self.exit(
