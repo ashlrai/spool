@@ -1192,8 +1192,9 @@ test('what somebody typed is kept until it has arrived',async({browser,native})=
   await expect(page.locator('.mine')).toHaveText('What is next?')
   await expect(ask).toHaveValue('')
   // The leader gets a name as the project writes it, and it is still the same message,
-  // whether its answer arrives or the line breaks just then.
-  await page.unroute(talk)
+  // whether its answer arrives or the line breaks just then. A look at the talk can still be on
+  // its way through the stand-in above, and ends first.
+  await page.unrouteAll({behavior:'wait'})
   native.cli('words','add','Postgres','--heard','post gress')
   for(const breaks of [false,true]){
     if(breaks)await page.route(talk,async route=>{

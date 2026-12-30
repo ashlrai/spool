@@ -1871,8 +1871,11 @@ fn what_stops_the_factory_comes_before_what_only_informs() {
     );
     assert_eq!(f.kinds(), ["red", "held", "held", "slow"]);
     let shift = f.shift();
+    // It begins with an empty file of its own, a moment after it counts as at work.
+    let disks = ".spool/queue/storage.json";
+    f.until("look at the disks", || f.root().join(disks).is_file());
     f.write(
-        ".spool/queue/storage.json",
+        disks,
         &json!({"local":{"status":"full","words":"The disk of this computer has 1.1 GB left."}}),
     );
     assert_eq!(f.kinds(), ["red", "disk", "held", "held", "slow"]);
