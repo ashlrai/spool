@@ -255,6 +255,19 @@ class OfferReaderTests(unittest.TestCase):
                     panel[key] = panel[key].replace(" ", space)
                 self.assertEqual(D["parse"](panel, START), expected)
 
+    def test_spaces_around_or_instead_of_an_offer_date_do_not_hide_the_meters(self):
+        dates = ("weekly_reset", "boost_until", "claim_by")
+        expected = D["parse"](labels(), START)
+        undated = D["parse"](dict(labels(), **dict.fromkeys(dates, "")), START)
+        for space in (" ", "\u00a0", "\u202f"):
+            with self.subTest(space=ascii(space)):
+                panel = labels()
+                for key in dates:
+                    panel[key] = space + panel[key] + space
+                self.assertEqual(D["parse"](panel, START), expected)
+                panel.update(dict.fromkeys(dates, space))
+                self.assertEqual(D["parse"](panel, START), undated)
+
     def test_blank_fable_label_does_not_hide_other_meters(self):
         expected = D["parse"](labels(), START)
         for name in ("Fable", "Claude Fable"):

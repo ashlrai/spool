@@ -120,7 +120,10 @@ def parse(panel, now):
     require(weekly[1].endswith("% used"))
     bps = _claude_meter(weekly[1])
     reset = METER["next_reset"](weekly[2], zone, now)
-    require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
+    dates = ["weekly_reset", "boost_until", "claim_by"]
+    require(all(type(panel[k]) is str for k in dates))
+    # As in the rows, spaces around a label mean nothing. Other whitespace still fails.
+    panel = {k: plain_spaces(panel[k]).strip(" ") for k in dates}
     expires = end_time(panel["weekly_reset"], zone, now) if panel["weekly_reset"] else None
     boost = deadline = None
     if panel["boost_until"] or panel["claim_by"]:
