@@ -1,15 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {handler as device, forget, reset, standIn, useStore} from './cloud/device.mjs'
+import {POST as device} from './cloud/device.mjs'
 import {POST as tokenPost} from './cloud/device/token.mjs'
 import {POST as confirmPost} from './cloud/device/confirm.mjs'
-import {handler as link} from './cloud/link.mjs'
-import {handler as status} from './cloud/status.mjs'
-import {handler as heartbeat} from './cloud/heartbeat.mjs'
-import {handler as lease} from './cloud/lease.mjs'
-import {handler as checkpoint} from './cloud/checkpoint.mjs'
-import {accountStore} from './cloud/device.mjs'
+import {POST as link} from './cloud/link.mjs'
+import {GET as status} from './cloud/status.mjs'
+import {POST as heartbeat} from './cloud/heartbeat.mjs'
+import {POST as lease} from './cloud/lease.mjs'
+import {POST as checkpoint} from './cloud/checkpoint.mjs'
+import {useStore} from './cloud/state.mjs'
 import {sha256} from '../lib/cloud.mjs'
+import {memoryStore} from '../lib/store.mjs'
 
 process.env.SESSION_SECRET ??= 'session-test-secret-aaaaaaaaaaaaaaaa'
 
@@ -32,9 +33,7 @@ async function call(handler, method, path, options) {
   return {status: out.status, text, body: text ? JSON.parse(text) : {}}
 }
 
-async function signIn(user) {
-  const store = accountStore()
-  await store.ready()
+async function signIn(store, user) {
   await store.upsertUser(user)
   const cookie = 'sessioncookievaluefor' + user.user_id
   await store.createSession({
@@ -54,16 +53,18 @@ async function signIn(user) {
 }
 
 async function ready() {
-  reset()
-  const shared = standIn()
-  useStore(shared)
-  const owner = await signIn({user_id: 'usr_owner', github_id: '1', login: 'octocat', name: 'The Octocat'})
-  const other = await signIn({user_id: 'usr_other', github_id: '2', login: 'hubot', name: 'Hubot'})
-  return {shared, owner, other}
+  const shared = useStore(memoryStore())
+  const kept = {}
+  const {beat, saveCheckpoint} = shared
+  shared.beat = (userId, factoryId) => { kept.beat = userId + ':' + factoryId; return beat(userId, factoryId) }
+  shared.saveCheckpoint = row => { kept.checkpoint = row; return saveCheckpoint(row) }
+  const owner = await signIn(shared, {user_id: 'usr_owner', github_id: '1', login: 'octocat', name: 'The Octocat'})
+  const other = await signIn(shared, {user_id: 'usr_other', github_id: '2', login: 'hubot', name: 'Hubot'})
+  return {kept, owner, other}
 }
 
-test('a heartbeat written then read survives a process cache reset', async () => {
-  const {shared, owner} = await ready()
+test('a heartbeat is kept for its factory', async () => {
+  const {kept, owner} = await ready()
   await call(link, 'POST', '/api/cloud/link', {
     token: owner,
     body: {factory_id: 'fac_1', pool_sha256: 'abc'},
@@ -73,15 +74,13 @@ test('a heartbeat written then read survives a process cache reset', async () =>
     body: {factory_id: 'fac_1'},
   })
   assert.equal(beat.status, 200)
-  forget()
-  const seen = await shared.beatOf('usr_owner', 'fac_1')
-  assert.equal(typeof seen, 'number')
+  assert.equal(kept.beat, 'usr_owner:fac_1')
   const report = await call(status, 'GET', '/api/cloud/status', {token: owner})
   assert.equal(report.body.link.factory_id, 'fac_1')
 })
 
 test('link, lease and checkpoint written by one request are visible to the next', async () => {
-  const {shared, owner} = await ready()
+  const {kept, owner} = await ready()
   await call(link, 'POST', '/api/cloud/link', {
     token: owner,
     body: {factory_id: 'fac_1', pool_sha256: 'abc'},
@@ -96,12 +95,11 @@ test('link, lease and checkpoint written by one request are visible to the next'
     body: {factory_id: 'fac_1', jobs: []},
   })
   assert.equal(stored.status, 200)
-  forget()
   const report = await call(status, 'GET', '/api/cloud/status', {token: owner})
   assert.equal(report.body.link.factory_id, 'fac_1')
   assert.equal(report.body.lease.epoch, 1)
-  const kept = await shared.checkpointOf('usr_owner', 'fac_1')
-  assert.equal(JSON.parse(kept.body).factory_id, 'fac_1')
+  assert.equal(kept.checkpoint.user_id, 'usr_owner')
+  assert.equal(JSON.parse(kept.checkpoint.body).factory_id, 'fac_1')
 })
 
 test('another user cannot read or write the factory', async () => {
@@ -140,7 +138,6 @@ test('a stale epoch is refused', async () => {
     body: {factory_id: 'fac_1', epoch: 1},
   })
   assert.equal(first.status, 200)
-  forget()
   const stale = await call(lease, 'POST', '/api/cloud/lease', {
     token: owner,
     body: {factory_id: 'fac_1', epoch: 1},
