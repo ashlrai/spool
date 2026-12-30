@@ -317,7 +317,10 @@ def classify(tool, code, text):
             require(method.strip().casefold() != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
-        warnings = rf"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
+        # The reason it gives can be an error. One before it hides the status.
+        errors = (r"(?:(?:(?!could not create PATH )[^\r\n])*\b(?i:error|failed|denied|not\s+permitted|locked|"
+                  r"unauthorized|expired|revoked|invalid|unable\s+to|timed\s+out)\b)")
+        warnings = rf"(?:WARNING: (?!{errors})[^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (rf"Logged in using {detail}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
         said, error = [], False

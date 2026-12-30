@@ -464,6 +464,21 @@ class Readiness(unittest.TestCase):
         ]:
             self.assertEqual(access.classify("codex", code, text), expected)
 
+    def test_codex_path_warnings_cannot_hide_credential_errors(self):
+        # An error before the PATH notice makes that line no warning.
+        for warning in ("WARNING: Failed to read keychain, could not create PATH entries",
+                        "WARNING: Token expired; could not create PATH entries",
+                        "WARNING: keychain locked, could not create PATH entries",
+                        "WARNING: unable to verify credentials, could not create PATH entries"):
+            for code, status in ((1, "Not logged in"), (0, "Logged in using ChatGPT")):
+                with self.assertRaises(access.Unavailable):
+                    access.classify("codex", code, f"{warning}\n{status}")
+        # The notice's own reason can be an operating system error.
+        for reason in ("entries: Permission denied (os error 13)", "PRIVATE/bin: Operation not permitted (os error 1)"):
+            warning = f"WARNING: proceeding, could not create PATH {reason}"
+            self.assertEqual(access.classify("codex", 1, warning + "\nNot logged in"), OUT)
+            self.assertEqual(access.classify("codex", 0, warning + "\nLogged in using ChatGPT"), IN)
+
     def test_run_keeps_leading_blank_lines_invalid(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"\nNot logged in\n"))
         fake.wait.return_value = 1
