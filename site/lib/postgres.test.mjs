@@ -233,6 +233,9 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     const { plan, stripe_customer_id } = await store.entitlementByCustomer(customer)
     assert.deepEqual([plan, stripe_customer_id], ['', customer])
     assert.equal(await store.keepCustomer('u1', 'cus_a'), 'cus')
+    // Only the one that Stripe does not know any more gives way.
+    assert.equal(await store.keepCustomer('u1', 'cus_a', 'cus_z'), 'cus')
+    assert.equal(await store.keepCustomer('u1', 'cus_a', 'cus'), 'cus_a')
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)

@@ -92,7 +92,7 @@ test('a retried checkout reuses one Stripe Checkout session and keeps the interv
     assert.equal(started.status, 200, `attempt ${attempt}`)
   }
   assert.equal(calls.length, 2)
-  const key = 'checkout-' + sha256(JSON.stringify([user.user_id, 'req_1']))
+  const key = 'checkout-' + sha256(JSON.stringify([user.user_id, 'req_1', 'cus_1']))
   for (const [headers, form] of calls) {
     assert.equal(headers['Idempotency-Key'], key)
     assert.equal(form['metadata[interval]'], 'year')
@@ -176,4 +176,44 @@ test('without a customer at Stripe nothing is sold', async () => {
   assert.equal((await buy({ plan: 'pro' })).status, 503)
   assert.equal(calls.length, 1)
   assert.equal(await app.store.entitlement(user.user_id), null)
+})
+
+test('whoever has a customer that Stripe does not know any more gets a new one and can buy', async () => {
+  // Stripe answers the same key with the same answer, also after what it made is gone.
+  const answers = new Map(), gone = new Set(['cus_test'])
+  let made = 0
+  const { app, buy, calls, user } = await member({ customer: 'cus_test', respond: async (url, init) => {
+    const key = init.headers['Idempotency-Key'], customer = init.body.get('customer')
+    if (url.endsWith('/v1/customers')) {
+      if (!answers.has(key)) answers.set(key, { id: 'cus_' + ++made })
+      return Response.json(answers.get(key))
+    }
+    return gone.has(customer)
+      ? Response.json({ error: { type: 'invalid_request_error', code: 'resource_missing', param: 'customer', message: `No such customer: '${customer}'` } }, { status: 400 })
+      : Response.json({ url: 'https://checkout.stripe.com/c/' + customer })
+  } })
+  const kept = async () => (await app.store.entitlement(user.user_id)).stripe_customer_id
+  const url = async body => (await (await buy(body)).json()).url
+  assert.equal(await url({ plan: 'pro', client_request_id: 'req_1' }), 'https://checkout.stripe.com/c/cus_1')
+  assert.equal(await kept(), 'cus_1')
+  // Neither try was sent with the key of the other, for Stripe takes a key only with what it first came with.
+  const sessions = calls.filter(([, form]) => form.mode)
+  assert.equal(new Set(sessions.map(([headers]) => headers['Idempotency-Key'])).size, 2)
+  gone.add('cus_1')
+  assert.equal(await url({ plan: 'pro' }), 'https://checkout.stripe.com/c/cus_2')
+  assert.equal(await kept(), 'cus_2')
+  // One more try and no third one.
+  gone.add('cus_2').add('cus_3')
+  const before = calls.length
+  assert.equal((await buy({ plan: 'pro' })).status, 503)
+  assert.equal(calls.length, before + 3)
+})
+
+test('a price that Stripe does not know makes no new customer', async () => {
+  const { app, buy, calls, user } = await member({
+    respond: () => Response.json({ error: { type: 'invalid_request_error', code: 'resource_missing', param: 'line_items[0][price]' } }, { status: 400 }),
+  })
+  assert.equal((await buy({ plan: 'pro' })).status, 503)
+  assert.equal(calls.length, 1)
+  assert.equal((await app.store.entitlement(user.user_id)).stripe_customer_id, 'cus_1')
 })

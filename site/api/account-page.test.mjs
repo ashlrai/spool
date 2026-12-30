@@ -8,6 +8,7 @@ import { handler as account } from './account.mjs'
 import { handler as approve } from './auth/device/approve.mjs'
 import { handler as start } from './auth/device/start.mjs'
 import { handler as signout } from './auth/signout.mjs'
+import { handler as checkout } from './billing/checkout.mjs'
 import { handler as usage } from './billing/usage.mjs'
 import { POST as revoke } from './cloud/connect/revoke.mjs'
 import { handler as device } from './cloud/device.mjs'
@@ -16,7 +17,10 @@ import { useStore } from './cloud/state.mjs'
 import { POST as unlink } from './cloud/unlink.mjs'
 
 const origin = 'https://spoolsf.com', secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
-const env = { SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory' }
+const env = {
+  SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory', STRIPE_SECRET_KEY: 'sk_test',
+  STRIPE_PRICE_PRO_MONTHLY: 'price_pro', STRIPE_PRICE_TEAM_MONTHLY: 'price_team',
+}
 const pricing = { defaultPlan: 'free', plans: [{ id: 'free', name: 'Free', quotas: { factories: 1 } }] }
 const script = new (Object.getPrototypeOf(async function () {}).constructor)('document', 'location', 'fetch', 'history', 'setTimeout', readFileSync(new URL('../account.js', import.meta.url), 'utf8'))
 
@@ -28,11 +32,11 @@ async function world({ signedIn = true, broken = false, plans = pricing } = {}) 
   await store.upsertUser({ user_id: 'u1', github_id: '1', login: 'octocat', name: 'Octo' })
   await store.createSession({ session_hash: sha256('cookie'), user_id: 'u1', expires_at: Math.floor(Date.now() / 1000) + 600 })
   if (broken) store.ready = async () => { throw new Error('no database') }
-  const options = { env, store, pricing: plans }
+  const options = { env, store, pricing: plans, fetcher: () => assert.fail('nobody asks Stripe here') }
   const functions = {
     '/api/account': account(options), '/api/auth/device/approve': approve(options), '/api/auth/device/start': start(options),
     '/api/cloud/device': device, '/api/cloud/device/confirm': device, '/api/cloud/device/token': device,
-    '/api/billing/usage': usage(options), '/api/auth/signout': signout(options), '/api/cloud/resources': resources, '/api/cloud/connect/revoke': revoke, '/api/cloud/unlink': unlink,
+    '/api/billing/usage': usage(options), '/api/billing/checkout': checkout(options), '/api/auth/signout': signout(options), '/api/cloud/resources': resources, '/api/cloud/connect/revoke': revoke, '/api/cloud/unlink': unlink,
   }
   const call = (path, { headers = {}, ...rest } = {}) => functions[path.split('?')[0]](new Request(origin + path, {
     headers: { 'x-vercel-forwarded-for': '203.0.113.8', ...(rest.method ? { origin } : {}), ...(signedIn ? { cookie: 'spool_session=cookie' } : {}), ...headers },
@@ -206,6 +210,21 @@ test('whoever has just paid is asked to buy nothing until the plan is there, and
   assert.deepEqual(lost.now.buttons, [])
   // The next look at this page asks again.
   assert.equal(lost.page.address(), '/account?checkout=success')
+})
+
+test('whoever has linked more than a plan has room for hears what to unlink, or which plan has room', async () => {
+  const { store, call } = await world({ plans: null })
+  const link = async (from, to) => { for (let n = from; n <= to; n++) await store.addFactory({ user_id: 'u1', factory_id: 'fac_' + n, pool_sha256: 'x' }) }
+  await link(1, 7)
+  const page = await open('/account', call)
+  const press = async label => {
+    await page.$('account-upgrade').kids.find(({ textContent }) => textContent === label).on.click()
+    return page.$('account-status').textContent
+  }
+  assert.equal(await press('Upgrade to Pro'), 'Pro has room for 5 linked factories, and you have 7. Unlink 2 under Factories, or choose Team, which has room for all of them.')
+  await link(8, 21)
+  assert.equal(await press('Upgrade to Team'), 'Team has room for 20 linked factories, and you have 21. Unlink 1 under Factories.')
+  assert.equal(page.at(), null)
 })
 
 test('a page that could not sign out a lost computer says so', async () => {

@@ -151,9 +151,9 @@ function fill(body) {
     for (const plan of body.plans) {
       if (!plan.paid) continue
       const label = 'Upgrade to ' + plan.name
-      addButton(label, () => checkout(body.csrf, plan.id))
+      addButton(label, () => checkout(body, plan))
       if (plan.checkout_available?.year === true) {
-        addButton(`${label} yearly (${plan.annual})`, () => checkout(body.csrf, plan.id, 'year'))
+        addButton(`${label} yearly (${plan.annual})`, () => checkout(body, plan, 'year'))
       }
     }
   }
@@ -179,14 +179,21 @@ async function confirmPayment() {
   status('Your payment is not confirmed yet. You need not pay again. Some ways to pay take a few days. Load this page again later, and if your plan is still not here then, write to us at spoolsf.com/contact.')
 }
 
-async function checkout(csrf, plan, interval) {
+/** What is linked stays, so a plan that has no room for it is not sold. */
+function noRoom({ limit, linked, suggestion }, plan, plans) {
+  const other = plans.find(({ id }) => id === suggestion)
+  return `${plan.name} has room for ${limit} linked factories, and you have ${linked}. Unlink ${linked - limit} under Factories${other ? `, or choose ${other.name}, which has room for all of them` : ''}.`
+}
+
+async function checkout({ csrf, plans }, plan, interval) {
   status('Opening checkout…')
   const { response, body } = await api('/api/billing/checkout', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ plan, csrf, interval }),
+    body: JSON.stringify({ plan: plan.id, csrf, interval }),
   })
   if (response.ok && body.url) location.assign(body.url)
-  else status(body.error || 'Checkout is unavailable.')
+  else if (body.error === 'plan_factory_limit') status(noRoom(body, plan, plans))
+  else status(REFUSED[body.error] || body.error || REFUSED['Checkout is unavailable'])
 }
 
 async function portal(csrf) {
@@ -209,6 +216,10 @@ const REFUSED = {
   unknown_code: 'That code is not waiting. It lives for ten minutes. Run spool cloud login again for a new one.',
   slow_down: 'Too many tries. Wait a minute, then try again.',
   signed_out: 'You are not signed in any more. Load this page again.',
+  'Sign in required': 'You are not signed in any more. Load this page again.',
+  'Invalid request': 'That did not work. Load this page again.',
+  'Checkout is unavailable': 'Nothing can be bought right now. Try again in a few minutes.',
+  checkout_request_conflict: 'This purchase is being opened already. Wait a moment, then press the button again.',
   unavailable: 'The accounts are out of reach right now. Try again in a minute.',
 }
 

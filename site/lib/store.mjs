@@ -111,10 +111,11 @@ function memory() {
       entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '', seats: row.seats ?? 0 })
       billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
     },
-    async keepCustomer(userId, customerId) {
+    async keepCustomer(userId, customerId, gone = null) {
       const row = billing.get(userId) ?? {}
-      billing.set(userId, { ...row, stripe_customer_id: row.stripe_customer_id ?? customerId })
-      return billing.get(userId).stripe_customer_id
+      const kept = row.stripe_customer_id && row.stripe_customer_id !== gone ? row.stripe_customer_id : customerId
+      billing.set(userId, { ...row, stripe_customer_id: kept })
+      return kept
     },
     async entitlementByCustomer(customerId) {
       const userId = [...billing.entries()].find(([, row]) => row.stripe_customer_id === customerId)?.[0]
@@ -335,13 +336,13 @@ function tables(query) {
         row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null, row.seats ?? 0, row.ended ?? false,
       ],
     ),
-    /** The customer of an account from now on. If it has one already, that one stays. */
-    async keepCustomer(userId, customerId) {
+    /** The customer of an account from now on. If it has one already, that one stays, unless it is the one that is gone. */
+    async keepCustomer(userId, customerId, gone = null) {
       const row = await one(
         `INSERT INTO billing_customers (user_id, stripe_customer_id) VALUES ($1, $2)
-         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = COALESCE(billing_customers.stripe_customer_id, EXCLUDED.stripe_customer_id)
+         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = COALESCE(NULLIF(billing_customers.stripe_customer_id, $3), EXCLUDED.stripe_customer_id)
          RETURNING stripe_customer_id`,
-        [userId, customerId],
+        [userId, customerId, gone],
       )
       return row.stripe_customer_id
     },
