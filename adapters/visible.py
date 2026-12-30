@@ -118,7 +118,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&
             document.elementFromPoint(prior.rect.left + prior.rect.width/2,
                 prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
-        if (name && namePattern.test(name) && match[2].length <= 40) rows.push([name, match[2]]);
+        if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
     return focused() ? JSON.stringify(rows) : '';
@@ -352,7 +352,6 @@ def _valid_label(label):
 def _read(browser, script, url, limit, *extra):
     if sys.platform != "darwin":
         raise _Problem("Reading the browser directly is only supported on macOS.")
-    require(browser in ("chrome", "safari"))
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url, *extra]
     try:
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -380,9 +379,7 @@ def _read(browser, script, url, limit, *extra):
                 process.kill()
                 raise
             reader.join()
-            if errors:
-                raise errors[0]
-            if status != 0:
+            if errors or status != 0:
                 raise _ReadFailed()
     except OSError:
         raise _ReadFailed() from None
