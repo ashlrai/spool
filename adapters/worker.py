@@ -1849,14 +1849,13 @@ def stream_reply(provider, output, reading=None):
     finished, wrong, steps = False, {}, Steps()
     if not speaks_in_events(output):
         return None
+    reading = reading or Reading()
     for line in output:
         if not looks_like_json(line):  # A notice of the tool, or of what it runs in.
             continue
-        if reading is not None:
-            reading.stage = "stream_decode"
+        reading.stage = "stream_decode"
         value = decode(line.decode())
-        if reading is not None:
-            reading.stage = "event_shape"
+        reading.stage = "event_shape"
         for event in common(value):
             with suppress(Exception):
                 steps.spend(event)
@@ -1873,8 +1872,7 @@ def stream_reply(provider, output, reading=None):
                 said = event["result"] if provider == "claude" else said or event.get("result")
             elif kind in ("turn.completed", "turn.failed"):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
-    if reading is not None:
-        reading.stage = "terminal"
+    reading.stage = "terminal"
     if not finished:
         if wrong.get("kind") == "authRequired":
             raise SignedOut("the agent is not signed in")
