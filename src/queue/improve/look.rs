@@ -21,6 +21,8 @@ pub const UNDO: &str = "undo";
 const HOMELESS: &str = "Nobody repairs it, because no area of the program has its files.";
 /// A job that rewrites lines a landed job wrote this recently has to say why.
 pub const DAYS: u64 = 3;
+/// A landed job counts as undone when that happens within so many days.
+const WEEK: u64 = 7;
 const DAY: u64 = 86_400;
 
 #[derive(Deserialize)]
@@ -500,12 +502,9 @@ fn home(p: &Round, change: &Change) -> Option<String> {
 /// Jobs that wrote lines still in these files, in the last few days.
 pub fn recent(tree: &Tree, files: &[String]) -> String {
     // One commit can have written every line, so Git is asked once for each.
-    let mut seen = BTreeMap::new();
-    for file in files {
-        seen.extend(blamed(tree, file, None));
-    }
-    seen.retain(|_, at| fresh(*at));
-    let seen: Vec<_> = seen.keys().filter_map(|c| wrote(tree, c)).collect();
+    let lines = files.iter().map(|file| blamed(tree, file, None, DAYS));
+    let seen: BTreeSet<_> = lines.flat_map(BTreeMap::into_values).collect();
+    let seen: Vec<_> = seen.iter().filter_map(|(c, _)| wrote(tree, c)).collect();
     if seen.is_empty() {
         return String::new();
     }
@@ -518,19 +517,18 @@ pub fn recent(tree: &Tree, files: &[String]) -> String {
     text
 }
 
-/// Why this change is not written: it undoes a recent job and does not say why.
-/// A repair may change the lines of the job that it repairs.
+/// Why this change is not written: it undoes a recent job, whose lines are among the
+/// `removed`, and does not say why. A repair may change the lines of the job that it repairs.
 pub fn held(
     tree: &Tree,
-    before: &Map<String>,
-    after: &Map<String>,
+    removed: &[(String, u64)],
     brief: &str,
     repairs: Option<&str>,
 ) -> Option<String> {
     if says_why(brief) {
         return None;
     }
-    let title = undone(tree, before, after, repairs).into_iter().next()?;
+    let title = undone(tree, removed, repairs)?;
     Some(format!(
         "It undoes \"{title}\", which landed in the last {DAYS} days, and does not say why."
     ))
@@ -565,12 +563,9 @@ fn fresh(at: u64) -> bool {
     now().saturating_sub(at) <= DAYS * DAY
 }
 
-/// The commits that wrote lines which this change removes, and when. Each is there once.
-fn removed<'a>(
-    tree: &'a Tree,
-    before: &'a Map<String>,
-    after: &'a Map<String>,
-) -> Vec<(String, u64)> {
+/// The commits of the last week that wrote lines which this change removes, and when. Each is
+/// there once.
+pub fn removed(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<(String, u64)> {
     let mut commits = Vec::new();
     for (name, old) in before {
         let new = after.get(name).map(String::as_str).unwrap_or("");
@@ -578,15 +573,20 @@ fn removed<'a>(
         for line in new.lines() {
             *left.entry(line).or_default() += 1;
         }
-        let blamed = blamed(tree, name, Some(old));
+        let mut gone = Vec::new();
         for (index, line) in old.lines().enumerate() {
-            if let Some(count) = left.get_mut(line).filter(|count| **count > 0) {
-                *count -= 1;
-                continue;
+            match left.get_mut(line).filter(|count| **count > 0) {
+                Some(count) => *count -= 1,
+                None => gone.push(index),
             }
-            if let Some(found) = blamed.get(index)
-                && !commits.contains(found)
-            {
+        }
+        // Most changes to a test only add lines.
+        if gone.is_empty() {
+            continue;
+        }
+        let blamed = blamed(tree, name, Some(old), WEEK);
+        for found in gone.iter().filter_map(|index| blamed.get(index)) {
+            if !commits.contains(found) {
                 commits.push(found.clone());
             }
         }
@@ -594,35 +594,22 @@ fn removed<'a>(
     commits
 }
 
-/// Titles of recent jobs whose lines this change removes, but not of the one that
-/// it repairs.
-fn undone(
-    tree: &Tree,
-    before: &Map<String>,
-    after: &Map<String>,
-    repairs: Option<&str>,
-) -> Vec<String> {
-    let mut titles = Vec::new();
-    for (commit, at) in removed(tree, before, after) {
-        if fresh(at)
-            && let Some((title, _)) = wrote(tree, &commit)
-            && !titles.contains(&title)
-            && (repairs.is_none() || job(tree, &commit).as_deref() != repairs)
-        {
-            titles.push(title);
-        }
-    }
-    titles
+/// The title of a recent job whose lines this change removes, but not of the one that it
+/// repairs.
+fn undone(tree: &Tree, removed: &[(String, u64)], repairs: Option<&str>) -> Option<String> {
+    let recent = removed.iter().filter(|(_, at)| fresh(*at));
+    let others =
+        recent.filter(|(commit, _)| repairs.is_none() || job(tree, commit).as_deref() != repairs);
+    others
+        .filter_map(|(commit, _)| Some(wrote(tree, commit)?.0))
+        .next()
 }
 
 /// Jobs of the loop whose lines this change removes, if they landed this week.
-pub fn undone_jobs(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<String> {
+pub fn undone_jobs(tree: &Tree, removed: &[(String, u64)]) -> Vec<String> {
     let mut jobs = Vec::new();
-    for (commit, at) in removed(tree, before, after) {
-        if now().saturating_sub(at) <= 7 * DAY
-            && let Some(job) = job(tree, &commit)
-            && !jobs.contains(&job)
-        {
+    for job in removed.iter().filter_map(|(commit, _)| job(tree, commit)) {
+        if !jobs.contains(&job) {
             jobs.push(job);
         }
     }
@@ -640,38 +627,59 @@ fn job(tree: &Tree, commit: &str) -> Option<String> {
     (!job.is_empty()).then(|| job.to_owned())
 }
 
-/// Each line of the file, with the commit that wrote it and when. With `text`,
-/// which a job began with, each line of that. HEAD can have moved since, and a line
-/// that is no longer there has a commit that does not exist.
-fn blamed(tree: &Tree, file: &str, text: Option<&str>) -> Vec<(String, u64)> {
+/// The lines of the file that were written in the last `days`, each by its number from zero,
+/// with the commit that wrote it and when. With `text`, which a job began with, those of that.
+/// HEAD can have moved since, and a line that is no longer there has a commit that does not
+/// exist.
+fn blamed(
+    tree: &Tree,
+    file: &str,
+    text: Option<&str>,
+    days: u64,
+) -> BTreeMap<usize, (String, u64)> {
     let from: &[&str] = match text {
         Some(_) => &["--contents", "-"],
         None => &["HEAD"],
     };
-    let args = [&["blame", "--line-porcelain"], from, &["--", file]].concat();
+    // Git reads no history from before that. It says that all older lines are from the first
+    // commit which it did not look behind, and that one is too old itself.
+    let first = now().saturating_sub(days * DAY);
+    let since = format!("--since={first}");
+    // This form names each commit and each group of lines once, and repeats no line of the
+    // file. A long one would not fit otherwise.
+    let args = [&["blame", "--incremental", &since], from, &["--", file]].concat();
     let out = tree.git(&args, text.unwrap_or_default().as_bytes());
+    let mut lines = BTreeMap::new();
     let Some(out) = out.ok().filter(|out| out.success) else {
-        return Vec::new();
+        return lines;
     };
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut lines = Vec::new();
-    let (mut commit, mut at) = (String::new(), 0);
+    let mut times = BTreeMap::new();
+    let (mut commit, mut group) = ("", 0..0);
     for line in text.lines() {
-        if line.starts_with('\t') {
-            lines.push((commit.clone(), at));
-        } else if let Some(sha) = header(line) {
-            commit = sha.to_owned();
+        if let Some((sha, lines)) = header(line) {
+            (commit, group) = (sha, lines);
         } else if let Some(time) = line.strip_prefix("committer-time ") {
-            at = time.parse().unwrap_or(0);
+            times.insert(commit, time.parse().unwrap_or(0));
+        } else if line.starts_with("filename ") {
+            // The last line about a group. Only the first one of a commit says when it was.
+            let at = times.get(commit).copied().unwrap_or(0);
+            if at >= first {
+                lines.extend(group.clone().map(|line| (line, (commit.to_owned(), at))));
+            }
         }
     }
     lines
 }
 
-fn header(line: &str) -> Option<&str> {
-    let (sha, rest) = line.split_once(' ')?;
+/// The commit of a group of lines, and which of the file they are, from zero.
+fn header(line: &str) -> Option<(&str, std::ops::Range<usize>)> {
+    let mut parts = line.split(' ');
+    let sha = parts.next()?;
     let hex = sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit());
-    (hex && rest.starts_with(|c: char| c.is_ascii_digit())).then_some(sha)
+    let mut number = || parts.next()?.parse::<usize>().ok();
+    let (_, first, many) = (number()?, number()?.checked_sub(1)?, number()?);
+    hex.then_some((sha, first..first.checked_add(many)?))
 }
 
 /// Title and reason of a loop job, if this commit is one.
@@ -766,7 +774,7 @@ mod tests {
         let before = files("job\nperson\n");
         // Somebody else's change lands while the next job runs.
         commit("above\njob\nperson\n", "Add another one")?;
-        let undone = |after: &str| undone_jobs(&tree, &before, &files(after));
+        let undone = |after: &str| undone_jobs(&tree, &removed(&tree, &before, &files(after)));
         assert!(undone("job\n").is_empty());
         assert_eq!(undone("person\n"), ["job-1"]);
         Ok(())

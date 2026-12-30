@@ -1043,6 +1043,7 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
     let result = if record.status == "verified" {
         record.check_candidate(dir)?;
         let body = fs::read_to_string(dir.join("candidate/answer.json"))?;
+        crate::io_counts::read(body.len());
         let value = answer(body.as_bytes()).context("invalid verified answer")?;
         let (writer, _) = record.route();
         let step = &record.events.last().context("missing leader check")?["detail"]["step"];

@@ -580,6 +580,39 @@ impl Progress {
             ideas.insert(at.unwrap_or(ideas.len()), idea);
         }
     }
+
+    /// Of all changes before the last ones only the numbers are kept. One that somebody still
+    /// has to do something about stays, and with it every change that was to repair one that
+    /// stays: without those its fault would be open once more, or tried from the beginning.
+    fn forget(&mut self) {
+        let Self {
+            log, past, undone, ..
+        } = self;
+        let (mut stays, mut jobs) = (vec![], BTreeSet::new());
+        for change in &log[..log.len().saturating_sub(LOG)] {
+            // A repair always comes after what it repairs.
+            let repairs = change.repairs.as_deref();
+            let open = change.state.open() || change.unread() || look::faulty(log, change);
+            let stay =
+                open || change.lot.is_some() || repairs.is_some_and(|job| jobs.contains(job));
+            if stay {
+                jobs.insert(&*change.job);
+            }
+            stays.push(stay);
+        }
+        let mut stays = stays.into_iter();
+        log.retain(|change| {
+            if stays.next().unwrap_or(true) {
+                return true;
+            }
+            let back = usize::from(change.undone());
+            *undone += back;
+            let (count, lines) = past.entry(change.state).or_default();
+            *count += 1 - back;
+            *lines += change.lines.unwrap_or(0);
+            false
+        });
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1720,8 +1753,9 @@ impl Round<'_> {
         };
         let writer = entry.writer.clone().context("missing writer")?;
         let repairs = self.progress.log[index].repairs.clone();
-        let held = look::held(&self.tree, &before, &after, &brief, repairs.as_deref());
-        let mut undoes = look::undone_jobs(&self.tree, &before, &after);
+        let removed = look::removed(&self.tree, &before, &after);
+        let held = look::held(&self.tree, &removed, &brief, repairs.as_deref());
+        let mut undoes = look::undone_jobs(&self.tree, &removed);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
         change.by = Some(writer);
@@ -3268,19 +3302,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             }
         }
         trial::count(&mut p.progress);
-        let log = &p.progress.log;
-        let old = &log[..log.len().saturating_sub(LOG)];
-        let ended =
-            |c: &Change| !c.state.open() && !c.unread() && !look::faulty(log, c) && c.lot.is_none();
-        if old.iter().all(ended) {
-            for change in p.progress.log.drain(..old.len()) {
-                let undone = usize::from(change.undone());
-                p.progress.undone += undone;
-                let (count, lines) = p.progress.past.entry(change.state).or_default();
-                *count += 1 - undone;
-                *lines += change.lines.unwrap_or(0);
-            }
-        }
+        p.progress.forget();
         p.save()?;
         if queue.stop_generation()? != generation {
             break "stopped";
@@ -3419,6 +3441,54 @@ fn continuation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_repair_was_for_and_all_its_repairs_stay_or_go_together() {
+        let change = |job: &str, repairs: Option<&str>| Change {
+            job: job.into(),
+            state: State::Landed,
+            commit: Some("commit".into()),
+            judged_by: Some("judge".into()),
+            fault: Some("It fails.".into()),
+            repairs: repairs.map(str::to_owned),
+            lines: Some(1),
+            ..Change::default()
+        };
+        let without_fault = |change| Change {
+            fault: None,
+            ..change
+        };
+        let of = |name: &str| {
+            let [first, second, third] = [1, 2, 3].map(|n| format!("{name}-{n}"));
+            // The repair had a fault of its own, and that was repaired too.
+            [
+                change(&first, None),
+                change(&second, Some(&first)),
+                without_fault(change(&third, Some(&second))),
+            ]
+        };
+        let mut p = Progress::default();
+        p.log.extend(of("done"));
+        p.log.extend(of("counts-later"));
+        p.log[3].lot = serde_json::from_value(json!({"part":"landed", "left_out":true})).ok();
+        assert!(p.log[3].lot.is_some());
+        let last = (0..LOG).map(|n| without_fault(change(&format!("last-{n}"), None)));
+        p.log.extend(last);
+        assert!(look::open(&p.log).is_empty());
+        for _ in 0..2 {
+            p.forget();
+            let jobs: Vec<_> = p.log.iter().take(4).map(|c| c.job.as_str()).collect();
+            let kept = ["counts-later-1", "counts-later-2", "counts-later-3"];
+            assert_eq!((&jobs[..3], jobs[3]), (&kept[..], "last-0"));
+            assert_eq!(p.log.len(), LOG + 3);
+            assert_eq!(p.past[&State::Landed], (3, 3));
+            assert!(look::open(&p.log).is_empty());
+        }
+        p.log[0].lot = None;
+        p.forget();
+        assert_eq!(p.log.len(), LOG);
+        assert_eq!(p.past[&State::Landed], (6, 6));
+    }
 
     #[test]
     fn optional_history_fits_a_narrow_route_when_the_wide_one_is_off() {
