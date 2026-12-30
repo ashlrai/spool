@@ -642,9 +642,12 @@ class InventoryTests(unittest.TestCase):
     def test_unavailable_stdout_skips_cli_probes(self):
         background = Mock()
         runtime = {"READY": True, "WINDOWS": cloud.WINDOWS, "background": background}
-        for stdout in (None, Mock(closed=True)):
+        read_only = open(os.devnull, "r")
+        self.addCleanup(read_only.close)
+        for stdout, message in ((None, "open stdout"), (Mock(closed=True), "open stdout"),
+                                (read_only, "stdout is read-only.*Redirect stdout.*run it again")):
             with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout):
-                with self.assertRaisesRegex(SystemExit, "open stdout"):
+                with self.assertRaisesRegex(SystemExit, message):
                     runpy.run_path(cloud.__file__, init_globals=runtime, run_name="__main__")
         background.assert_not_called()
 

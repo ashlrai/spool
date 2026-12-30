@@ -429,6 +429,10 @@ def report():
 def check_stdout():
     if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
         sys.exit(STDOUT_ERROR)
+    writable = getattr(sys.stdout, "writable", None)
+    if callable(writable) and not writable():
+        sys.exit("cloud inventory could not write its report because stdout is read-only. "
+                 "Redirect stdout to a writable file and run it again.")
 
 
 def write_report(data):
