@@ -11,8 +11,9 @@ pages of events come from standard input, and what they do not tell is
 reported as "unread". Each event the owner chose becomes a draft mission from
 the owner's own template, and a cursor remembers how far the run read. Who asked
 for what is in a file of the same name in the folder "from" beside it. The
-first run only records where it started unless --since is given. Nothing is
-queued here: `spool requests github` asks the owner about each draft.
+first run only records where it started unless --since is given, which can also
+come in a later run. Nothing is queued here: `spool requests github` asks the
+owner about each draft.
 
 requests.json, beside which every relative path in it is read:
 
@@ -368,11 +369,14 @@ def process(cfg, raw, since=None, ask=None):
         newest = max((position(event) for event in events), default=None)
         write_cursor(cfg["cursor"], newest or (time.time(), 0))
         return {"version": 1, "drafts": [], "reported": [], "waiting": 0, "primed": True}
-    if start is None:
+    read = start
+    if since is not None:
         at = stamp(since)
         if at is None:
             raise Failed("--since needs a time such as 2026-12-30 or 2026-12-30T01:02:03Z.")
-        start = (at, 0)
+        # Also after a run that only noted where it began.
+        read = start or (at, 0)
+        start = min(read, (at, 0))
     pending = [(position(event), event) for event in events]
     pending = [(where, event) for where, event in pending if where > start]
     drafts, reported, seen, last = [], [], 0, start
@@ -389,7 +393,10 @@ def process(cfg, raw, since=None, ask=None):
             reported.append(dict(info, why=kind))
             continue
         name = f"{kind}-{info['number']}-{event['id']}.json"
-        if (cfg["drafts"] / name).exists():
+        # A run got as far as this one, so what it left in "from" had its draft, too,
+        # which somebody may have taken away since.
+        before = where <= read and (cfg["drafts"] / "from" / name).exists()
+        if before or (cfg["drafts"] / name).exists():
             continue
         (cfg["drafts"] / "from").mkdir(parents=True, exist_ok=True)
         # The draft comes last, so none is ever there without its origin.
@@ -399,7 +406,7 @@ def process(cfg, raw, since=None, ask=None):
         if made is not None:
             drafts.append(made.name)
     if seen:
-        write_cursor(cfg["cursor"], last)
+        write_cursor(cfg["cursor"], max(read, last))
     return {"version": 1, "drafts": drafts, "reported": reported,
             "waiting": len(pending) - seen, "primed": False}
 
@@ -411,7 +418,7 @@ def main(argv=None, raw=None):
     parser.add_argument("config", help="the requests.json described in this file's docstring")
     parser.add_argument("--fetch", action="store_true",
                         help="ask `gh` for the repository's events instead of reading standard input")
-    parser.add_argument("--since", help="on the first run, take events after this time instead of none")
+    parser.add_argument("--since", help="take events after this time, also those from before the first run")
     args = parser.parse_args(argv)
     try:
         cfg = configure(args.config)

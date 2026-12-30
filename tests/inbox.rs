@@ -377,7 +377,7 @@ fn a_question_beside_a_change_stops_nothing() {
         (&again["status"], &again["revises"]),
         (&json!("queued"), &json!("name"))
     );
-    f.says(&[json!({"brief":"edit","edits":{"code":"fixed\n"}})]);
+    f.says(&[json!({"brief":"edit","edits":{"code":"fixed"}})]);
     f.work();
     let calls = f.calls();
     let goal = calls[1]["goal"].as_str().unwrap();
@@ -385,6 +385,30 @@ fn a_question_beside_a_change_stops_nothing() {
         goal.contains("The operator answers: Neither. Take calm."),
         "{goal}"
     );
+    // The change was that way already, so the same one again is right.
+    assert!(goal.contains("make the same change"), "{goal}");
+    assert_eq!(f.job("name-r2")["status"], "verified");
+    assert_eq!(f.calls().len(), 2);
+}
+
+#[test]
+fn whoever_agrees_with_what_an_agent_did_starts_nobody() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    f.work();
+    // It said that it would take quiet, and so it did.
+    let entry = f.entry("question");
+    let then = |n: usize| entry["answers"][n]["then"].as_str().unwrap();
+    assert_eq!(
+        then(0),
+        "It did it this way already, so nobody starts again."
+    );
+    assert_eq!(then(1), "An agent does the job again with this.");
+    let told = f.answer(&entry, "quiet");
+    assert_eq!(told["says"], "You agree with what the job brought.");
+    assert_eq!(f.kinds(), [""; 0]);
+    assert!(!f.root().join(".spool/queue/jobs/name-r2").exists());
 }
 
 #[test]
@@ -744,7 +768,22 @@ fn a_job_that_broke_off_is_tried_again_or_cancelled() {
     fs::write(&check, "lax").unwrap();
     f.work();
     let entry = f.entry("changed");
-    assert_eq!(labels(&entry), ["I put it back", "Cancel it"]);
+    let answers = ["I put it back", "Cancel it", "See which file it is"];
+    assert_eq!(labels(&entry), answers);
+    let which = ["queue", "describe", "four"];
+    assert_eq!(entry["answers"][2]["run"], json!(which));
+    // The report of a job never has a private path, and its owner can ask for that.
+    let short = f.job("four")["why"].as_str().unwrap().to_owned();
+    assert!(
+        short.contains("describe four") && !short.contains("/check"),
+        "{short}"
+    );
+    let why = why(&f.command(&which).output().unwrap());
+    let check_path = check.canonicalize().unwrap();
+    assert!(
+        why.contains(&format!("{} changed", check_path.display())),
+        "{why}"
+    );
     fs::write(&check, "strict").unwrap();
     f.answer(&entry, "retry");
     f.work();
