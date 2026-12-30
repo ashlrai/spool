@@ -76,7 +76,7 @@ impl QueueMeters {
         let free = READERS.saturating_sub(readers.len());
         for (name, c) in others.into_iter().chain(resting).take(free) {
             self.begin(name, c);
-            readers.push((name, scope.spawn(move || poll(pool, state, name, c))));
+            readers.push((name, scope.spawn(move || poll(pool, state, name, c, false))));
         }
         self.read(pool, state, ledger, missing, ended)
     }
@@ -202,7 +202,7 @@ impl QueueMeters {
         mut results: Map<Polled>,
     ) -> Result<()> {
         sources.iter().for_each(|(name, c)| self.begin(name, c));
-        results.extend(collect(pool, state, sources)?);
+        results.extend(collect(pool, state, sources, false)?);
         if results.is_empty() {
             return Ok(());
         }
