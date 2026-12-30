@@ -434,7 +434,10 @@ and `CLOUDFLARE_API_TOKEN` from the environment, and the Worker refuses a
 request that does not carry `SPOOL_LEASE_TOKEN`. The hosted brain in
 `adapters/cloud_brain.py` pulls queued jobs from a checkpoint and starts
 each job only while the standby holds that lease. A laptop that is still
-beating keeps the lease. If the laptop stays quiet for 25 seconds, the
+beating keeps the lease. `spool lease beat --host laptop` posts that beat
+to `SPOOL_LEASE_URL` when `SPOOL_LEASE_TOKEN` is set, using the factory id
+from `spool cloud login`. A running `spool service` posts the same beat
+every 5 seconds. If the laptop stays quiet for 25 seconds, the
 Durable Object alarm claims the lease for the standby and keeps beating.
 `adapters/cloud_brain_loop.py` is one turn of that brain. It loads the
 checkpoint from `SPOOL_CHECKPOINT` or from the Durable Object, starts each
