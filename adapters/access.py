@@ -343,7 +343,7 @@ def advertised(text, usage, name):
         # Native builds can name themselves after the launched .exe file.
         text = re.sub(r"(?im)^(usage(?::\s*| of )[a-z]+)\.exe\b", r"\1", text)
     agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
-    if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
+    if not agy_root and not re.search(r"(?m)^(?i:usage):\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False
     heading = "flags:" if usage == "agy login" else "(?:sub)?commands:"
     if usage == "devin":

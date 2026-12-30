@@ -249,6 +249,11 @@ class Readiness(unittest.TestCase):
                     self.assertEqual([call.args[2] for call in run.call_args_list],
                                      calls[:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
+            if last[1:]:
+                results[2] = (0, sub_help.replace(group, group.upper()))
+                with patch.object(access, "run", side_effect=results) as run:
+                    self.assertEqual(access.inspect(tool, 100), UNSUPPORTED)
+                    self.assertEqual([call.args[2] for call in run.call_args_list], calls[:3])
 
     def test_inspect_scans_a_version_line_once(self):
         self.stub("codex")
