@@ -40,6 +40,15 @@ struct Receipt {
     /// When the limit that stopped it starts over.
     #[serde(default)]
     resets_at: Option<u64>,
+    /// Whether only its model is at that limit, and not its account.
+    #[serde(default)]
+    of: Option<Of>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Of {
+    Model,
 }
 
 enum Dispatch<'a> {
@@ -205,8 +214,8 @@ enum Outcome {
     Reply(Reply, Option<(Question, String)>),
     /// It did nothing yet, because it needs a person first.
     Asked(Question),
-    /// Its limit is reached, and maybe until when.
-    QuotaPaused(Option<u64>),
+    /// Its limit is reached, and maybe until when, or only the one of its model.
+    QuotaPaused(Option<u64>, Option<Of>),
     /// It ended without an answer, and how. Another agent can go on.
     Rejected(&'static str, Option<(&'static str, String)>),
     /// Its agent may still work, and where it got stuck.
@@ -220,7 +229,7 @@ impl Outcome {
         match self {
             Self::Reply(..)
             | Self::Asked(_)
-            | Self::QuotaPaused(_)
+            | Self::QuotaPaused(..)
             | Self::Rejected("edit_rejected", _) => Some(true),
             Self::Rejected(_, Some(("stage", stage))) if stage == "signed_out" => Some(false),
             _ => None,
@@ -272,7 +281,8 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
 fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
     let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
     let known = said.stage.as_deref().is_none_or(valid_stage);
-    let known = known && (said.resets_at.is_none() || status == "quota_paused");
+    let paused = status == "quota_paused";
+    let known = known && (paused || said.resets_at.is_none() && said.of.is_none());
     (said.version == 1 && said.status == status && known).then_some(said)
 }
 
@@ -1279,8 +1289,8 @@ impl Engine<'_> {
                 }
                 excluded.insert(name.clone(), err.to_string());
             } else if !recover
-                && let Some(key) =
-                    workers(&pool.actions[name]).find(|id| rests::needs_probe(ledger, id))
+                && let Some(key) = workers(&pool.actions[name])
+                    .find(|id| rests::needs_probe(self.pool, ledger, id))
             {
                 excluded.insert(name.clone(), format!("{key} needs a recovery probe"));
             }
@@ -1352,7 +1362,7 @@ impl Engine<'_> {
             .filter_map(|id| cache.get(id).map(|value| (id.clone(), value.clone())))
             .collect();
         for (id, a) in candidates {
-            let ready = health::require_recovery(&observations, ledger, workers(a))
+            let ready = health::require_recovery(self.pool, &observations, ledger, workers(a))
                 .and_then(|_| health::require(&observations, self.permissions, workers(a)));
             if let Err(err) = ready {
                 excluded.insert(id.clone(), err.to_string());
@@ -1469,7 +1479,7 @@ impl Engine<'_> {
     fn outcome(&self, id: &str, role: &str, out: &crate::transport::Output) -> Result<Outcome> {
         let r = &self.pool.resources[id];
         if let Some(said) = confirmed_pause(out.code, &out.stdout) {
-            return Ok(Outcome::QuotaPaused(said.resets_at));
+            return Ok(Outcome::QuotaPaused(said.resets_at, said.of));
         }
         let rejection = match out.code {
             Some(65) => Some("edit_rejected"),
@@ -1599,7 +1609,9 @@ impl Engine<'_> {
         // In a queue, somebody else can take the place right before this.
         let waits = self.permissions.all_in || queue.is_some();
         let ledger = self.books()?;
-        if self.permissions.live || required().any(|key| rests::needs_probe(&ledger, key)) {
+        if self.permissions.live
+            || required().any(|key| rests::needs_probe(self.pool, &ledger, key))
+        {
             attempt.recheck()?;
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
@@ -1643,7 +1655,10 @@ impl Engine<'_> {
             let admission = health::require(checked, self.permissions, required())
                 .and_then(|_| {
                     for key in required() {
-                        ensure!(!rests::needs_probe(l, key), "{key} needs a recovery probe");
+                        ensure!(
+                            !rests::needs_probe(self.pool, l, key),
+                            "{key} needs a recovery probe"
+                        );
                     }
                     Ok(())
                 })
@@ -1819,10 +1834,14 @@ impl Engine<'_> {
                     }
                     rec.event(dir, kind, used(detail))?;
                 }
-                Outcome::QuotaPaused(until) => {
+                Outcome::QuotaPaused(until, of) => {
                     // Keep the reservation charged. Record the group pause
                     // before joining so a crash can only leave a held call.
                     change(self.state, |l| {
+                        if of.is_some() {
+                            l.pause_worker(key, until, now());
+                            return Ok(());
+                        }
                         let group = &self.pool.resources[key].group;
                         crate::extra::refused(l, self.pool, group, until, now());
                         l.pause_group(self.pool, key, until, now());

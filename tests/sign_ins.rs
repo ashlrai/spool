@@ -345,6 +345,19 @@ fn a_limit_rests_until_the_time_that_its_provider_named() {
 }
 
 #[test]
+fn a_limit_of_one_model_pauses_its_worker_and_not_its_account() {
+    let mut place = Place::new();
+    let until = now() + 7200;
+    let said =
+        format!(r#"75 {{"version":1,"status":"quota_paused","resets_at":{until},"of":"model"}}"#);
+    place.says("openai", &said);
+    place.run("openai");
+    let ledger = place.ledger();
+    assert_eq!(ledger["rests"]["openai"]["until"], until);
+    assert_eq!(ledger["cooldowns"], Value::Null, "{ledger}");
+}
+
+#[test]
 fn a_waiting_job_says_that_somebody_has_to_sign_in() {
     let mut place = Place::new();
     place.says("grok", STOPPED);

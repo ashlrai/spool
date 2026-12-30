@@ -130,13 +130,15 @@ class WorkerStopped(Ended):
 
 
 class QuotaPaused(Ended, Refusal):
-    """The provider rejected this request at its limit, and may say until when."""
+    """The provider rejected this request at its limit, and may say until when.
+    It can also be the limit of only this model."""
 
     code, status = 75, "quota_paused"
 
-    def __init__(self, until=None):
+    def __init__(self, until=None, model=False):
         super().__init__("the rate limit of the provider is reached")
         self.until = until if type(until) is int else None
+        self.model = model
 
 
 class Reading:
@@ -1112,19 +1114,23 @@ def require_claude_builtins(plugins):
 
 def claude_error(events):
     """The fixed word that Claude Code has for why its last request failed, and
-    when the limit starts over. No model can write these two."""
-    error = until = None
+    when the limit starts over, and whether only the model of this call has it. No
+    model can write these."""
+    error, until, whole, model = None, None, False, False
     for event in events:
         if event.get("type") == "assistant":
             error = event.get("error")
         elif event.get("type") == "rate_limit_event":
             limit = event["rate_limit_info"]
-            # A limit of one model says nothing about the others of the account.
-            if limit["status"] == "rejected" and limit.get("rateLimitType") in ("five_hour", "seven_day"):
-                until = limit.get("resetsAt")
+            kind = limit.get("rateLimitType")
+            if limit["status"] == "rejected" and kind in ("five_hour", "seven_day"):
+                until, whole, model = limit.get("resetsAt"), True, False
+            # A week of one model, like "seven_day_opus". The others of the account can go on.
+            elif limit["status"] == "rejected" and not whole and str(kind).startswith("seven_day_"):
+                until, model = limit.get("resetsAt"), True
     if error in ("authentication_failed", "oauth_org_not_allowed"):
         raise SignedOut("the agent is not signed in")
-    return error, until
+    return error, until, model
 
 
 def shows_only(event):
@@ -1218,7 +1224,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
-        _, until = claude_error(events)
+        _, until, model = claude_error(events)
         # The model may have begun, or something new happened. Only a refusal without that is a pause.
         require(not shown)
         require(code == 1 and status in (None, "rejected"))
@@ -1243,7 +1249,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused(limit or until)
+        raise QuotaPaused(limit or until, model and limit is None)
 
     require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
@@ -1749,9 +1755,9 @@ def stream_reply(provider, output, reading=None):
         if wrong.get("quota"):
             raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
         output.seek(0)
-        error, until = claude_error(decode(line.decode()) for line in output)
+        error, until, model = claude_error(decode(line.decode()) for line in output)
         if error == "rate_limit":
-            raise QuotaPaused(until)
+            raise QuotaPaused(until, model)
     require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
     return said, total(steps.used())
 
@@ -2989,6 +2995,8 @@ if __name__ == "__main__":
             receipt["stage"] = end.args[0]
         if isinstance(end, QuotaPaused) and end.until:
             receipt["resets_at"] = end.until
+        if isinstance(end, QuotaPaused) and end.model:
+            receipt["of"] = "model"
         sys.stdout.buffer.write(json.dumps(receipt, separators=(",", ":")).encode())
         print(reason(end.__cause__ or end), file=sys.stderr)
         sys.exit(end.code)

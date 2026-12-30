@@ -1096,6 +1096,10 @@ sys.exit({code})
         for last, told in ((until(end), end), (until(end, "seven_day_opus"), 1), (until("PRIVATE"), None), (until(None), None)):
             with self.subTest(last=last):
                 self.expect_pause(self.invoke_claude_stream([init, until(1), last, assistant, result]), told)
+        # When only this model has reached its week, Spool goes on with the others.
+        for at, own in ((end, b',"resets_at":%d,"of":"model"}' % end), (None, b',"of":"model"}')):
+            call = self.invoke_claude_stream([init, until(at, "seven_day_opus"), assistant, result])
+            self.expect_end(call, 75, QUOTA_RECEIPT[:-1] + own)
         # Work on a whole project ends the same way, without the strict reading above.
         for error, ended in (
             ("rate_limit", lambda call: self.expect_pause(call, end)),
