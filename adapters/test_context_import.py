@@ -680,6 +680,18 @@ class Import(unittest.TestCase):
         self.note.write_text("Gemini said the check passed.\nKeep using Gemini for reviews.")
         self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
 
+    def test_bad_topic_or_author_reason_says_which_to_fix(self):
+        for flag, value, reason in (
+            ("--topic", "Weekly Plan", "invalid_topic_use_lowercase_slug_up_to_32"),
+            ("--topic", "x" * 33, "invalid_topic_use_lowercase_slug_up_to_32"),
+            ("--author", "alice smith", "invalid_author_use_existing_team_id"),
+        ):
+            args = self.args("markdown", self.note, flag, value)
+            with self.subTest(flag=flag, value=value):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 
