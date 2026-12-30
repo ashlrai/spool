@@ -881,6 +881,33 @@ fn a_laptop_that_went_on_itself_takes_nothing_back() {
 }
 
 #[test]
+fn a_job_is_taken_back_only_if_it_is_the_same_and_has_come_further() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let back = export(standby);
+    let receipt = |id: &str| state(laptop).join(format!("queue/jobs/{id}/receipt.json"));
+    let original = fs::read_to_string(receipt("next")).unwrap();
+    // One more call was made for it here, or another job got its name.
+    for (field, value) in [("units", 5), ("submitted_ns", 1)] {
+        let mut own: Value = serde_json::from_str(&original).unwrap();
+        own[field] = json!(value);
+        fs::write(receipt("next"), own.to_string()).unwrap();
+        refused(&restore(laptop, &back), "next has changed here since");
+    }
+    fs::write(receipt("next"), original).unwrap();
+    // A call for it broke off here, so its run is older than the one that comes back.
+    let record = state(laptop).join("runs/q-next/record.json");
+    write(&record, "{}");
+    assert!(restore(laptop, &back).status.success());
+    let runs = back["runs"].as_array().unwrap();
+    let next = runs.iter().find(|run| run["id"] == "q-next").unwrap();
+    assert_eq!(
+        fs::read_to_string(record).unwrap(),
+        next["files"]["record.json"].as_str().unwrap()
+    );
+}
+
+#[test]
 fn a_call_for_something_else_keeps_its_place_when_jobs_come_back() {
     let (laptop, standby) = both();
     let (laptop, standby) = (laptop.path(), standby.path());
