@@ -2442,6 +2442,25 @@ sys.exit(int((home / "code").read_text()))
                 headers = factory.return_value.request.call_args.args[3]
                 self.assertEqual(headers["Authorization"], "Bearer " + sent)
 
+    def test_a_usage_report_sizes_rows_only_until_the_first_that_will_not_fit(self):
+        steps = worker.Steps()
+        steps.on, steps.write = True, Mock()
+        steps.spent = {n: dict(model=f"model-{n:04}", input=1000 + n) for n in range(1024)}
+        expected = steps.used()[:25]
+        self.assertEqual(len(json.dumps(expected)), 1000)
+        sized = 0
+
+        def render(value):
+            nonlocal sized
+            sized += len(value) if isinstance(value, list) else 1
+            return json.dumps(value)
+
+        with patch.object(worker, "json", SimpleNamespace(dumps=render)):
+            steps.flush()
+            steps.flush()
+        steps.write.assert_called_once_with({"used": expected})
+        self.assertLessEqual(sized, 26)  # The 25 that fit and the first that does not.
+
     def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
         self.env["LC_SPOOL_TRACE"] = "1"
         openai = dict(prompt_tokens=100, completion_tokens=7,
@@ -2660,5 +2679,6 @@ def load_tests(loader, tests, pattern):
             "test_a_server_ends_after_three_looks_without_a_model",
             "test_a_server_of_its_own_needs_ollama_and_another_port",
             "test_mock_org_apis",
+            "test_a_usage_report_sizes_rows_only_until_the_first_that_will_not_fit",
         ),
     )

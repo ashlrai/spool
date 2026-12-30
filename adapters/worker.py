@@ -361,8 +361,13 @@ class Steps:
         used = self.used()
         if self.on and used != self.said:
             self.said = used
-            while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
-                used = used[:-1]
+            # The two brackets cost as much as the comma and space between rows.
+            size = 0
+            for n, row in enumerate(used):
+                size += len(json.dumps(row)) + 2
+                if size > 1000:  # The engine drops a longer line.
+                    used = used[:n]
+                    break
             self.write({"used": used})
         changed, self.changed = self.changed, []
         for step in {id(step): step for step in changed}.values() if self.on else ():
