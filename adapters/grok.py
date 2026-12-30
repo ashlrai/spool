@@ -291,11 +291,11 @@ def inventory(usage):
 
         entries = list(
             dict.fromkeys(
-                os.path.normpath(entry)
-                for entry in os.environ.get("PATH", "").split(os.pathsep)
+                norm
+                for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
                 if os.path.isabs(entry)
-                and slashed(os.path.normpath(entry))
-                in (slashed(entry), slashed(entry).rstrip("/"))
+                and slashed(norm := os.path.normpath(entry))
+                in ((raw := slashed(entry)), raw.rstrip("/"))
             )
         )
         name = "grok.exe" if WINDOWS else "grok"
