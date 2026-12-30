@@ -648,9 +648,85 @@ fn a_leader_does_what_it_can_at_once_and_a_person_can_take_it_back() {
     let steps = &turns["turns"][0]["steps"];
     assert_eq!(
         (&steps[0]["state"], &steps[2]["state"], &steps[2]["says"]),
-        (&json!("undone"), &json!("done"), &json!("Turned api on"))
+        (
+            &json!("undone"),
+            &json!("done"),
+            &json!("Turned api on, as it was already")
+        )
     );
     assert_eq!(f.cli(&["inbox"], "", 0)["entries"], json!([]));
+}
+
+#[test]
+fn a_step_that_changes_nothing_has_no_way_back_that_would_overrule_a_person() {
+    let f = roomy();
+    f.write("code", "broken");
+    let job = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],"writable":["code"],
+        "verify":["never"],"budget":2,"timeout_ms":30000});
+    f.write("job.json", &job.to_string());
+    f.cli(&["queue", "add", "job.json", "--id", "fix"], "", 0);
+    fs::create_dir_all(f.dir.path().join(".spool/improve/main")).unwrap();
+    // A person has all of this already.
+    let off = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["pool", "--off", "local"])
+        .current_dir(f.dir.path())
+        .output();
+    assert!(off.unwrap().status.success());
+    f.cli(&["queue", "pause"], "", 0);
+    f.cli(&["queue", "first", "fix"], "", 0);
+    f.cli(&["improve", "pause"], "", 0);
+    let steps = |of: [(&str, &str); 5]| {
+        let step = |(what, to): (&str, &str)| match to {
+            "" => json!({"do":what,"why":"It seems right."}),
+            _ => json!({"do":what,"to":to,"why":"It seems right."}),
+        };
+        f.write("steps", &json!(of.map(step)).to_string());
+    };
+    let told = |id: &str| {
+        let result = f.cli(&acting(id), TURN, 0);
+        let row = |step: &Value| {
+            assert_eq!(step["state"], "done", "{step}");
+            (
+                step["says"].as_str().unwrap().to_owned(),
+                step["undo"] == true,
+            )
+        };
+        let steps = result["steps"].as_array().unwrap().iter().map(row);
+        steps.collect::<Vec<_>>()
+    };
+    steps([
+        ("off", "local"),
+        ("pause", ""),
+        ("first", "fix"),
+        ("loop_pause", ""),
+        ("on", "primary"),
+    ]);
+    let so = |says: &str| (format!("{says}, as it was already"), false);
+    assert_eq!(
+        told("one"),
+        [
+            so("Turned local off"),
+            so("Paused the queue"),
+            so("Put fix first in line"),
+            so("Paused the improvement loop"),
+            so("Turned primary on")
+        ]
+    );
+    let why = f.cli(&["lead", "--id", "one", "--undo", "1"], "", 2);
+    assert_eq!(why["error"], "this cannot be taken back");
+    assert_eq!(f.read(".spool/capacity.json")["off"], json!(["local"]));
+
+    // The same steps the other way round change something, so each has its way back. And the
+    // last one is so already again.
+    steps([
+        ("on", "local"),
+        ("resume", ""),
+        ("loop_continue", ""),
+        ("pause", ""),
+        ("on", "local"),
+    ]);
+    let ways: Vec<_> = told("two").into_iter().map(|(_, back)| back).collect();
+    assert_eq!(ways, [true, true, true, true, false]);
 }
 
 /// The one step that everybody understands.
