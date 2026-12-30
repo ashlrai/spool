@@ -308,6 +308,13 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_underlined_heading_does_not_cross_a_horizontal_rule(self):
+        for rule in ("***", "___", "** *", "_ _ _", "-- -"):
+            chosen = ["## Summary", ANS, rule]
+            lines = chosen + ["***Next section***", "continues here", "---", "PRIVATE_BODY"]
+            with self.subTest(rule=rule):
+                self.assertEqual(converter.section(lines, "Summary"), chosen)
+
     def test_heading_closing_marks_are_not_part_of_the_title(self):
         chosen = "## Summary ##\n" + ANS
         self.note.write_text(chosen + "\n## Other ##\nPRIVATE_OTHER\n", encoding="utf-8")
