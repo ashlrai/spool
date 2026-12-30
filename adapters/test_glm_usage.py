@@ -482,6 +482,11 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--fetch")
         self.https.assert_not_called()
 
+    def test_fetch_explains_a_trailing_newline_in_the_plan_key(self):
+        glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = KEY + "\n"
+        self.invoke(envelope(SHORT), "--fetch", reason="spaces or line breaks")
+        self.https.assert_not_called()
+
     def test_rejected_arguments_explain_the_input_modes(self):
         for args in (
             ("--fetsh", PRIVATE),
@@ -537,12 +542,30 @@ class GlmTests(unittest.TestCase):
             )
         alarm.assert_not_called()
 
+    def test_background_fetch_keeps_the_original_plan_key(self):
+        background = glm_usage.background
+
+        def start(work):
+            glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = "next-job"
+            return background(work)
+
+        self.mock("glm_usage.WINDOWS", True)
+        self.mock("glm_usage.background", start)
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        self.invoke(envelope(WEEK), "--fetch", expected={"weekly": week})
+        headers = self.connection.request.call_args.kwargs["headers"]
+        self.assertEqual(headers, {"Authorization": KEY})
+
+        del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
+        self.invoke(envelope(WEEK), "--fetch", reason="ZAI_CODING_PLAN_KEY")
+        self.https.assert_called_once()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
                 raise glm_usage.FutureTimeout(PRIVATE)
 
-        def fetching(connections=None):
+        def fetching(connections=None, key=None):
             if connections is not None:
                 connections.append(self.connection)
 

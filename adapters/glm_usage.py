@@ -66,7 +66,8 @@ def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
-    pending = background(lambda: fetch(connections))
+    key = plan_key()  # A delayed worker must not read another job's key.
+    pending = background(lambda: fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
@@ -93,11 +94,17 @@ def refuse(status):
     raise QuotaError(NO_READING)
 
 
-def fetch(connections=None):
-    key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+def plan_key():
+    return os.environ.get("ZAI_CODING_PLAN_KEY", "")
+
+
+def fetch(connections=None, key=None):
+    if key is None:
+        key = plan_key()
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
-            "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
+            "ZAI_CODING_PLAN_KEY is missing or invalid. Use the personal Coding Plan key "
+            "(1 to 1024 printable ASCII characters) without a prefix, spaces or line breaks."
         )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
@@ -244,11 +251,8 @@ def readings(rows, now, *, summary=False, mapped=False):
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        if type(used) is int:
-            remaining = (100 - used) * 100
-        else:
-            numerator, denominator = used.as_integer_ratio()
-            remaining = (100 * denominator - numerator) * 100 // denominator
+        numerator, denominator = used.as_integer_ratio()
+        remaining = (100 * denominator - numerator) * 100 // denominator
         reset = reset_time(row.get("nextResetTime"), now, period)
         if mapped and used == 0 and row.get("nextResetTime") is None:
             # Keep this. Z.ai names a reset only after the first use. Without a reading Spool

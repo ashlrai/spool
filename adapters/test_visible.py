@@ -872,6 +872,7 @@ function project() {
     const text = item => item.value;
     const rows = [], accounts = [], list = [];
     for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
+    for (let i = 0; i < 40; i++) list.push(makeTable(["Received", "State", "Balance", "Notes"]));
     list.push(makeTable(["Received", "State", "Balance", "Expires"]));
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
@@ -1336,6 +1337,14 @@ class VisibleTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, str(caught.exception))
         self.assertNotIn(PRIVATE, repr(caught.exception))
         self.assertEqual(caught.exception.timeout, 5)
+
+    def test_read_visible_decode_error_keeps_browser_output_private(self):
+        self.read.return_value = PRIVATE.encode() + b"\xff\n"
+        with self.assertRaises(ValueError) as caught:
+            visible.read_visible("chrome", URL, LABEL)
+        self.assertNotIn(PRIVATE, str(caught.exception))
+        self.assertNotIn(PRIVATE, repr(caught.exception))
+        self.assertIsNone(caught.exception.__context__)
 
     def test_read_visible_explains_invalid_arguments(self):
         cases = (

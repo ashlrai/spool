@@ -444,6 +444,16 @@ class InventoryTests(unittest.TestCase):
         time.sleep(2.5)
         self.assertEqual(list(self.root.glob("late*")), [])
 
+    def test_windows_path_cache_keeps_only_exe_and_cmd_names(self):
+        names = ["Codex.EXE", "Claude.CmD"] + [f"lib{i}.dll" for i in range(30)]
+        with patch.object(os, "listdir", return_value=names) as listdir:
+            self.assertIsNone(cloud.executable_in("grok", (self.root,), True))
+            entries = cloud.folder_entries(self.root, True)
+            listdir.assert_called_once_with(self.root)
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(entries, {"codex.exe", "claude.cmd"})
+            self.assertEqual(cloud.folder_entries(self.root, False), set(names))
+
     def test_windows_cmd_shim_counts_as_installed_cli(self):
         shim = self.root / "codex.cmd"
         shim.write_bytes(b"never execute")
@@ -538,6 +548,21 @@ class InventoryTests(unittest.TestCase):
             row = cloud.report()["providers"]["codex"]
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_slow_sandbox_check_does_not_launch_an_expired_probe(self):
+        clock = Mock()
+
+        def sandbox_exec(is_file):
+            clock.monotonic.return_value = 1
+            return True
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "time", clock), patch.object(cloud, "sandbox_exec", sandbox_exec), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            for deadline, wait in ((1, 4), (4, 1)):
+                clock.monotonic.return_value = 0
+                with self.assertRaises(TimeoutError):
+                    cloud.run("never", ["--help"], self.root, deadline, wait=wait)
+
     def test_slow_first_start_does_not_fail_the_cli(self):
         needs = iter(((9, b"codex-cli 0.179.0"), (1, b"Usage: codex [OPTIONS]")))
         child = Mock(returncode=0)
@@ -562,6 +587,13 @@ class InventoryTests(unittest.TestCase):
 
     def test_missing_stdout_reports_the_interrupted_write(self):
         with patch.object(sys, "stdout", None):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+
+    def test_closed_stdout_stream_reports_the_interrupted_write(self):
+        stdout = open(os.devnull, "w")
+        stdout.close()
+        with patch.object(sys, "stdout", stdout):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
 

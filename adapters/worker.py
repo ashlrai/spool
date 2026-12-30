@@ -470,7 +470,8 @@ class Steps:
         target = short_path(path, self.room) if path else name[:40]
         old, new = (next((v for k, v in given.items() if k.startswith(side)), None) for side in ("old", "new"))
         undone = old is not None and hash((target, new, old)) in self.edits
-        self.edits.add(hash((target, old, new)))
+        if new is not None:  # A later edit must name it as the old text.
+            self.edits.add(hash((target, old, new)))
         apart = digest(json.dumps(given, sort_keys=True)) if kind == "reading" and not path else None
         self.begin(key, kind, target, undone=undone, digest=apart)
 
@@ -1874,8 +1875,7 @@ def read_json(path):
 def bare_model(model):
     if not isinstance(model, str):
         return ""
-    model = model.rsplit("/", 1)[-1]
-    return model[:-4] if model.endswith("[1m]") else model
+    return model.rsplit("/", 1)[-1].removesuffix("[1m]")
 
 
 def same_model(saved, asked):
@@ -1885,7 +1885,7 @@ def same_model(saved, asked):
         return False
     if saved == asked or saved.startswith(asked + "-") or asked.startswith(saved + "-"):
         return True
-    family = saved[7:] if saved.startswith("claude-") else saved
+    family = saved.removeprefix("claude-")
     return asked in ("opus", "sonnet", "haiku", "fable") and family.startswith(asked)
 
 

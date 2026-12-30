@@ -18,7 +18,6 @@ from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
-from io import BytesIO
 import json
 import os
 from os import pathsep
@@ -376,7 +375,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         require(0 < observed <= now)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
-    require(isinstance(limits, dict))
+        require(isinstance(limits, dict) and "error" not in limits)
 
     windows = {}
     disabled = []
@@ -518,7 +517,7 @@ def spawn(command, cwd, env, *, pipe=False):
     )
 
 
-_AGY_MODEL = re.compile(r"[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+_AGY_MODEL = re.compile(rb"^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+", re.MULTILINE)
 _MODEL_ROWS = 2000
 
 
@@ -545,11 +544,13 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.join()
         stop(child)
     models = {}
-    for line in BytesIO(said):
-        match = _AGY_MODEL.match(line.decode(errors="replace"))
-        if match is None:
+    for match in _AGY_MODEL.finditer(said):
+        # The first character of the label takes at most four UTF-8 bytes.
+        start = match.end()
+        label = said[start:start + 4].decode(errors="replace")
+        if not label or label[0].isspace():
             continue
-        name = match.group(1)
+        name = match.group(1).decode()
         if "orchestrator" in name or name in models:
             continue
         models[name] = {"model": name, "place": len(models)}

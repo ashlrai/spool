@@ -133,6 +133,16 @@ class Readiness(unittest.TestCase):
         for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
             self.assertEqual(access.classify("claude", 0, said % unknown), IN)
 
+    def test_sign_in_details_cannot_be_blank(self):
+        for tool, text in [
+            ("codex", "Logged in using  "),
+            ("agy", "Signed in as \t"),
+            ("devin", "Logged in as ."),
+            ("grok", "You are logged in with  .\r\nDefault model: PRIVATE"),
+        ]:
+            with self.assertRaises(access.Unavailable):
+                access.classify(tool, 0, text)
+
     def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
         for tool, code, text in [
             ("codex", 0, "Not logged in"), ("codex", 1, "Logged in using ChatGPT"),
@@ -467,6 +477,19 @@ class Readiness(unittest.TestCase):
             for name, row in report["providers"].items():
                 self.assertEqual(row, UNSUPPORTED if name in ("gemini", "cursor-agent") else MISSING)
             run.assert_not_called()
+
+    def test_observe_checks_agy_installed_as_antigravity(self):
+        steps = [(0, VERSIONS["agy"]),
+                 (0, "Usage of antigravity:\nAvailable subcommands:\n  login  Sign in"),
+                 (0, "Usage: antigravity login [flags]\nFlags:\n  --status  Check"),
+                 (0, "Signed in as PRIVATE")]
+        for windows in (False, True):
+            with patch.object(access, "WINDOWS", windows), \
+                    patch.object(access, "run", side_effect=steps) as run:
+                exe = self.stub("antigravity")
+                report = access.observe(["agy"])
+            self.assertEqual(report["providers"], {"agy": told("agy", IN)})
+            self.assertEqual(run.call_args.args[:3], (exe, "agy", STATUS["agy"]))
 
     def test_antigravity_only_uses_an_advertised_status_flag(self):
         exe = self.stub("agy")
@@ -1026,6 +1049,18 @@ class Readiness(unittest.TestCase):
                 access.run(self.root, "claude", ("auth", "status"), self.root, time.monotonic()+2)
             self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(start.call_args.kwargs["stderr"], subprocess.STDOUT)
+
+    @unittest.skipIf(access.WINDOWS, "POSIX process group")
+    def test_rejected_probe_output_cleans_up_the_process_group_once(self):
+        for code, body, error in ((1, b"Usage: codex", access.Unavailable), (0, b"\xff", UnicodeDecodeError)):
+            fake = Mock(returncode=code, stdout=io.BytesIO(body))
+            fake.wait.return_value = code
+            self.killpg.reset_mock()
+            with patch.object(access.subprocess, "Popen", return_value=fake):
+                with self.assertRaises(error):
+                    access.run(self.root, "codex", ("--help",), self.root, time.monotonic()+2)
+            self.killpg.assert_called_once_with(fake.pid, access.signal.SIGKILL)
+            fake.wait.assert_called_once()
 
     def test_run_closes_stdout_when_reader_thread_cannot_start(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"Not logged in"))

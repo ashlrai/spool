@@ -175,7 +175,8 @@ def strongest(*levels):
 PRIVATE = re.compile(
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
-    r"serial|uuid|udid|asset.?tag|user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
+    r"serial|uuid|udid|(?:asset|service).?tag|"
+    r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
@@ -349,7 +350,7 @@ def proc(name):
                 read += len(line)
                 if read > 1024 * 1024:
                     raise ValueError
-                yield line.decode("ascii")
+                yield line.decode("ascii", "replace")
 
     return lines()
 
@@ -436,6 +437,8 @@ class Linux:
 
     def snapshot(self):
         cpu = optional(lambda: linux_cpu(proc("stat"), self.selected))
+        if self.page is None or self.page <= 0:
+            return cpu, None, None
         swap = optional(lambda: linux_counters(proc("vmstat"), ("pswpin", "pswpout"), [], self.page))
         return (cpu, *(swap or [None, None]))
 
@@ -839,6 +842,9 @@ def main(argv=()):
     if sys.stdout is None:
         explain("Compute sampling has no standard output. "
                 "Redirect stdout to a writable file or pipe and try again.")
+        return 1
+    if getattr(sys.stdout, "closed", False):
+        explain("Compute sampling could not write its report because the output is not writable.")
         return 1
     try:
         if list(argv) == ["--disk-only"]:

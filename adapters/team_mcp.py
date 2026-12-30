@@ -100,8 +100,12 @@ class Told(ValueError):
     pass
 
 
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
 def encode(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf8")
+    return json_text(value).encode("utf8")
 
 
 def decode(raw):
@@ -169,19 +173,17 @@ def source_map(files):
 
 
 def arguments(name, fields, actor, proposal=None):
+    op, _, required, optional = (TOOLS if proposal is None else PROPOSAL)[name]
+    require(set(required) <= fields.keys() <= set(required + optional))
     if proposal is not None:
-        op = PROPOSAL[name][0]
         argv = ["proposal", op, "--agent", actor, "--id", proposal]
         if op == "request":
-            require(not fields)
             return argv, b""
-        require(fields.keys() == {"request_sha256", "edits"} and matches(fields["request_sha256"], DIGEST))
+        require(matches(fields["request_sha256"], DIGEST))
         source_map(fields["edits"])
         body = encode(dict(version=1, **fields))
         require(len(body) <= FRAME_LIMIT)
         return argv + ["--mcp"], body
-    op, _, required, optional = TOOLS[name]
-    require(set(required) <= fields.keys() <= set(required + optional))
     for key, value in fields.items():
         if key in ("offset", "revision") and isinstance(value, float) and value.is_integer():
             # JSON Schema counts 16.0 as an integer. The CLI needs plain digits.
@@ -447,7 +449,7 @@ class Server:
             try:
                 if not cancelled.is_set() and not self.disconnected:
                     view = self.native.call(name, fields, cancelled, checked)
-                    text = view if isinstance(view, str) else encode(view).decode("utf8")
+                    text = view if isinstance(view, str) else json_text(view)
                     value = dict(isError=False, content=[dict(type="text", text=text)])
                     if self.structured and text is not view:
                         value["structuredContent"] = view
