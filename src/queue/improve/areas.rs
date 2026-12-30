@@ -161,6 +161,8 @@ fn deleted(tree: &Tree) -> Result<BTreeSet<String>> {
             "--pretty=format:",
             "--name-only",
             "--no-renames",
+            // Without this, Git writes `ö` as `\303\266`.
+            "-z",
         ],
         &[],
     )?;
@@ -168,10 +170,7 @@ fn deleted(tree: &Tree) -> Result<BTreeSet<String>> {
         return Ok(BTreeSet::new());
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.replace('\\', "/"))
-        .collect())
+    let names = text.split('\0').map(|name| name.trim_matches('\n'));
+    let names = names.filter(|name| !name.is_empty());
+    Ok(names.map(String::from).collect())
 }

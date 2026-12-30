@@ -69,8 +69,9 @@ const DAY: u64 = 24 * HOUR;
 /// What the agent hears that starts over on work that failed.
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
-/// How a person gives work to an agent with a computer of its own.
 const REQUESTS: &str = "https://spoolsf.com/docs/requests#the-check-has-to-be-able-to-fail";
+const SANDBOX: &str = "https://spoolsf.com/docs/sandbox#what-spool-tries-first";
+/// How a person gives work to an agent with a computer of its own.
 const DUET: &str = "https://spoolsf.com/docs/persistent-agents";
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
@@ -124,6 +125,13 @@ impl<'a> See<'a> {
     fn working(&self) -> bool {
         let q = &self.data["queue"];
         q["consumer_active"] == true || q["kept"].is_object()
+    }
+
+    /// Its checks did not even begin, since the sandbox of the pool does not start.
+    fn unfenced(&self, job: &str) -> bool {
+        let path = self.state.join("queue/jobs").join(job).join("receipt.json");
+        let receipt: Option<Value> = read(&path).ok();
+        receipt.is_some_and(|receipt| said(&receipt, "why").starts_with(crate::sandbox::BROKEN))
     }
 
     fn mission(&self, job: &str) -> Option<Mission> {
@@ -182,6 +190,10 @@ impl<'a> See<'a> {
                 }
                 // Its question is an entry of its own.
                 ("held", "asked") if self.asks(id) => continue,
+                ("held", _) if self.unfenced(id) => Entry {
+                    case: "held.sandbox",
+                    ..entry(HELD, vec![retry, cancel, Answer::open("", SANDBOX, &[])])
+                },
                 ("held", _) => entry(HELD, vec![retry, cancel]),
                 ("paused", "requires_original_mode") => {
                     let first = queue::first_options(self.state, id);
@@ -489,16 +501,27 @@ impl<'a> See<'a> {
         let entry = |row: lead::acts::Row| {
             let (turn, _) = row.id.rsplit_once('.')?;
             let run = ["lead", "--id", turn, "--do", &row.n.to_string()];
+            // With a note, an idea or an answer, its words are what a person says yes to. They
+            // have at most 2,000 bytes, so all of them fit below a question that is short.
+            let text = show::line(&row.step.text);
+            let title = excerpt(&text, 100);
+            let ask = match &*title {
+                "" => format!("{}?", row.says),
+                title => format!("{}: “{title}”?", row.says),
+            };
+            let mut why = vec![show::line(&row.step.why)];
+            why.extend(row.asks.clone());
+            if title != text {
+                why.push(format!("All of it: “{text}”"));
+            }
+            let job = row.map_target().filter(|(kind, _)| *kind == "job");
             Some(Entry {
                 from: Some(lead::LEADER.into()),
+                // A phone leaves out the names of its files.
+                job: job.map(|(_, id)| id.into()),
                 since: Some(row.at),
                 answers: vec![Answer::new("yes", "Do it", &run), Answer::go("No")],
-                ..Entry::new(
-                    STEP,
-                    &digest(row.id.as_bytes())[..12],
-                    format!("{}?", row.says),
-                    format!("{} {}", row.step.why, row.asks.unwrap_or_default()),
-                )
+                ..Entry::new(STEP, &digest(row.id.as_bytes())[..12], ask, why.join(" "))
             })
         };
         let rows = lead::acts::waiting(self.state).into_iter();

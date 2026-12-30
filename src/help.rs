@@ -221,7 +221,14 @@ fn mistake(err: &clap::Error, args: &[OsString]) -> Value {
         });
         (format!("there is no command {typed}"), near)
     } else {
-        let near = said(ContextKind::SuggestedArg).or(said(ContextKind::SuggestedValue));
+        // Clap also offers those that only Spool itself uses, which can end a shift at once.
+        let hidden = |near: &String| {
+            let mut all = root.get_arguments().chain(cmd.get_arguments());
+            let name = near.trim_start_matches('-').split(['=', ' ']).next();
+            all.any(|arg| arg.is_hide_set() && arg.get_long() == name)
+        };
+        let near = said(ContextKind::SuggestedArg).filter(|near| !hidden(near));
+        let near = near.or(said(ContextKind::SuggestedValue));
         let below = said(ContextKind::Suggested).and_then(|tip| {
             let below = tip.strip_suffix("' exists")?.trim_start_matches('\'');
             Some(format!("{path} {below}"))

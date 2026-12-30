@@ -91,6 +91,8 @@ struct Sent {
     diff: String,
     /// What was last said to its author.
     said: String,
+    /// What could not be said to them yet.
+    owed: String,
     /// Since when Spool cannot look at it. 0 if it can.
     failed: u64,
 }
@@ -257,6 +259,16 @@ impl<'a> Desk<'a> {
                 save(&self.state.join(BOOK), &book)?;
             }
         }
+        // What a person decides and what landed is looked at no more, but its author waits.
+        for sent in book
+            .values_mut()
+            .filter(|sent| matches!(&*sent.stage, "asks" | "landed") && !sent.owed.is_empty())
+        {
+            if sent.repo == self.gh.repo && now() < sent.at + DAY {
+                let text = sent.owed.clone();
+                self.say(sent, &text);
+            }
+        }
         let theirs = all
             .iter()
             .filter(|pull| pull.is_cross_repository && !pull.is_draft);
@@ -332,6 +344,7 @@ impl<'a> Desk<'a> {
     /// The same is said only once.
     fn say(&self, sent: &mut Sent, text: &str) {
         if sent.said == text {
+            sent.owed.clear();
             return;
         }
         let body = format!("{text}\n\nThis is an automatic answer from Spool.");
@@ -344,8 +357,10 @@ impl<'a> Desk<'a> {
             "--body",
             &body,
         ];
-        if self.gh.gh(&args, "could not answer").is_ok() {
-            sent.said = text.into();
+        sent.owed.clear();
+        match self.gh.gh(&args, "could not answer") {
+            Ok(_) => sent.said = text.into(),
+            Err(_) => sent.owed = text.into(),
         }
     }
 
@@ -405,16 +420,19 @@ impl<'a> Desk<'a> {
         }
         // Many small ones can be one large one.
         let before: Vec<Sent> = earlier(sent, book).cloned().collect();
-        let lines = sent.lines
-            + before
-                .iter()
-                .filter(|b| b.by == sent.by)
-                .map(|b| b.lines)
-                .sum::<usize>();
+        let own = || before.iter().filter(|b| b.by == sent.by);
+        let lines = sent.lines + own().map(|b| b.lines).sum::<usize>();
+        let files: BTreeSet<_> = own().chain([&*sent]).flat_map(|b| &b.files).collect();
         if lines > rule::LINES && sent.lines <= rule::LINES {
             why.push(format!(
                 "With what this person landed in the last {} days it is {lines} lines.",
                 TOGETHER / DAY
+            ));
+        } else if files.len() > rule::FILES && sent.files.len() <= rule::FILES {
+            why.push(format!(
+                "With what this person landed in the last {} days it is {} files.",
+                TOGETHER / DAY,
+                files.len()
             ));
         }
         let diff = [
@@ -446,6 +464,8 @@ impl<'a> Desk<'a> {
         let read = spec::digest(format!("{}\0{earlier}", sent.diff).as_bytes());
         if sent.read != read {
             sent.readers.clear();
+            // They are asked anew, as often as a day allows.
+            sent.tries = 0;
             sent.read = read;
         }
         if !self.agreed(pull, &about, sent, &earlier, book)? {
@@ -817,7 +837,7 @@ impl<'a> Desk<'a> {
         sent.why.clear();
         if landed
             && first
-            && let Some(place) = place(self.gh.repo)
+            && let Some(place) = place(self.gh.repo, &sent.url)
         {
             let mut text = format!(
                 "It landed: {}. You are the {} person whose change is in this project. Thank you!",

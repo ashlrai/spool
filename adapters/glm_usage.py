@@ -15,7 +15,9 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 """
 
 import argparse
+from collections import namedtuple
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import ExitStack
 from decimal import Decimal
 from functools import lru_cache
 import http.client
@@ -37,6 +39,7 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 MAX_BYTES = 256 * 1024
+MAX_NUMBER_CHARS = 64
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
@@ -67,10 +70,12 @@ def windows_fetch(timeout):
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
     key = plan_key()  # A delayed worker must not read another job's key.
-    pending = background(lambda: fetch(connections, key))
+    timed_out = False
+    pending = background(lambda: None if timed_out else fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
+        timed_out = True
         for connection in connections:
             connection.close()
         raise
@@ -111,11 +116,14 @@ def fetch(connections=None, key=None):
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
     if connections is not None:
         connections.append(connection)
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(connection.close)
         connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
+        # With Connection: close, the response owns the socket.
+        cleanup.callback(response.close)
         if response.status != 200:
             refuse(response.status)
         size = response.length
@@ -123,7 +131,7 @@ def fetch(connections=None, key=None):
             raise QuotaError("The quota response is too large.")
         require(size is None or size >= 0)
         try:
-            raw = response.read(MAX_BYTES + 1)
+            raw = b"" if size == 0 else response.read(MAX_BYTES + 1)
         except (http.client.IncompleteRead, ConnectionResetError):
             raise QuotaError(CUT_SHORT)
         if size is not None and len(raw) != size:
@@ -133,8 +141,6 @@ def fetch(connections=None, key=None):
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
         return raw
-    finally:
-        connection.close()
 
 
 def unique(pairs):
@@ -146,16 +152,21 @@ def unique(pairs):
 
 @lru_cache(maxsize=32)
 def integer(text):
-    if len(text) > 64:
-        raise ValueError()
     return int(text)
 
 
-class Real:
-    __slots__ = ("text",)
+Real = namedtuple("Real", "text")
+cached_real = lru_cache(maxsize=32)(Real)
 
-    def __init__(self, text):
-        self.text = text
+
+def integer_token(text):
+    # An oversized reset still counts as a supplied time. Keep it out of the cache.
+    return integer(text) if len(text) <= MAX_NUMBER_CHARS else Real(text)
+
+
+def decimal_token(text):
+    # An unused decimal can span most of the response. Keep it out of the cache.
+    return cached_real(text) if len(text) <= MAX_NUMBER_CHARS else Real(text)
 
 
 def constant(_):
@@ -164,7 +175,7 @@ def constant(_):
 
 @lru_cache(maxsize=32)
 def number(text):
-    require(len(text) <= 64)
+    require(len(text) <= MAX_NUMBER_CHARS)
     value = Decimal(text)
     require(value.is_finite() and abs(value.as_tuple().exponent) <= 128)
     return value
@@ -172,8 +183,8 @@ def number(text):
 
 DECODER = json.JSONDecoder(
     object_pairs_hook=unique,
-    parse_int=integer,
-    parse_float=Real,
+    parse_int=integer_token,
+    parse_float=decimal_token,
     parse_constant=constant,
 )
 ENCODER = json.JSONEncoder(separators=(",", ":"))
@@ -184,9 +195,12 @@ def limits(raw):
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
-    require(isinstance(data, dict) and ("code" in data or "success" in data or "error" in data))
-    if "code" in data:
+    require(isinstance(data, dict))
+    try:
         code = data["code"]
+    except KeyError:
+        require("success" in data or "error" in data)
+    else:
         require(type(code) is int)
         if code not in (0, 200):
             refuse(code)
@@ -196,8 +210,10 @@ def limits(raw):
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
     require(success is True)
-    rows = data["data"]["limits"]
-    require(isinstance(rows, list) and len(rows) <= 32)
+    payload = data.get("data")
+    rows = payload.get("limits") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or len(rows) > 32:
+        raise QuotaError("The quota response must contain a data.limits list with at most 32 entries.")
     return rows
 
 
@@ -233,13 +249,11 @@ def readings(rows, now, *, summary=False, mapped=False):
         require(isinstance(kind, str))
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
-        unit = row["unit"]
-        require(type(unit) is int)
+        unit = row.get("unit")
+        # Only a weekly row may omit its count.
+        count = row.get("number", 1 if unit == 6 else None)
         period = None
-        if unit in (3, 6):
-            # Only a weekly row may omit its count.
-            count = row["number"] if unit == 3 else row.get("number", 1)
-            require(type(count) is int)
+        if type(unit) is int and type(count) is int:
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
             raise QuotaError(
@@ -251,7 +265,10 @@ def readings(rows, now, *, summary=False, mapped=False):
         if disabled is True:
             windows[period] = {"state": "disabled"}
             continue
-        require(disabled is False)
+        if disabled is not False:
+            raise QuotaError(
+                "Invalid disabled flag on a model quota. Check for true or false without quotes."
+            )
         used = row["percentage"]
         if type(used) is Real:
             used = number(used.text)
@@ -287,20 +304,15 @@ class Parser(argparse.ArgumentParser):
         )
 
 
-def _parser():
-    parser = Parser(
-        description=__doc__,
-        allow_abbrev=False,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
-    mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
-    return parser
-
-
-PARSER = _parser()
+PARSER = Parser(
+    description=__doc__,
+    allow_abbrev=False,
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+)
+PARSER.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
+mode = PARSER.add_mutually_exclusive_group()
+mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
+mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
 
 
 @lru_cache(maxsize=8)
@@ -355,7 +367,8 @@ def observe(argv):
                 else:
                     require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
                     try:
-                        raw = background(lambda: stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
+                        read = stdin.buffer.read
+                        raw = background(lambda: read(MAX_BYTES + 1)).result(timeout=10)
                     except FutureTimeout:
                         # An idle pipe must not hold the one-shot process open, as with --fetch.
                         problem = "No complete response arrived on stdin within 10 seconds."
@@ -413,6 +426,8 @@ def main(argv):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except socket.gaierror:
         reason = "Could not resolve api.z.ai. Check DNS settings and try again."
+    except http.client.RemoteDisconnected:
+        reason = "api.z.ai closed the connection before replying. Try again later."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):

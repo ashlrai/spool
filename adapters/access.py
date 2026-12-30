@@ -38,8 +38,9 @@ SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
                              if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
-# A link target can contain a separator that adds directories to a probe's PATH.
-SEARCH = tuple(dict.fromkeys(Path(p) for p in map(os.path.realpath, SEARCH) if os.pathsep not in p))
+# A link can lead to a network share or add directories to a probe's PATH.
+SEARCH = tuple(dict.fromkeys(Path(p) for p in map(os.path.realpath, SEARCH)
+                             if os.pathsep not in p and (not WINDOWS or re.match(r"[A-Za-z]:[\\/]", p))))
 PATH_LISTINGS = local()
 
 
@@ -69,7 +70,11 @@ def path_listings(names=None):
 
     def scan(parent):
         listed = set()
-        with os.scandir(parent) as files:
+        try:
+            directory = os.scandir(parent)
+        except (FileNotFoundError, NotADirectoryError):
+            return listed
+        with directory as files:
             for entry in files:
                 name = entry.name.casefold()
                 if wanted is None or name in wanted:
@@ -124,6 +129,8 @@ def executable(name):
     shims = (name + ".cmd", name + ".bat") if WINDOWS else ()
     for parent in SEARCH:
         listed = entries(parent) if entries else None
+        if listed is not None and not listed:
+            continue
         if listed is None or program in listed:
             candidate = parent / program
             # Path.is_file can raise on an unreadable PATH entry and end the search.
@@ -173,6 +180,7 @@ def environment(folder, status):
             elif key in os.environ:
                 value = os.environ[key]
                 require(re.match(r"[A-Za-z]:[\\/]", value))
+                require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(value)))
                 env[key] = value
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
@@ -182,10 +190,9 @@ def environment(folder, status):
 
 def run(exe, tool, args, folder, deadline):
     status_args = COMMANDS[tool][0]
-    group = status_args[0]
     status = args == status_args
-    allowed = (("--version",), ("--help",)) + (((group, "--help"),) if status_args[1:] else ())
-    require(status or args in allowed)
+    require(status or args in (("--version",), ("--help",)) or
+            (len(status_args) > 1 and args == (status_args[0], "--help")))
     until = min(deadline, time.monotonic() + (5 if status else 3))
     require(until > time.monotonic())
     env = environment(folder, status)
@@ -276,7 +283,7 @@ def classify(tool, code, text):
     require(code in (0, 1) and text)
     signed_in = code == 0
     # A trailing period alone cannot identify an account or login method.
-    detail = r"(?![\s.]*$)[^\r\n]{1,512}"
+    detail = r"(?![\s.]*$)[^\r\n\x00]{1,512}"
     if tool == "agy":
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"
@@ -298,7 +305,7 @@ def classify(tool, code, text):
         said, error = [], False
         for found in re.finditer(
                 rf"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with {detail})\.\r?$"
-                r"|(?i:\b(?:error|failed|denied|locked|could not|unable to|timed out)\b)", text):
+                r"|(?i:\b(?:error|failed|denied|not permitted|locked|could not|unable to|timed out)\b)", text):
             if found.group(1):
                 said.append(found.group(1))
             else:
@@ -326,7 +333,7 @@ def classify(tool, code, text):
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
             require(not re.search(r"\b(?:(?:logged|signed) (?:in|out)|(?:un)?authenticated|invalid|"
-                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|"
+                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|not permitted|"
                                   r"unavailable|timeout|locked|offline|unable)\b"
                                   r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
@@ -354,8 +361,11 @@ def advertised(text, usage, name):
         heading += "|setup:"
     if agy_root:
         heading += "|available subcommands:"
+    # Two spaces introduce a command description, which can also end in a colon.
+    next_heading = r"[ \t]+\S+(?: \S+)*:[ \t]*$"
     return bool(re.search(
-        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        rf"(?im)^(?:{heading})(?:\n(?!{next_heading})(?:[^\S\n].*)?)*\n"
+        rf"[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
     ))
 
@@ -448,13 +458,19 @@ if __name__ == "__main__":
             raise SystemExit(0)
         with suppress(BrokenPipeError):
             if sys.argv[invalid] in help_flags:
-                print(f"No programs were checked because argument {invalid} is a help flag. "
-                      "Use -h or --help alone, or remove the flag to check programs.", file=sys.stderr)
+                reason = "is a help flag. Use -h or --help alone, or remove the flag to check programs."
+            elif re.search(r"[\\/]", sys.argv[invalid]):
+                reason = ("looks like a path. Add the program's folder to PATH using an absolute path. "
+                          "Pass only the program name, such as codex.")
+            elif "," in sys.argv[invalid]:
+                reason = "contains a comma. Separate program names with spaces, as in access.py codex claude."
             else:
-                print(f"No programs were checked because argument {invalid} is not a valid program name. "
-                      "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",
-                      file=sys.stderr)
-            print(usage, file=sys.stderr)
+                reason = ("is not a valid program name. "
+                          "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.")
+            # With stderr missing, print(file=None) writes to stdout.
+            if sys.stderr is not None:
+                print(f"No programs were checked because argument {invalid} {reason}", file=sys.stderr)
+                print(usage, file=sys.stderr)
         raise SystemExit(2)
     try:
         print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)

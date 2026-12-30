@@ -76,6 +76,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke | Try it again, or cancel it |
 | A job that needs a file as it was | Try it again, cancel it, or see which file it is |
+| A job whose [sandbox](sandbox.md#what-spool-tries-first) does not start | Repair it, then try the job again, or cancel it |
 | A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |
 | A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |

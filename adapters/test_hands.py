@@ -13,7 +13,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, Steps
+from worker import COUNTS, Steps, filled
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -385,6 +385,23 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
         self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
 
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_acp_counts_tokens_with_and_without_a_trace(self):
+        agent = """
+import json, pathlib
+for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="end_turn")):
+    request = json.loads(input())
+    if request["method"] == "session/prompt":
+        pathlib.Path("new.py").write_text("x")
+        update = dict(sessionUpdate="usage_update", usage=dict(inputTokens=5, outputTokens=2))
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"""
+        for trace in ("0", "1"):
+            with self.subTest(trace):
+                code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
+                self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
+
     def test_the_trace_counts_tokens_without_a_final_newline(self):
         done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -397,6 +414,16 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
         used = [step["used"] for step in map(json.loads, done.stderr.splitlines()[:-1]) if "used" in step]
         self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
+
+    def test_a_claude_rate_limit_needs_no_result_text(self):
+        do = """
+limit = dict(status="rejected", rateLimitType="five_hour", resetsAt=1234)
+print(json.dumps(dict(type="rate_limit_event", rate_limit_info=limit)))
+print(json.dumps(dict(type="assistant", error="rate_limit", message=dict(content=[]))))
+print(json.dumps(dict(type="result", subtype="error_during_execution", is_error=True)))
+sys.exit(1)
+"""
+        self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
 
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
@@ -602,7 +629,8 @@ pathlib.Path('new.py').write_text('x')
         self.assertEqual((self.home / "older").read_text(), ".gitignore sum.py")
 
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
-        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2", "SPOOL_KEYS": "2"}
+        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2",
+                 "REDISCLI_AUTH": "hunter2", "npm_config__auth": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
         given["SPOOL_PROJECT"] = str(self.home / "other")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
@@ -627,8 +655,10 @@ pathlib.Path('new.py').write_text('x')
         self.assertNotIn("failed", lines[1])
 
     def test_a_setup_that_fails_or_hangs_never_starts_the_agent(self):
-        self.refused("setup failed", "--setup", "touch made.txt; exit 3")
-        self.refused("setup failed", "--setup", "no-such-program")
+        for code, setup in ((3, "touch made.txt; exit 3"), (127, "no-such-program"), (1, "echo private; echo private >&2; exit 1")):
+            with self.subTest(setup):
+                why = f"--setup exited with status {code}. Run the command directly in a project copy to see its output"
+                self.refused(why, "--setup", setup)
         hang = 'echo $$ > "$HOME/shell"; sleep 60 & echo $! > "$HOME/helper"; wait'
         # The whole call has a limit too.
         for limit in ("--setup-timeout", "--timeout"):
@@ -721,6 +751,10 @@ pathlib.Path('new.py').write_text('x')
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, "--shell needs --project with Claude Code or Codex\n"))
 
+    def test_an_empty_argument_keeps_the_option_before_it(self):
+        program = ["agent", "--prefix", "", "--model", "{model}", "--effort", "{effort}"]
+        self.assertEqual(filled(program, model="m"), ["agent", "--prefix", "", "--model", "m"])
+
     def test_project_subagents_are_disabled_only_when_requested(self):
         flags = {
             "claude": ["--disallowedTools", "Agent", "Task"],
@@ -754,6 +788,20 @@ pathlib.Path('new.py').write_text('x')
         done = self.start("pass", options=("--at=--all",))
         why = "--at needs a commit or branch without a leading dash\n"
         self.assertEqual((done.returncode, done.stderr), (1, why))
+        self.assertIsNone(self.seen)
+
+    def test_project_needs_an_existing_directory(self):
+        for path in (self.home / "missing", self.repo / "tool.py"):
+            with self.subTest(path):
+                done = self.start("pass", options=("--project", path))
+                self.assertEqual((done.returncode, done.stderr), (68, "--project needs an existing directory\n"))
+                self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+                self.assertIsNone(self.seen)
+
+    def test_at_reports_a_missing_commit_before_the_agent_starts(self):
+        done = self.start("pass", options=("--at", "HEAD~1"))
+        self.assertEqual((done.returncode, done.stderr), (68, "Git could not resolve --at to a commit in --project\n"))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
         self.assertIsNone(self.seen)
 
     def test_a_project_probe_rejects_a_range_of_commits(self):

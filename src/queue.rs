@@ -2026,6 +2026,12 @@ pub(crate) fn first_options(state: &Path, id: &str) -> Option<Vec<String>> {
     work::began_with(&Queue::new(state).get(id).ok()?)
 }
 
+/// Whether a job still has a place in line.
+pub(crate) fn in_line(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.waits())
+}
+
 /// A job that was queued for an answer waits for the person again.
 pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
     let queue = Queue::new(state);

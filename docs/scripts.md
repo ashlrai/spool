@@ -34,7 +34,8 @@ when you hand it in:
 spool queue add drafts/linear-eng-7.json --id linear-eng-7
 ```
 
-The same request gives the same draft again, never a second one.
+The same request gives the same draft again, never a second one. A draft from Linear or Jira
+changes with its task, and goes when that is closed, unless you changed the draft by hand.
 
 **Linear and Jira.** Open tasks with the label that you name. Without the last line it only
 lists the tasks:

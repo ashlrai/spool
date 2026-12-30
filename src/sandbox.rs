@@ -124,6 +124,9 @@ fn hosts(root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
 /// opens the probe first, so that it leaves nothing in another folder.
 /// Unix and nearly every container image have sh. Windows has cmd, but its
 /// container may run Linux.
+/// How the reason begins if it did not start. The inbox knows it by this.
+pub(crate) const BROKEN: &str = "the sandbox in check_inside does not work";
+
 const HARMLESS: &[&[&str]] = &[
     #[cfg(windows)]
     &["cmd", "/d", "/c", "if exist probe exit 7"],
@@ -201,7 +204,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         ended += &format!(" from {program:?}");
     }
     let message = format!(
-        "the sandbox in check_inside does not work, so nothing was checked: \
+        "{BROKEN}, so nothing was checked: \
          a test program should read a file in the check's folder, \
          write in that folder, \
          have a temp folder it can write in and \
@@ -238,5 +241,12 @@ mod tests {
         let found = hosts(&root, Some(&home));
         assert_eq!(found, there.map(|folder| root.join(folder)));
         assert_eq!(hosts(&root, None).len(), 3);
+    }
+
+    #[test]
+    fn the_docs_show_the_program_that_a_sandbox_has_to_run() {
+        let shown = HARMLESS.last().unwrap()[2];
+        let page = include_str!("../docs/sandbox.md");
+        assert!(page.contains(&format!("\nsh -c '{shown}'\n")));
     }
 }
