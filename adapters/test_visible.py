@@ -191,7 +191,7 @@ if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
     def test_opaque_child_under_transparent_ancestor_is_read(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
-function capture(order) {
+function capture(order, filter = "none") {
     let next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
@@ -203,7 +203,8 @@ function capture(order) {
     ];
     const nodes = order ? items : items.slice().reverse();
     const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
-    const getComputedStyle = el => ({visibility:"visible", opacity:"1", color:el.color});
+    const getComputedStyle = el => ({visibility:"visible", opacity:"1", color:el.color,
+        filter:el === root ? filter : "none"});
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
@@ -214,6 +215,8 @@ function capture(order) {
 const read = '[["Promotional credits","$5"]]';
 if (capture(true) !== read) process.exit(1);
 if (capture(false) !== read) process.exit(2);
+if (capture(false, "opacity(0)") !== "[]") process.exit(3);
+if (capture(true, "opacity(0.5)") !== read) process.exit(4);
 """
         self.node(harness, body)
 
@@ -638,6 +641,7 @@ if (capture({}) !== row) process.exit(1);
 if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
 if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "") process.exit(4);
+if (capture({filter:"grayscale(1) opacity(0%)"}) !== "") process.exit(5);
 """
         self.node(harness, body)
 

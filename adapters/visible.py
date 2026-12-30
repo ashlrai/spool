@@ -60,7 +60,8 @@ _PREAMBLE = r"""
             const style = getComputedStyle(p);
             if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
             if (p === el && invisible.get(p)) return true;
-            if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
+            if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
+                /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
             const fill = style.webkitTextFillColor || style.color;
             blank.set(p, !!fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
                 fill.endsWith(' / 0)')));
