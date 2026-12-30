@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
-import { expect, test, visit } from './app'
-import { beside, calm, demo, keeps, offered, stuck } from './demo'
+import { expect, test } from './app'
+import { beside, calm, demo as demoLoad, keeps, offered, stuck } from './demo'
 import { views } from '../src/model'
 import type { Snapshot } from '../src/types'
 
@@ -34,6 +34,20 @@ const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Lef
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
 
+// The same demo, without waiting for the load event first: the next step waits for what it needs anyway.
+const demo=async(page:Page,others?:Record<string,unknown>)=>{
+  const goto=page.goto.bind(page)
+  page.goto=(url,opts)=>goto(url,{...opts,waitUntil:'commit'})
+  try{await demoLoad(page,others)}finally{page.goto=goto}
+}
+// The same way as `visit` in app.ts, but the search button is pressed in the page, which skips the pointer checks that cost most of a visit.
+const visit=async(page:Page,name:string)=>{
+  const button=page.locator('button.railLink.command')
+  await button.waitFor()
+  await button.evaluate(e=>(e as HTMLElement).click())
+  await page.getByLabel('Search views, agents and jobs').fill(name)
+  await page.keyboard.press('Enter')
+}
 const press=(page:Page,name:string|RegExp)=>page.getByRole('button',{name}).first().click()
 const then=(name:string,next:string|RegExp)=>async(page:Page)=>{await visit(page,name);await press(page,next)}
 const dialog='dialog[open]'
@@ -103,7 +117,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
   for(const width of [1440,900]){
     // So tall that all of a view is in it.
     await page.setViewportSize({width,height:3200})
-    await (width===1440?demo(page,others[name]):page.reload())
+    await (width===1440?demo(page,others[name]):page.reload({waitUntil:'commit'}))
     await open(page)
     Object.assign(found,await measureView(page,part))
     if(pictures)for(const theme of ['light','dark']){
@@ -133,7 +147,7 @@ test('nothing is cut or touches in the least room there can be',async({page})=>{
   await page.setViewportSize({width:585,height:2600})
   const found:string[]=[]
   for(const [name,part,open] of all.filter(([name])=>['Home','Live','Queue','Changes','Everything','Usage','Analytics','Spend','Settings'].includes(name))){
-    await page.reload()
+    await page.reload({waitUntil:'commit'})
     await open(page)
     found.push(...Object.values(await measureView(page,part)).filter(b=>/cut|apart/.test(b.rule)&&!/\.tp/.test(b.where)).map(b=>`${name}: ${b.where} ${b.say}`))
   }
