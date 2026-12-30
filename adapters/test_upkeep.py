@@ -210,6 +210,10 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("Require this installed version from --check before --apply", text)
         self.assertIn("Require this target version from --check before --apply", text)
         self.assertIn("Native Claude Code release channel (default: latest)", text)
+        self.assertNotIn("app launches, or restarts", text)
+        self.assertIn("Use --check without --apply to preview updates.", text)
+        self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
+        self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
