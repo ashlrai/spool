@@ -152,13 +152,16 @@ def unique(pairs):
 
 @lru_cache(maxsize=32)
 def integer(text):
-    if len(text) > MAX_NUMBER_CHARS:
-        raise ValueError()
     return int(text)
 
 
 Real = namedtuple("Real", "text")
 cached_real = lru_cache(maxsize=32)(Real)
+
+
+def integer_token(text):
+    # An oversized reset still counts as a supplied time. Keep it out of the cache.
+    return integer(text) if len(text) <= MAX_NUMBER_CHARS else Real(text)
 
 
 def decimal_token(text):
@@ -180,7 +183,7 @@ def number(text):
 
 DECODER = json.JSONDecoder(
     object_pairs_hook=unique,
-    parse_int=integer,
+    parse_int=integer_token,
     parse_float=decimal_token,
     parse_constant=constant,
 )

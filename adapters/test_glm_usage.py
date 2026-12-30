@@ -378,6 +378,18 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(row), expected=unknown)
         self.invoke(envelope(row), "--map", "5h=short", reason="future reset")
 
+    def test_oversize_integer_reset_is_invalid_even_at_zero_usage(self):
+        row = dict(SHORT, percentage=0, nextResetTime=10 ** glm_usage.MAX_NUMBER_CHARS)
+        data = envelope(row)
+        short = {"remaining_bps": 10000, "reset_at": None}
+        self.invoke(data, expected={"5h": short})
+        self.invoke(
+            data,
+            "--summary",
+            expected={"5h": dict(short, state="reset_invalid"), "weekly": {"state": "missing"}},
+        )
+        self.invoke(data, "--fetch", "--map", "5h=short", reason="future reset")
+
     def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
         for reset in (
