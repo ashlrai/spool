@@ -933,13 +933,15 @@ print(commands[tuple(sys.argv[2:])])
         with (
             patch("grok.shutil.which", return_value=str(self.root / name)),
             patch("grok.local_command", return_value=b"grok 1.0.0"),
-            patch("grok.subprocess.Popen", side_effect=FileNotFoundError()),
+            patch("grok.subprocess.Popen") as spawn,
         ):
-            result = self.invoke(["inventory", "--usage"])
-        self.assertEqual(
-            (result["cli"], result["cli_version"], result["usage"]),
-            ("missing", None, "missing"),
-        )
+            for error in (FileNotFoundError(), NotADirectoryError()):
+                spawn.side_effect = error
+                result = self.invoke(["inventory", "--usage"])
+                self.assertEqual(
+                    (result["cli"], result["cli_version"], result["usage"]),
+                    ("missing", None, "missing"),
+                )
 
     def test_a_stalled_local_cli_is_reported_as_timeout(self):
         if grok.WINDOWS:
