@@ -1005,7 +1005,9 @@ impl<'a> Hub<'a> {
         Ok((number, url.into()))
     }
 
-    pub(super) fn repair_repo(&self, base: &str) -> Result<String> {
+    /// The repository for repairs that were tested at `base`, and where its branch is now. Others
+    /// merge while a repair is tested, so the branch may have moved on.
+    pub(super) fn repair_repo(&self, base: &str) -> Result<(String, String)> {
         let origin = self.text(&["git", "remote", "get-url", self.remote()], &[])?;
         let push = self.text(
             &["git", "remote", "get-url", "--push", "--all", self.remote()],
@@ -1015,8 +1017,9 @@ impl<'a> Hub<'a> {
             origin == push,
             "repair delivery needs one matching origin fetch and push URL"
         );
+        let tip = self.fetch(self.target())?.unwrap_or_default();
         ensure!(
-            self.fetch(self.target())?.as_deref() == Some(base),
+            tip == base || (!tip.is_empty() && self.within(base, &tip)?),
             "repair delivery needs the tested baseline at origin/{}",
             self.target()
         );
@@ -1026,7 +1029,7 @@ impl<'a> Hub<'a> {
             .as_str()
             .and_then(|url| url.split_once("://"))
             .context("missing repository URL")?;
-        Ok(repo.trim_end_matches('/').into())
+        Ok((repo.trim_end_matches('/').into(), tip))
     }
 
     /// Publish a tested change without updating any pull request or enabling merge.
