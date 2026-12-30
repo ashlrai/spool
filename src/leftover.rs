@@ -515,6 +515,10 @@ pub(crate) fn told(then: u64, now: u64) -> String {
 /// The same for a sentence that is kept. What is tomorrow now is today when somebody reads
 /// it then, so this names the day.
 pub(crate) fn named(then: u64, now: u64) -> String {
+    // A limit that never starts over has an end that no clock counts to.
+    if then >= FAR {
+        return "further notice".into();
+    }
     on_a_day(wall(then), wall(now))
 }
 

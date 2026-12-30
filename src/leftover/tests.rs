@@ -1189,6 +1189,7 @@ fn a_kept_sentence_names_the_day_on_which_something_ends() {
         // It is the same sentence an hour later.
         assert_eq!(on_a_day(then, now + HOUR), said);
     }
+    assert_eq!(named(u64::MAX, now), "further notice");
     for (text, said) in [
         ("1970-01-01", "January 1"),
         ("2027-12-31", "December 31"),
