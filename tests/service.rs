@@ -707,6 +707,52 @@ fn whoever_stops_the_queue_means_it() {
 }
 
 #[test]
+fn a_round_ends_after_the_call_that_runs_and_the_next_one_goes_on_with_the_job() {
+    let place = Place::new();
+    // The first answer does not pass the check. Each one waits until the test wants it.
+    executable(
+        &place.0.path().join("agents/helper"),
+        &HELPER
+            .replace(
+                "json.load(sys.stdin)",
+                "json.load(sys.stdin)\nturn = len(list(root.glob('call-*'))) + 1",
+            )
+            .replace(r#"(root / "started")"#, r#"(root / f"call-{turn}")"#)
+            .replace(
+                r#"(root / "hold").exists()"#,
+                r#"not (root / f"go-{turn}").exists()"#,
+            )
+            .replace(r#""fixed\n""#, r#""fixed\n" if turn > 1 else "worse\n""#),
+    );
+    let mission = fs::read(place.at("m.json")).unwrap();
+    let mut mission: Value = serde_json::from_slice(&mission).unwrap();
+    mission["attempts"] = json!(2);
+    fs::write(place.at("m.json"), mission.to_string()).unwrap();
+    place.json(&["queue", "add", "m.json", "--id", "job"]);
+    place.start("queue work --live --for-seconds 5");
+    let starts = || {
+        let row = &place.status()["commands"]["queue"];
+        row["starts"].as_u64().unwrap()
+    };
+    place.until("the first call", || place.at("call-1").exists());
+    let first = starts();
+    // By now the time of that round is over.
+    thread::sleep(Duration::from_secs(6));
+    fs::write(place.at("go-1"), "").unwrap();
+    place.until("the second call", || place.at("call-2").exists());
+    assert!(
+        starts() > first,
+        "all other places waited for the whole job"
+    );
+    let row = &place.status()["commands"]["queue"];
+    assert!(row["failed_at"].is_null(), "{row}");
+    fs::write(place.at("go-2"), "").unwrap();
+    place.until("the job", || place.job() == "verified");
+    assert!(!place.at("call-3").exists(), "it began anew");
+    place.end();
+}
+
+#[test]
 fn there_is_never_a_second_supervisor() {
     let place = Place::new();
     let start = |name| {
