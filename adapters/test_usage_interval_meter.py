@@ -66,6 +66,21 @@ class UsageIntervalMeterTests(unittest.TestCase):
             total("next", hours="0.5", minutes="1.5"),
         ])
 
+    def test_only_time_inside_a_period_counts(self):
+        periods = [
+            {"id": "a", "start": 60, "end": 120},
+            {"id": "b", "start": 180, "end": 300},
+            {"id": "c", "start": 300, "end": 330},
+        ]
+        records = [
+            event("w", "worker", "spool", 0, 360),
+            event("a", "attempt", "hosted", 120, 200),
+        ]
+        self.assertEqual(self.totals(records, periods), [
+            total("a", minutes="1"), total("b", minutes="2"), total("c", minutes="0.5"),
+        ])
+        self.assertEqual(self.totals([], periods), [])
+
     def test_owned_compute_and_tokens_add_nothing(self):
         records = [
             event("w", "worker", "customer_owned", 0, 60),
@@ -106,37 +121,45 @@ class UsageIntervalMeterTests(unittest.TestCase):
         ])
 
     def test_aggregate_seconds_before_converting_units(self):
-        parts = [event(str(i), "worker", "spool", i, i + 1) for i in range(60)]
-        whole = [event("w", "worker", "spool", 0, 60)]
-        self.assertEqual(self.totals(parts), self.totals(whole))
-        self.assertEqual(self.totals(parts), [total("first", minutes="1")])
+        parts = [event(f"w{i}", "worker", "spool", i, i + 1) for i in range(60)]
+        parts += [event(f"f{i}", "factory", "hosted_standby", i, i + 1) for i in range(36)]
+        whole = [
+            event("w", "worker", "spool", 0, 60),
+            event("f", "factory", "hosted_standby", 0, 36),
+        ]
+        expected = [total("first", hours="0.01", minutes="1")]
+        self.assertEqual(self.totals(parts), expected)
+        self.assertEqual(self.totals(whole), expected)
 
-    def assert_invalid(self, data):
+    def assert_invalid(self, data, reason):
         result = run(data)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
-        self.assertTrue(result.stderr.strip())
+        self.assertIn(reason, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
     def test_conflicting_duplicate_rejects_the_entire_batch(self):
         worker = event("w", "worker", "spool", 0, 60)
         changed = dict(worker, source="customer_owned")
-        self.assert_invalid({"periods": PERIODS, "records": [worker, changed]})
+        self.assert_invalid({"periods": PERIODS, "records": [worker, changed]}, "conflict")
 
     def test_malformed_input_exits_two_without_output(self):
         worker = event("w", "worker", "spool", 0, 60)
-        for data in (
-            "{", [], {}, {"periods": PERIODS, "records": {}},
-            {"periods": PERIODS, "records": [worker, {}]},
-            {"periods": PERIODS, "records": [dict(worker, start=False)]},
-            {"periods": PERIODS, "records": [dict(worker, end=-1)]},
-            {"periods": PERIODS, "records": [dict(worker, user_id="")]},
-            {"periods": PERIODS, "records": [dict(worker, source="unknown")]},
-            {"periods": [PERIODS[0], dict(PERIODS[1], start=3599)], "records": []},
-            {"periods": [PERIODS[0], dict(PERIODS[1], id="first")], "records": []},
+        for data, reason in (
+            ("{", "JSON"),
+            ([], "object"),
+            ({}, "periods"),
+            ({"periods": PERIODS, "records": {}}, "records"),
+            ({"periods": PERIODS, "records": [worker, {}]}, "event_id"),
+            ({"periods": PERIODS, "records": [dict(worker, start=False)]}, "start"),
+            ({"periods": PERIODS, "records": [dict(worker, end=-1)]}, "end"),
+            ({"periods": PERIODS, "records": [dict(worker, user_id="")]}, "user_id"),
+            ({"periods": PERIODS, "records": [dict(worker, source="unknown")]}, "source"),
+            ({"periods": [PERIODS[0], dict(PERIODS[1], start=3599)], "records": []}, "overlap"),
+            ({"periods": [PERIODS[0], dict(PERIODS[1], id="first")], "records": []}, "id"),
         ):
             with self.subTest(data=data):
-                self.assert_invalid(data)
+                self.assert_invalid(data, reason)
 
 
 if __name__ == "__main__":
