@@ -23,3 +23,5 @@ export async function handler(request) {
   })
   return json({holder: who.user.id, epoch: body.epoch})
 }
+
+export const POST = handler
