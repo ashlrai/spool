@@ -540,6 +540,9 @@ pub(super) fn why(reason: &str) -> String {
         "asks_again" => {
             "macOS asks once more what Spool may read, so install it when you can answer"
         }
+        "other_chip" => {
+            "The one you have is made for another chip, so run the install line from spoolsf.com again"
+        }
         "gh_required" => {
             "GitHub's command line proves where a release comes from, and it is missing. Get gh from cli.github.com, no sign-in needed"
         }
@@ -757,9 +760,17 @@ fn answer(on: Option<bool>, record: &Record, computers: &[Value]) -> String {
     if record.here().is_some_and(|place| place.state == "own") {
         return OWN.into();
     }
-    match record.checked_at {
-        0 => format!("Spool {VERSION} updates itself. It has not looked for a new version yet."),
-        at => format!("Everything is current. Checked {} ago.", ago(at)),
+    let this = record.here().map_or(VERSION, |place| &place.version);
+    let newer = |latest: &&String| number(latest) > number(this);
+    match (record.checked_at, record.latest.as_ref().filter(newer)) {
+        (0, _) => {
+            format!("Spool {VERSION} updates itself. It has not looked for a new version yet.")
+        }
+        // No pass has seen this program, or it would say what it waits for.
+        (_, Some(latest)) => {
+            format!("Spool {latest} is out, and this is {this}. Run spool upkeep self update.")
+        }
+        (at, None) => format!("Everything is current. Checked {} ago.", ago(at)),
     }
 }
 

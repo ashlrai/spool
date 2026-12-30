@@ -868,6 +868,33 @@ fn the_status_takes_what_a_person_did_since_the_last_look_for_done() {
 }
 
 #[test]
+fn a_program_that_a_newer_version_does_not_reach_is_not_called_current() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    let at = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    fs::create_dir_all(computer.record().parent().unwrap()).unwrap();
+    let answer = |places: Value| {
+        let record = json!({"version":1,"checked_at":at,"next_at":at + 3600,
+            "latest":newer(),"places":places});
+        fs::write(computer.record(), record.to_string()).unwrap();
+        let said = &computer.json(&tool, &["upkeep", "status"])["spool"];
+        said["answer"].as_str().unwrap().to_owned()
+    };
+    // An older Spool wrote nothing about one that is made for another chip.
+    let said = answer(json!({}));
+    let out = format!("Spool {} is out, and this is {OLD}.", newer());
+    assert!(said.starts_with(&out), "{said}");
+    let path = tool.to_str().unwrap();
+    let said = answer(json!({path:{"kind":"cli","version":OLD,"state":"manual",
+        "reason":"other_chip","to":newer()}}));
+    assert!(said.contains("made for another chip"), "{said}");
+    assert!(said.contains("install line"), "{said}");
+    // The one that just brought the next version is itself the old one.
+    let said = answer(json!({path:{"kind":"cli","version":newer(),"state":"current"}}));
+    assert!(said.starts_with("Everything is current"), "{said}");
+}
+
+#[test]
 fn what_waits_on_each_computer_is_known_without_anybody_asking() {
     let computer = Computer::new();
     let tool = computer.tool("home");

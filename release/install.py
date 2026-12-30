@@ -1095,8 +1095,8 @@ class Installer:
         if actual != old:
             # An interrupted journal write can leave no folder, but then
             # the destination never changed and needs nothing from it.
+            require(actual == pending["payload"] and exists(folder), "recovery_conflict")
             directory(folder)
-            require(actual == pending["payload"], "recovery_conflict")
             if self.kind == "desktop":
                 require(not in_use(path), "desktop_running")
             if old is None:
@@ -1333,6 +1333,8 @@ def here(kind, path, target):
             data = (path / "Contents/Info.plist").read_bytes()
             found = plistlib.loads(data)["CFBundleShortVersionString"]
             check_info(data, found)
+            # That file says nothing about the chip.
+            check_binary(path / "Contents/MacOS/spool-desktop", target)
         else:
             path = path.with_name("spool" + path.suffix) if kind == "desktop" else path
             check_binary(path, target)
@@ -1341,6 +1343,14 @@ def here(kind, path, target):
         version(found)
         return found
     return None
+
+
+def other_chip(kind, path, target):
+    """The version of a Spool here that is made for another chip of this system.
+
+    A Mac with an Apple chip runs what an Intel Mac left behind, and Windows for Arm does the same."""
+    chips = next((group for group in (MAC_CPU, WIN_CPU, DEB_ARCH) if target in group), ())
+    return next(filter(None, (here(kind, path, other) for other in chips if other != target)), None)
 
 
 def around(program):
@@ -1530,6 +1540,10 @@ class Keeper:
         for path, kind in self.places():
             found = here(kind, path, self.target)
             if found is None:
+                other = other_chip(kind, path, self.target)
+                if other and version(other) < version(current):
+                    places.append({"kind": kind, "version": other, "state": "manual", "reason": "other_chip",
+                                   "to": current, "behind": False, "known": False, "busy": False, "staged": False})
                 continue
             packaged = kind == "desktop" and self.target not in MAC_CPU
             app = Installer(self.home, kind, self.target, found, None if packaged else path)
@@ -1672,28 +1686,38 @@ class Keeper:
     def visit(self, kind, path, now):
         """Bring one program up to date, as far as nobody is in its way."""
         found = here(kind, path, self.target)
-        if found is None:
+        other = None if found else other_chip(kind, path, self.target)
+        if not found and not other:
             return None
+        old = self.data["places"].get(str(path), {})
+        row = {"kind": kind, "version": found or other}
+        brew = "Cellar" in path.parts
+        if brew or other:
+            # Homebrew replaces what it brought, and no release for this chip is an update of one for another.
+            self.plan(row, old, now)
+            reason = "homebrew" if brew else "other_chip"
+            return {**row, "state": "manual", "reason": reason} if "to" in row else {**row, "state": "current"}
         packaged = kind == "desktop" and self.target not in MAC_CPU
         app = Installer(self.home, kind, self.target, found, None if packaged else path)
-        old = self.data["places"].get(str(path), {})
-        row = {"kind": kind, "version": found}
-        if "Cellar" in path.parts:
-            # Homebrew replaces what it brought.
-            self.plan(row, old, now)
-            return {**row, "state": "manual", "reason": "homebrew"} if "to" in row else {**row, "state": "current"}
         try:
             if not packaged:
                 require(os.access(path.parent, os.W_OK)
                         and (os.name == "nt" or path.stat().st_uid == os.getuid()), "not_writable")
             tree(self.home, app.base, create=True)
             with exclusive(app.base / "lock"):
-                app.load()
-                if app.state["pending"]:
-                    app.recover()
-                    row["version"] = here(kind, path, self.target)
-                    if row["version"] is None:
-                        return None
+                try:
+                    app.load()
+                    if app.state["pending"]:
+                        app.recover()
+                        row["version"] = here(kind, path, self.target)
+                        if row["version"] is None:
+                            return None
+                except Stop as error:
+                    # A person put this file there since, or the record came from another computer. So it
+                    # is about nothing that is here, and this file is compared with its release anew.
+                    require(str(error) in ("other_computer", "recovery_conflict"), str(error))
+                    app.record.unlink()
+                    app = Installer(self.home, kind, self.target, found, None if packaged else path)
                 self.sweep(app)
                 self.plan(row, old, now)
                 return self.renew(app, path, row, old, now)
