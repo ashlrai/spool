@@ -1541,7 +1541,7 @@ def mac_policy(install, cwd, *, allow_disabled=False):
             parent.st_uid in {0, os.getuid()}
             and not parent.st_mode & 0o002
             and os.access(app.parent, os.W_OK)
-            and not (app / "Contents/_MASReceipt").exists(),
+            and not os.path.lexists(app / "Contents/_MASReceipt"),
             "managed_installation",
         )
         require(

@@ -327,6 +327,21 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual((applied["state"], applied["detail"]), ("blocked", "updates_disabled"))
         update.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_dangling_app_store_receipt_blocks_updates_without_checking_its_target(self):
+        app = self.bundle(u.MAC_APPS / "Claude.app", "claude-desktop", "19.1.0")
+        app.parent.chmod(0o755)
+        app.chmod(0o755)
+        (app / "Contents/_MASReceipt").symlink_to(self.root / "PRIVATE")
+        install = u.mac_app("claude-desktop")
+        with (
+            patch.object(u, "command", return_value=b"Enrolled via DEP: No\nMDM enrollment: No"),
+            patch.object(Path, "exists", autospec=True, side_effect=Path.exists) as check,
+            self.assertRaisesRegex(u.Refusal, "managed_installation"),
+        ):
+            u.mac_policy(install, self.root)
+        check.assert_not_called()
+
     def test_claude_release_version_is_read_to_end(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
