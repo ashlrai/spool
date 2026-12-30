@@ -867,23 +867,30 @@ mod tests {
         assert_eq!(tracker.view(), None);
     }
 
+    fn check_poll(
+        tracker: &mut Tracker,
+        watch: &mut Watch,
+        answer: Result<BTreeMap<u64, Found>>,
+        seconds: u64,
+    ) -> usize {
+        watch.next = None;
+        let delay = Duration::from_secs(seconds);
+        let before = Instant::now();
+        look(tracker, watch, || answer);
+        let after = Instant::now();
+        let next = watch.next.unwrap();
+        assert!(
+            (before + delay..=after + delay).contains(&next),
+            "expected {delay:?}, got {:?}",
+            next - before
+        );
+        watch.found.len()
+    }
+
     #[test]
     fn failed_or_empty_issue_polls_look_again_sooner() {
         let (mut tracker, mut watch) = (Tracker::default(), Watch::default());
-        let mut poll = |answer, seconds| {
-            watch.next = None;
-            let delay = Duration::from_secs(seconds);
-            let before = Instant::now();
-            look(&mut tracker, &mut watch, || answer);
-            let after = Instant::now();
-            let next = watch.next.unwrap();
-            assert!(
-                (before + delay..=after + delay).contains(&next),
-                "expected {delay:?}, got {:?}",
-                next - before
-            );
-            watch.found.len()
-        };
+        let mut poll = |answer, seconds| check_poll(&mut tracker, &mut watch, answer, seconds);
         let failed = || Err(anyhow::anyhow!("No answer."));
         for seconds in [30, 60, 120, 240, 480, 600, 600] {
             poll(failed(), seconds);
@@ -895,6 +902,48 @@ mod tests {
         let found = listed(page().to_string().as_bytes(), "agent ready");
         assert_eq!(poll(found, 600), 1);
         assert_eq!(poll(failed(), 30), 0);
+    }
+
+    #[test]
+    fn unavailable_issue_lists_look_again_sooner() {
+        let mut tracker = Tracker::default();
+        let poll = |tracker: &mut Tracker, nodes: Value, seconds| {
+            let page = json!({"data":{"repository":{"issues":{"nodes":nodes}}}});
+            let found = listed(page.to_string().as_bytes(), "agent ready").unwrap();
+            let count = found.len();
+            let mut watch = Watch::default();
+            assert_eq!(check_poll(tracker, &mut watch, Ok(found), seconds), count);
+            watch.found
+        };
+        let mut doubtful = listed_issue(11, "Round the sums");
+        doubtful["timelineItems"]["nodes"] = json!([]);
+        poll(&mut tracker, json!([doubtful]), 60);
+
+        let mut issue = listed_issue(12, "An empty list fails");
+        let approved = poll(&mut tracker, json!([issue]), 600);
+        tracker.issues.entry(12).or_default().text = digest(approved[&12].text.as_bytes());
+        for (state, seconds) in [
+            (State::Overtaken, 600),
+            (State::Refused, 60),
+            (State::Landed, 60),
+        ] {
+            tracker.issues.entry(12).or_default().state = Some(state);
+            poll(&mut tracker, json!([issue]), seconds);
+        }
+        poll(&mut tracker, json!([doubtful, issue]), 60);
+        let mut edited = issue.clone();
+        edited["bodyText"] = json!("Another case.");
+        poll(&mut tracker, json!([edited]), 600);
+        poll(&mut tracker, json!([doubtful, edited]), 600);
+
+        issue["comments"]["nodes"] = json!([{"createdAt":"2099-01-01T00:00:00Z",
+            "bodyText":"Taking this."}]);
+        tracker.issues.entry(12).or_default().state = Some(State::Writing);
+        poll(&mut tracker, json!([issue]), 600);
+        tracker.issues.clear();
+        poll(&mut tracker, json!([issue]), 60);
+        issue["comments"]["nodes"][0]["createdAt"] = json!("2024-01-01T00:00:00Z");
+        poll(&mut tracker, json!([issue]), 600);
     }
 
     #[test]
