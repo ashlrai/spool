@@ -1,4 +1,5 @@
 import {planById} from '../../lib/pricing.mjs'
+// The billing view of a plan omits hosted_factory.
 import pricing from '../../pricing.json' with {type: 'json'}
 import {json, route} from './device.mjs'
 import {ownedFactory} from './state.mjs'
@@ -6,7 +7,8 @@ import {ownedFactory} from './state.mjs'
 function withinGrace(untilAt) {
   const until = Number(untilAt)
   const grace = Number(process.env.SPOOL_PAST_DUE_GRACE_SECONDS ?? 259200)
-  return Number.isSafeInteger(grace) && grace >= 0 && until > 0 && until > Math.floor(Date.now() / 1000) - grace
+  if (!Number.isSafeInteger(grace) || grace < 0) return false
+  return until > 0 && until > Math.floor(Date.now() / 1000) - grace
 }
 
 export const POST = route('POST', async ({user: {user_id}, store, body: {factory_id, epoch}}) => {

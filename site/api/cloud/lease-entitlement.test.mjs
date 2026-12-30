@@ -46,3 +46,48 @@ test('a local factory can link, but taking and renewing its lease require an eli
   assert.deepEqual(await claim(2), denied)
   assert.deepEqual(await store.lease(user_id, factory_id), first)
 })
+
+test('only eligible hosted plans qualify, including trials and active Pay as you go', async () => {
+  const store = await linked()
+  for (const [plan, status] of [['local', 'active'], ['local', 'past_due'], ['unknown', 'active'], ['pro', 'paused']]) {
+    await store.saveEntitlement({user_id, plan, status, until_at: Math.floor(Date.now() / 1000) + 60})
+    assert.deepEqual(await claim(1), denied, plan + ' ' + status)
+  }
+  assert.equal(await store.lease(user_id, factory_id), null)
+
+  await store.saveEntitlement({user_id, plan: 'team', status: 'trialing'})
+  assert.deepEqual(await claim(1), [200, {holder: user_id, epoch: 1}])
+  await store.saveEntitlement({user_id, plan: 'payg', status: 'active'})
+  assert.deepEqual(await claim(2), [200, {holder: user_id, epoch: 2}])
+})
+
+test('a past-due lease requires a known date strictly inside the grace period', async t => {
+  const store = await linked()
+  const now = 1_800_000_000
+  t.mock.method(Date, 'now', () => now * 1000)
+  const previous = process.env.SPOOL_PAST_DUE_GRACE_SECONDS
+  t.after(() => {
+    if (previous === undefined) delete process.env.SPOOL_PAST_DUE_GRACE_SECONDS
+    else process.env.SPOOL_PAST_DUE_GRACE_SECONDS = previous
+  })
+  const expired = [403, {error: 'past_due'}]
+  async function pastDue(epoch, until_at) {
+    await store.saveEntitlement({user_id, plan: 'pro', status: 'past_due', until_at})
+    return claim(epoch)
+  }
+
+  delete process.env.SPOOL_PAST_DUE_GRACE_SECONDS
+  assert.deepEqual(await pastDue(1, now - 259200), expired)
+  assert.deepEqual(await pastDue(1, String(now - 259199)), [200, {holder: user_id, epoch: 1}])
+
+  process.env.SPOOL_PAST_DUE_GRACE_SECONDS = '60'
+  assert.deepEqual(await pastDue(2, now - 60), expired)
+  assert.deepEqual(await pastDue(2, now - 59), [200, {holder: user_id, epoch: 2}])
+
+  process.env.SPOOL_PAST_DUE_GRACE_SECONDS = '0'
+  assert.deepEqual(await pastDue(3, now), expired)
+  // Zero means the date is unknown, even if the grace period reaches back before 1970.
+  process.env.SPOOL_PAST_DUE_GRACE_SECONDS = String(now + 1)
+  assert.deepEqual(await pastDue(3, 0), expired)
+  assert.equal((await store.lease(user_id, factory_id)).epoch, 2)
+})
