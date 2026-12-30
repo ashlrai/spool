@@ -3107,6 +3107,35 @@ fn a_deleted_test_file_is_replaced_by_the_one_the_command_runs() {
     assert!(files.contains_key("check.py"), "{files:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_among_the_files_of_one_area_keeps_only_that_one_waiting() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    std::os::unix::fs::symlink("code_.py", app.join("link.py")).unwrap();
+    fs::write(app.join("latin.py"), b"# caf\xe9\n").unwrap();
+    f.commit("Files of every kind");
+    let area = |id: &str, code: &str, read: &[&str]| json!({"id":id,"files":[code],"tests":["check.py"],"read":read,"test":[PYTHON,"-B","check.py"]});
+    f.program(json!({"areas":[area("link", "link.py", &[]), area("reads", "whole.py", &["link.py"]),
+        area("text", "whole.py", &["latin.py", "gone.py"]), area("mean", "code_.py", &["gone.py"])]}));
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("area link waits for link.py as a regular file"),
+        "{err}"
+    );
+    assert_eq!(
+        f.json(&["improve", "status"])["areas"],
+        json!([{"id":"link","missing":"link.py as a regular file"},
+            {"id":"reads","missing":"link.py as a regular file"},
+            {"id":"text","missing":"latin.py as UTF-8 text"}])
+    );
+    f.json(&["queue", "work", "--live"]);
+    f.turns(1);
+    assert_eq!(f.pass()["landed"], 1);
+}
+
 #[test]
 fn a_change_that_came_to_nothing_always_keeps_a_reason() {
     let f = Factory::new();
@@ -3433,6 +3462,82 @@ fn a_kept_loop_ends_once_nobody_holds_its_input() {
     let out = kept.wait_with_output().unwrap();
     let done: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(done["status"], "stopped");
+}
+
+#[test]
+fn an_idea_that_was_taken_right_before_a_kill_is_asked_for_once() {
+    let f = Factory::new();
+    f.pass();
+    f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
+    let ideas = f.root().join(".spool/improve/main/ideas");
+    let note = fs::read_dir(&ideas)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let text = fs::read(&note).unwrap();
+    f.pass();
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
+    // It is in the loop's record, and its file was not removed yet.
+    fs::write(&note, text).unwrap();
+    f.pass();
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
+    assert!(!note.exists());
+}
+
+/// The loop writes a change down before its job is in the queue. A kill in between leaves this.
+#[test]
+fn what_never_got_into_the_queue_is_asked_for_again_with_its_words() {
+    let judges = json!({"text":"Skip rows that are None.","judge":true});
+    let persons = json!({"text":"Skip rows that are None.","at":1,"judge":false});
+    for idea in [Some(persons), Some(judges), None] {
+        let f = Factory::new();
+        let first = f.pass();
+        assert_eq!(first["granted_units"], 2);
+        f.remember(|progress| {
+            if let Some(idea) = &idea {
+                progress["log"][0]["angle"] = json!("idea");
+                progress["log"][0]["idea"] = idea.clone();
+            }
+        });
+        let jobs = f.root().join(".spool/queue/jobs");
+        fs::remove_dir_all(jobs.join("improve-main-mean-1")).unwrap();
+        let done = f.pass();
+        assert_eq!(
+            (&done["nothing"], &done["granted_units"]),
+            (&json!(0), &json!(2))
+        );
+        assert_eq!(done["open"].as_array().unwrap().len(), 1, "{done}");
+        f.json(&["queue", "work", "--live"]);
+        let asked = f.asked(false);
+        let goal = asked[0]["goal"].as_str().unwrap();
+        assert!(!goal.contains("came to nothing"), "{goal}");
+        match idea {
+            Some(_) => assert!(goal.contains("Skip rows that are None."), "{goal}"),
+            // The first question again.
+            None => assert!(goal.contains("Find one real defect"), "{goal}"),
+        }
+    }
+}
+
+#[test]
+fn an_idea_that_is_still_being_written_is_left_alone_and_does_not_wait() {
+    let f = Factory::new();
+    let ideas = f.root().join(".spool/improve/main/ideas");
+    fs::create_dir_all(&ideas).unwrap();
+    // The command gives it its name last. One that was killed never does.
+    fs::write(ideas.join(".tmpA1b2C3"), r#"["mean","Skip rows."]"#).unwrap();
+    fs::write(ideas.join(".tmpD4e5F6"), r#"["mean","Sk"#).unwrap();
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 0);
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("unreadable idea"), "{err}");
+    assert!(ideas.join(".tmpA1b2C3").exists());
+    f.json(&["queue", "work", "--live"]);
+    let goal = f.asked(false)[0]["goal"].to_string();
+    assert!(!goal.contains("Skip rows."), "{goal}");
 }
 
 #[test]

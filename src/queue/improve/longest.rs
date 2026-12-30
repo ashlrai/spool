@@ -143,6 +143,14 @@ impl Longest {
         }
     }
 
+    /// Nobody got that job.
+    pub fn again(&mut self, job: &str) {
+        let own = |t: &&mut Try| t.job.as_deref() == Some(job);
+        if let Some(t) = self.tries.iter_mut().find(own) {
+            t.job = None;
+        }
+    }
+
     /// See how the changes went, and what the parts take since.
     fn learn(&mut self, log: &[Change], way: &Value, at: u64) {
         self.tries.retain(|t| at < t.at + FORGET);
