@@ -664,6 +664,11 @@ class StorageTests(unittest.TestCase):
         report = self.sweep("--free", "all")
         self.assertEqual(report["refused"], {"~": "holds a whole home folder, list a smaller folder instead"})
 
+    def test_a_cache_root_that_is_a_file_says_to_list_a_folder(self):
+        self.given["CACHES"] = [str(self.precious)]
+        report = self.sweep("--free", "all")
+        self.assertEqual(report["refused"], {str(self.precious): "is not a folder, list a folder instead"})
+
     @unittest.skipUnless(POSIX, "links")
     def test_builds_behind_a_link_are_not_those_of_a_check_cache(self):
         (self.root / "clones/app").mkdir(parents=True)
