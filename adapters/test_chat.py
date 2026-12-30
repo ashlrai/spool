@@ -298,6 +298,18 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
         self.assertEqual(bot.after, 3)
 
+    def test_discord_asks_who_it_is_once_while_it_cannot_open_the_chat(self):
+        wire, on = through((200, dict(id="1")), (200, dict(username="spool")), (403, {}),
+                           (403, {}), (200, dict(id="55")))
+        bot = chat.Discord(DISCORD)
+        with on, patch.object(chat, "say"):
+            for _ in range(2):
+                self.trouble("cannot_reach_you", bot.open)
+            self.assertEqual(bot.open()["chat"], "55")
+        self.assertEqual([row[2] for row in wire.sent],
+                         ["/api/v10/applications/@me", "/api/v10/users/@me"]
+                         + ["/api/v10/users/@me/channels"] * 3)
+
     def test_discord_converts_each_snowflake_once(self):
         now = int(time.time())
         snow = ((now * 1000 - chat.Discord.epoch) << 22)

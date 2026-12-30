@@ -274,6 +274,8 @@ class Discord:
         if not isinstance(self.person, str) or not re.fullmatch(r"[0-9]{16,20}", self.person):
             raise Trouble("bad_person")
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
+        # Opening is tried again until it works. These answers stay the same.
+        self.once = lru_cache(maxsize=2)(lambda path: self.api("GET", path))
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
         self.after = int(setup.get("cursor") or recent)
 
@@ -296,10 +298,10 @@ class Discord:
         return text
 
     def open(self):
-        app = self.api("GET", "/applications/@me")
+        app = self.once("/applications/@me")
         say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
             dict(client_id=app["id"], scope="bot", permissions=0)))
-        me = self.api("GET", "/users/@me")
+        me = self.once("/users/@me")
         self.room = self.channel(
             self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
         )
