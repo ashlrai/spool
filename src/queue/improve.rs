@@ -9,6 +9,7 @@
 //! Your checkout is never touched. Nothing leaves your computer unless the
 //! program says `ship`, and then nobody is asked again. With `issues` it also
 //! looks up on GitHub what people ask for.
+mod areas;
 mod cloud;
 mod issues;
 mod longest;
@@ -794,6 +795,10 @@ struct Round<'a> {
     q: &'a Queue<'a>,
     pool: &'a Pool,
     program: Program,
+    /// Areas as the program listed them, before missing files are repaired.
+    listed: Vec<Area>,
+    /// The commit whose files `program.areas` was fitted to.
+    fitted: String,
     tree: Tree,
     dir: PathBuf,
     progress: Progress,
@@ -873,7 +878,19 @@ impl Round<'_> {
         Ok((idle.values().sum::<u64>() as usize).saturating_sub(waits.count()))
     }
 
+    /// Fit listed areas to the files this commit still has.
+    fn fit(&mut self) -> Result<()> {
+        let head = self.tree.head()?;
+        if self.fitted == head {
+            return Ok(());
+        }
+        self.program.areas = areas::fit(&self.listed, &self.tree)?;
+        self.fitted = head;
+        Ok(())
+    }
+
     fn next(&mut self) -> Result<Option<Next>> {
+        self.fit()?;
         // What only waits to land keeps nobody busy.
         let out = |c: &&Change| matches!(c.state, State::Writing | State::Judging);
         let out = self.progress.log.iter().filter(out).count();
@@ -2344,6 +2361,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
     tree.follow(&repo)?;
+    let listed = program.areas.clone();
     let mut p = Round {
         q: &queue,
         pool,
@@ -2351,10 +2369,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         progress,
         dir,
         program,
+        listed,
+        fitted: String::new(),
         flight: None,
         grounded: None,
         others: Default::default(),
     };
+    p.fit()?;
     p.progress.trials.follow(p.program.trial);
     if opts.plan {
         // It asks nobody, and it still says what would stop the loop at once.
