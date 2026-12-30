@@ -944,6 +944,19 @@ class UpdateTests(unittest.TestCase):
             builder.assert_not_called()
         self.assertEqual(updater.fetch.call_count, 6)
 
+    def test_repeated_staging_writes_one_receipt_and_checks_every_proof(self):
+        with patch.object(updater, "write", wraps=updater.write) as saved:
+            first = self.app().run("stage", self.tag)
+            for _ in range(19):
+                self.assertEqual(self.app().run("stage", self.tag), first)
+            self.assertEqual(saved.call_count, 1)
+            self.assertEqual(sum(c[1:3] == ("attestation", "verify") for c in self.calls), 20)
+            self.bad_subject = True
+            with self.assertRaisesRegex(updater.Stop, "subject_mismatch"):
+                self.app().run("stage", self.tag)
+            self.assertEqual(saved.call_count, 1)
+        self.assertEqual(self.app().run("status", None)["path"], first["path"])
+
     def test_cached_bytes_are_reverified_before_install(self):
         stage = self.app().run("stage", None)
         self.assertFalse(self.app().destination.exists())

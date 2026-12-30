@@ -966,8 +966,9 @@ class Installer:
                 inspect_package(asset, self.target, row["tag"][1:])
             require(digest(asset) == row["asset"], "digest_mismatch")
             sync_dir(asset.parent)
-            self.save(staged=row)
-            self.discard(old)
+            if fresh:
+                self.save(staged=row)
+                self.discard(old)
         finally:
             if self.state["staged"] != row:
                 shutil.rmtree(asset.parent, ignore_errors=True)
