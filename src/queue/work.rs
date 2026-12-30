@@ -797,10 +797,14 @@ struct Checks {
 impl Checks {
     /// Whoever nobody could take without a worker that this round sees ready again is
     /// looked at anew. Returns those that the round has already passed by.
-    fn wake(&mut self, passed: &mut Vec<Entry>) -> Vec<Entry> {
-        self.blocked
-            .retain(|_, wait| !health::back(&wait.away, &self.live));
-        let still = |e: &Entry| self.blocked.contains_key(&e.id);
+    fn wake(&mut self, checked: &Map<Wait>, passed: &mut Vec<Entry>) -> Vec<Entry> {
+        let back = |away: &BTreeSet<String>| health::back(away, &self.live);
+        self.blocked.retain(|_, wait| !back(&wait.away));
+        let paused = |e: &Entry| {
+            let wait = checked.get(&e.id);
+            e.status == Status::Paused && wait.is_some_and(|wait| !back(&wait.away))
+        };
+        let still = |e: &Entry| self.blocked.contains_key(&e.id) || paused(e);
         let (rest, woken) = std::mem::take(passed).into_iter().partition(still);
         *passed = rest;
         woken
@@ -909,6 +913,8 @@ impl Blocked {
 struct Wait {
     ledger: String,
     until: u64,
+    /// Who was signed out or out of reach when nobody could go on with it.
+    away: BTreeSet<String>,
 }
 
 impl Wait {
@@ -925,6 +931,7 @@ impl Wait {
         Self {
             ledger: fingerprint.into(),
             until,
+            away: BTreeSet::new(),
         }
     }
 }
@@ -1468,16 +1475,14 @@ fn consume(
     let places = |pool: &Pool| pool.groups.values().map(|group| group.slots as usize).sum();
     let most = |pool: &Pool| opts.jobs.map_or_else(|| places(pool), usize::from);
     let most_now = Cell::new(most(pool));
-    // A job that is only checked needs no agent. If as many of them wait here as agents
-    // work, this computer is what holds up the rest, and more answers would not help.
+    // A job that is only checked needs no agent, and one that waits for a busy agent has
+    // none. If as many of them are here as agents work, more answers would not help.
     // Who asks for one at a time wants each to know how the last one went.
     let room = |active: &[Slot]| {
         let most = most_now.get();
         let all = if opts.jobs == Some(1) { 1 } else { 2 * most };
-        let checking = queue.checking.lock().expect("runs between calls");
-        let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
-        let checked = active.iter().filter(checked).count();
-        most.saturating_sub(active.len() - checked)
+        let works = |slot: &&Slot| queue.has_agent(&slot.entry.run);
+        most.saturating_sub(active.iter().filter(works).count())
             .min(all.saturating_sub(active.len()))
     };
     // One that finds it full is noticed a moment later.
@@ -1530,6 +1535,12 @@ fn consume(
                         for id in std::mem::take(&mut waiting_for_peer) {
                             paused.remove(&id);
                         }
+                    }
+                    if receipt.status == Status::Paused
+                        && let Some(wait) = checked.get_mut(&receipt.id)
+                        && let Some(rec) = queue.record(&receipt)
+                    {
+                        wait.away = rec.away();
                     }
                     match receipt.status {
                         // A revoked handback can resume a checkpoint in this shift.
@@ -1931,10 +1942,13 @@ fn consume(
                             continue;
                         }
                         if e.status == Status::Paused
-                            && checked
-                                .get(&e.id)
-                                .is_some_and(|wait| wait.ledger == actual && at < wait.until)
+                            && checked.get(&e.id).is_some_and(|wait| {
+                                wait.ledger == actual
+                                    && at < wait.until
+                                    && !health::back(&wait.away, &cache.live)
+                            })
                         {
+                            passed.push(e);
                             continue;
                         }
                         cache.blocked.remove(&e.id);
@@ -1958,7 +1972,7 @@ fn consume(
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.
-                        let woken = cache.wake(&mut passed);
+                        let woken = cache.wake(&checked, &mut passed);
                         let task = if woken.is_empty() {
                             task
                         } else {
@@ -2129,7 +2143,9 @@ mod tests {
         assert!(rejected.is_none());
         assert_eq!(queue.stop_generation()?, after);
         assert_eq!(queue.stop_request()?, Some(stop));
-        assert!(!queue.consumer_active()?);
+        assert!(crate::store::soon(|| {
+            queue.consumer_active().is_ok_and(|active| !active)
+        }));
         drop(preference);
 
         // A person may still explicitly start a new shift after that stop.

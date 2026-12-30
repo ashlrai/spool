@@ -1495,6 +1495,9 @@ test('every page fits a small and a large phone in light and dark, whatever it h
       await page.evaluate(()=>localStorage.clear())
       await paired(page,some.address,full)
       await tab(page,'Inbox')
+      // Nobody works on the queue, which stops everything. The question with the long name comes after it.
+      await expect(asks(page)).toHaveText('Start the agents?')
+      await page.getByRole('main',{name:'Inbox'}).getByRole('button',{name:/Put back a file/}).click()
       await expect(asks(page)).toHaveText(/^Put back a file that “.+” needs\.$/)
       await fits(page,'inbox',scheme)
       await tab(page,'Home')
