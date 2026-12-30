@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
+fn git(cwd: &Path, home: &str, args: &[&str], input: &[u8]) -> Result<Output> {
     // The snapshot contains exact bytes. Keep line endings independent
     // of Git's platform defaults even when the caller runs on Windows.
     let mut argv = vec![
@@ -19,7 +19,7 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
         "--no-pager".into(),
         // A repository around the temporary directory must not add its
         // config, attributes or filter commands.
-        "--git-dir=/dev/null".into(),
+        format!("--git-dir={home}"),
         "-c".into(),
         "core.autocrlf=false".into(),
         // The user's own attributes file must not change the patch either.
@@ -39,6 +39,12 @@ fn room(files: &Map<String>) -> bool {
 /// A later snapshot may add a file. It may not drop one, leave the folder, or
 /// grow past the same 2 MiB that a mission may hold.
 pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
+    diff_for(before, after, false)
+}
+
+/// The same for a repository that names what it keeps with `sha256`. Git finds there what a
+/// change began from only by such a name.
+pub(crate) fn diff_for(before: &Map<String>, after: &Map<String>, sha256: bool) -> Result<Vec<u8>> {
     ensure!(before != after, "no change to export");
     ensure!(
         before
@@ -67,10 +73,20 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
     fs::create_dir_all(&next)?;
     materialize(&base, before)?;
     materialize(&next, after)?;
+    // An empty repository of its own tells Git how to name them.
+    let (home, from_base) = if sha256 {
+        let new = "init --quiet --bare --template= --object-format=sha256 names";
+        let made = git(&root, "names", &new.split(' ').collect::<Vec<_>>(), &[])?;
+        ensure!(made.success, "Git cannot name files with SHA-256");
+        ("names", "../names")
+    } else {
+        ("/dev/null", "/dev/null")
+    };
     // The directory names supply exactly one a/ or b/ prefix. Let Git quote
     // filenames itself so even tabs and newlines survive git apply.
     let patch = git(
         &root,
+        home,
         &[
             "diff",
             "--no-index",
@@ -93,7 +109,12 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
     );
     // Round-trip the entire diff before writing even the first hunk. A valid
     // but incomplete patch would pass a syntax or applicability check alone.
-    let applied = git(&base, &["apply", "--whitespace=nowarn", "-"], &patch.stdout)?;
+    let applied = git(
+        &base,
+        from_base,
+        &["apply", "--whitespace=nowarn", "-"],
+        &patch.stdout,
+    )?;
     ensure!(
         applied.success && tree_hash(&base)? == expected,
         "patch did not reproduce the verified result"
