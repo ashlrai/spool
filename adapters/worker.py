@@ -2178,9 +2178,9 @@ def project_copy(args, request, room, agent_env):
         # stay off, including a filter an include would bring in.
         flags = [*trusted, "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
                  "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"]
-        listed = subprocess.run(
-            ["git", "-C", str(where), *flags, "config", "--name-only", "--get-regexp", r"^filter\."],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        command = ["git", "-C", str(where)]
+        quiet = dict(env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        listed = subprocess.run([*command, *flags, "config", "--name-only", "--get-regexp", r"^filter\."], **quiet)
         if listed.returncode == 0:
             drivers = set()
             for line in listed.stdout.splitlines():
@@ -2191,9 +2191,7 @@ def project_copy(args, request, room, agent_env):
                 for key in ("clean", "smudge", "process"):
                     flags += ["-c", f"filter.{driver}.{key}="]
                 flags += ["-c", f"filter.{driver}.required=false"]
-        done = subprocess.run(
-            ["git", "-C", str(where), *flags, *words],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        done = subprocess.run([*command, *flags, *words], check=True, **quiet)
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
     try:
