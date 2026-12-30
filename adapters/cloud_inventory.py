@@ -413,6 +413,9 @@ def report():
 
 
 def write_report(data):
+    message = "cloud inventory could not write its report; run it again with an open stdout"
+    if sys.stdout is None:
+        sys.exit(message)
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
@@ -425,7 +428,7 @@ def write_report(data):
         os.dup2(devnull, sys.stdout.fileno())
         if devnull != sys.stdout.fileno():
             os.close(devnull)
-        sys.exit("cloud inventory could not write its report; run it again with an open stdout")
+        sys.exit(message)
 
 
 if __name__ == "__main__":

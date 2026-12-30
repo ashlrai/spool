@@ -1,6 +1,7 @@
 """Offline GLM checks with synthetic quota envelopes and a mocked TLS client."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from fractions import Fraction
 import io
 import json
 import os
@@ -598,8 +599,16 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
 
+    def test_decimal_percentages_do_not_build_fractions(self):
+        fraction = self.mock("fractions.Fraction.__new__", wraps=Fraction.__new__)
+        for used in range(100):
+            row = dict(SHORT, percentage=glm_usage.Real(f"{used}.001"))
+            windows = glm_usage.readings([row], NOW)
+            self.assertEqual(windows["5h"]["remaining_bps"], 9999 - used * 100)
+        self.assertEqual(fraction.call_count, 0)
+
     def test_integer_percentages_do_not_build_fractions(self):
-        fraction = self.mock("glm_usage.Fraction", wraps=glm_usage.Fraction)
+        fraction = self.mock("fractions.Fraction.__new__", wraps=Fraction.__new__)
         for used in range(101):
             windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
