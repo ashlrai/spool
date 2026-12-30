@@ -347,7 +347,9 @@ never printed again.
 2. The person signs in on the website if needed and confirms `user_code`.
 3. The CLI polls until the API returns a `device_token` or the code expires.
 4. Linking a factory sends the token, a factory id the CLI creates, and the
-   pool hash. The API records the link. It does not receive the vault.
+   pool hash. The API records the link. It does not receive the vault. The
+   factory stays with the account that linked it first, and the API answers
+   `taken` to every other one.
 5. Status reports the user, the entitlement, whether this factory is linked,
    who holds the lease, and the last heartbeat.
 

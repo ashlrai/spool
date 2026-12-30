@@ -11,12 +11,13 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const FILE: &str = "queue/places.json";
 const LOOK: Duration = Duration::from_secs(2);
 const SAVE: Duration = Duration::from_secs(60);
+const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
 const HOURS: u64 = 8 * 24;
 
@@ -133,20 +134,34 @@ impl Places {
 
     /// Count the time since the last look, and go on with what they do now.
     pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>) {
-        let hour = now() / 3600;
-        let ms = self.looked.elapsed().as_millis() as u64;
-        self.looked = Instant::now();
-        for (group, what, places) in std::mem::replace(&mut self.now, now_do) {
-            let row = self
-                .hours
-                .entry(hour)
-                .or_default()
-                .entry(group)
-                .or_default();
-            *row.entry(what.into()).or_default() += ms * places;
-        }
+        let now_ms = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        let looked = Instant::now();
+        let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
+        self.looked = looked;
+        self.turn_at(now_ms, elapsed_ms);
+        self.now = now_do;
         if self.saved.elapsed() >= SAVE {
             self.keep();
+        }
+    }
+
+    fn turn_at(&mut self, now_ms: u64, elapsed_ms: u64) {
+        // Skip expired hours before walking the interval, even after a long sleep.
+        let first = (now_ms / HOUR_MS).saturating_sub(HOURS - 1);
+        let mut start = now_ms.saturating_sub(elapsed_ms).max(first * HOUR_MS);
+        while start < now_ms {
+            let hour = start / HOUR_MS;
+            let ms = (now_ms - start).min(HOUR_MS - start % HOUR_MS);
+            for (group, what, places) in &self.now {
+                let row = self
+                    .hours
+                    .entry(hour)
+                    .or_default()
+                    .entry(group.clone())
+                    .or_default();
+                *row.entry((*what).into()).or_default() += ms * places;
+            }
+            start += ms;
         }
     }
 
@@ -637,5 +652,30 @@ mod tests {
             "The places of the agents were at work for 62% of the last day. Most of the rest, 37%: no job was waiting."
         );
         assert_eq!(said["accounts"][0]["places"][1]["does"], "no_job");
+    }
+
+    #[test]
+    fn place_time_is_divided_between_the_hours_it_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let mut places = Places::new(dir.path());
+        places.turn(vec![("a".into(), WORKS, 2)]);
+        let hour = now() / 3600;
+        places.turn_at(hour * HOUR_MS + 30_000, 90_000);
+        assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
+        assert_eq!(places.hours[&(hour - 1)]["a"][WORKS], 120_000);
+
+        // A long interval ending on the hour adds nothing to the current hour.
+        places.turn_at(hour * HOUR_MS, (HOURS + 1) * HOUR_MS);
+        assert!(places.hours.keys().copied().eq(hour + 1 - HOURS..=hour));
+        assert_eq!(places.hours[&(hour + 1 - HOURS)]["a"][WORKS], 2 * HOUR_MS);
+        assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
+
+        // Save only the measured intervals, excluding time spent running the test.
+        places.now.clear();
+        drop(places);
+        let full_hours = 23 - (now() / 3600 - hour);
+        let said = report(dir.path()).unwrap();
+        assert_eq!(said["ms"], 2 * (full_hours * HOUR_MS + 90_000));
     }
 }
