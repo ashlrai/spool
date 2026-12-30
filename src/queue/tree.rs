@@ -1632,7 +1632,7 @@ mod tests {
         let base = long.upstream(&[("shared", "line 30\n => theirs 30\n")])?;
 
         let before = long.objects()?;
-        assert_eq!(long.tree.take(&base)?, [gone.clone()]);
+        assert_eq!(long.tree.take(&base)?, std::slice::from_ref(&gone));
         // Not a commit and its files for each of the 83 changes.
         let new = long.objects()? - before;
         assert!(new < 30, "{new}");
