@@ -625,6 +625,12 @@ class Readiness(unittest.TestCase):
             self.addCleanup(item.stop)
         self.assertEqual(access.executable("codex"), self.root / program)
 
+    def test_a_path_listing_keeps_only_the_names_that_are_looked_for(self):
+        for i in range(100):
+            (self.root / f"other{i}").touch()
+        self.stub("codex")
+        self.assertEqual(len(access.path_listings()(self.root)), 1)
+
     def test_repeated_path_entries_are_searched_once(self):
         folders = [self.root / "first", self.root / "second"]
         spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)
