@@ -181,6 +181,23 @@ class ComputeTests(unittest.TestCase):
         available.assert_called_once_with(Path("/Users/example"))
         self.assertEqual(disk["disk_available_bytes"], 300 * m.GIB)
 
+    def test_mac_disk_ignores_a_failed_number_conversion(self):
+        usage = m.shutil.disk_usage("/")._replace(free=4 * m.GIB)
+        lib, ref = Mock(), Mock(return_value=c.c_void_p(22))
+        lib.CFURLCopyResourcePropertyForKey.return_value = True
+
+        def convert(_number, _kind, value):
+            value._obj.value = 300 * m.GIB
+            return ok
+
+        lib.CFNumberGetValue.side_effect = convert
+        with patch.object(m, "core_foundation", return_value=(lib, ref)), \
+                patch.object(m.shutil, "disk_usage", return_value=usage):
+            for ok, room, pressure in ((False, 4, "critical"), (True, 300, "normal")):
+                disk = m.disk_fields(m.Mac)
+                self.assertEqual(disk["disk_available_bytes"], room * m.GIB)
+                self.assertEqual(disk["disk_pressure"], pressure)
+
     def test_mac_available_stops_if_corefoundation_returns_no_url(self):
         class CoreFoundation:
             @staticmethod
