@@ -611,6 +611,15 @@ class InventoryTests(unittest.TestCase):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_unavailable_stdout_skips_cli_probes(self):
+        background = Mock()
+        runtime = {"READY": True, "WINDOWS": cloud.WINDOWS, "background": background}
+        for stdout in (None, Mock(closed=True)):
+            with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout):
+                with self.assertRaisesRegex(SystemExit, "open stdout"):
+                    runpy.run_path(cloud.__file__, init_globals=runtime, run_name="__main__")
+        background.assert_not_called()
+
     def test_missing_stdout_reports_the_interrupted_write(self):
         with patch.object(sys, "stdout", None):
             with self.assertRaisesRegex(SystemExit, "open stdout"):

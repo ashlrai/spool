@@ -30,6 +30,7 @@ DEADLINE = 18
 CLEANUP = 3  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
+STDOUT_ERROR = "cloud inventory could not write its report; run it again with an open stdout"
 WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
 IDENTITIES = {
@@ -424,10 +425,14 @@ def report():
             "computer_use": computer_use()}
 
 
-def write_report(data):
-    message = "cloud inventory could not write its report; run it again with an open stdout"
+def check_stdout():
     if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
-        sys.exit(message)
+        sys.exit(STDOUT_ERROR)
+
+
+def write_report(data):
+    check_stdout()
+    message = STDOUT_ERROR
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
@@ -452,4 +457,5 @@ def write_report(data):
 if __name__ == "__main__":
     if len(sys.argv) != 1:
         sys.exit("cloud inventory takes no arguments; run it again without any")
+    check_stdout()
     write_report(report())
