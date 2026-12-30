@@ -529,7 +529,7 @@ mod brief {
     /// It is the only tool with a list of sessions of its own, in a database.
     #[test]
     fn a_session_of_devin_is_not_summed_up_by_another_tool() {
-        let home = Home::new();
+        let home = Home::outside_temp();
         home.put("work/shop/a", &[json!("x")], 0);
         let at = home.path(".local/share/devin/cli");
         fs::create_dir_all(&at).unwrap();
