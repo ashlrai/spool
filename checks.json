@@ -147,6 +147,11 @@
       "cores": 2
     },
     {
+      "id": "cloud",
+      "run": ["sh", "-c", "node --test site/auth.test.mjs site/contact.test.mjs site/api/*.test.mjs site/api/*/*.test.mjs site/lib/*.test.mjs site/cloud/*.test.mjs cloudflare/*.test.mjs"],
+      "needs": ["site/**", "cloudflare/**"]
+    },
+    {
       "id": "markdown",
       "run": ["node", "--test", "desktop/src/markdown.test.mjs"],
       "needs": ["desktop/src/markdown*"]

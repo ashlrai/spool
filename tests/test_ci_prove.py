@@ -118,6 +118,7 @@ class ProveTests(unittest.TestCase):
             "desktop/tests/home.spec.ts": "ui/home",
             "desktop/src/markdown.test.mjs": "markdown",
             "desktop/src/other.test.mjs": None,
+            "site/api/cloud/grants.test.mjs": "cloud",
             "bench/test_first_change.py": "bench",
             "examples/cycle-repair/test_cycle.py": "cycle",
             "action/test_run.py": "action",
