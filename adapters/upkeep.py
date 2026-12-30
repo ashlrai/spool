@@ -1877,6 +1877,9 @@ def apply(install, target):
                 and observed.path == install.path
                 and observed.prefix == install.prefix
             )
+            if observed.app:
+                # Homebrew can replace the app before updating its receipt.
+                validate_pair(observed, target)
             verify(observed, cwd)
             if observed.tool == "grok":
                 require(release(observed, "stable", cwd) == target)
