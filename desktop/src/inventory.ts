@@ -186,6 +186,15 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
   })
 }
 
+/** What the engine's own map calls this thing, with a name for people. Null for what that map does not have. */
+export function mapOf({id,kind,label}:Pick<TopologyNode,'id'|'kind'|'label'>):{map:string;says:string}|null{
+  const name=id.slice(id.indexOf(':')+1)
+  return kind==='account'?{map:id,says:label}:
+    // A `computer` of this list is a hosted one or an app, and the map knows neither.
+    kind==='host'?{map:'computer:'+name,says:hostName(label)}:
+    kind==='worker'||kind==='agent'?{map:'agent:'+name,says:workerName(name)}:null
+}
+
 function computers(s:Snapshot,report:TopologyReport|null):Row[]{
   const seen=new Map((report?.nodes??[]).filter(n=>n.kind==='host').map(n=>[n.id.slice(5),n]))
   const all=Object.entries(s.workers),ids=new Set(['local',...all.map(([,w])=>w.peer??'local'),...seen.keys()])
