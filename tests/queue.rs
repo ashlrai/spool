@@ -292,12 +292,13 @@ impl Queue {
     }
 
     fn wait(&self, signal: &str) {
+        self.until(signal, || self.root().join(signal).exists());
+    }
+
+    fn until(&self, what: &str, happened: impl Fn() -> bool) {
         let start = Instant::now();
-        while !self.root().join(signal).exists() {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "missing {signal}"
-            );
+        while !happened() {
+            assert!(start.elapsed() < Duration::from_secs(10), "missing {what}");
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -1140,6 +1141,32 @@ fn a_hosted_session_gives_its_place_back_during_a_shift() {
     assert_eq!(q.calls(), "hold a\nwaiting s\n");
     let ledger: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(ledger["spent"]["s"], 2);
+}
+
+#[test]
+fn who_waited_for_a_worker_gets_it_in_the_round_that_sees_it_ready_again() {
+    let q = Queue::new();
+    let away = |worker: &str| q.root().join(format!("{worker}.offline"));
+    for worker in ["a", "b"] {
+        fs::write(away(worker), "").unwrap();
+    }
+    q.add("first", &["a"], 0);
+    q.add("second", &["a"], 0);
+    q.add("elsewhere", &["b"], 0);
+    let calls = "first a\nsecond a\nlast a\n";
+    q.shift(&["--live"], || {
+        for id in ["first", "second", "elsewhere"] {
+            q.until(id, || q.json(&["status", id])["status"] == "blocked");
+        }
+        // The new job is what makes the shift ask the worker again.
+        fs::remove_file(away("a")).unwrap();
+        q.add("last", &["a"], 0);
+        q.until("three calls", || q.calls().lines().count() == 3);
+        assert_eq!(q.calls(), calls);
+    });
+    // Nobody works on what only a worker that is still away may do.
+    q.status("elsewhere", "blocked", 0);
+    assert_eq!(q.calls(), calls);
 }
 
 #[test]
@@ -3160,6 +3187,69 @@ fn an_already_blocked_oversized_job_splits_once_across_restarts() {
             .count(),
         3
     );
+}
+
+#[test]
+fn a_job_blocked_by_an_older_version_splits_when_a_shift_starts() {
+    let q = oversized_queue(393_216);
+    let dir = q.root().join("held");
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir_all(dir.join("src/queue/improve")).unwrap();
+    fs::create_dir_all(dir.join("tests")).unwrap();
+    let files = [
+        "src/queue/improve/ship.rs",
+        "tests/improve.rs",
+        "src/queue/improve.rs",
+    ];
+    for name in files {
+        fs::write(dir.join(name), format!("{}\n", "x".repeat(160_000))).unwrap();
+    }
+    let mission = json!({
+        "version":1,"family":"improve","goal":"Make both writable files ok.",
+        "root":".","files":files,"writable":[files[0], files[1]],
+        "budget":2,"timeout_ms":20000,
+        "verify":["python3","-c","from pathlib import Path; raise SystemExit(0 if Path('src/queue/improve/ship.rs').read_text()=='ok\\n' and Path('tests/improve.rs').read_text()=='ok\\n' else 1)"]
+    });
+    fs::write(dir.join("m.json"), mission.to_string()).unwrap();
+    q.invoke(&["add", "held/m.json", "--id", "held"], 0);
+    let receipt = q.root().join(".spool/queue/jobs/held/receipt.json");
+    let mut row: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    row["status"] = json!("blocked");
+    row["reason"] = json!("no_eligible_route");
+    row["why"] = json!(
+        "Nobody can take this job now.\nInput too large on every considered route: writer minimum request 426911 bytes, largest rejected limit 393216 bytes. Split into smaller jobs with the same checks."
+    );
+    fs::write(&receipt, row.to_string()).unwrap();
+    let report = q.json(&["work"]);
+    let ids = job_ids(&q);
+    assert!(ids.iter().any(|id| id == "held-s1"), "{ids:?} {report}");
+    assert!(ids.iter().any(|id| id == "held-join"), "{ids:?}");
+    q.status("held", "verified", 2);
+    let join = q.json(&["describe", "held-join"]);
+    assert_eq!(join["files"], json!(files));
+    let parent = q.json(&["describe", "held"]);
+    assert_eq!(parent["files"], json!(files));
+    let patch = q.invoke(&["patch", "held"], 0);
+    assert!(patch.contains("ok"), "{patch}");
+}
+
+#[test]
+fn retry_requeues_a_job_blocked_for_size() {
+    let q = oversized_queue(393_216);
+    add_split_job(&q, "held", 220_000, 220_000);
+    let receipt = q.root().join(".spool/queue/jobs/held/receipt.json");
+    let mut row: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    row["status"] = json!("blocked");
+    row["reason"] = json!("no_eligible_route");
+    row["why"] = json!(
+        "Nobody can take this job now.\nInput too large on every considered route: writer minimum request 426911 bytes, largest rejected limit 393216 bytes. Split into smaller jobs with the same checks."
+    );
+    fs::write(&receipt, row.to_string()).unwrap();
+    q.invoke(&["retry", "held"], 0);
+    q.status("held", "queued", 0);
+    let report = q.json(&["work"]);
+    q.status("held", "verified", 2);
+    assert!(job_ids(&q).iter().any(|id| id == "held-join"), "{report}");
 }
 
 #[test]
