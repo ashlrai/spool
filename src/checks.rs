@@ -144,7 +144,7 @@ pub struct Plan {
     /// Commands whose output says which tools are installed, such as
     /// `rustc --version`. A new tool version means every pass is earned again.
     #[serde(default)]
-    tools: Vec<Vec<String>>,
+    pub(crate) tools: Vec<Vec<String>>,
     #[schemars(length(min = 1, max = 64))]
     groups: Vec<Group>,
 }
