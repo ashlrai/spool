@@ -2484,6 +2484,42 @@ fn undo_of_a_leader_answer_asks_the_person_and_tells_the_job() {
     let notes = f.json(&["queue", "notes", "name"]);
     let text = notes.to_string();
     assert!(text.contains("The answer no longer holds."), "{text}");
+
+    // The person may come to the same answer.
+    f.answer(&f.entry("question"), "quiet");
+    let notes = f.json(&["queue", "notes", "name"])["notes"].take();
+    let last = notes.as_array().unwrap().last().unwrap()["text"].to_string();
+    assert!(last.contains("The operator answers: quiet"), "{notes}");
+}
+
+#[test]
+fn undo_shows_what_was_asked_and_what_was_answered() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    let row = f.json(&["inbox"])["decided"][0].take();
+    let says = row["says"].as_str().unwrap();
+    assert!(says.contains("Which name should it get?"), "{row}");
+    assert_eq!(row["text"], "quiet");
+}
+
+#[test]
+fn whoever_asked_hears_which_question_the_person_read() {
+    let f = Factory::new(&["a"]);
+    f.add("job", json!({}));
+    let ask = ["ask", "May I spend money on this?", "--from", "builder"];
+    f.json(&ask);
+    f.json(&["queue", "work", "--all-in"]);
+    let entry = f.entry("decision");
+    // The leader turned the question around, so a yes means something else now.
+    assert_eq!(labels(&entry)[0], "Leave it");
+    let sent = f.answer(&entry, "Leave it");
+    assert_eq!(sent["sent"], "Leave it");
+    let answer = f.json(&ask)["answer"].take();
+    let read =
+        "Leave it (the operator read “Should this factory spend or share what only you can give?”)";
+    assert_eq!(answer, read);
 }
 
 #[test]

@@ -546,10 +546,12 @@ pub(crate) fn answered(state: &Path) -> Vec<Value> {
     rows.into_iter()
         .take(8)
         .map(|row| {
+            // Whoever may take it back has to see what was asked.
+            let asked = inbox::asked(state, &row.step.to);
             json!({
                 "id": row.id,
                 "n": row.n,
-                "says": row.says,
+                "says": asked.map_or(row.says, |asked| format!("Answered “{asked}”")),
                 "text": row.step.text,
                 "why": row.step.why,
                 "undo": row.undo,

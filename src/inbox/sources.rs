@@ -287,7 +287,7 @@ impl<'a> See<'a> {
         let choice = |(at, label): (usize, &String)| Answer {
             run: field.run.clone(),
             says: Some(label.clone()),
-            ..Answer::new(&(at + 1).to_string(), label, &[])
+            ..Answer::new(&format!("choice-{}", at + 1), label, &[])
         };
         entry.answers = passed
             .choices
