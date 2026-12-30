@@ -286,13 +286,14 @@ test('webhook signatures, entitlement updates and duplicate events', async () =>
   assert.equal(ok.status, 200)
   assert.equal((await app.store.entitlement(user.user_id)).plan, 'cloud')
   assert.equal((await app.store.entitlement(user.user_id)).interval, 'month')
+  assert.equal((await app.store.entitlement(user.user_id)).until_at, 0)
   const again = await app.webhook(req('/api/billing/webhook', {
     method: 'POST', headers: { 'stripe-signature': sign(payload), 'content-type': 'application/json' }, body: payload,
   }))
   assert.equal((await again.json()).duplicate, true)
   const updated = JSON.stringify({
     id: 'evt_2', type: 'customer.subscription.updated',
-    data: { object: { id: 'sub_1', customer: 'cus_1', status: 'past_due', current_period_end: 1800000000, metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ price: { id: 'price_test_cloud', recurring: { interval: 'year' } } }] } } },
+    data: { object: { id: 'sub_1', customer: 'cus_1', status: 'past_due', metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ current_period_end: 1800000000, price: { id: 'price_test_cloud', recurring: { interval: 'year' } } }] } } },
   })
   await app.webhook(req('/api/billing/webhook', {
     method: 'POST', headers: { 'stripe-signature': sign(updated), 'content-type': 'application/json' }, body: updated,
@@ -300,6 +301,14 @@ test('webhook signatures, entitlement updates and duplicate events', async () =>
   assert.equal((await app.store.entitlement(user.user_id)).status, 'past_due')
   assert.equal((await app.store.entitlement(user.user_id)).interval, 'year')
   assert.equal((await app.store.entitlement(user.user_id)).until_at, 1800000000)
+  const older = JSON.stringify({
+    id: 'evt_3', type: 'customer.subscription.updated',
+    data: { object: { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_end: 1900000000, metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ price: { id: 'price_test_cloud', recurring: { interval: 'year' } } }] } } },
+  })
+  await app.webhook(req('/api/billing/webhook', {
+    method: 'POST', headers: { 'stripe-signature': sign(older), 'content-type': 'application/json' }, body: older,
+  }))
+  assert.equal((await app.store.entitlement(user.user_id)).until_at, 1900000000)
 })
 
 test('auth and device-code endpoints rate-limit a single address', async () => {
