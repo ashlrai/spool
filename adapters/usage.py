@@ -53,16 +53,18 @@ class Arguments(ValueError):
 def emit(text, code=1):
     """Write the one line of output. A reader that stopped waiting, as Spool
     may after a late CLI, gets neither shutdown noise nor another exit code."""
-    try:
-        print(text, flush=True)
-    except OSError:
+    if sys.stdout is not None:
+        with suppress(OSError):
+            print(text, flush=True)
+            return
         with suppress(OSError):
             devnull = os.open(os.devnull, os.O_WRONLY)
             os.dup2(devnull, sys.stdout.fileno())
             os.close(devnull)
+    if sys.stderr is not None:
         with suppress(OSError):
             print("No observation. Writing to standard output failed.", file=sys.stderr, flush=True)
-        sys.exit(code)
+    sys.exit(code)
 
 
 def refuse(reason, code=1):
