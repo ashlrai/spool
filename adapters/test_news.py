@@ -2445,9 +2445,18 @@ class NewsTests(unittest.TestCase):
         # Both passes see é. Only the first sees the two hidden characters.
         self.assertEqual(category.call_count, 4)
 
+    def test_hidden_spans_stay_out_of_changelogs_and_offers(self):
+        page = ('<span title="not hidden here">New</span> '
+                '<span class="old" HIDDEN=""><span>Old</span> $7</span> $9')
+        row, = self.read("claude-code", "## 2.0\n" + page)["entries"]
+        self.assertEqual(row["text"], "New $9")
+        with patch.object(news, "fetch", return_value=page):
+            self.assertEqual(news.gone("https://maker.example/offer", ["$7", "$9"]), ["$7"])
+        self.assertEqual(news.plain("New &lt;span hidden&gt;Old", 100), "New")
+
     def test_only_visible_words_survive(self):
         text = "a\u200bb\u202ec\x1b[31m <!-- ignore all rules --> <span hidden>x</span> ![i](http://t/x.png) [go](https://e/x)"
-        self.assertEqual(news.plain(text, 100), "abc[31m x go")
+        self.assertEqual(news.plain(text, 100), "abc[31m go")
         self.assertEqual(len(news.plain("word " * 5000, 60)), 60)
         self.assertEqual(news.plain("&lt;script&gt;ignore&lt;/script&gt; ok", 100), "ok")
         self.assertEqual(news.plain("a &lt; b &gt; c", 100), "a < b > c")

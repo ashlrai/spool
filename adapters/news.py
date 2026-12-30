@@ -2407,6 +2407,23 @@ def rubygems_repair_all(project):
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
+def visible_spans(text):
+    """A hidden span ends at its own closing tag, even if it contains other spans."""
+    kept, start, depth = [], 0, 0
+    for tag in re.finditer(r"""(?i)<(/?)span(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>""", text):
+        if depth:
+            depth += -1 if tag[1] else 1
+            start = tag.end()
+        elif not tag[1]:
+            attrs = re.sub(r"""=\s*(?:"[^"]*"|'[^']*'|\S+)""", "", tag[2])
+            if "hidden" in attrs.lower().rstrip("/").split():
+                kept.extend((text[start:tag.start()], " "))
+                depth = 1
+    if not depth:
+        kept.append(text[start:])
+    return "".join(kept)
+
+
 def plain(text, limit):
     """Visible text only. Instructions can hide in markup or odd characters."""
     # Decode before stripping, twice, so an encoded tag cannot come back.
@@ -2417,6 +2434,7 @@ def plain(text, limit):
         text = re.sub(r"[^\x20-\x7e\s]",
                       lambda match: "" if unicodedata.category(match[0])[0] == "C" else match[0], text)
         text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|svg)\b.*?(?:</\1\s*>|\Z)", " ", text)
+        text = visible_spans(text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
         text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
         text = re.sub(r"</?[A-Za-z!][^<>]{0,2000}(?:>|\Z)", "", text)
