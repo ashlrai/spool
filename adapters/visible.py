@@ -423,7 +423,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
     extra = []
     if account is not None:
         name = " ".join(account.split()) if isinstance(account, str) else ""
-        if not (0 < len(name) <= 128 and name.isprintable()):
+        if not (0 < len(name) <= 128 and account.isprintable()):
             raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
         extra.append(name)
     try:

@@ -1468,6 +1468,8 @@ class VisibleTests(unittest.TestCase):
              "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
             ("chrome", "claude", "Sample",
              "^Account matching is not supported for claude\\. Omit account and retry\\.$"),
+            ("chrome", "openai", "Sample Org\n" + PRIVATE,
+             "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"),
             ("chrome", "openai", "  ",
              "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"),
             ("chrome", "anthropic", "x" * 129,
