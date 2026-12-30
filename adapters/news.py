@@ -46,6 +46,9 @@ LIMIT = 2 * 1024 * 1024
 # What an agent reads of the page of an offer, beside the list of all offers.
 PAGE = 16_000
 PYTEST_REPORT_LIMIT = 32 * 1024 * 1024
+# After this time npm_repair_all begins no other repair. Its caller waits for an hour.
+REPAIR_TIME = 25 * 60
+NPM_GROUPS = {"dependencies": "--save-prod", "devDependencies": "--save-dev", "optionalDependencies": "--save-optional"}
 REPAIR_DIFF = ("git", "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD", "--")
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
@@ -397,6 +400,21 @@ def advisory_findings(versions, ecosystem):
     return findings
 
 
+def npm_locked(location, entry):
+    """The name and version of a package in the lock, if it comes from the public registry."""
+    _, separator, name = f"/{location}".rpartition("/node_modules/")
+    if not isinstance(entry, dict):
+        raise ValueError("invalid package in the npm lockfile")
+    name = entry.get("name", name)
+    version = entry.get("version")
+    resolved = entry.get("resolved")
+    if (separator and not entry.get("link") and isinstance(name, str) and NPM_NAME.fullmatch(name)
+            and isinstance(version, str) and SEMVER_VERSION.fullmatch(version)
+            and isinstance(resolved, str) and resolved.startswith(f"https://registry.npmjs.org/{name}/-/")):
+        return name, version
+    return None
+
+
 def npm_versions(raw):
     try:
         lock = json.loads(raw)
@@ -412,20 +430,11 @@ def npm_versions(raw):
     for location, entry in packages.items():
         if not location:
             continue
-        _, separator, name = f"/{location}".rpartition("/node_modules/")
-        if not isinstance(entry, dict):
-            raise ValueError("invalid package in the npm lockfile")
-        name = entry.get("name", name)
-        version = entry.get("version")
-        resolved = entry.get("resolved")
-        if (not separator
-                or entry.get("link") or not isinstance(name, str) or not NPM_NAME.fullmatch(name)
-                or not isinstance(version, str) or not SEMVER_VERSION.fullmatch(version)
-                or not isinstance(resolved, str)
-                or not resolved.startswith(f"https://registry.npmjs.org/{name}/-/")):
+        pin = npm_locked(location, entry)
+        if pin:
+            versions.add(pin)
+        else:
             skipped += 1
-            continue
-        versions.add((name, version))
     return versions, skipped
 
 
@@ -687,38 +696,59 @@ def npm_repair_files(root):
     return files
 
 
-def npm_pin(files, name):
+def npm_project(files):
     manifest, lock = files
-    if "workspaces" in manifest or lock.get("lockfileVersion") != 3:
-        raise ValueError("repair needs a standalone npm project with a version 3 lockfile")
-    groups = [group for group in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
-              if isinstance(manifest.get(group), dict) and name in manifest[group]]
-    if len(groups) != 1 or groups[0] not in ("dependencies", "devDependencies"):
-        raise ValueError("repair needs one direct npm dependency or dev dependency")
-    group = groups[0]
-    version = manifest[group][name]
-    try:
-        locked = lock["packages"][""][group][name]
-        entry = lock["packages"][f"node_modules/{name}"]
-        if (not isinstance(version, str) or not SEMVER_VERSION.fullmatch(version)
-                or locked != version or entry["version"] != version or entry.get("link")
-                or entry.get("name", name) != name
-                or not entry["resolved"].startswith(f"https://registry.npmjs.org/{name}/-/")
-                or not isinstance(entry["integrity"], str) or not entry["integrity"]):
-            raise ValueError("repair needs an exact public registry pin")
-    except (KeyError, TypeError, AttributeError):
-        raise ValueError("repair needs an exact public registry pin") from None
-    return group, version
+    if "workspaces" in manifest or lock.get("lockfileVersion") not in (2, 3) or not isinstance(lock.get("packages"), dict):
+        raise ValueError("repair needs a standalone npm project with a version 2 or 3 lockfile")
+    return manifest, lock["packages"]
 
 
-def npm_without_pin(files, name, group):
-    manifest, lock = files
-    del manifest[group][name]
-    del lock["packages"][""][group][name]
-    entry = lock["packages"][f"node_modules/{name}"]
-    for field in ("version", "resolved", "integrity", "funding", "license", "deprecated"):
-        entry.pop(field, None)
-    return files
+def npm_places(packages, name, version):
+    """Where the lock keeps this version of a package."""
+    return [place for place, entry in packages.items() if place and npm_locked(place, entry) == (name, version)]
+
+
+def npm_needs(packages, place):
+    """What an entry of the lock asks for: the group, the name, the range, and where Node.js finds it,
+    beside it or in a folder above."""
+    for group in ("dependencies", "optionalDependencies", "peerDependencies", "devDependencies"):
+        asked = packages[place].get(group)
+        for name, spec in asked.items() if isinstance(asked, dict) else ():
+            folder = place
+            while f"{folder}/node_modules/{name}".lstrip("/") not in packages and folder:
+                folder = folder.rpartition("/node_modules/")[0]
+            found = f"{folder}/node_modules/{name}".lstrip("/")
+            if found in packages:
+                yield group, name, spec, found
+
+
+def npm_reach(packages, places):
+    """These entries and all that they need."""
+    reach, todo = set(places), list(places)
+    while todo:
+        for *_, found in npm_needs(packages, todo.pop()):
+            if found not in reach:
+                reach.add(found)
+                todo.append(found)
+    return reach
+
+
+def npm_askers(packages, places):
+    """Which packages of the lock ask for these, and with which range. The project itself is not among them."""
+    askers = set()
+    for place in packages:
+        pin = place and npm_locked(place, packages[place])
+        askers |= {("@".join(pin) if pin else "a package from elsewhere", str(spec))
+                   for *_, spec, found in npm_needs(packages, place) if place and found in places}
+    return sorted(askers)
+
+
+def npm_direct(files, name, places):
+    """The groups of package.json that name this package. There are none if only another package brings it."""
+    manifest, _ = files
+    return [group for group in (*NPM_GROUPS, "peerDependencies")
+            if isinstance(manifest.get(group), dict) and name in manifest[group]
+            ] if f"node_modules/{name}" in places else []
 
 
 @contextmanager
@@ -937,18 +967,34 @@ def npm_repair(project, name, advisory, fixed):
         raise ValueError("expected an npm package, advisory ID and exact fixed version")
     with repair_checkout(project) as (clone, relative):
         before = npm_repair_files(clone / relative)
-        _, version = npm_pin(before, name)
+        _, packages = npm_project(before)
         require_npm_test(before)
-        if advisory not in osv_matches([(name, version)], "npm")[0]:
-            raise ValueError("OSV does not match this advisory to the pinned version")
+        locked = sorted({pin for place, entry in packages.items() if place
+                         for pin in [npm_locked(place, entry)] if pin and pin[0] == name})
+        if not locked:
+            raise ValueError("the lockfile has no such package from the public registry")
+        affected = [version for (_, version), ids in zip(locked, osv_matches(locked, "npm")) if advisory in ids]
+        if not affected:
+            raise ValueError("OSV does not match this advisory to the locked version")
+        if len(affected) > 1:
+            raise ValueError("several locked versions of it are affected; use --all")
+        version, = affected
         if fixed not in (osv_fixes(advisory, {name}, "npm").get(name) or []):
             raise ValueError("OSV does not list this fixed version for the package")
         if osv_matches([(name, fixed)], "npm")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        evidence = npm_import_evidence(clone / relative, [name])[name]
-        result = npm_test_pin(clone, relative, before, name, fixed)
+        evidence = {**npm_brought_by(before, name, version), **npm_import_evidence(clone / relative, [name])[name]}
+        result = npm_test_fix(clone, relative, before, name, version, fixed)
         return {"version": 1, "package": name, "advisory": advisory, "from": version, "fixed": fixed,
                 "tested_repairs": int(result["status"] == "tested"), **evidence, **result}
+
+
+def npm_brought_by(files, name, version):
+    packages = files[1]["packages"]
+    places = npm_places(packages, name, version)
+    if npm_direct(files, name, places):
+        return {}
+    return {"brought_by": [asker for asker, _ in npm_askers(packages, places)]}
 
 
 def require_npm_test(files):
@@ -958,22 +1004,116 @@ def require_npm_test(files):
         raise ValueError("repair needs a package.json test script")
 
 
-def npm_test_pin(clone, relative, before, name, fixed):
-    root = clone / relative
-    group, _ = npm_pin(before, name)
-    save = "--save-dev" if group == "devDependencies" else "--save-prod"
-    repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit",
-                          "--no-fund", "--save-exact", save, "--registry=https://registry.npmjs.org",
-                          "--", f"{name}@{fixed}"])
-    after = npm_repair_files(root)
-    if (npm_pin(after, name) != (group, fixed)
-            or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
+def npm_lock_fix(root, before, name, version, fixed):
+    """Puts the fixed version wherever the vulnerable one is locked. package.json changes only
+    where its own range leaves the fix out, and its range keeps its form."""
+    manifest, packages = npm_project(before)
+    places = npm_places(packages, name, version)
+    group = npm_direct(before, name, places)
+    if len(group) > 1 or group and (group[0] not in NPM_GROUPS or not isinstance(manifest[group[0]][name], str)):
+        raise ValueError("repair needs a package that package.json names once")
+    group = group[0] if group else None
+
+    def npm(*args):
+        repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit",
+                              "--no-fund", *args])
+
+    files = root / "package.json", root / "package-lock.json"
+    own = files[0].read_bytes()
+
+    def ask(for_the_fix):
+        """Lets the lock say that its packages ask for the fixed version alone, and then their own range again.
+        An override in package.json would be simpler, but npm 10 does not follow it where there is a lock."""
+        text = files[1].read_bytes().decode("utf-8")
+        lock = json.loads(text)
+        for place, group, key, spec in askers:
+            asked = lock["packages"].get(place, {}).get(group, {})
+            if key in asked:
+                asked[key] = (f"npm:{name}@{fixed}" if str(spec).startswith("npm:") else fixed) if for_the_fix else spec
+        indent = re.match(r"\{\r?\n([ \t]*)", text)
+        text = json.dumps(lock, ensure_ascii=False, indent=indent and indent[1]) + "\n"
+        files[1].write_bytes(text.replace("\n", "\r\n" if indent and "\r" in indent[0] else "\n").encode("utf-8"))
+
+    if group:
+        spec = manifest[group][name]
+        exact = SEMVER_VERSION.fullmatch(spec)
+        npm("--save-exact" if exact else f"--save-prefix={'~' if spec.startswith('~') else '^'}",
+            NPM_GROUPS[group], "--registry=https://registry.npmjs.org", "--", f"{name}@{fixed}")
+        # npm also sets the rest of the file in its own way. Nobody asked for that.
+        data = json.loads(files[0].read_bytes())
+        asked = re.escape(json.dumps(name)) + r"\s*:\s*" + re.escape(json.dumps(spec))
+        moved = re.sub(asked, lambda found: found[0].removesuffix(json.dumps(spec)) + json.dumps(data[group][name]),
+                       own.decode("utf-8"))
+        if json.loads(moved) == data:
+            files[0].write_bytes(moved.encode("utf-8"))
+        if exact:
+            return
+    else:
+        askers = [(place, group, key, spec) for place in packages if place
+                  for group, key, spec, found in npm_needs(packages, place) if found in places]
+        ask(True)
+        npm("--registry=https://registry.npmjs.org")
+        ask(False)
+    changed = [file.read_bytes() for file in files]
+    # What npm leaves as it is now fits every range that asks for it.
+    files[0].write_bytes(own)
+    npm("--registry=https://registry.npmjs.org")
+    after = npm_repair_files(root)[1]["packages"]
+    if npm_places(after, name, fixed) and not npm_places(after, name, version):
+        return
+    if not group:
+        asked = ", ".join(f"{asker} asks for {spec}" for asker, spec in npm_askers(packages, places)[:3])
+        raise ValueError(f"the fixed version is outside of a range: {asked or 'package.json gives it another name'}")
+    for file, data in zip(files, changed):
+        file.write_bytes(data)
+
+
+def npm_check_fix(before, after, name, version, fixed):
+    """Nothing may change but this package and what it needs."""
+    (manifest, old), (new_manifest, new) = npm_project(before), npm_project(after)
+    places = npm_places(new, name, fixed)
+    if not places or npm_places(new, name, version):
+        raise ValueError("npm kept the vulnerable version, because another package asks for it")
+
+    def without(files):
+        """Both files as the project wrote them, but for its range of this package."""
+        rows = json.loads(json.dumps([files[0], files[1]["packages"].get("", {})]))
+        for row in rows:
+            for group in NPM_GROUPS:
+                if isinstance(row.get(group), dict):
+                    row[group].pop(name, None)
+        return rows
+
+    # Whether something is only needed for tests, or only by a peer, can follow from the change.
+    def entry(packages, place):
+        return {key: value for key, value in packages.get(place, {}).items()
+                if key not in ("dev", "optional", "devOptional", "peer")}
+
+    needed = npm_reach(old, npm_places(old, name, version)) | npm_reach(new, places)
+    changed = {place for place in {*old, *new} - {""} if entry(old, place) != entry(new, place)}
+    if without(before) != without(after) or changed - needed:
         raise ValueError("npm changed more than the selected dependency pin")
+    fresh = set()
+    for place in changed & set(new):
+        pin = npm_locked(place, new[place])
+        if not pin or not isinstance(new[place].get("integrity"), str) or not new[place]["integrity"]:
+            raise ValueError("the fixed version needs a package from outside the public registry")
+        fresh.add(pin)
+    fresh -= {npm_locked(place, old[place]) for place in old if place} | {(name, fixed)}
+    if fresh and any(osv_matches(sorted(fresh), "npm")):
+        raise ValueError("the fixed version needs another vulnerable package")
+
+
+def npm_test_fix(clone, relative, before, name, version, fixed):
+    root = clone / relative
+    npm_lock_fix(root, before, name, version, fixed)
+    npm_check_fix(before, npm_repair_files(root), name, version, fixed)
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    expected = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
-    if set(changed.split(b"\0")) != expected | {b""}:
-        raise ValueError("npm changed files outside the dependency pin")
+    both = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
+    changed = set(changed.split(b"\0")) - {b""}
+    if not os.fsencode((relative / "package-lock.json").as_posix()) in changed <= both:
+        raise ValueError("npm changed files outside the dependency")
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
@@ -991,29 +1131,23 @@ def npm_repair_all(project):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
         before = npm_repair_files(root)
-        manifest, lock = before
-        if "workspaces" in manifest or lock.get("lockfileVersion") != 3:
-            raise ValueError("repair needs a standalone npm project with a version 3 lockfile")
-        names = {name for group in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
-                 if isinstance(manifest.get(group), dict) for name in manifest[group]}
-        versions = []
-        for name in sorted(names):
-            if not NPM_NAME.fullmatch(name):
-                continue
-            try:
-                _, version = npm_pin(before, name)
-            except ValueError:
-                continue
-            versions.append((name, version))
+        npm_project(before)
+        versions, skipped = npm_versions(json.dumps(before[1]))
+        versions = sorted(versions)
         findings = advisory_findings(versions, "npm")
         evidence = npm_import_evidence(root, (finding["package"] for finding in findings))
         for finding in findings:
             del finding["reachability"]
+            finding.update(npm_brought_by(before, finding["package"], finding["version"]))
             finding.update(evidence[finding["package"]])
         add_fix_evidence(findings, "npm")
-        repairs = [npm_repair_cause(root, finding) for finding in findings]
+        # What the project itself names comes first.
+        findings.sort(key=lambda finding: "brought_by" in finding)
+        end = time.monotonic() + REPAIR_TIME
+        repairs = [npm_repair_cause(root, finding) if time.monotonic() < end else {**finding, "status": "not_tried"}
+                   for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": len(names) - len(versions),
+                "skipped": skipped,
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
@@ -1309,7 +1443,7 @@ def npm_repair_cause(project, finding):
     def test(clone, relative, name, fixed):
         before = npm_repair_files(clone / relative)
         require_npm_test(before)
-        return npm_test_pin(clone, relative, before, name, fixed)
+        return npm_test_fix(clone, relative, before, name, finding["version"], fixed)
 
     return repair_cause(project, finding, "npm", test)
 

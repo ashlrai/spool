@@ -235,7 +235,8 @@ ended](protocol.md#settle-an-uncertain-call).
 
 - 512 members, 512 notes, 2,048 messages and 16 MiB for a team. Messages that are
   done count too. `spool team prune` shows those that were done more than a week ago, and
-  with `--revision` and the revision that it prints it removes them.
+  with `--revision` and the revision that it prints it removes them. An ID that an agent
+  has answered cannot be used again after that.
 - `spool team forget --id ID --expect SHA256` takes a note out of later answers.
   Copies that somebody has read are not touched.
 - A team belongs to the pool as it is. After an edit of `pool.json`, `spool team

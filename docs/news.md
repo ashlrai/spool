@@ -94,18 +94,33 @@ spool news repair path/to/project --all
 ```
 
 Pick a package, advisory and exact fixed version from `advisories --fixes`, or
-use `--all` to find and try repairs for every eligible direct pin.
+use `--all` to find and try repairs for every package in the lockfile that comes
+from the public registry, also for those that only another package brings.
 This opt-in step needs Git and npm on Linux or macOS. It uses the project's
 committed files, without touching its checkout. The npm project may be inside
-a larger Git repository. It supports exact direct public npm dependencies
-and dev dependencies in a standalone project with a version
-3 lockfile. It checks both versions with OSV and rejects a pin that would
-change another dependency. Installation scripts are disabled; run this only
-on a project whose own `npm test` command you trust.
+a larger Git repository. It must be a standalone project with a version 2 or 3
+lockfile. Both versions are checked with OSV. Installation scripts are disabled;
+run this only on a project whose own `npm test` command you trust.
 
-`--all` groups advisories by vulnerable pin. Each candidate is checked against
+A repair changes as little as it can:
+
+- If the ranges in place allow the fixed version, only `package-lock.json`
+  changes.
+- If the range in `package.json` leaves it out, that range moves and keeps its
+  form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact.
+- If only another package asks for the vulnerable version, the report names it
+  in `brought_by`. If the range of that package leaves the fix out, there is no
+  repair, and the reason says who asks for which version. Update that package.
+
+What the fixed version itself needs may change with it. A repair that would
+change anything else, take a package from another registry or bring in another
+vulnerable one is refused.
+
+`--all` groups advisories by vulnerable version. Each candidate is checked against
 OSV and tested on the same committed baseline, independently of other fixes.
-The report includes at most one passing patch per pin and counts those patches
+The packages that `package.json` names come first. After 25 minutes no other
+repair starts, and what is left says `not_tried`.
+The report includes at most one passing patch per version and counts those patches
 as `tested_repairs`. If OSV lists no fixed version, it reports that and suggests
 removing or replacing the dependency; unavailable fix evidence and failed
 attempts are reported separately. A patch that passes alone is not proof that
