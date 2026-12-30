@@ -1,4 +1,4 @@
-# Spool Cloud
+# Keep a Spool factory running in the cloud
 
 A paid plan keeps your factory running when the laptop that usually runs it is
 closed. Sign in on the website, pick a plan or pay as you go, link this computer
@@ -220,7 +220,7 @@ hour.
 
 | Plan | Price | Hosted factory | Included each month | Concurrent sessions | Linked repos | Seats |
 | --- | --- | --- | --- | --- | --- | --- |
-| Local | $0 | no | none | — | — | 1 |
+| Local | $0 | no | none | none | none | 1 |
 | Pay as you go | $0 plus meters | yes, while credit or a cap allows | none | until a pool or cap stops it | 3 | 1 |
 | Pro | $29/month or $290/year | yes, always-on | 730 factory hours, 200 agent runs, 4,000 compute minutes | until a pool or cap stops it | 5 | 1 |
 | Team | $39/seat/month or $390/seat/year | yes, one factory per seat | same hours per seat; 400 runs and 8,000 minutes per seat | until a pool or cap stops it | 20 | 2 minimum |
