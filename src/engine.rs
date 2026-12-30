@@ -1326,7 +1326,15 @@ impl Engine<'_> {
                 if let Some(size) = err.downcast_ref::<InputTooLarge>() {
                     input_rejections.insert(name.clone(), size.clone());
                 }
-                excluded.insert(name.clone(), err.to_string());
+                let mut why = err.to_string();
+                // Where nobody is signed in, nobody reads the limits either. Only a sign-in helps.
+                if why.contains("observation for ") {
+                    let out = crate::sign_ins::needed(pool, ledger);
+                    if let Some(id) = workers(&pool.actions[name]).find(|id| out.contains(*id)) {
+                        why = format!("nobody is signed in for {id}");
+                    }
+                }
+                excluded.insert(name.clone(), why);
             } else if !recover
                 && let Some(key) = workers(&pool.actions[name])
                     .find(|id| rests::needs_probe(self.pool, ledger, id))

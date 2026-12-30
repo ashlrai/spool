@@ -319,10 +319,12 @@ fn ended(
 fn at_resets(limit: &str, read: bool, past: &[(u64, Option<&Level>)], at: u64) -> Value {
     // What was there at one that came early nobody had the time to use.
     let due = |l: &Level| l.ended_at == Some(l.ends_at);
+    let early = !past.is_empty();
     let past = past.iter().filter(|(_, l)| l.is_none_or(due));
     let past: Vec<_> = past.map(|(end, l)| (*end, l.map(|l| l.left_bps))).collect();
     let mut says = match past.first() {
         None if !read => format!("{limit} was not read yet."),
+        None if early => format!("{limit} started over only early lately."),
         None => format!("{limit} has not started over since Spool reads it."),
         Some((_, None)) => format!("Nobody read what {limit} had left at its last reset."),
         Some((_, Some(left))) => {
@@ -965,6 +967,18 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         if row["absent"] == true {
             continue;
         }
+        if let Some(until) = row["credit"]["blocked_until"].as_u64() {
+            let why = row["credit"]["blocked_by"].as_str();
+            let why = why.filter(|why| !why.is_empty());
+            let why = why.map_or(String::new(), |why| format!(": {why}"));
+            // One that ends before that or is used up never pays again.
+            let again = until < end && levels.last().is_some_and(|l| l.left_bps > 0);
+            let again = again.then(|| format!(" It pays again {}.", say(until, false)));
+            text.push(format!(
+                "{limit} is blocked{why}.{}",
+                again.unwrap_or_default()
+            ));
+        }
         if let Some(f) = found.get(id.as_str()) {
             let credit = holdings::is_credit(pool, id);
             let over = if credit { "ends" } else { "starts over" };
@@ -1023,7 +1037,9 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             }
         }
         let mut givers = given.iter().map(|group| &pool.groups[group]);
-        let gave = givers.any(|g| g.windows.contains(id));
+        // One that is used up has nothing to share out.
+        let empty = row["observed_remaining_bps"] == 0;
+        let gave = !empty && givers.any(|g| g.windows.contains(id));
         if gave {
             text.push("It gave its share for today, so other plans go first.".into());
         }

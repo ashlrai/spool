@@ -308,6 +308,39 @@ fn nothing_goes_beyond_a_credit() {
 }
 
 #[test]
+fn the_usage_says_why_a_credit_gives_nothing() {
+    let f = Fixture::new();
+    let blocked = (now() + 9 * DAY + 60).to_string();
+    let more = ["--blocked-until", &blocked, "--because", "its own limit"];
+    f.enter("150", now() + 20 * DAY, &more);
+    let table = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.0.path())
+            .args(["usage", "--table"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = table();
+    assert!(text.contains("blocked for 9d 0h"), "{text}");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("credit is blocked: its own limit. It pays again"),
+        "{text}"
+    );
+    // Nobody has to say why, and one that ends first never pays again.
+    f.enter("150", now() + 5 * DAY, &["--blocked-until", &blocked]);
+    let text = table().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("credit is blocked."), "{text}");
+    assert!(!text.contains("pays again"), "{text}");
+    // One that is used up gave no share. It has nothing left.
+    f.enter("0", now() + 20 * DAY, &[]);
+    let text = table();
+    assert!(text.contains("is used up"), "{text}");
+    assert!(!text.contains("share for today"), "{text}");
+}
+
+#[test]
 fn what_cannot_be_a_credit_is_refused() {
     let f = Fixture::new();
     let later = (now() + DAY).to_string();

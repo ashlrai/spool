@@ -273,6 +273,8 @@ pub fn table(report: &Value) -> String {
                 Some(at) => format!("observed only, {}", age(now.saturating_sub(at))),
                 None => "observed only".to_owned(),
             }
+        } else if let Some(until) = row["credit"]["blocked_until"].as_u64() {
+            format!("blocked for {}", countdown(until.saturating_sub(now)))
         } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {

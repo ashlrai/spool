@@ -860,6 +860,13 @@ fn the_report_tells_how_the_last_periods_ended() {
         summary(&data, "google-week"),
         "It started over early, yesterday at 9 AM, with 45% left."
     );
+    let says = &data["windows"]["google-week"]["at_resets"]["says"];
+    assert!(
+        says.as_str()
+            .unwrap()
+            .ends_with("started over only early lately."),
+        "{says}"
+    );
 }
 
 #[test]

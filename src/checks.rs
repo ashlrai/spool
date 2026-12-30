@@ -136,6 +136,11 @@ pub(crate) struct Choice<'a> {
     pub(crate) hear: Option<&'a (dyn Fn(Value) + Sync)>,
 }
 
+/// Says what is wrong with a `checks.json` that Spool cannot use.
+pub(crate) fn readable(raw: &[u8]) -> Result<()> {
+    Plan::parse(raw).map(drop)
+}
+
 /// `checks.json`, at the top of the repository.
 #[derive(schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
