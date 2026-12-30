@@ -416,6 +416,23 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai", "gemini"]))
 
+    def test_python_sdks_skip_version_searches_for_unrelated_packages(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in scan.PYTHON:
+                package = name.replace("_", "-").upper()
+                (root / f"{package}-1.dist-info").mkdir()
+            for i in range(80):
+                (root / f"pkg_{i}-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.re.search", wraps=scan.re.search) as search,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(scan.PYTHON.values()))
+            self.assertEqual(search.call_count, len(scan.PYTHON))
+
     def test_python_sdks_skip_error_handlers_for_unrelated_packages(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

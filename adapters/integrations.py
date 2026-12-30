@@ -98,6 +98,8 @@ PYTHON = {
     "openai_agents": "openai-agents",
     "xai_sdk": "xai",
 }
+# SDK names may use hyphens or underscores after the first component.
+PYTHON_PREFIXES = tuple({name.partition("_")[0] for name in PYTHON})
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
     "@anthropic-ai/claude-agent-sdk": "claude-agent",
@@ -298,7 +300,7 @@ def python_sdks():
         with entries:
             for entry in entries:
                 lower = entry.name.lower()
-                if not lower.endswith(".dist-info"):
+                if not lower.endswith(".dist-info") or not lower.startswith(PYTHON_PREFIXES):
                     continue
                 version = re.search(r"-[0-9]", lower)
                 if not version:
