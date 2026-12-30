@@ -143,8 +143,14 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
             return out;
         }
         // The other side or the network can be gone for a while.
-        if let Err(error) = out {
-            eprintln!("{error:#}");
+        match out {
+            Err(error) => eprintln!("{error:#}"),
+            // Whoever wrote that hears nothing, so this says it at least here.
+            Ok(report) => {
+                if let Some(missed) = missed(&report) {
+                    eprintln!("{missed}");
+                }
+            }
         }
         while !over() && began.elapsed() < PAUSE {
             thread::sleep(Duration::from_millis(200));
@@ -306,9 +312,31 @@ impl Ask {
             Some(1) => "1 new request waits for you. `spool inbox` shows it.".to_owned(),
             Some(n) => format!("{n} new requests wait for you. `spool inbox` shows them."),
         };
-        report["summary"] = summary.into();
+        report["summary"] = match (new, missed(&report)) {
+            (Some(0) | None, Some(missed)) => missed,
+            (_, Some(missed)) => format!("{summary} {missed}"),
+            (_, None) => summary,
+        }
+        .into();
         Ok(report)
     }
+}
+
+/// Messages that asked for something and cannot become a job.
+fn missed(report: &Value) -> Option<String> {
+    let rows = |key: &str| report[key].as_array().into_iter().flatten();
+    let mut lines: Vec<_> = rows("unknown_templates")
+        .filter_map(|row| row["template"].as_str())
+        .map(|name| format!("A message asks for “{name}”, and no mission of yours has that name."))
+        .collect();
+    lines.extend(rows("refused").map(|row| {
+        let why = match row["why"].as_str() {
+            Some("no_request") => "names a mission and says nothing more",
+            _ => "is too long for the goal of a mission",
+        };
+        format!("A message {why}.")
+    }));
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 /// Something that somebody asked for, and that is no job yet.
@@ -350,4 +378,35 @@ pub(crate) fn waiting(state: &Path) -> Vec<Draft> {
     let mut all: Vec<_> = files.flatten().filter_map(draft).collect();
     all.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_spool_answers_itself_is_no_request() {
+        for (name, words) in [
+            ("OWN", contribute::AUTOMATIC),
+            ("TAKING", queue::improve::TAKING),
+        ] {
+            assert!(
+                GITHUB.contains(&format!("{name} = \"{words}\"\n")),
+                "{words}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_that_can_become_no_job_is_named() {
+        let report = json!({"drafts":[], "unknown_templates":[{"template":"fxi"}],
+            "refused":[{"why":"no_request"},{"why":"too_long"}]});
+        assert_eq!(
+            missed(&report).unwrap(),
+            "A message asks for “fxi”, and no mission of yours has that name. \
+             A message names a mission and says nothing more. \
+             A message is too long for the goal of a mission."
+        );
+        assert_eq!(missed(&json!({"drafts":[], "refused":[]})), None);
+    }
 }

@@ -29,6 +29,8 @@ use super::{
 use crate::{checks, cores, engine::billing, flow, pace, transport};
 pub(crate) use issues::{ready, ready_issues};
 pub(crate) use issues::{seen, unlinked};
+#[cfg(test)]
+pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(crate) use ship::Hub;
 pub(crate) use ship::verify as check_delivery;

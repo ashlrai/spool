@@ -334,7 +334,7 @@ impl<'a> Desk<'a> {
         if sent.said == text {
             return;
         }
-        let body = format!("{text}\n\nThis is an automatic answer from Spool.");
+        let body = format!("{text}\n\n{}", super::AUTOMATIC);
         let args = [
             "pr",
             "comment",
