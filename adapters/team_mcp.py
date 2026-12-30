@@ -34,7 +34,6 @@ DIGEST = r"^[0-9a-f]{64}$"
 RELAY = r"^relay-[0-9a-f]{48}$"
 CONTROL = r"\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
 TURNS = r"\u202a-\u202e\u2066-\u2069"
-ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 RESERVED = frozenset({"aux", "con", "git~1", "nul", "prn", "conin$", "conout$"}
                      | {prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³"})
 QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
@@ -153,16 +152,19 @@ def visible(text):
 
 def source_map(files):
     require(isinstance(files, dict) and 1 <= len(files) <= 128)
-    seen = set()
+    seen = []
     for path, text in files.items():
         lowered = unicodedata.normalize("NFC", path.lower())
-        require(visible(text) and visible(path) and lowered not in seen
+        require(visible(text) and visible(path)
                 and not re.search(r'[\\:*?"<>|\r\n\t]', path))
-        for part, lowered_part in zip(path.split("/"), lowered.split("/")):
-            stem = part.split(".", 1)[0].rstrip(" ").translate(ASCII_LOWER)
-            require(part and not part.endswith((" ", ".")) and lowered_part != ".git"
+        for part in lowered.split("/"):
+            stem = part.split(".", 1)[0].rstrip(" ")
+            require(part and not part.endswith((" ", ".")) and part != ".git"
                     and stem not in RESERVED)
-        seen.add(lowered)
+        # The slash keeps src beside src/a even when src-old is present.
+        seen.append(lowered + "/")
+    seen.sort()
+    require(not any(child.startswith(parent) for parent, child in zip(seen, seen[1:])))
 
 
 def arguments(name, fields, actor, proposal=None):
