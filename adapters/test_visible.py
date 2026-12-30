@@ -1335,11 +1335,16 @@ class VisibleTests(unittest.TestCase):
         self.observe(error="Reading the browser directly is only supported on macOS.\n")
         self.spawn.assert_not_called()
 
+    def test_balance_above_limit_says_to_check_the_grant(self):
+        self.read.return_value = b"$500.01\n"
+        self.observe(error=("The visible balance exceeds --limit-cents. Check the account and "
+                            "label, verify the original grant amount in cents, and retry.\n"))
+
     def test_ambiguous_missing_private_or_invalid_output(self):
         # The automation returns empty for missing focus, changed URL,
         # mismatched labels and multiple visible matches.
         for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
-                       b"$500.01\n", b"$1,2.0\n", b"-$12\n", b"$1.999\n",
+                       b"$1,2.0\n", b"-$12\n", b"$1.999\n",
                        b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
