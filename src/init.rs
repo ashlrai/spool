@@ -87,7 +87,7 @@ pub struct Options {
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
-    /// Show a pack of mission templates. Nothing in the pack runs.
+    /// Show what a pack of mission templates would run and write. Makes nothing.
     #[arg(long, value_name = "PACK")]
     pack: Option<PathBuf>,
     /// The sha256 that showing the pack printed. Copies that pack into the new kit.

@@ -192,4 +192,21 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
         "{text}"
     );
     assert!(!root.join(".spool/jobs/broken").exists());
+
+    // A job that Spool refuses leaves no working copy behind, and the look says so already.
+    let unfit = json!({"version":1,"family":"unfit","goal":"No.","root":".","files":["mean.py"],"writable":["other.py"],
+        "verify":["python3","-c","pass"],"budget":1});
+    fs::write(repo.join("unfit.json"), unfit.to_string()).unwrap();
+    for hash in [None, Some(hash)] {
+        let work = root.join("unfit");
+        let mut args = vec!["add", "project/unfit.json", "--id", "unfit"];
+        args.extend(["--workspace", work.to_str().unwrap()]);
+        args.extend(hash.iter().flat_map(|hash| ["--expect-workspace", hash]));
+        let refused = invoke(root, &args, 2);
+        assert!(
+            refused["error"].as_str().unwrap().contains("other.py"),
+            "{refused}"
+        );
+        assert!(!work.exists());
+    }
 }
