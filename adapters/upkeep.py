@@ -797,8 +797,7 @@ def discover(tool, cwd):
         require(real.name == "cursor-agent")
         return Install(tool, version(tool, real.parent.name), "native", exe)
     elif PLATFORM == "macos" and tool in {"agy", "devin", "lms"} and real == exe:
-        signed(exe, *SIGNED[tool], cwd)
-        return Install(tool, probed(tool, exe, cwd), "native", exe)
+        current = None  # The path contains no version to check against the probe.
     else:
         raise Refusal("unrecognized_path")
     if PLATFORM == "macos":
