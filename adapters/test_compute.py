@@ -1145,6 +1145,7 @@ class ComputeTests(unittest.TestCase):
         paths = {pid: "C:\\Program Files\\Ollama\\ollama.exe" for pid in range(1, 11)}
         paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(11, 111)})
         buffers = []
+        arguments, closed = [], []
         real_buffer = c.create_unicode_buffer
 
         def counted_buffer(size):
@@ -1160,10 +1161,12 @@ class ComputeTests(unittest.TestCase):
 
             @staticmethod
             def OpenProcess(_rights, _inherit, pid):
+                arguments.extend((_rights, pid))
                 return pid.value
 
             @staticmethod
             def QueryFullProcessImageNameW(program, _flags, path, length):
+                arguments.extend((program, _flags))
                 if length._obj.value != 1024:
                     raise AssertionError("buffer length was not reset")
                 path.value = paths[program.value]
@@ -1182,7 +1185,7 @@ class ComputeTests(unittest.TestCase):
 
             @staticmethod
             def CloseHandle(_program):
-                pass
+                closed.append(_program.value)
 
         host = m.Windows.__new__(m.Windows)
         host.kernel = Kernel()
@@ -1191,6 +1194,9 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.model_servers(host.running()), [
                 dict(name="Ollama", memory_bytes=20 * m.GIB, cpu_ms=15000)])
         self.assertEqual(buffers, [1024])
+        self.assertEqual(closed, list(paths))
+        self.assertEqual(len(arguments), 4 * len(paths))
+        self.assertEqual(len({id(arg) for arg in arguments}), 4)  # Rights, PID, handle and flags.
         self.assertEqual(byref.call_count, 7)  # List size, path length, memory and four times.
 
     def test_windows_running_closes_process_handle_on_early_exit_or_error(self):

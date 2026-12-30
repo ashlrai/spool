@@ -705,14 +705,17 @@ class Windows:
         length_ref, memory_ref = c.byref(length), c.byref(memory)
         time_refs = tuple(map(c.byref, (made, ended, kernel, user)))
         previous = match = None
-        for pid in ids[:size.value // c.sizeof(UINT)]:
-            # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
-            program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
+        # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
+        rights, flags = UINT(0x1000), UINT(0)
+        pid, program = UINT(), handle()
+        for index in range(min(len(ids), size.value // c.sizeof(UINT))):
+            pid.value = ids[index]
+            program.value = self.kernel.OpenProcess(rights, 0, pid)
             if not program:
                 continue
             try:
                 length.value = 1024
-                if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, length_ref):
+                if self.kernel.QueryFullProcessImageNameW(program, flags, path, length_ref):
                     image = path.value
                     if image != previous:
                         previous = image
