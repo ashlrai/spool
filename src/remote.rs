@@ -15,7 +15,7 @@ use crate::{
     queue::{self, improve},
     show::{self, pick},
     spec::{self, Pool, identifier},
-    store::{held, lock, now, save},
+    store::{Ledger, held, lock, now, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
@@ -1104,7 +1104,8 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|j| queue::of_pool(j, &report["pool_sha256"]))
+            // An edit of the pool undoes nothing that ended before it.
+            .filter(|j| queue::finished(j) || queue::of_pool(j, &report["pool_sha256"]))
             .map(|j| {
                 pick(
                     j,
@@ -1175,23 +1176,30 @@ impl Server {
             row["failed"] = json!(machine["scan_failed"] == true);
             (host, row)
         });
-        // A damaged record of the loop is missing too. Without `waits` it
-        // keeps its changes to itself.
+        // A damaged record of the loop is missing too. Without `waits` it keeps its
+        // changes to itself, and then only one that runs or pauses has news.
         let status = improve::Action::Status {
             id: LOOP.into(),
             all: true,
         };
         let all = improve::run(&pool, &self.state, status).unwrap_or_default();
         let ship = &all["delivery"];
-        let shipping = ship["waits"].is_array().then(|| {
-            let mut row = pick(ship, &["stage", "number", "url", "waits", "last"]);
-            row["paused"] = all["paused"].clone();
-            row["running"] = all["running"].clone();
-            row["releasing"] = json!(ship["then"].is_string());
-            // The reason can name private paths. A phone hears that there is one.
-            row["trouble"] = json!(ship["why"].is_string());
-            row
-        });
+        let ships = ship["waits"].is_array();
+        let shipping =
+            (ships || [&all["running"], &all["paused"]].contains(&&json!(true))).then(|| {
+                let mut row = match ships {
+                    true => pick(ship, &["stage", "number", "url", "waits", "last", "queued"]),
+                    false => pick(&all, &["landed"]),
+                };
+                row["paused"] = all["paused"].clone();
+                row["running"] = all["running"].clone();
+                row["releasing"] = json!(ship["then"].is_string());
+                // The reason can name private paths. A phone hears that there is one.
+                // What it only waits for is none. A loop that sends nothing any more keeps the
+                // record of its last step.
+                row["trouble"] = json!(ships && ship["stuck"] == true || ship["fails"] == true);
+                row
+            });
         let (name, elsewhere) = factories::beside(&self.pool);
         let mut totals = pick(
             queue,
@@ -1240,7 +1248,8 @@ impl Server {
             }
         }
         let files = about["files"].as_array().map_or(0, Vec::len);
-        Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes}))
+        let tries = activity::tries(&run_dir(&self.state, &format!("q-{id}"))?);
+        Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes, "tries":tries}))
     }
 
     fn note(&self, id: String, text: String, device: &Device) -> Result<Value> {
@@ -1407,6 +1416,11 @@ impl Server {
         ensure!(hours <= self.options.max_hours, "That shift is too long");
         let _one = self.shift.lock().expect("remote shift");
         ensure!(!self.working()?, "The queue is already running");
+        let paused = queue::Queue::new(&self.state).paused()?;
+        ensure!(
+            !paused,
+            "The queue is paused. Resume it, and then start work"
+        );
         let seconds = |hours: u8| (u32::from(hours) * 3600).to_string();
         let mut command = self.spool(&[
             "queue",
@@ -1427,6 +1441,7 @@ impl Server {
         }
         self.permit(&mut command);
         self.log(&device.id, "start", None);
+        let before = self.waiting()?;
         // It says so if it cannot run.
         let out = command.stdin(Stdio::null()).output()?;
         if !out.status.success() {
@@ -1434,7 +1449,62 @@ impl Server {
             let line = said.lines().find(|l| !l.trim().is_empty());
             bail!("{}", line.unwrap_or("The shift could not start"));
         }
+        // Without hours it soon ends if nothing can start, and that has a reason. One that works
+        // has a job in hand by then. Before that it can read what the plans have left. The page
+        // gives up after 15 seconds.
+        let began = Instant::now();
+        let wait = Duration::from_secs(8);
+        while hours == 0
+            && began.elapsed() < wait
+            && self.working()?
+            && Ledger::load(&self.state)?.pending.is_empty()
+        {
+            thread::sleep(Duration::from_millis(50) + began.elapsed() / 20);
+        }
+        if hours == 0 && !self.working()? {
+            let after = self.waiting()?;
+            ensure!(
+                !(before.is_empty() && after.is_empty()),
+                "Nothing waits for an agent. Add a job on your computer"
+            );
+            let left: BTreeSet<_> = after.iter().map(|(id, _)| id).collect();
+            let done = before.iter().any(|(id, _)| !left.contains(id));
+            if let (false, Some((_, why))) = (done, after.first()) {
+                let jobs = match after.len() {
+                    1 => "the job that waits".to_owned(),
+                    n => format!("any of the {n} jobs that wait"),
+                };
+                bail!("Nobody can take {jobs}: {why}{}", self.left_out(&[]));
+            }
+        }
         Ok(json!({"started":true}))
+    }
+
+    /// Each open job and why it waits, in words that fit on a line. The one that changed last
+    /// comes first.
+    fn waiting(&self) -> Result<Vec<(String, &'static str)>> {
+        let pool = json!(spec::hash(&spec::read::<Pool>(&self.pool)?)?);
+        let ledger = Ledger::load(&self.state)?;
+        let (mut queue, _) = queue::activity(
+            &self.state,
+            &ledger,
+            pool.as_str().unwrap(),
+            Some(now()),
+            false,
+        )?;
+        let jobs = queue["jobs"].as_array_mut().map(std::mem::take);
+        let mut open = jobs.unwrap_or_default();
+        open.retain(|job| !queue::finished(job));
+        open.sort_by_key(|job| std::cmp::Reverse(job["updated_at"].as_u64()));
+        let why = |job: Value| {
+            let said = match queue::of_pool(&job, &pool) {
+                true => job["reason"].as_str().and_then(crate::words::waiting),
+                false => Some("It was approved for the pool as it was before an edit"),
+            };
+            let id = job["id"].as_str().unwrap_or_default().to_owned();
+            (id, said.unwrap_or("No agent has room for it"))
+        };
+        Ok(open.into_iter().map(why).collect())
     }
 
     fn turns(&self) -> Result<Value> {

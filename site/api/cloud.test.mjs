@@ -110,7 +110,8 @@ test('a signed-out confirm is refused', async () => {
   assert.equal(fake.body.error, 'signed_out')
 })
 
-test('confirm binds a real session and the token is stored hashed', async () => {
+test('confirm binds a real session and the token is stored hashed', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()})
   const store = await signedIn()
   const {started, confirmed, token} = await login()
   assert.equal(started.body.verification_uri, 'https://spoolsf.com/cloud/device')
@@ -121,6 +122,7 @@ test('confirm binds a real session and the token is stored hashed', async () => 
   const issued = token.body.device_token
   assert.equal((await store.installationByToken(sha256(issued))).user_id, 'usr_test')
   assert.equal(await store.installationByToken(issued), null)
+  t.mock.timers.tick(61_000)
   const again = await call(tokenPost, 'POST', '/api/cloud/device/token', {
     body: {device_code: started.body.device_code},
   })
@@ -179,12 +181,11 @@ test('a local stand-in speaks the hosted device paths end to end', async () => {
     })
     const tokenBody = await issued.json()
     assert.equal(typeof tokenBody.device_token, 'string')
-    const replay = await fetch(base + '/api/cloud/device/token', {
+    const other = await fetch(base + '/api/cloud/device/token', {
       method: 'POST', headers: {'content-type': 'application/json'},
-      body: JSON.stringify({device_code: startBody.device_code}),
+      body: JSON.stringify({device_code: startBody.user_code}),
     })
-    const replayText = await replay.text()
-    assert.equal(replayText.includes(tokenBody.device_token), false)
+    assert.deepEqual(await other.json(), {error: 'expired'})
     const linked = await fetch(base + '/api/cloud/link', {
       method: 'POST',
       headers: {'content-type': 'application/json', authorization: 'Bearer ' + tokenBody.device_token},
@@ -196,17 +197,36 @@ test('a local stand-in speaks the hosted device paths end to end', async () => {
   }
 })
 
-test('a device code gives one token, also to two that ask at once', async () => {
-  await signedIn()
+test('a device code gives one token, also to two that ask at once, and again for a minute if the answer got lost', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()})
+  const store = await signedIn()
+  const computers = new Set()
+  t.mock.method(store, 'saveInstallation', row => computers.add(JSON.stringify(row)))
   const started = await call(device, 'POST', '/api/cloud/device')
   const ask = () => call(tokenPost, 'POST', '/api/cloud/device/token', {body: {device_code: started.body.device_code}})
   const confirm = () => call(confirmPost, 'POST', '/api/cloud/device/confirm', {body: {user_code: ' ' + started.body.user_code.toUpperCase()}, cookie})
   assert.equal((await ask()).body.error, 'authorization_pending')
   assert.equal((await confirm()).status, 200)
-  assert.deepEqual((await Promise.all([ask(), ask()])).map(row => row.status).sort(), [200, 400])
-  // It can neither be used nor confirmed again.
+  const [first, second] = await Promise.all([ask(), ask()])
+  assert.match(first.body.device_token, /^[0-9a-f]{32,}$/)
+  assert.deepEqual(second.body, first.body)
+  t.mock.timers.tick(55_000)
+  assert.deepEqual((await ask()).body, first.body)
+  // It is one sign-in, whoever got which answer.
+  assert.equal(computers.size, 1)
+  // It cannot be confirmed again, and each answer after the first one leaves the end where it was.
   assert.equal((await confirm()).status, 404)
+  t.mock.timers.tick(6_000)
   assert.equal((await ask()).body.error, 'expired')
+  assert.equal(computers.size, 1)
+})
+
+test('after a sign-out everywhere a code gives its token no more', async () => {
+  const store = await signedIn()
+  const {started} = await login()
+  await store.signOutAll('usr_test')
+  const again = await call(tokenPost, 'POST', '/api/cloud/device/token', {body: {device_code: started.body.device_code}})
+  assert.deepEqual(again.body, {error: 'expired'})
 })
 
 test('nobody can try many codes, and one address does not lock out another', async () => {
