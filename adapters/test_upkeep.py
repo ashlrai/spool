@@ -2025,12 +2025,33 @@ time.sleep(60)"""
     def test_each_scan_resolves_a_shared_node_script_once(self):
         rows = "".join(f"{pid} node\n" for pid in range(100, 130)).encode()
         args = b"node /nowhere/bin/gemini -p PRIVATE\n" * 30
-        with patch.object(u, "command", side_effect=[rows, args] * 2):
-            for target in ("/old/gemini.js", "/new/gemini.js"):
-                with patch.object(os.path, "realpath", return_value=target) as resolve:
-                    images = u.process_images(self.root)
-                resolve.assert_called_once_with("/nowhere/bin/gemini")
-                self.assertIn(target, images)
+        with (
+            patch.multiple(u, PLATFORM="linux", PROC=self.root / "proc"),
+            patch.object(u, "command", side_effect=[rows, args] * 2) as ps,
+        ):
+            self.check_shared_node_script()
+        self.assertEqual(ps.call_count, 4)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    def test_proc_resolves_a_shared_node_script_once_per_scan(self):
+        node = self.bin / "node"
+        node.touch()
+        for pid in ("100", "101"):
+            folder = self.root / pid
+            folder.mkdir()
+            (folder / "exe").symlink_to(node)
+            (folder / "cmdline").write_bytes(b"node\0/nowhere/bin/gemini\0-p\0PRIVATE\0")
+        (self.root / "self").symlink_to("100")
+        with patch.multiple(u, PLATFORM="linux", PROC=self.root), patch.object(u, "command") as ps:
+            self.check_shared_node_script()
+        ps.assert_not_called()
+
+    def check_shared_node_script(self):
+        for target in ("/old/gemini.js", "/new/gemini.js"):
+            with patch.object(os.path, "realpath", return_value=target) as resolve:
+                images = u.process_images(self.root)
+            resolve.assert_called_once_with("/nowhere/bin/gemini")
+            self.assertIn(target, images)
 
     def test_a_failed_node_scan_is_ignored_only_if_all_nodes_exited(self):
         gemini = u.Install("gemini", "0.74.0", "npm", self.brew / "bin/gemini", self.brew)

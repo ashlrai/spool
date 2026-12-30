@@ -46,6 +46,7 @@ if not globals().get("READY"):
 
 PLATFORM = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
 HOME = Path.home()
+PROC = Path("/proc")
 BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"), Path("/home/linuxbrew/.linuxbrew"))
 MAC_APPS = Path("/Applications")
 # How long the updater of an app may take once the app has ended.
@@ -1002,9 +1003,9 @@ def process_images(cwd):
         return list(windows_images())
     # A launcher may point elsewhere on the next scan.
     resolve = cache(os.path.realpath)
-    if PLATFORM == "linux" and Path("/proc/self/exe").exists():
+    if PLATFORM == "linux" and (PROC / "self/exe").exists():
         images = []
-        for path in Path("/proc").glob("[0-9]*/exe"):
+        for path in PROC.glob("[0-9]*/exe"):
             try:
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
                 if os.path.basename(images[-1]) == "node":
