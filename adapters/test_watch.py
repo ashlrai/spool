@@ -219,6 +219,23 @@ class WatchTests(unittest.TestCase):
         )
         self.assertFalse(self.calls.exists())
 
+    def test_oversized_check_does_not_follow_symlinked_dir_or_hardlink(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        large = outside / "a b"
+        large.write_bytes(b"a" * (watch.MAX + 1))
+        self.source.unlink()
+        os.link(large, self.source)
+        (failure,) = self.once(code=1)
+        self.assertEqual(failure["reason"], "input_unstable")
+        pkg = self.source.parent / "pkg"
+        pkg.symlink_to(outside)
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/a b"])))
+        (failure,) = self.once(code=1)
+        self.assertEqual(failure["reason"], "input_unstable")
+        self.assertFalse(self.calls.exists())
+
     def test_touch_during_inspection_still_submits(self):
         self.mock_spool(after="if action == 'inspect': source.touch()")
         (first,) = self.once()

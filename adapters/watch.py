@@ -302,7 +302,14 @@ class Mission:
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
             try:
-                large = sum(stamp(path)[2] for path in self.sources) > MAX
+                for folder in self.dirs:
+                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                total = 0
+                for path in self.sources:
+                    mark = stamp(path)
+                    require(mark[5] == 1)
+                    total += mark[2]
+                large = total > MAX
             except (OSError, ValueError):
                 large = False
             return "unstable", 1, "input_too_large" if large else "input_unstable"
