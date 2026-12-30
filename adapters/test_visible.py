@@ -818,9 +818,10 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
 const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
 const row = () => ({cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
     getAttribute:()=>null, querySelector:()=>null});
-let checks;
+let checks, scans;
 function project(change) {
     checks = 0;
+    scans = 0;
     const visible = item => { checks++; return !item.hidden; };
     const text = item => item.value;
     const rows=[], accounts=[], first=row(), second=row();
@@ -830,6 +831,7 @@ function project(change) {
     };
     const control={value:"Example",getAttribute:()=>null,querySelector:()=>null,closest:()=>null};
     const document={querySelectorAll:s=>{
+        scans++;
         if (s==="table") return [grantTable];
         if (control.tagName!=="A") return s.startsWith("button")?[control]:[];
         const tokens=control.getAttribute("rel").toLowerCase().split(/\s+/);
@@ -840,6 +842,10 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+for (const bodies of [[], [{rows:[]}, {rows:[]}]]) {
+    const empty = project(t => t.tBodies = bodies);
+    if (scans !== 1 || empty !== "") process.exit(13);
+}
 const sections = Array.from({length:20}, () => ({
     reads:0, items:[row()],
     get rows() { this.reads++; return this.items; }

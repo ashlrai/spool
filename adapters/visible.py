@@ -180,7 +180,7 @@ _TABLE = r"""
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies, body => body.rows);
     const count = bodies.reduce((n, body) => n + body.length, 0);
-    if (count > 32) return '';
+    if (!count || count > 32) return '';
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && total !== String(count + 1)) return '';
     var accountControls;
