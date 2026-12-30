@@ -159,6 +159,7 @@ impl Step {
             LOOP_PAUSE => paused("improve/main"),
             LOOP_CONTINUE => !paused("improve/main"),
             "first" => queue::is_first(state, &self.to),
+            "again" => crate::again::none(state),
             _ => false,
         }
     }
@@ -300,7 +301,10 @@ fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
         && !row.already
         && can.is_some_and(|can| can.back.is_some());
     if now_is == State::Done && row.already {
-        row.says += ", as it was already";
+        match row.step.what.as_str() {
+            "again" => row.says = "Started nothing, because nothing ended by itself".into(),
+            _ => row.says += ", as it was already",
+        }
     }
     keep(state, row)
 }

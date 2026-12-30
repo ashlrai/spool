@@ -258,7 +258,8 @@ When nothing waits, Home says so in one line and shows what came out since the
 person left, with what the leader decided below it and **Undo**. Undo asks the
 person the question and tells the job that the answer no longer holds.
 
-An agent's process still answers nothing: `SPOOL_WORKER` cannot answer or reopen.
+An agent's process still answers nothing: `SPOOL_WORKER` cannot answer or reopen. It can ask
+the leader, but not with `--act`, so all that the leader would do waits for you.
 
 A [persistent agent](persistent-agents.md#when-it-asks-something) that Spool keeps supplied is
 heard too. Its question has a turn of its own without anything of your jobs, and after three

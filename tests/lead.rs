@@ -460,6 +460,45 @@ fn roomy() -> Fixture {
 }
 
 #[test]
+fn a_leader_that_looked_up_all_it_may_does_not_ask_for_a_larger_budget() {
+    let why = |budget: &str| {
+        let f = roomy();
+        f.write("primary", "ask 9");
+        let mut args = LEAD.to_vec();
+        args.extend(["--budget", budget]);
+        let result = f.cli(&args, TURN, 1);
+        let looked = result["looked"].as_array().unwrap().len();
+        (looked, result["why"].as_str().unwrap().to_owned())
+    };
+    let (looked, said) = why("9");
+    assert!(
+        !said.contains("--budget") && said.contains("that is all it may"),
+        "{looked}: {said}"
+    );
+    let (fewer, said) = why("2");
+    assert!(
+        fewer < looked && said.contains("larger --budget"),
+        "{fewer}: {said}"
+    );
+}
+
+#[test]
+fn a_step_that_finds_nothing_to_start_again_says_so() {
+    let f = roomy();
+    f.write(
+        "steps",
+        &json!([{"do":"again","why":"It stands still."}]).to_string(),
+    );
+    let result = f.cli(&acting("turn"), TURN, 0);
+    let step = &result["steps"][0];
+    assert_eq!(step["state"], "done");
+    assert_eq!(
+        step["says"],
+        "Started nothing, because nothing ended by itself"
+    );
+}
+
+#[test]
 fn a_leader_looks_up_what_it_does_not_know_before_it_answers() {
     let f = roomy();
     f.write("primary", "ask 1");
@@ -2873,7 +2912,9 @@ fn updating_project_instructions_retires_only_reviewed_stale_chunks() {
     assert_eq!(status()["memories"].as_array().unwrap().len(), 3);
     fs::create_dir(f.dir.path().join("other")).unwrap();
     f.write("other/AGENTS.md", "Short instructions");
-    f.cli(&["team", "project", "other"], "", 2);
+    // Another project has its own, and a look at it changes nothing here.
+    f.cli(&["team", "project", "other"], "", 0);
+    assert_eq!(status()["memories"].as_array().unwrap().len(), 3);
     fs::remove_file(f.dir.path().join("AGENTS.md")).unwrap();
     let empty = preview();
     assert_eq!(empty["removed"], json!(["project-agents-01"]));
