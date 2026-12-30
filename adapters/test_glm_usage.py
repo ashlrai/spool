@@ -800,6 +800,20 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
         self.assertEqual(fraction.call_count, 0)
 
+    def test_percentage_outside_numeric_limits_names_the_field(self):
+        raw = json.dumps(envelope(SHORT, WEEK)).encode()
+        reason = "model quota percentage is missing or invalid"
+        for token in (
+            b"1" * (glm_usage.MAX_NUMBER_CHARS + 1),
+            b"0." + b"1" * glm_usage.MAX_NUMBER_CHARS,
+            b"1e-129",
+            b"1e" + b"9" * 20,
+        ):
+            with self.subTest(token=token):
+                data = raw.replace(b"12.345", token)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_missing_or_invalid_percentage_names_the_field(self):
         reason = "model quota percentage is missing or invalid"
         for value in (None, PRIVATE, True, -1, 100.01):

@@ -277,7 +277,10 @@ def readings(rows, now, *, summary=False, mapped=False):
             )
         used = row.get("percentage")
         if type(used) is Real:
-            used = number(used.text)
+            try:
+                used = number(used.text)
+            except (ArithmeticError, ValueError):
+                used = None
         if type(used) not in (int, Decimal) or not (0 <= used <= 100):
             raise QuotaError(
                 "A model quota percentage is missing or invalid. "
