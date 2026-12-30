@@ -294,7 +294,11 @@ class Mission:
         current = self.sample(seen)
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
-            return "unstable", 1, "input_unstable"
+            try:
+                large = sum(stamp(path)[2] for path in self.sources) > MAX
+            except (OSError, ValueError):
+                large = False
+            return "unstable", 1, "input_too_large" if large else "input_unstable"
         if current != previous or current == self.settled:
             return None, 0, None
         contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
@@ -436,7 +440,9 @@ def main():
                     mission=index,
                     code=code,
                     reason=reason,
-                    action="run watch again" if app.once else "watch retries on the next tick",
+                    action="shrink the listed files to at most 2 MiB in total, then restart watch"
+                    if reason == "input_too_large"
+                    else "run watch again" if app.once else "watch retries on the next tick",
                 )
             mission.last_error = (name, code, reason)
             failure = failure or code

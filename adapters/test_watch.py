@@ -203,6 +203,22 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_oversized_sources_are_not_reported_as_unstable(self):
+        self.source.write_bytes(b"a" * (watch.MAX + 1))
+        (failure,) = self.once(code=1)
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_too_large",
+                action="shrink the listed files to at most 2 MiB in total, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_touch_during_inspection_still_submits(self):
         self.mock_spool(after="if action == 'inspect': source.touch()")
         (first,) = self.once()
