@@ -93,7 +93,8 @@ awake](#keep-computers-awake) and [frees disk space](storage.md). After the time
 up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
 
-A shift ends with the terminal that you started it in. With `--background` it does not. The
+A shift ends with the terminal that you started it in, and so does a check that it runs. The
+next shift checks that answer again. With `--background` it does not end then. The
 command returns once the shift works, and `spool queue stop` ends it. `spool improve run`
 can do that too. The app and your phone always start a shift this way, so it goes on when
 you quit the app.

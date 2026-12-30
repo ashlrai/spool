@@ -1060,7 +1060,8 @@ impl Room<'_> {
             command.env(key, value);
         }
         // Too slow counts as a failure of the check, not of Spool.
-        let out = transport::run_logged(command, limit * 1000, file);
+        let run = || transport::run_logged(command, limit * 1000, file);
+        let out = transport::ends_with_spool(run);
         transport::leave_if_interrupted();
         // For whoever watches. The report follows on stdout.
         let mark = if matches!(out, Ok(true)) {

@@ -1,10 +1,14 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        process::ExitStatusExt,
+    },
     path::Path,
-    process::{Command, Output},
-    time::UNIX_EPOCH,
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 struct Project {
@@ -672,11 +676,6 @@ grep -qx new code"#,
 
 #[test]
 fn a_live_reservation_excludes_other_processes_on_the_same_account() {
-    use std::{
-        process::Stdio,
-        thread,
-        time::{Duration, Instant},
-    };
     let mut p = Project::new();
     let gate = p.root().join("release");
     let ready = p.root().join("ready");
@@ -1298,4 +1297,131 @@ fn every_command_fits_the_smallest_stack() {
     let out = Command::new("sh").args(["-c", &run]).output().unwrap();
     assert!(out.status.success(), "{:?}", out.status);
     assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: spool"));
+}
+
+fn signaled(command: &mut Command, ignores: bool) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    // Whoever runs these tests can ignore signals, and a program inherits that.
+    // SAFETY: signal is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                let how = match signal {
+                    libc::SIGINT | libc::SIGHUP if ignores => libc::SIG_IGN,
+                    _ => libc::SIG_DFL,
+                };
+                libc::signal(signal, how);
+            }
+            Ok(())
+        })
+    };
+    let quiet = command.stdout(Stdio::null()).stderr(Stdio::null());
+    quiet.spawn().unwrap()
+}
+
+fn pid(path: &Path) -> i32 {
+    let start = Instant::now();
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse()
+        {
+            return pid;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{path:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn send(spool: &std::process::Child, signal: i32) {
+    // SAFETY: no pointer, and the child is not reaped yet.
+    unsafe { libc::kill(spool.id() as i32, signal) };
+}
+
+fn gone(pid: i32) -> bool {
+    let start = Instant::now();
+    while alive(pid) && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    !alive(pid)
+}
+
+/// It works until `go` is there.
+const LONG_CHECK: &str = r#"grep -qx new code || exit 1
+sleep 60 &
+echo $! > "$0.child"
+echo $$ > "$0.pid"
+until [ -e "$0.go" ]; do sleep 0.05; done"#;
+
+#[test]
+fn a_check_ends_with_its_spool_and_the_run_goes_on_later() {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        let mut p = Project::new();
+        p.mission["timeout_ms"] = json!(60_000);
+        fs::write(p.root().join("check"), LONG_CHECK).unwrap();
+        let mut spool = signaled(&mut p.command(&["run", "m.json", "--id", "test"]), false);
+        let check = ["check.pid", "check.child"].map(|name| pid(&p.root().join(name)));
+        send(&spool, signal);
+        // A shell sees the same as before: this signal ended it.
+        assert_eq!(spool.wait().unwrap().signal(), Some(signal));
+        assert!(
+            check.map(gone) == [true; 2],
+            "{signal} left the check behind"
+        );
+        // It did not count as an answer, and no agent is asked again.
+        fs::write(p.root().join("check.go"), "").unwrap();
+        let said = p.out(&["resume", "m.json", "--id", "test"], 0);
+        assert_eq!(parse(&said.stdout)["status"], "verified");
+        assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+    }
+}
+
+#[test]
+fn a_spool_that_ignores_a_closed_terminal_still_does() {
+    let mut p = Project::new();
+    p.mission["timeout_ms"] = json!(60_000);
+    fs::write(p.root().join("check"), LONG_CHECK).unwrap();
+    let mut spool = signaled(&mut p.command(&["run", "m.json", "--id", "test"]), true);
+    pid(&p.root().join("check.pid"));
+    // As nohup starts it, and as a script starts what it puts in the background.
+    for signal in [libc::SIGHUP, libc::SIGINT] {
+        send(&spool, signal);
+    }
+    fs::write(p.root().join("check.go"), "").unwrap();
+    assert_eq!(spool.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn a_signal_ends_all_checks_of_a_shift_and_no_agent() {
+    let mut p = Project::new();
+    p.mission["timeout_ms"] = json!(60_000);
+    p.pool["groups"]["shared"]["slots"] = json!(3);
+    // An agent has its own way to end, and needs time to save its sign-in.
+    let agent =
+        r#"case "$(cat)" in *slow*) echo $$ > "$0/agent"; exec sleep 60;; esac; printf %s "$1""#;
+    let answer = json!({"brief":"fixed","edits":{"code":"new"}}).to_string();
+    p.pool["resources"]["a"]["command"] = json!(["sh", "-c", agent, p.root(), answer]);
+    for name in ["one", "two", "slow"] {
+        let check = p.root().join(name);
+        fs::write(&check, LONG_CHECK).unwrap();
+        p.mission["goal"] = json!(name);
+        p.mission["verify"] = json!(["sh", check]);
+        p.mission["verify_files"] = json!([name]);
+        p.out(&["queue", "add", "m.json", "--id", name], 0);
+    }
+    let mut spool = signaled(&mut p.command(&["queue", "work", "--jobs", "3"]), false);
+    let checks = ["one.pid", "one.child", "two.pid", "two.child"];
+    let checks = checks.map(|name| pid(&p.root().join(name)));
+    let agent = pid(&p.root().join("agent"));
+    send(&spool, libc::SIGTERM);
+    assert_eq!(spool.wait().unwrap().signal(), Some(libc::SIGTERM));
+    let ended = checks.map(gone);
+    let works = alive(agent);
+    // SAFETY: no pointer. It leads a group of its own.
+    unsafe { libc::kill(agent, libc::SIGKILL) };
+    assert!(ended == [true; 4] && works, "{ended:?} {works}");
 }
