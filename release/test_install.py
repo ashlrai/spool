@@ -1541,6 +1541,18 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(reply["status"], "error")
         self.assertNotIn("PRIVATE_RAW_DATA", json.dumps(reply))
 
+    def test_broken_off_skips_metadata_reads_for_cache_folders(self):
+        caches = {self.home / f"cache-{i:032x}" for i in range(32)}
+        for folder in caches:
+            folder.mkdir()
+        old = self.home / "tmp12345678"
+        old.write_bytes(b"partial")
+        os.utime(old, (1, 1))
+        with patch.object(Path, "lstat", autospec=True, side_effect=Path.lstat) as checked:
+            updater.broken_off(self.home)
+        self.assertEqual(sum(call.args[0] in caches for call in checked.call_args_list), 0)
+        self.assertEqual(set(self.home.iterdir()), caches)
+
     def test_sweep_only_removes_old_caches_and_transactions_in_their_own_folders(self):
         app = self.app()
         beside = app.destination.parent

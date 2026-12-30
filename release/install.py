@@ -708,9 +708,11 @@ def exclusive(path, wait=0):
 def broken_off(folder):
     """Remove what somebody began to write here more than a day ago. Such a file never got its own name."""
     for path in list(folder.iterdir()):
+        if not re.fullmatch("tmp[a-z0-9_]{8}", path.name):
+            continue
         with contextlib.suppress(Stop, OSError):
             info = path.lstat()
-            if not re.fullmatch("tmp[a-z0-9_]{8}", path.name) or info.st_mtime > time.time() - 86400:
+            if info.st_mtime > time.time() - 86400:
                 continue
             if stat.S_ISDIR(info.st_mode):
                 directory(path)
