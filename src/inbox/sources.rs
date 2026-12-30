@@ -77,7 +77,7 @@ pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 /// Its beginning, in at most so many characters.
-fn excerpt(text: &str, most: usize) -> String {
+pub(super) fn excerpt(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
         None => text.into(),
@@ -273,10 +273,19 @@ impl<'a> See<'a> {
         }
         let mut entry = self.question(id, q)?;
         entry.kind = DECISION;
-        entry.case = DECISION;
         entry.ask = passed.ask.clone();
-        entry.why = passed.why.clone();
         entry.from = Some(crate::lead::LEADER.into());
+        if entry.case == "question.ended" {
+            // No choice of the leader begins a whole job again. The person's own words can.
+            entry.why = format!("{} {}", passed.why, entry.why);
+            entry.answers.drain(..entry.answers.len() - 1);
+            return Some(entry);
+        }
+        entry.why = passed.why.clone();
+        // What waits for it says so. All else goes on meanwhile.
+        if entry.waiting > 0 {
+            entry.case = DECISION;
+        }
         let field = entry.text.clone().unwrap_or(Field {
             label: "Say something else",
             then: "",

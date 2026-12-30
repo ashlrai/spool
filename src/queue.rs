@@ -244,6 +244,10 @@ struct Piece {
     last: bool,
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Entry {
     #[serde(flatten)]
@@ -262,6 +266,9 @@ pub(crate) struct Entry {
     pub(crate) updated_at: u64,
     pub(crate) status: Status,
     pub(crate) units: u64,
+    /// Of these units, those of calls that a provider refused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    refused: u64,
     pub(crate) action: Option<String>,
     pub(crate) writer: Option<String>,
     /// What its writer worked with. The same worker can have another model by now.
@@ -298,6 +305,7 @@ impl Entry {
         self.writer = writer.map(str::to_owned);
         self.used = writer.and_then(|id| rec.worked_with(id));
         self.handoffs = handoffs;
+        self.refused = rec.refused();
         // The steps beside a record say more only about a call that still runs.
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
     }
@@ -310,6 +318,11 @@ impl Entry {
     /// Whether its check says something about its change.
     fn proves(&self) -> bool {
         self.identity.piece.as_ref().is_none_or(|piece| piece.last)
+    }
+
+    /// What counts on a budget.
+    fn counted(&self) -> u64 {
+        self.units.saturating_sub(self.refused)
     }
 
     /// Whether it goes on by itself.
@@ -992,6 +1005,7 @@ impl Queue<'_> {
             view.as_object_mut().map(|row| row.remove("why"));
         }
         view.as_object_mut().map(|row| row.remove("used"));
+        view.as_object_mut().map(|row| row.remove("refused"));
         let tell = |view: &mut Value, used: Option<name::Use>| {
             if let Some(words) = used.and_then(|used| name::in_words(&used)) {
                 view["uses"] = words;
@@ -1458,6 +1472,7 @@ impl Queue<'_> {
             updated_at: now(),
             status: Status::Queued,
             units: 0,
+            refused: 0,
             action: None,
             writer: None,
             used: None,

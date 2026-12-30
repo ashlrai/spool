@@ -252,7 +252,7 @@ impl Task {
     }
 
     fn meter_keys(&self, pool: &Pool, permissions: &Permissions) -> Result<BTreeSet<String>> {
-        let left = u64::from(self.mission.budget).saturating_sub(self.entry.units);
+        let left = u64::from(self.mission.budget).saturating_sub(self.entry.counted());
         Ok(self
             .candidates(pool, permissions)?
             .into_iter()

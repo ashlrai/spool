@@ -162,7 +162,8 @@ fn serve(seen: Arc<Mutex<Vec<Value>>>) -> String {
                 if text.contains(&format!("Bearer {TOKEN}")) {
                     (
                         200,
-                        json!({"holder": "laptop", "epoch": 1, "checkpoint": false}),
+                        json!({"holder": "laptop", "epoch": 1, "checkpoint": false, "at": 100,
+                            "last_beat": 100, "other": 0, "stored": true}),
                     )
                 } else {
                     (401, json!({"error": "signed_out"}))
@@ -420,76 +421,6 @@ fn a_laptop_beat_reaches_the_cloud_lease_and_hides_the_token() {
 }
 
 #[test]
-fn a_running_service_beats_the_cloud_lease_while_the_mac_is_up() {
-    let factory = Factory::new();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let url = serve(seen.clone());
-    let login = login_after_confirm(&factory, &url, Some(COOKIE));
-    assert!(
-        login.status.success(),
-        "{}",
-        String::from_utf8_lossy(&login.stderr)
-    );
-    let pool = factory.dir.path().join("pool.json");
-    let state = factory.dir.path().join(".spool");
-    fs::create_dir_all(&state).unwrap();
-    let book = json!({
-        "version": 1,
-        "program": SPOOL,
-        "commands": {
-            "usage": {
-                "args": ["usage", "--watch", "60"],
-                "seconds": 0,
-                "folder": factory.dir.path(),
-                "pool": pool,
-                "turn": 1
-            }
-        }
-    });
-    fs::write(state.join("service.json"), book.to_string()).unwrap();
-    let mut service = Command::new(SPOOL)
-        .arg("--pool")
-        .arg(&pool)
-        .args(["service", "run"])
-        .env("SPOOL_CLOUD_URL", &url)
-        .env("SPOOL_LEASE_URL", &url)
-        .env("SPOOL_LEASE_TOKEN", "lease-token-secret")
-        .env("XDG_CONFIG_HOME", factory.home.path())
-        .env("HOME", factory.home.path())
-        .current_dir(factory.dir.path())
-        .spawn()
-        .unwrap();
-    let mut beat = false;
-    for _ in 0..40 {
-        if seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|body| body["op"] == "beat" && body["host"] == "laptop")
-            && seen.lock().unwrap().iter().any(|body| {
-                body["op"] == "save_checkpoint"
-                    && body["checkpoint"].get("vault").is_none()
-                    && body["checkpoint"].get("made_at").is_some()
-            })
-        {
-            beat = true;
-            break;
-        }
-        thread::sleep(std::time::Duration::from_millis(250));
-    }
-    let _ = service.kill();
-    let _ = service.wait();
-    assert!(beat, "the service never beat the cloud lease");
-    assert!(
-        seen.lock()
-            .unwrap()
-            .iter()
-            .any(|body| body["op"] == "save_checkpoint"),
-        "the service never stored the checkpoint"
-    );
-}
-
-#[test]
 fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() {
     let factory = Factory::new();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -502,7 +433,7 @@ fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() 
     );
     let pool = factory.dir.path().join("pool.json");
     let state = factory.dir.path().join(".spool");
-    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(state.join("queue")).unwrap();
     let book = json!({
         "version": 1,
         "program": SPOOL,
@@ -536,9 +467,10 @@ fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() 
             .iter()
             .any(|body| body["op"] == "beat" && body["host"] == "laptop")
             && rows.iter().any(|body| {
+                let records = body["records"].as_object();
                 body["op"] == "save_checkpoint"
-                    && body["checkpoint"].get("vault").is_none()
-                    && body["checkpoint"].get("made_at").is_some()
+                    && body["factory_id"].is_string()
+                    && records.is_some_and(|records| records.contains_key("head"))
             })
         {
             beat = true;

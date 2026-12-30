@@ -1,13 +1,6 @@
+import {withinGrace} from '../../lib/account.mjs'
 import {json, route} from './device.mjs'
 import {ownedFactory} from './state.mjs'
-
-// Same grace as POST /api/cloud/lease: a known until_at strictly inside the window.
-function withinGrace(untilAt) {
-  const until = Number(untilAt)
-  const grace = Number(process.env.SPOOL_PAST_DUE_GRACE_SECONDS ?? 259200)
-  if (!Number.isSafeInteger(grace) || grace < 0) return false
-  return until > 0 && until > Math.floor(Date.now() / 1000) - grace
-}
 
 export const POST = route('POST', async ({user, store, body}) => {
   const factory = await ownedFactory(store, user.user_id, body.factory_id)
@@ -24,7 +17,7 @@ export const POST = route('POST', async ({user, store, body}) => {
   const {status, until_at} = await store.entitlement(user.user_id) ?? {}
   if (status === 'canceled' || status === 'incomplete_expired') {
     response.control = {action: 'checkpoint_and_stop', reason: 'subscription_ended'}
-  } else if (status === 'past_due' && !withinGrace(until_at)) {
+  } else if (status === 'unpaid' || status === 'past_due' && !withinGrace(until_at)) {
     response.control = {action: 'checkpoint_and_stop', reason: 'past_due'}
   }
   return json(response)

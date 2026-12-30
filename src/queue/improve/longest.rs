@@ -11,6 +11,8 @@ const HOUR: u64 = 3600;
 const DAY: u64 = 24 * HOUR;
 /// A part gets another chance after that, as the project is another one by then.
 const FORGET: u64 = 30 * DAY;
+/// A landed change that no day could measure is let go after that.
+const WEEK: u64 = 7 * DAY;
 /// With fewer changes in a day an average says little.
 const FEW: u64 = 10;
 /// The part that also depends on what agents a project has.
@@ -67,11 +69,14 @@ struct Try {
     /// The average of the day after it landed.
     #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<u64>,
+    /// It landed, but too few changes arrived to measure it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unmeasured: Option<u64>,
 }
 
 impl Try {
     fn pending(&self) -> bool {
-        self.over.is_none() || self.landed && self.after.is_none()
+        self.over.is_none() || self.landed && self.after.is_none() && self.unmeasured.is_none()
     }
 
     /// Less than a tenth is chance.
@@ -91,6 +96,9 @@ impl Try {
             (_, Some(after)) => {
                 let (before, after) = (long(self.before), long(after));
                 format!("{named} landed, and it went from {before} to {after}.")
+            }
+            _ if self.unmeasured.is_some() => {
+                format!("{named} landed. Too few changes arrived to say whether it helped.")
             }
             _ if self.landed => format!("{named} landed. Whether it helps shows after a day."),
             _ => format!("{named} came to nothing."),
@@ -117,7 +125,14 @@ impl Longest {
     /// The last changes to a part, if as many as may try did not shorten it.
     fn stuck(&self, part: &str) -> bool {
         let useless = |t: &&Try| !t.pending() && !t.helped();
-        self.of(part).rev().take_while(useless).count() >= TRIES
+        // An unmeasured change is no evidence either way.
+        let known = |t: &&Try| t.unmeasured.is_none();
+        self.of(part)
+            .rev()
+            .filter(known)
+            .take_while(useless)
+            .count()
+            >= TRIES
     }
 
     /// The job that an idea became.
@@ -144,8 +159,13 @@ impl Longest {
                 }
             }
             let day = t.over.is_some_and(|over| at >= over + DAY);
-            if t.landed && t.after.is_none() && day && enough(way) {
-                t.after = Some(mean(way, &t.part));
+            let week = t.over.is_some_and(|over| at >= over + WEEK);
+            if t.landed && t.after.is_none() && t.unmeasured.is_none() {
+                if week {
+                    t.unmeasured = Some(at);
+                } else if day && enough(way) {
+                    t.after = Some(mean(way, &t.part));
+                }
             }
         }
     }
@@ -501,5 +521,33 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
+    }
+
+    #[test]
+    fn quiet_projects_release_unmeasured_slow_parts() {
+        let mut l = Longest::default();
+        let slow = way(&[("sending", 40), ("place", 10)], 50);
+        let quiet = way(&[("sending", 40), ("place", 10)], 3);
+        for (n, area) in [(0, "ship"), (1, "hub"), (2, "ship")] {
+            let at = (10 + 8 * n) * DAY;
+            let chosen = look(&mut l, &slow, at);
+            assert_eq!(chosen, Some(format!("sending in {area}")));
+            over(&mut l, at + HOUR, true);
+            // A day with too few changes cannot measure it, so it stays pending.
+            l.learn(&[], &quiet, at + HOUR + 6 * DAY);
+            assert!(l.tries.last().unwrap().pending());
+            // Seven days after it landed the loop stops waiting for a number.
+            l.learn(&[], &quiet, at + HOUR + 7 * DAY);
+            let t = l.tries.last().unwrap();
+            assert!(!t.pending() && t.after.is_none());
+            let says = format!(
+                "A change to {area} landed. Too few changes arrived to say whether it helped."
+            );
+            assert_eq!(t.says(), says);
+        }
+        // An unmeasured change is no proof that the part cannot be shortened.
+        assert!(!l.stuck("sending"));
+        let next = look(&mut l, &slow, 34 * DAY);
+        assert_eq!(next.as_deref(), Some("sending in hub"));
     }
 }
