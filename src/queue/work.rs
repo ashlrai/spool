@@ -589,18 +589,6 @@ fn prepare(
             return Ok(None);
         }
     };
-    if e.binding.is_none()
-        && super::split::watch(
-            queue,
-            pool,
-            &opts.permissions,
-            opts.learn,
-            &task.entry,
-            &binding,
-        )?
-    {
-        return Ok(None);
-    }
     if e.binding.is_none() {
         let dir = run_dir(queue.state, &e.run)?;
         if ledger.pending.contains_key(&e.run) {
@@ -797,10 +785,14 @@ struct Checks {
 impl Checks {
     /// Whoever nobody could take without a worker that this round sees ready again is
     /// looked at anew. Returns those that the round has already passed by.
-    fn wake(&mut self, passed: &mut Vec<Entry>) -> Vec<Entry> {
-        self.blocked
-            .retain(|_, wait| !health::back(&wait.away, &self.live));
-        let still = |e: &Entry| self.blocked.contains_key(&e.id);
+    fn wake(&mut self, checked: &Map<Wait>, passed: &mut Vec<Entry>) -> Vec<Entry> {
+        let back = |away: &BTreeSet<String>| health::back(away, &self.live);
+        self.blocked.retain(|_, wait| !back(&wait.away));
+        let paused = |e: &Entry| {
+            let wait = checked.get(&e.id);
+            e.status == Status::Paused && wait.is_some_and(|wait| !back(&wait.away))
+        };
+        let still = |e: &Entry| self.blocked.contains_key(&e.id) || paused(e);
         let (rest, woken) = std::mem::take(passed).into_iter().partition(still);
         *passed = rest;
         woken
@@ -909,6 +901,8 @@ impl Blocked {
 struct Wait {
     ledger: String,
     until: u64,
+    /// Who was signed out or out of reach when nobody could go on with it.
+    away: BTreeSet<String>,
 }
 
 impl Wait {
@@ -925,6 +919,7 @@ impl Wait {
         Self {
             ledger: fingerprint.into(),
             until,
+            away: BTreeSet::new(),
         }
     }
 }
@@ -1529,6 +1524,12 @@ fn consume(
                             paused.remove(&id);
                         }
                     }
+                    if receipt.status == Status::Paused
+                        && let Some(wait) = checked.get_mut(&receipt.id)
+                        && let Some(rec) = queue.record(&receipt)
+                    {
+                        wait.away = rec.away();
+                    }
                     match receipt.status {
                         // A revoked handback can resume a checkpoint in this shift.
                         Status::Paused
@@ -1709,6 +1710,20 @@ fn consume(
                             break;
                         }
                     }
+                    while producers.len() < MAX_PRODUCERS {
+                        let Some(id) = queue.unrouted().pop_first() else {
+                            break;
+                        };
+                        let last = id.clone();
+                        producers.push((
+                            id,
+                            scope.spawn(move || {
+                                let _notice = Completion(signal);
+                                let permissions = &opts.permissions;
+                                super::split::check_without_route(queue, pool, permissions, &last)
+                            }),
+                        ));
+                    }
                 }
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
@@ -1878,6 +1893,11 @@ fn consume(
                         if room(&active) == 0 || interrupted()? {
                             break;
                         }
+                        // What becomes of a split job depends on its parts alone.
+                        let mode = (&opts.permissions, opts.learn);
+                        if e.binding.is_none() && super::split::watch(queue, pool, mode, &e)? {
+                            continue;
+                        }
                         if refresh {
                             // Cache resource IDs only. prepare() revalidates the
                             // snapshot before claiming. Poll each route once per
@@ -1929,10 +1949,13 @@ fn consume(
                             continue;
                         }
                         if e.status == Status::Paused
-                            && checked
-                                .get(&e.id)
-                                .is_some_and(|wait| wait.ledger == actual && at < wait.until)
+                            && checked.get(&e.id).is_some_and(|wait| {
+                                wait.ledger == actual
+                                    && at < wait.until
+                                    && !health::back(&wait.away, &cache.live)
+                            })
                         {
+                            passed.push(e);
                             continue;
                         }
                         cache.blocked.remove(&e.id);
@@ -1956,7 +1979,7 @@ fn consume(
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.
-                        let woken = cache.wake(&mut passed);
+                        let woken = cache.wake(&checked, &mut passed);
                         let task = if woken.is_empty() {
                             task
                         } else {
@@ -2080,7 +2103,7 @@ fn consume(
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.
-            let splitting = queue.split_busy();
+            let splitting = queue.split_busy() && !queue.paused()?;
             let over = if timed {
                 Instant::now() >= end
             } else {
