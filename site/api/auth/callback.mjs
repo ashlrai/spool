@@ -23,7 +23,11 @@ export function handler(options = {}) {
     const sealed = cookie(request, oauthCookie)
     const saved = sealed ? open(ctx.env.SESSION_SECRET, sealed) : null
     const stored = state ? await ctx.store.takeOauth(state, ctx.now()) : null
-    if (!code || !state || !saved || saved.state !== state || !stored || stored.verifier !== saved.verifier) {
+    const matched = state && saved && saved.state === state && stored && stored.verifier === saved.verifier
+    if (url.searchParams.get('error') === 'access_denied' && matched) {
+      return redirect(origin + '/account?error=canceled', { 'Set-Cookie': clearCookie(oauthCookie) })
+    }
+    if (!code || !matched) {
       return redirect(origin + '/account?error=csrf', { 'Set-Cookie': clearCookie(oauthCookie) })
     }
     if (!ctx.env.GITHUB_CLIENT_ID || !ctx.env.GITHUB_CLIENT_SECRET) {
@@ -44,11 +48,21 @@ export function handler(options = {}) {
       const existing = await ctx.store.userByGithub(profile.github_id)
       const user = await ctx.store.upsertUser({ user_id: existing?.user_id ?? ('usr_' + randomToken(16)), ...profile })
       const token = randomToken(32)
+      const sessionHash = sha256(token)
       const maxAge = 14 * 24 * 3600
       await ctx.store.createSession({
-        session_hash: sha256(token), user_id: user.user_id,
+        session_hash: sessionHash, user_id: user.user_id,
         expires_at: Math.floor(ctx.now() / 1000) + maxAge,
       })
+      const previous = cookie(request, sessionCookie)
+      if (previous && sha256(previous) !== sessionHash) {
+        try {
+          await ctx.store.deleteSession(sha256(previous))
+        } catch {
+          try { await ctx.store.deleteSession(sessionHash) } catch {}
+          return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
+        }
+      }
       const headers = new Headers({ Location: origin + stored.next, 'Cache-Control': 'no-store' })
       headers.append('Set-Cookie', setCookie(sessionCookie, token, maxAge))
       headers.append('Set-Cookie', clearCookie(oauthCookie))
