@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { currentSession } from '../../lib/account.mjs'
+import { currentSession, seatsOf } from '../../lib/account.mjs'
 import { equal, fail, hostOk, json, readJson, secretOk, sha256 } from '../../lib/cloud.mjs'
 import { planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
@@ -7,14 +7,14 @@ import { openStore } from '../../lib/store.mjs'
 
 const path = '/api/billing/usage'
 const meters = ['hosted_factory_hour', 'agent_run', 'compute_minute', 'verified_outcome']
+const validPeriod = value => typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)
 const count = value => Number.isSafeInteger(value) && value >= 0
 const amount = value => Number.isFinite(value) && value >= 0
 const unavailable = () => fail('Usage is unavailable', 503)
 
 function valid(row) {
   return typeof row?.user_id === 'string' && /^[\w-]+$/.test(row.user_id)
-    && meters.includes(row.meter)
-    && typeof row.period === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(row.period)
+    && meters.includes(row.meter) && validPeriod(row.period)
     && count(row.sequence) && count(row.units)
 }
 
@@ -52,8 +52,52 @@ function outcomeEstimate(settings, used, billable) {
   return { used, estimated_cents: estimated, billable_cents: billable ? estimated : 0, capped: fees < used }
 }
 
-function summary(pricing, plan, interval, totals, now, period) {
-  const seats = plan.per_seat ? plan.min_seats : 1
+// The same monthly overage cap in cents that POST /api/cloud/lease enforces. Enterprise has none.
+function spendCap(plan, seats) {
+  if (plan.id === 'enterprise') return null
+  return (plan.id === 'payg' ? 50 : 100) * seats * 100
+}
+
+function spendCapReport(plan, seats, overage, projection) {
+  const cap = spendCap(plan, seats)
+  if (cap === null) {
+    return { cap_cents: null, remaining_cents: null, state: 'unlimited', projected_to_reach: false }
+  }
+  return {
+    cap_cents: cap,
+    remaining_cents: Math.max(0, cap - overage),
+    state: overage >= cap ? 'reached' : overage * 100 >= cap * 80 ? 'warning' : 'ok',
+    projected_to_reach: projection !== null && projection.overage_cents >= cap,
+  }
+}
+
+function reportMonth(query, now) {
+  const current = now.toISOString().slice(0, 7)
+  const periods = query.getAll('period')
+  if (!periods.length) return { period: current }
+  const period = periods[0]
+  const oldest = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11)).toISOString().slice(0, 7)
+  if (periods.length > 1 || !validPeriod(period) || period < oldest || period > current) return null
+  return { period, past: period < current, estimate: true }
+}
+
+function csv(period, usage) {
+  const rows = ['period,meter,used,included,extra,overage_cents']
+  for (const meter of meters) {
+    const { used, included, extra, overage_cents } = usage[meter]
+    rows.push([period, meter, used, included, extra, overage_cents].join(','))
+  }
+  return new Response(rows.join('\r\n') + '\r\n', { headers: {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="spool-usage-${period}.csv"`,
+    'Cache-Control': 'no-store', 'Vercel-CDN-Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+  } })
+}
+
+function summary(pricing, plan, entitlement, totals, now, month, format, withCap) {
+  const interval = entitlement?.interval === 'year' ? 'year' : 'month'
+  const { seats, known } = seatsOf(plan, entitlement)
   if (!count(seats) || !seats) return unavailable()
   const price = plan.contact ? null : interval === 'year' ? plan.annual_usd : plan.monthly_usd
   if (price !== null && !amount(price)) return unavailable()
@@ -82,20 +126,26 @@ function summary(pricing, plan, interval, totals, now, period) {
     }
   }
 
+  if (format === 'csv') return csv(month.period, usage)
   const outcome = outcomeEstimate(pricing.outcome, usage.verified_outcome.used, plan.billing?.outcome === true)
   if (!outcome) return unavailable()
   lines.push({ kind: 'outcome', meter: 'verified_outcome', amount_cents: outcome.billable_cents })
   const total = cents => fee === null ? null : fee + cents + outcome.billable_cents
   const overageCents = Math.round(overage)
-  const year = now.getUTCFullYear(), month = now.getUTCMonth()
-  const start = Date.UTC(year, month), end = Date.UTC(year, month + 1)
-  const elapsed = now - start
-  const projected = elapsed ? Math.round(overage * (end - start) / elapsed) : 0
+  let projection = null
+  if (!month.past) {
+    const year = now.getUTCFullYear(), index = now.getUTCMonth()
+    const start = Date.UTC(year, index), end = Date.UTC(year, index + 1)
+    const elapsed = now - start
+    const projected = elapsed ? Math.round(overage * (end - start) / elapsed) : 0
+    projection = { is_projection: true, overage_cents: projected, total_cents: total(projected) }
+  }
   return json({
-    period, plan: plan.id, seats, seats_estimated: plan.per_seat === true,
+    ...month, plan: plan.id, seats, seats_estimated: plan.per_seat === true && !known,
     meters: usage, overage_cents: overageCents, alerts,
     invoice_preview: { interval, annual, outcome, lines, total_cents: total(overageCents) },
-    projection: { is_projection: true, overage_cents: projected, total_cents: total(projected) },
+    projection,
+    ...(withCap ? { spend_cap: spendCapReport(plan, seats, overageCents, projection) } : {}),
   })
 }
 
@@ -112,16 +162,20 @@ async function report(request, options) {
   const now = ctx.now()
   const current = !request.headers.has('authorization') && await currentSession(request, ctx.store, now, ctx.env.SESSION_SECRET)
   if (!current) return fail('Sign in required', 401)
+  const date = new Date(now)
+  const query = new URL(request.url).searchParams
+  const month = reportMonth(query, date)
+  if (!month) return fail('Invalid usage period', 400)
+  const formats = query.getAll('format')
+  if (formats.length > 1 || (formats.length && formats[0] !== 'csv')) return fail('Invalid usage format', 400)
   if (!ctx.pricing) return unavailable()
   const userId = current.user.user_id
   const entitlement = await ctx.store.entitlement(userId)
-  const interval = entitlement?.interval === 'year' ? 'year' : 'month'
   const pricing = options.pricing ?? JSON.parse(source)
   const plan = planById(pricing, entitlement?.plan || ctx.pricing.defaultPlan)
   if (!plan) return unavailable()
-  const date = new Date(now)
-  const period = date.toISOString().slice(0, 7)
-  return summary(pricing, plan, interval, await ctx.store.meterTotals(userId, period), date, period)
+  const totals = await ctx.store.meterTotals(userId, month.period)
+  return summary(pricing, plan, entitlement, totals, date, month, formats[0], query.get('spend_cap') === '1')
 }
 
 export function handler(options = {}) {

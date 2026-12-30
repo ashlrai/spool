@@ -88,15 +88,19 @@ systems do not let an ordinary account start it.
     "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
     "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", "{dir}", "{dir}",
     "--chdir", "{dir}", "--unshare-all", "--die-with-parent", "--new-session",
-    "--", "env", "TMPDIR=/tmp"
+    "--cap-drop", "ALL", "--", "env", "TMPDIR=/tmp"
   ]
 }
 ```
 
+- Keep `"--cap-drop", "ALL"`, and add it if your pool has an older copy of this example.
+  Where Spool runs as root, as on many cloud computers, a check could otherwise undo the
+  rest and write anywhere.
 - Hide what a check need not read, such as with `"--tmpfs", "/home/me/.ssh"`.
 - Through a socket, a check could ask a program outside to do something for it. The example
   hides the sockets in `/run` and `/tmp`, and with them any checker or program that is
-  there. Docker Desktop has one in your home folder.
+  there. Docker Desktop has one in your home folder. If you use it, add
+  `"--tmpfs", "/home/me/.docker/desktop"` before `"--chdir"`.
 - [`spool improve`](improve.md) tests each change in a copy of the whole project under
   `~/.cache/spool`. Create that folder, and add `"--bind"` with its full path, twice, before
   `"--chdir"`.

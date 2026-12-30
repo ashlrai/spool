@@ -1474,7 +1474,8 @@ impl Round<'_> {
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
         let (before, after, brief) = self.q.verified(entry)?;
         let writer = entry.writer.clone().context("missing writer")?;
-        let held = look::held(&self.tree, &before, &after, &brief);
+        let repairs = self.progress.log[index].repairs.clone();
+        let held = look::held(&self.tree, &before, &after, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &before, &after);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
@@ -1772,7 +1773,7 @@ impl Round<'_> {
                 }
                 let size = |files| crate::prove::size(files).0 as i64;
                 let lines = size(&after) - size(&before);
-                (patch::diff(&before, &after)?, lines)
+                (self.tree.change(&before, &after)?, lines)
             };
             said.push_str(&format!("\n\nSpool-Job: {}\n", change.job));
             if let Some(writer) = &change.by {

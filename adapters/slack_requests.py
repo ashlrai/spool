@@ -366,7 +366,7 @@ def root_from(template, here, drafts):
         return root
     project = (here / root).resolve()
     try:
-        return Path(os.path.relpath(project, drafts)).as_posix()
+        return Path(os.path.relpath(project, drafts.resolve())).as_posix()
     except ValueError:  # Another drive on Windows.
         return project.as_posix()
 

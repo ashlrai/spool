@@ -38,6 +38,14 @@ export function handler(options = {}) {
     if (subscribed(entitlement.stripeSubscriptionId, entitlement.status)) {
       return json({ error: 'You have a plan already. Change it under Manage billing.', manage: true }, 409)
     }
+    // What is linked stays and counts, so a plan must have room for all of it before Stripe is asked.
+    const linked = (await ctx.store.factories(current.user.user_id)).length
+    const limit = plan.quotas?.factories
+    if (Number.isInteger(limit) && linked > limit) {
+      const fits = item => item.checkout !== false
+        && (!Number.isInteger(item.quotas?.factories) || item.quotas.factories >= linked)
+      return json({ error: 'plan_factory_limit', limit, linked, suggestion: pricing.plans.find(fits)?.id ?? null }, 409)
+    }
     try {
       const session = await stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/checkout/sessions', {
         mode: 'subscription',

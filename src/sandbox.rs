@@ -61,6 +61,9 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
             "--unshare-all",
             "--die-with-parent",
             "--new-session",
+            // Root could mount all of it again and write.
+            "--cap-drop",
+            "ALL",
             "--",
             "env",
             "TMPDIR=/tmp",
@@ -80,11 +83,25 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(fence[0]))
         .find(|bin| runs(bin))?;
-    Some(
-        std::iter::once(bin.to_str()?.to_owned())
-            .chain(fence[1..].iter().chain(WITH_CACHES).map(|&s| s.to_owned()))
-            .collect(),
-    )
+    let mut words: Vec<_> = std::iter::once(bin.to_str()?)
+        .chain(fence[1..].iter().chain(WITH_CACHES).copied())
+        .map(str::to_owned)
+        .collect();
+    // Docker does outside what it is asked. Docker Desktop has its sockets in the
+    // home folder, and the rules of macOS close all sockets already.
+    if cfg!(target_os = "linux")
+        && let Some(home) = std::env::home_dir()
+    {
+        let at = words.iter().position(|word| word == "--tmpfs")?;
+        for folder in [".docker/desktop", ".docker/run"] {
+            if let Ok(folder) = home.join(folder).canonicalize()
+                && folder.is_dir()
+            {
+                words.splice(at..at, ["--tmpfs".into(), folder.to_str()?.to_owned()]);
+            }
+        }
+    }
+    Some(words)
 }
 
 /// Each ends with code 7, which no check may end with, if it can see the file

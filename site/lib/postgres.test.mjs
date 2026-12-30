@@ -201,6 +201,22 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     assert.deepEqual([await count('login_codes'), await count('sessions'), await count('oauth_states')], [1, 2, 1])
     await store.saveEntitlement({ user_id: 'u1', plan: 'pro', status: 'active', stripe_customer_id: 'cus', stripe_subscription_id: 'sub' })
     assert.equal((await other.entitlementByCustomer('cus')).plan, 'pro')
+    // Of two events about one subscription the later one counts, also when both come at once.
+    const event = (at, status) => ({ user_id: 'u1', plan: 'pro', status, at, stripe_customer_id: 'cus', stripe_subscription_id: 'sub' })
+    for (let at = 100; at < 200; at += 10) {
+      await Promise.all([store.saveEntitlement(event(at + 1, 'canceled')), other.saveEntitlement(event(at, 'active'))])
+      assert.equal((await store.entitlement('u1')).status, 'canceled')
+    }
+    // The seats of the last one stay, and one that says none has none.
+    await store.saveEntitlement({ ...event(191, 'active'), seats: 5 })
+    assert.equal(Number((await other.entitlement('u1')).seats), 5)
+    await store.saveEntitlement(event(191, 'canceled'))
+    assert.equal(Number((await other.entitlement('u1')).seats), 0)
+    // Two of one second both count, and so does one that does not say when it was.
+    for (const [at, status, now = status] of [[191, 'active'], [undefined, 'past_due'], [190, 'active', 'past_due'], [191, 'active']]) {
+      await other.saveEntitlement(event(at, status))
+      assert.equal((await store.entitlement('u1')).status, now)
+    }
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)
@@ -208,6 +224,21 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     assert.equal((await other.checkpointOf('u1', 'f')).body, '{"jobs":[]}')
     await store.saveGrant({ user_id: 'u1', grant_id: 'g', ciphertext: 'c', scope: 'plan.claude' })
     assert.deepEqual((await other.grants('u1')).map(row => row.scope), ['plan.claude'])
+    // A name that somebody gave stays, also in a database from before there were names.
+    await ask('ALTER TABLE grants DROP COLUMN name')
+    const next = open()
+    await next.ready()
+    await next.saveGrant({ user_id: 'u1', grant_id: 'h', ciphertext: 'c', scope: 'computer.hetzner', name: 'Build box' })
+    assert.deepEqual((await other.grants('u1')).map(row => row.name), [null, 'Build box'])
+    // Without an ID it is about the factory that was at work last, whatever is written since.
+    for (const factory_id of ['g', 'h', 'i']) await store.addFactory({ user_id: 'u1', factory_id })
+    await store.beat('u1', 'h')
+    await store.addFactory({ user_id: 'u1', factory_id: 'f', pool_sha256: 'other' })
+    assert.deepEqual((await store.factories('u1')).map(row => row.factory_id), ['h', 'f', 'g', 'i'])
+    // Whoever linked a factory first keeps it.
+    await store.upsertUser({ user_id: 'u2', github_id: '43', login: 'other', name: null })
+    assert.deepEqual([await other.addFactory({ user_id: 'u2', factory_id: 'f' }), await other.addFactory({ user_id: 'u1', factory_id: 'f' })], [false, true])
+    assert.deepEqual(await store.factories('u2'), [])
     assert.deepEqual((await Promise.all([store.takeLease(lease), other.takeLease(lease)])).sort(), [false, true])
   } finally {
     if (server) { const gone = new Promise(done => server.once('exit', done)); server.kill('SIGINT'); await gone }

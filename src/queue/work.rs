@@ -252,7 +252,7 @@ impl Task {
     }
 
     fn meter_keys(&self, pool: &Pool, permissions: &Permissions) -> Result<BTreeSet<String>> {
-        let left = u64::from(self.mission.budget).saturating_sub(self.entry.units);
+        let left = u64::from(self.mission.budget).saturating_sub(self.entry.counted());
         Ok(self
             .candidates(pool, permissions)?
             .into_iter()
@@ -1977,10 +1977,7 @@ fn consume(
                             entries: jobs.as_slice(),
                             slots: room(&active),
                         };
-                        ledger.leaves_last = e.ordinary()
-                            && e.units == 0
-                            && e.binding.is_none()
-                            && e.identity.revises.is_none();
+                        ledger.leaves_last = e.leaves_last() && e.binding.is_none();
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.

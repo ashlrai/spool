@@ -119,6 +119,6 @@ test('only a versioned POST puts the version in its JSON', async () => {
   assert.deepEqual(await plain.json(), {stored: true, factory_id})
   const versioned = await post({runs: [{id: 'r1'}]}, '?versioned=1')
   const version = sha256(JSON.stringify({factory_id, runs: [{id: 'r1'}]}))
-  assert.deepEqual(await versioned.json(), {stored: true, factory_id, version})
+  assert.deepEqual(await versioned.json(), {stored: true, factory_id, version, unchanged: true})
   assert.equal(versioned.headers.get('etag'), `"${version}"`)
 })

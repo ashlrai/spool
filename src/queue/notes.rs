@@ -10,6 +10,8 @@ use std::io::Read;
 
 pub(crate) const MAX_BYTES: usize = 2000;
 pub(crate) const MAX_NOTES: usize = 8;
+/// So begins the note after an Undo of an answer.
+pub(crate) const TAKEN_BACK: &str = "The answer no longer holds.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +121,13 @@ fn reachable(entry: &Entry, record: Option<&Record>) -> bool {
     entry.open() && (entry.status != Status::Running || record.is_none_or(|rec| rec.open()))
 }
 
+/// Whether an agent of this job will still read a note.
+pub(crate) fn heard(state: &Path, id: &str) -> bool {
+    let queue = Queue::new(state);
+    let reads = |entry: Entry| reachable(&entry, queue.record(&entry).as_ref());
+    queue.get(id).is_ok_and(reads)
+}
+
 fn omitted(rec: &Record, id: u8) -> bool {
     rec.events.iter().any(|e| {
         e["event"] == "dispatch"
@@ -163,7 +172,13 @@ impl Queue<'_> {
         let mut notes = self.notes(id)?;
         // A repeated click or retried command must not send the text twice. Its
         // first answer can be lost, so confirm it even after the job finished.
-        let duplicate = notes.iter().any(|note| note.text == text);
+        // Only an answer that was taken back since then is a new one.
+        let back = |text: &str| text.starts_with(TAKEN_BACK);
+        let since = match back(&text) {
+            true => notes.len().saturating_sub(1),
+            false => notes.iter().rposition(|note| back(&note.text)).unwrap_or(0),
+        };
+        let duplicate = notes[since..].iter().any(|note| note.text == text);
         ensure!(
             duplicate || reachable(&entry, self.record(&entry).as_ref()),
             "this job will not call another agent, so no agent would read a note"
