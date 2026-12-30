@@ -1858,3 +1858,9 @@ class ComputeTests(unittest.TestCase):
         limit = 2**64 - 1
         self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
         self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))
+
+    def test_linux_cpu_rejects_oversized_counters_before_conversion(self):
+        counter = "9" * 4301
+        with patch.object(m, "int", wraps=int, create=True) as number:
+            self.assertIsNone(m.linux_cpu(f"cpu {counter} 0 0 0"))
+        number.assert_not_called()
