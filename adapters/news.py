@@ -2520,7 +2520,7 @@ def read(source, since=None):
     page = shown_at(url)
     rows, found = {}, False
     # Two weeks, or since the last look if that is longer ago.
-    start = min(since or float("inf"), time.time() - 14 * 86400)
+    start = min(since if since is not None else float("inf"), time.time() - 14 * 86400)
     for title, at, body, link in parser(url, fetch(url)):
         found = True
         # Eight is enough of what is older. Never keep more than 64.

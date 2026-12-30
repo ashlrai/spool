@@ -2499,7 +2499,8 @@ class NewsTests(unittest.TestCase):
         page = json.dumps([{"name": f"v1.{n}.0", "body": "x", "published_at":
                             time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - n * 86400))} for n in range(40)])
         with patch.object(news, "fetch", lambda _: page), patch("builtins.print") as shown:
-            for name, count in ("ollama", 15), (f"ollama@{int(NOW - 30 * 86400)}", 31), (f"ollama@{int(NOW)}", 15):
+            for name, count in (("ollama", 15), ("ollama@0", 40),
+                                (f"ollama@{int(NOW - 30 * 86400)}", 31), (f"ollama@{int(NOW)}", 15)):
                 with self.subTest(name):
                     self.assertEqual(news.main([name]), 0)
                     found = json.loads(shown.call_args[0][0])["sources"]["ollama"]["entries"]
