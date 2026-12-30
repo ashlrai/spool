@@ -854,6 +854,21 @@ let counted = try grantRows(area,site:site,account:label,field:{ $0.field($1) },
     return node.nodes(key)
 })
 precondition(counted.rows == expected && headerReads == 1)
+// An impossible child count rules out a cell before reading its text.
+for cell in [active.items[0],money] {
+    let saved = cell.items
+    cell.items = (0..<128).map { _ in leaf("extra") }
+    var valueReads = 0, readsBeforeCell = -1
+    let bad = try? grantRows(area,site:site,account:label,field:{ node, key in
+        if key == "AXValue" { valueReads += 1 }
+        return node.field(key)
+    },list:{ node, key in
+        if node === cell { readsBeforeCell = valueReads }
+        return node.nodes(key)
+    }).rows
+    precondition(bad == nil && valueReads == readsBeforeCell)
+    cell.items = saved
+}
 precondition(capture() == expected && capture("Other") == nil)
 do {
     _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })
