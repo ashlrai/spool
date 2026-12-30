@@ -64,6 +64,11 @@ impl Queue<'_> {
 
 impl Job {
     fn load(queue: &Queue, entry: Entry) -> Result<Self> {
+        if let Some(whole) = entry.piece_of() {
+            bail!(
+                "it is one piece of {whole}, and only the checks of {whole} say whether it is right. Land {whole}"
+            );
+        }
         let (before, after, brief) = queue.verified(&entry)?;
         let Snapshot { mission, root, .. } = queue.frozen(&entry)?;
         let root = find(&root)?;
