@@ -158,10 +158,8 @@ def parse(panel, now):
 
 
 def _unique_object(pairs):
-    obj = {}
-    for key, value in pairs:
-        require(key not in obj)
-        obj[key] = value
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
     return obj
 
 
