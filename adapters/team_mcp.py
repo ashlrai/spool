@@ -367,7 +367,7 @@ class Native:
                     raise Slow()
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
-            if output == [None] and self.proposal and fields:
+            if output == [None] and self.proposal and fields and child.returncode > 0:
                 raise Told("Refused, and the same edits will be again. The first answer counts. Read the request.")
             require(output[0])
             if public:

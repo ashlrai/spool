@@ -412,6 +412,13 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(mac.identity(), {"model": None, "processor": None})
         self.assertEqual(calls, [["system_profiler", "-detailLevel", "mini", "SPHardwareDataType"]])
 
+    def test_a_failed_mac_profile_falls_back_to_sysctl(self):
+        mac = m.Mac.__new__(m.Mac)
+        mac.sysctl_text = {"hw.model": "Mac16,5"}.get
+        failed = subprocess.CompletedProcess([], 1, b"Model Name: MacBook Pro\n")
+        with patch.object(m.subprocess, "run", return_value=failed):
+            self.assertEqual(mac.identity(), {"model": "Mac16,5", "processor": None})
+
     def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
         calls = []
 
@@ -1167,6 +1174,7 @@ class ComputeTests(unittest.TestCase):
         for record, said in (
             ({"places": {"app": {"kind": "desktop", "version": "0.3.0"}, "cli": {"kind": "cli", "version": "0.2.0"}}}, "0.2.0"),
             ({"places": {"app": {"kind": "desktop", "version": "0.3.0"}}}, None),
+            ({"places": {"broken": {"kind": "cli"}, "cli": {"kind": "cli", "version": "0.2.0"}}}, "0.2.0"),
             ({"places": {"cli": {"kind": "cli", "version": "0.2.0 private-api-key"}}}, None),
             ([], None), (None, None),
         ):
@@ -1472,6 +1480,10 @@ class ComputeTests(unittest.TestCase):
             said = host.identity()
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
+
+    def test_label_drops_host_names_with_or_without_a_separator(self):
+        for key in ("Hostname", "Host Name", "host_name", "host-name"):
+            self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
 
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")

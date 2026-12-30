@@ -254,8 +254,8 @@ def read_source(args):
         return source_file(path, limit)
     try:
         return source_file(path, limit, args.member)
-    # zipfile raises ValueError, not BadZipFile, for a member name it cannot decode.
-    except (zipfile.BadZipFile, zlib.error, ValueError):
+    # zipfile raises ValueError for undecodable names and NotImplementedError for newer ZIP versions.
+    except (zipfile.BadZipFile, zlib.error, ValueError, NotImplementedError):
         raise Refused("unsupported_format")
 
 
@@ -296,7 +296,8 @@ def chatgpt(raw, args):
             and all(data.get(flag, False) is False for data in (selected, meta)
                     for flag in ("is_visually_hidden_from_conversation", "is_hidden", "is_redacted",
                                  "is_user_system_message"))
-            and not meta.get("attachments") and not meta.get("tool_calls"), "visible_text_only")
+            and all(not data.get(field) for data in (selected, meta)
+                    for field in ("attachments", "tool_calls")), "visible_text_only")
     content = selected.get("content")
     pieces = content.get("parts") if isinstance(content, dict) else None
     require(isinstance(content, dict) and content.get("content_type") == "text" and isinstance(pieces, list)
@@ -327,7 +328,9 @@ def section(lines, title):
             match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
-                label = re.sub(r"(?:^|[ \t])#+$", "", (match[2] or "").strip()).rstrip()
+                label = (match[2] or "").strip()
+                if label.endswith("#"):
+                    label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip()
                 headings.append((i, len(match[1]), label or None))
         elif i and stripped.startswith(("=", "-")):
             # An underlined heading also ends a section, but has no selectable title.
