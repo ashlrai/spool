@@ -512,13 +512,14 @@ fn proposal(
                 askers.join(", ")
             )
         };
+        let others = others(&repair["also_changed"]);
         let newer = repair["go_version_upgrade"]["to"]
             .as_str()
             .map_or(String::new(), |go| {
                 format!("\n\nThe fixed version needs Go {go}, so `go.mod` asks for that now.")
             });
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}{others}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
@@ -547,6 +548,34 @@ fn proposal(
         }
     }
     Ok(row)
+}
+
+/// What else a repair changes, since whoever reads a pull request does not read a lockfile.
+fn others(rows: &Value) -> String {
+    let rows = rows.as_array().map_or(&[][..], Vec::as_slice);
+    let versions = |row: &Value| {
+        let all = row.as_array().into_iter().flatten();
+        all.filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+    };
+    let mut told: Vec<_> = rows
+        .iter()
+        .take(8)
+        .map(|row| {
+            let name = row["package"].as_str().unwrap_or_default();
+            match (versions(&row["from"]), versions(&row["to"])) {
+                (_, to) if to.is_empty() => format!("`{name}` goes"),
+                (from, to) if from.is_empty() => format!("`{name}` {to} comes"),
+                (from, to) => format!("`{name}` {from} to {to}"),
+            }
+        })
+        .collect();
+    if rows.len() > told.len() {
+        told.push(format!("{} more", rows.len() - told.len()));
+    }
+    match told.is_empty() {
+        true => String::new(),
+        false => format!("\n\nIt also changes others: {}.", told.join(", ")),
+    }
 }
 
 #[cfg(test)]
@@ -680,6 +709,8 @@ esac
                 {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0,
                  "reached":"imported","reachability_location":{"file":"src/main.js","line":7},"reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,"brought_by":["c@2.0.0"],
+                 "also_changed":[{"package":"d","from":["1.0.0"],"to":["1.2.0"]},{"package":"e","from":[],"to":["0.3.0"]},
+                    {"package":"f","from":["4.1.0"],"to":[]}],
                  "reached":"imported","reachability_location":{"file":"src/types.ts","line":4},"reachability_type_reference":true,
                  "reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tests_failed","package":"c"}
@@ -734,6 +765,8 @@ esac
             }
             let brought = body.contains("does not name it. It comes with `c@2.0.0`.");
             assert_eq!(brought, advisory == "OSV-b", "{body}");
+            let others = "It also changes others: `d` 1.0.0 to 1.2.0, `e` 0.3.0 comes, `f` goes.";
+            assert_eq!(body.contains(others), advisory == "OSV-b", "{body}");
         }
         assert_eq!(prepare(&program, scan)?["opened"], 0);
         assert_eq!(branch_count()?, 2);
@@ -1565,5 +1598,14 @@ esac
         try_repair(&git(&["rev-parse", "HEAD"])?, "1.0.1")?;
         assert_eq!(refs()?.lines().count(), 4);
         Ok(())
+    }
+
+    #[test]
+    fn a_long_list_of_other_packages_is_cut_short() {
+        let row = |at| json!({"package":format!("p{at}"),"from":["1.0.0"],"to":["1.0.1"]});
+        let text = others(&(0..11).map(row).collect());
+        assert!(text.contains("`p7` 1.0.0 to 1.0.1, 3 more."), "{text}");
+        assert!(!text.contains("p8"), "{text}");
+        assert_eq!(others(&Value::Null), "");
     }
 }

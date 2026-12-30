@@ -129,6 +129,9 @@ removing or replacing the dependency; unavailable fix evidence and failed
 attempts are reported separately. A patch that passes alone is not proof that
 it works in combination with the other patches.
 
+A fixed version can bring, move or drop other packages in the lockfile. The report
+lists these in `also_changed` with their versions before and after.
+
 Each repair report says `reached: imported` with a file and line, `not imported`
 if the scan found no match, or `unknown` if it could not rule out an import.
 The method scans committed JS and TS source for literal imports, re-exports and

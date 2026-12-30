@@ -1569,6 +1569,20 @@ def version_order(version, ecosystem):
             [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in early.split(".")])
 
 
+def also_changed(before, after, name):
+    """The packages other than the repaired one that a repair moves, adds or removes, by their lockfile."""
+    kinds = {"package-lock.json": npm_versions, "Cargo.lock": cargo_versions, "go.mod": go_mod_versions,
+             "uv.lock": uv_versions, "Pipfile.lock": pipenv_versions, "Gemfile.lock": gem_versions}
+    pins = []
+    for root in before, after:
+        file = next((root / file for file in kinds if (root / file).is_file()), None)
+        pins.append(kinds[file.name](file.read_bytes())[0] if file else set())
+    old, new = pins
+    return [{"package": other, "from": sorted(version for package, version in old - new if package == other),
+             "to": sorted(version for package, version in new - old if package == other)}
+            for other in sorted({package for package, _ in old ^ new} - {name})]
+
+
 def repair_cause(project, finding, ecosystem, test):
     versions = {version for fix in finding["fixes"] for version in fix.get("versions", [])}
     if ecosystem == "Go":
@@ -1590,6 +1604,8 @@ def repair_cause(project, finding, ecosystem, test):
                 continue
             with repair_checkout(project) as (clone, relative):
                 result = test(clone, relative, name, fixed)
+                if result["status"] == "tested" and (others := also_changed(Path(project), Path(clone, relative), name)):
+                    result["also_changed"] = others
         except (ValueError, OSError, http.client.HTTPException, RecursionError) as error:
             attempts.append({"fixed": fixed, "status": "unavailable",
                              "reason": str(error) if isinstance(error, ValueError) else "could not test the candidate"})
