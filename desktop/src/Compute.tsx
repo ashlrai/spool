@@ -22,7 +22,7 @@ export type ComputeSample = {
 }
 type Forecast = {bytes_per_hour:number; full_at:number|null}|null
 type Machine = {sample:ComputeSample|null; scan_failed:boolean; fresh:boolean; workers:string[]; trend:ComputeSample[]; disk_forecast?:Forecast
-  idle_models?:string[]; could_take?:string|null}
+  idle_models?:string[]; could_take?:string|null; does?:string|null; last_hour?:string|null}
 type Share = {cores_in_use:number; cores_allowed:number; cores_left:number; work_waits:boolean}
 export type ComputeReport = {version:1; as_of:number; pool_sha256:string; machines:Record<string,Machine>; spool?:Share}
 type Props = {
@@ -65,11 +65,22 @@ function history(m:Machine){
 export function freshCompute(m:Machine|undefined,now:number){
   return !!m?.sample&&m.fresh&&!m.scan_failed&&now>=m.sample.observed_at&&now-m.sample.observed_at<=45
 }
+/** A share is current only with a fresh report and a fresh sample of that computer. */
+function shareNow(m:Machine,observed:number,now:number,readFailed:boolean){
+  return !readFailed&&Number.isFinite(observed)&&observed<=now&&now-observed<=45&&freshCompute(m,now)
+}
+function shareText(value:string|null|undefined){
+  return typeof value==='string'&&value.trim()?value:'Unknown'
+}
 /** The engine gives a check/build estimate, not permission to run agent jobs. */
 function checkCapacity(m:Machine,observed:number,now:number,readFailed:boolean){
-  if(readFailed||!Number.isFinite(observed)||observed>now||now-observed>45||!freshCompute(m,now))
-    return 'Unknown'
-  return typeof m.could_take==='string'&&m.could_take.trim()?m.could_take:'Unknown'
+  return shareNow(m,observed,now,readFailed)?shareText(m.could_take):'Unknown'
+}
+function spoolDoes(m:Machine,observed:number,now:number,readFailed:boolean){
+  return shareNow(m,observed,now,readFailed)?shareText(m.does):'Unknown'
+}
+function lastHour(m:Machine,observed:number,now:number,readFailed:boolean){
+  return shareNow(m,observed,now,readFailed)?shareText(m.last_hour):'Unknown'
 }
 /** A history row cannot claim the freshness of a different sample. */
 function latestMatches(m:Machine,rows:ComputeSample[],now:number){
@@ -238,7 +249,11 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
   const read=Math.max(0,...machines.map(({m})=>m.sample?.observed_at??0))
   const selected=machines.find(item=>item.id===focus)??machines[0]
   const agents=(m:Machine)=>count(m.workers.filter(id=>Object.hasOwn(snapshot.workers,id)).length,'configured worker')
-  const capacity=(m:Machine)=>'Checks and builds could take: '+checkCapacity(m,report?.as_of??NaN,now,readFailed)
+  const asOf=report?.as_of??NaN
+  const capacity=(m:Machine)=>'Checks and builds could take: '+checkCapacity(m,asOf,now,readFailed)
+  const does=(m:Machine)=>'Does: '+spoolDoes(m,asOf,now,readFailed)
+  const hour=(m:Machine)=>'Last hour: '+lastHour(m,asOf,now,readFailed)
+  const work=(m:Machine)=>[does(m),capacity(m),hour(m)]
   const check=<>
     <span className="secondary">{read>now?'Last sample clock ahead':read?'Read '+elapsed(read,now):'Not read yet.'}</span>
     <span className="push"/>
@@ -252,8 +267,8 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
     {report?.spool?<Work share={report.spool} busy={busy} onCores={onCores} observed={report.as_of} now={now}/>:<p className="caption">Local check and build policy unavailable.</p>}
     {!selected||!machines.some(({m})=>m.sample||m.scan_failed)?<><div className="sectionHead">{check}</div><Empty icon={Activity} title={busy?'Checking…':'No computer was checked yet'}
       body="Check computers shows how busy each one is and how much memory and disk it has left. It starts no agent."/></>:<>
-      {/* What the row of a single computer says stands in its details below. */}
-      {machines.length>1&&<section className="computeFleet" aria-label="Computers" aria-busy={busy}>
+      {/* One row for each computer, also when only one is shown. */}
+      <section className="computeFleet" aria-label="Computers" aria-busy={busy}>
         <div className="sectionHead"><h2>Computers</h2>{check}</div>
         <div aria-hidden className="computeGrid computeHeading">
           <span>Name</span><span>CPU busy</span><span>RAM used</span><span title="May include reclaimable space">Disk available</span><span>Pressure</span>
@@ -261,24 +276,22 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
         {machines.map(({id,m})=>{
           const status=state(m,now), s=m.sample
           return <button key={id} className="computeGrid computeMachine" aria-pressed={selected.id===id}
-            aria-label={[hostName(id),status.label,...tracks.map(t=>t.label+' '+value(s,t.id)),capacity(m)].join(', ')}
+            aria-label={[hostName(id),status.label,...tracks.map(t=>t.label+' '+value(s,t.id)),...work(m)].join(', ')}
             onClick={()=>setFocus(id)}>
             <span className="computeIdentity" title={hostName(id)}><Host name={id==='local'?null:id}/>
               <small>{s&&systems[s.platform]+', '}{agents(m)}</small></span>
             <span>{value(s,'cpu')}</span><span>{value(s,'ram')}</span><span>{value(s,'disk')}</span>
             <span className={'status '+status.tone}><Dot tone={status.tone}/>{status.label}
               {s&&<small title={absolute(s.observed_at)}>{s.observed_at>now?'Clock ahead':elapsed(s.observed_at,now)}</small>}</span>
-            <span className="computeCapacity">{capacity(m)}</span>
+            <span className="computeCapacity">{work(m).map(line=><span key={line}>{line}</span>)}</span>
           </button>
         })}
-      </section>}
+      </section>
       <section className="computeDetail" key={snapshot.pool_sha256+selected.id} aria-label={hostName(selected.id)+' details'}>
         <div className="sectionHead"><h2 title={hostName(selected.id)}>{hostName(selected.id)}</h2>
           {selected.m.workers.length>0&&
             <button className="link" onClick={()=>app.navigate('agents','"'+hostName(selected.id)+'"')}>{agents(selected.m)}</button>}
-          {machines.length===1&&check}
         </div>
-        {machines.length===1&&<p className="caption">{capacity(selected.m)}</p>}
         {selected.m.scan_failed&&<p className="computeWarning" role="status"><AlertCircle size={16}/>
           {selected.rows.length?'The last check failed. These readings are older.':'The check failed. Make sure that it answers and has Python 3, then try again.'}
         </p>}

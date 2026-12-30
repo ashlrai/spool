@@ -105,6 +105,9 @@ const sample=(host:number,ago:number):ComputeSample=>({version:1,platform:host==
 const hosts=['local','studio','cedar'], each=<T,>(make:(host:number)=>T)=>Object.fromEntries(hosts.map((id,host)=>[id,make(host)]))
 const compute={...head,machines:each(host=>({sample:sample(host,20),workers:[['opus','grok','agy'],['qwen'],['local']][host],fresh:true,scan_failed:false,trend:Array.from({length:30},(_,i)=>sample(host,(30-i)*60)),
   disk_forecast:host?null:{bytes_per_hour:3*gb,full_at:now+9*hour},
+  does:['checks and builds on 6 cores','2 runs from here','nothing from here'][host],
+  could_take:['8 cores','3 cores','nothing, it is busy'][host],
+  last_hour:host?['','2 checks and 1 proof in 18m','nothing'][host]:undefined,
   idle_models:host?[]:['oMLX holds 19.3 GB of memory and has not worked for 3h 12m. With an Idle Timeout in its settings it gives that back by itself.']})),
   spool:{cores_in_use:6,cores_allowed:14,cores_left:4,work_waits:false}}
 const tool=(current:string|null,available:string|null=current,manager='npm')=>({manager,current,available,state:!current?'missing':current===available?'current':'available',detail:current===available?'':'newer_release',observed_at:now-900})
