@@ -125,7 +125,9 @@ ended, so the account stays taken as long as the call may last. Tests that run j
 finish first, and if they pass, the job is done after all.
 
 A job that was too large for every worker can have been split into smaller ones, such as
-`ID-s1`. They are cancelled and put back together with it.
+`ID-s1`. They are cancelled and put back together with it. `spool queue status ID` lists them
+as `parts`, with what each has used. In the list of all jobs that stands with them alone, so
+that nothing counts twice.
 
 ### Take over a local queue
 
