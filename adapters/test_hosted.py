@@ -285,6 +285,28 @@ class CodexTests(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended", failed=True, why=why))
 
+    def test_codex_look_splits_new_log_lines_only_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b"noise\r" * 1000 + b'{"type":"turn.completed"}\r')
+        splits, real = [], Path.open
+
+        class Counted(bytes):
+            def splitlines(self, *args):
+                splits.append(len(self))
+                return super().splitlines(*args)
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path:
+                read = file.read
+                file.read = lambda *most: Counted(read(*most))
+            return file
+
+        with patch.object(Path, "open", opened):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(splits, [path.stat().st_size])
+
     def test_codex_look_waits_for_a_completion_line_to_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
