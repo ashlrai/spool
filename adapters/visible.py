@@ -223,16 +223,17 @@ _BUTTONS = r"""
 
 _METERS = r"""
     const labels = ALLOWED_LABELS;
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d =>
+    const dialogSelector = 'dialog,[role="dialog"]';
+    const dialogs = Array.from(document.querySelectorAll(dialogSelector)).filter(d =>
         Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
-            .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
+            .some(h => text(h) === 'Usage' && h.closest(dialogSelector) === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
     if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
     const shared = new Set();
     const meterSelector = 'meter,[role="meter"]';
     for (const meter of Array.from(dialog.querySelectorAll(meterSelector))) {
-        if (meter.closest('form,[role="dialog"]') !== dialog || !visible(meter)) continue;
+        if (meter.closest('form,' + dialogSelector) !== dialog || !visible(meter)) continue;
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;

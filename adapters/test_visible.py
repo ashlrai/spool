@@ -1163,7 +1163,6 @@ const node = (text, ...kids) => {
         closest(s) {
             for (let e = self; e; e = e.parentElement) {
                 if (e.tag && s.split(",").includes(e.tag)) return e;
-                if (e === panel && s.includes('[role="dialog"]')) return e;
             }
             return null;
         },
@@ -1174,20 +1173,23 @@ const node = (text, ...kids) => {
 };
 const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
 const form = child => Object.assign(node("", child), {tag:"form"});
-let panel;
 function project(extra, wrap) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
     const card = node("", node("This week"), meter(), node("Resets Monday 3:30 PM"), ...(extra ? [extra] : []));
     const heading = node("Usage");
-    panel = node("", heading, wrap === "card" ? form(card) : card);
+    const panel = node("", heading, wrap === "card" ? form(card) : card);
+    panel.tag = wrap === "native" ? "dialog" : '[role="dialog"]';
+    if (wrap === "nested") card.tag = "dialog";
     if (wrap === "dialog") form(panel);
     const meters = panel.querySelectorAll;
     panel.querySelectorAll = s => s.startsWith("h1") ? [heading] : meters();
-    const document = {querySelectorAll:() => [panel]};
+    const document = {querySelectorAll:s => all(panel).filter(e => s.split(",").includes(e.tag))};
     BODY
     return JSON.stringify(rows);
 }
-if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
+const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
+if (project() !== read || project(null, "native") !== read) process.exit(1);
+if (project(null, "nested") !== "[]") process.exit(5);
 for (const tag of ["form", "iframe"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }
