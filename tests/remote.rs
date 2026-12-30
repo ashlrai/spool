@@ -467,6 +467,24 @@ fn a_question_reaches_a_phone_without_the_names_of_files() {
     let text = state.to_string();
     assert!(!text.contains(".rs") && !text.contains("\"run\""), "{text}");
 
+    // The leader passes such a question on in its own words, and those can name one.
+    let file = factory.root().join(".spool/inbox.json");
+    let book: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let mut passed = book.clone();
+    passed["questions"][entry["id"].as_str().unwrap()]["passed"] = json!({
+        "ask":"May the agent change src/parse.rs?",
+        "why":"It wrote: “May src/parse.rs change too?”",
+        "choices":["Only src/lib.rs"],
+    });
+    fs::write(&file, passed.to_string()).unwrap();
+    let first = || factory.get("/api/state", &token).1["inbox"]["entries"][0].take();
+    factory.until("decision", || first()["kind"] == "decision");
+    let decision = first();
+    assert_eq!(decision["ask"], "May the agent change a file?");
+    assert_eq!(decision["answers"][0]["label"], "Only a file");
+    assert!(!decision.to_string().contains(".rs"), "{decision}");
+    fs::write(&file, book.to_string()).unwrap();
+
     // The agent gets the whole answer. The record says only that there was one.
     let first = json!({"id":entry["id"],"answer":labels[0]["id"]});
     assert_eq!(factory.post("/api/inbox", &token, first).0, 200);
@@ -492,6 +510,7 @@ if asked["to"]:
         print(json.dumps(asked["to"]), file=log)
 says = root / "says"
 said = says.read_text() if says.exists() else "sent"
+assert said != "nothing"
 print(json.dumps(dict(key="KEY", to={name: said for name in asked["to"]})))
 "#;
 
@@ -605,9 +624,14 @@ fn a_closed_page_hears_once_that_something_waits_and_only_after_the_person_said_
             .all(|k| k[1] == false)
     };
     factory.until("failure", again);
-    fs::write(factory.root().join("says"), "gone").unwrap();
+    // So is it when what sends it breaks off and says nothing of any phone.
+    fs::write(factory.root().join("says"), "nothing").unwrap();
     later(3);
     factory.until("push", || pushed() == 4);
+    factory.until("failure", again);
+    fs::write(factory.root().join("says"), "gone").unwrap();
+    later(3);
+    factory.until("push", || pushed() == 5);
     // The page was deleted from the phone.
     factory.until("end", || told()["on"] == false);
     let (status, said) = set(json!({"endpoint":mine}));
