@@ -40,6 +40,12 @@ pub struct Session {
     looked: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote: Option<String>,
+    /// Who runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    maker: Option<String>,
+    /// Its maker said once that it works. An accepted start does not say so.
+    #[serde(default)]
+    worked: bool,
     /// What its maker calls it. Without it nobody knows whether it began.
     id: Option<String>,
     pub url: Option<String>,
@@ -114,7 +120,7 @@ struct Answer {
     why: Option<String>,
 }
 
-/// A hosted job. Only an acknowledged start supplies a call.
+/// A hosted job. Only an acknowledged start supplies an outcome.
 pub struct Away {
     pub job: String,
     pub worker: String,
@@ -124,6 +130,9 @@ pub struct Away {
     /// When it handed in, or ended without that.
     pub end: Option<u64>,
     pub outcome: Option<&'static str>,
+    pub maker: Option<String>,
+    /// Whether anything shows that it worked: its maker's word, or its pull request.
+    pub worked: bool,
     /// When its pull request was merged.
     pub passed: Option<u64>,
     /// The issue with the job, and where to look.
@@ -163,9 +172,16 @@ impl Away {
             start: session.at,
             end,
             outcome,
+            maker: session.maker.clone(),
+            worked: session.worked || session.handed.is_some() || session.pull.is_some(),
             passed: offer.over.filter(|_| own),
             issue: offer.view(number),
         })
+    }
+
+    /// Whether Spool still waits for it.
+    pub fn open(&self) -> bool {
+        matches!(self.status, "running" | "uncertain")
     }
 
     /// When something last happened.
@@ -360,6 +376,8 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
             .as_ref()
             .filter(|t| needs_remote(&t.provider))
             .and_then(|_| configured_remote(hub));
+        let maker = pool.resources[&id].target.as_ref();
+        let maker = maker.map(|target| target.provider.clone());
         let mut start = None;
         let place = change(state, |ledger| {
             ensure!(!ledger.sessions.contains_key(&job), "job already reserved");
@@ -385,6 +403,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
             at: now(),
             looked: now(),
             remote,
+            maker,
             ..Session::default()
         });
         // Written down before anything begins, so a crash starts no second one.
@@ -590,6 +609,8 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
     let (job, worker) = (offer.job.clone(), session.worker.clone());
     session.looked = now();
     session.waits = said.state == "waiting";
+    session.worked |=
+        action == "look" && matches!(said.state.as_str(), "working" | "waiting" | "ended");
     session.pull = said.pull_request.or(session.pull.take());
     session.over = action == "stop" || said.state == "ended";
     let left = session.over;

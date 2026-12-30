@@ -907,6 +907,73 @@ impl InputSizes {
             writer: size("writer")?,
         })
     }
+
+    /// When every allowed route is too small, name the job, the largest allowed
+    /// route and whether more than one file could be split. A job that fits
+    /// says nothing. This raises no limit and drops no file.
+    pub fn too_large(
+        pool: &Pool,
+        mission: &Mission,
+        files: &Map<String>,
+    ) -> Result<Option<String>> {
+        let sizes = Self::minimum(mission, files)?;
+        let mut largest: Option<(&str, usize)> = None;
+        for (name, action) in &pool.actions {
+            let Some(room) = route_room(pool, mission, action) else {
+                continue;
+            };
+            if room.writer >= sizes.writer && room.reader >= sizes.reader {
+                return Ok(None);
+            }
+            if largest.is_none_or(|(_, size)| room.limit > size) {
+                largest = Some((name, room.limit));
+            }
+        }
+        let needed = sizes.writer.max(sizes.reader);
+        let files = if mission.files.len() > 1 {
+            "more than one file"
+        } else {
+            "one file"
+        };
+        Ok(Some(match largest {
+            Some((route, limit)) => format!(
+                "This job needs {needed} bytes. The largest allowed route {route} holds {limit} bytes. It has {files}."
+            ),
+            None => format!(
+                "This job needs {needed} bytes. No allowed route can take it. It has {files}."
+            ),
+        }))
+    }
+}
+
+struct RouteRoom {
+    writer: usize,
+    reader: usize,
+    limit: usize,
+}
+
+fn allowed_worker<'a>(pool: &'a Pool, mission: &Mission, id: &str) -> Option<&'a Resource> {
+    let resource = pool.resources.get(id)?;
+    (!resource.disabled && mission.permits(id, resource)).then_some(resource)
+}
+
+fn route_room(pool: &Pool, mission: &Mission, action: &Action) -> Option<RouteRoom> {
+    let writer = allowed_worker(pool, mission, &action.writer)?;
+    let mut reader = usize::MAX;
+    for id in &action.readers {
+        reader = reader.min(allowed_worker(pool, mission, id)?.input_limit());
+    }
+    let writer_limit = writer.input_limit();
+    let reader_limit = if action.readers.is_empty() {
+        usize::MAX
+    } else {
+        reader
+    };
+    Some(RouteRoom {
+        writer: writer_limit,
+        reader: reader_limit,
+        limit: writer_limit.min(reader_limit),
+    })
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.

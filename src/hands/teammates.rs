@@ -162,6 +162,35 @@ fn look(hands: &mut Hands) -> Result<super::View> {
     hands.look(Read::Full, 200)
 }
 
+/// Attach, or start the app out of sight, until it has a window to talk in.
+fn ready(hands: &mut Hands, app: &str) -> Result<super::View> {
+    let listed = hands.app(app)?;
+    if !hands.desk()?.attach(&listed.path, listed.built)? {
+        hands.call(&Verb::Open {
+            app: app.into(),
+            shown: false,
+        })?;
+    }
+    let mut view = look(hands)?;
+    if view.windows() == 0 {
+        // A running app with no window still has to be opened in the background.
+        hands.desk()?.start(&listed.path, listed.built, false)?;
+        let end = Instant::now() + Duration::from_secs(super::START.as_secs());
+        loop {
+            view = look(hands)?;
+            if view.windows() > 0 {
+                break;
+            }
+            if Instant::now() >= end {
+                break;
+            }
+            sleep(TICK);
+        }
+    }
+    one_window(&view)?;
+    Ok(view)
+}
+
 /// Write once, read the answer once, and keep both as a job.
 pub(super) fn talk(
     hands: &mut Hands,
@@ -197,13 +226,8 @@ pub(super) fn talk(
     }
 
     // The allow list is read before anything is written to an app.
+    let view = ready(hands, app)?;
     let listed = hands.app(app)?;
-    if !hands.desk()?.attach(&listed.path, listed.built)? {
-        hands.call(&Verb::Open {
-            app: app.into(),
-            shown: false,
-        })?;
-    }
 
     let mut job = all.remove(&id).unwrap_or(Job {
         id: id.clone(),
@@ -219,8 +243,6 @@ pub(super) fn talk(
         why: None,
     });
 
-    let view = look(hands)?;
-    one_window(&view)?;
     let before = texts(&view);
 
     if job.sent != Some(true) {
@@ -417,8 +439,17 @@ mod tests {
         fn idle(&self) -> f64 {
             self.0.lock().unwrap().idle
         }
-        fn start(&mut self, _: &Path, _: bool, _: bool) -> Result<()> {
-            self.0.lock().unwrap().running = true;
+        fn start(&mut self, _: &Path, _: bool, shown: bool) -> Result<()> {
+            let app = &mut *self.0.lock().unwrap();
+            app.running = true;
+            app.log.push(if shown {
+                "Start shown".into()
+            } else {
+                "Start hidden".into()
+            });
+            if app.windows.is_empty() {
+                app.windows = Room::chat();
+            }
             Ok(())
         }
         fn quit(&mut self) -> Result<()> {
@@ -593,5 +624,39 @@ mod tests {
         let why = room.talk("Other", "Hello.").unwrap_err().to_string();
         assert!(why.contains("not one of your apps"), "{why}");
         assert!(room.log().is_empty(), "{:?}", room.log());
+    }
+
+    #[test]
+    fn a_talk_opens_the_app_in_the_background_when_it_has_no_window() {
+        let mut room = Room::new(vec![]);
+        let job = room.talk("Chat", "Please look at the check.").unwrap();
+        assert_eq!(job["status"], "verified");
+        assert_eq!(job["reply"], "On it.");
+        assert_eq!(
+            room.log(),
+            [
+                "Start hidden",
+                "Text Message: Please look at the check.",
+                "Press Send"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_talk_starts_a_closed_app_in_the_background() {
+        let mut room = Room::new(vec![]);
+        room.app.0.lock().unwrap().running = false;
+        let job = room.talk("Chat", "Hello.").unwrap();
+        assert_eq!(job["status"], "verified");
+        assert!(
+            room.log().iter().any(|line| line == "Start hidden"),
+            "{:?}",
+            room.log()
+        );
+        assert!(
+            room.log().iter().all(|line| line != "Start shown"),
+            "{:?}",
+            room.log()
+        );
     }
 }
