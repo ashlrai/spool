@@ -8,10 +8,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
+from worker import Steps
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -293,6 +295,22 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
+
+    def test_a_streamed_reply_only_adds_up_new_token_counts(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.talks, steps.write = True, True, lines.append
+        message = dict(id="a", content=[dict(type="text", text="x")], usage=dict(input_tokens=5))
+        with patch.object(steps, "used", wraps=steps.used) as used:
+            for n in range(100):
+                steps.feed(dict(type="assistant", timestamp_ms=n, message=message))
+                steps.flush()
+            steps.feed(dict(type="result", usage=dict(input_tokens=5, output_tokens=2)))
+            steps.close()
+        self.assertEqual(used.call_count, 2)
+        self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
+        self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
 
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):

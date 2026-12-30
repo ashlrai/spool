@@ -338,7 +338,7 @@ class Steps:
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
-        self.spent, self.said = {}, []
+        self.spent, self.said, self.recount = {}, [], False
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -357,6 +357,11 @@ class Steps:
             step.update(more, end=int((time.monotonic() - self.start) * 1000))
             self.changed.append(step)
 
+    def record(self, key, row):
+        if self.spent.get(key) != row:
+            self.spent[key] = row
+            self.recount = True
+
     def spend(self, event):
         """Keep what the agent says it used. Each of its answers counts for itself,
         until the end of the call counts all of them again. A stopped call has no end."""
@@ -367,15 +372,17 @@ class Steps:
             for row in rows:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
-            self.spent = dict(enumerate(rows)) or self.spent
+            if rows:
+                self.spent = dict(enumerate(rows))
+                self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
             row = counts(message.get("usage"), model=message.get("model"))
             if not message.get("stop_reason"):  # Until it is complete, these two only hold a place.
                 row = {k: v for k, v in row.items() if k not in ("output", "thinking")}
-            self.spent[message.get("id")] = row
+            self.record(message.get("id"), row)
         elif change.get("usage"):
-            self.spent[change.get("step_index", len(self.spent))] = counts(change["usage"], model=change.get("model"))
+            self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
 
     def used(self):
         """One row for each model, with the most tokens first."""
@@ -387,12 +394,12 @@ class Steps:
         return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
-        used = self.used()
-        if self.on and used != self.said:
+        if self.on and self.recount and (used := self.used()) != self.said:
             self.said = used
             while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
                 used = used[:-1]
             self.write({"used": used})
+        self.recount = False
         changed, self.changed = self.changed, []
         for step in {id(step): step for step in changed}.values() if self.on else ():
             # A tool can answer in no time. The model cannot, so that is no step.
@@ -996,7 +1003,7 @@ def api_request(args, task, role):
         args.steps.tell(model=data.get("model"))
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
-        args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
+        args.steps.record(0, counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1))
         return api_result(provider, data, strict=provider in GATEWAYS or args.replace and role == "writer")
     finally:
         conn.close()
