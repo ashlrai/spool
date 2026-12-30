@@ -33,7 +33,7 @@ function row(grant, now) {
     provider: grant.provider ?? provider,
     state: current,
     answered: current === 'answered',
-    remaining: grant.remaining ?? ((grant.kind ?? kind) === 'plan' ? 'unknown' : null),
+    remaining: grant.remaining ?? 'unknown',
     reset_at: grant.reset_at ?? grant.resets_at ?? null,
     job: grant.job ?? null,
   }
