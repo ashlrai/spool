@@ -4264,7 +4264,8 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
     fs::write(original.join("check.py"), "pass\n").unwrap();
     fs::write(
         work.join("check.py"),
-        "import os, time, pathlib\npathlib.Path('sleeper.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n",
+        "import fcntl, os, time, pathlib\nheld = open('sleeper.lock', 'w')\nfcntl.flock(held, fcntl.LOCK_EX)\n\
+         pathlib.Path('sleeper.new').write_text(str(os.getpid()))\nos.rename('sleeper.new', 'sleeper.pid')\ntime.sleep(60)\n",
     )
     .unwrap();
     let mut prove = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -4287,13 +4288,15 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
         .args(["-s", "KILL", "--", group.as_str()])
         .status();
     let _ = prove.wait();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let alive = Command::new("kill")
-        .args(["-0", sleeper.trim()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success();
+    // Its number can stay for a while after its end, in a container for minutes. The lock
+    // that it held does not.
+    let lock = fs::File::open(work.join("sleeper.lock")).unwrap();
+    let ended = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut alive = true;
+    while alive && std::time::Instant::now() < ended {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        alive = lock.try_lock().is_err();
+    }
     if alive {
         let _ = Command::new("kill")
             .args(["-s", "KILL", sleeper.trim()])
