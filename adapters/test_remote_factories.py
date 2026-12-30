@@ -178,7 +178,7 @@ class NothingButFixedReads(Base):
         argv = fake.calls[0]
         self.assertEqual(argv[:len(rf.SSH)], rf.SSH)
         self.assertIn("-oBatchMode=yes", argv)
-        self.assertIn("-oControlPath=none", argv)
+        self.assertIn("-oControlMaster=no", argv)
         self.assertEqual(argv[-2], "good")
         self.assertEqual(argv[-1],
                          rf.remote_command("/home/good/pool"))

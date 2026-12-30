@@ -32,7 +32,7 @@ import time
 
 ROWS, COLUMNS = 50, 150
 SECONDS = 25
-SSH = ["ssh", "-T", "-oBatchMode=yes", "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "-oControlPath=none", "--"]
+SSH = ["ssh", "-T", "-oBatchMode=yes", "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "-oControlMaster=no", "--"]
 PATHS = 'PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"'
 QUIET = {"GROK_SHARED_DAEMON": "0", "GROK_DISABLE_AUTOUPDATER": "1", "GROK_CLAUDE_HOOKS_ENABLED": "0",
          "GROK_CURSOR_HOOKS_ENABLED": "0", "GROK_CLAUDE_MCPS_ENABLED": "0", "GROK_CURSOR_MCPS_ENABLED": "0"}

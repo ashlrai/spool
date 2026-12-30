@@ -40,7 +40,7 @@ FOLDER = re.compile(r"(?:/|~/)[A-Za-z0-9._~/-]+")
 
 SSH = ["ssh", "-T", "-oBatchMode=yes", "-oForwardAgent=no",
        "-oClearAllForwardings=yes", "-oPermitLocalCommand=no",
-       "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "-oControlPath=none", "--"]
+       "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "-oControlMaster=no", "--"]
 
 # The remote command is always this one. Only the folder changes, and it is
 # checked by FOLDER before it is allowed in.

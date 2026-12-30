@@ -2948,12 +2948,12 @@ fn a_peer_scan_opens_no_configured_port_forwards() {
     assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
 }
 
-/// The stand-in is ssh with a shared connection whose other end is gone, and then with a
-/// line that dies during the call. In both it waits as long as ssh would, unless it was
+/// The stand-in is ssh that carries the calls of others too and stays for them, and then with
+/// a line that dies during the call. In both it waits as long as ssh would, unless it was
 /// told better.
 #[cfg(unix)]
 #[test]
-fn a_peer_scan_has_its_own_connection_and_notices_when_it_is_dead() {
+fn a_peer_scan_carries_no_other_call_and_notices_when_its_line_is_dead() {
     let p = Pool::new();
     let answer = sign_ins(p.now).to_string();
     let ssh = |name: &str, body: &str| {
@@ -2969,7 +2969,7 @@ fn a_peer_scan_has_its_own_connection_and_notices_when_it_is_dead() {
         said["machines"][PEER].clone()
     };
     let own = ssh(
-        "-oControlPath=none",
+        "-oControlMaster=no",
         &format!("while IFS= read -r line; do :; done; echo '{answer}'; exit"),
     );
     assert_eq!(own["scan_failed"], false, "{own}");
@@ -3329,7 +3329,7 @@ fn unavailable_inventory_says_whether_local_python_or_peer_ssh_failed() {
     );
     assert!(
         error.contains(&format!(
-            "check ssh -oBatchMode=yes -oControlPath=none {PEER} python3 --version"
+            "check ssh -oBatchMode=yes {PEER} python3 --version"
         )),
         "{error}"
     );

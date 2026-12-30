@@ -94,7 +94,7 @@ class Reading(unittest.TestCase):
         done = self.read("fine", "devin", "--map", "weekly=week", "--host", "studio", "--folder", str(self.home / "spool-home/devin"))
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertEqual(json.loads(done.stdout)["windows"]["week"]["remaining_bps"], 7200)
-        self.assertIn(" -oControlPath=none ", (self.home / "asked").read_text())
+        self.assertIn(" -oControlMaster=no ", (self.home / "asked").read_text())
 
     def test_it_says_why_there_is_no_reading(self):
         for how, why in (("signed out", "Nobody is signed in to Devin CLI. Run devin auth login."), ("ends", "ended before it showed"),
