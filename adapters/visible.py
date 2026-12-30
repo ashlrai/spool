@@ -87,8 +87,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
-        const el = node.parentElement, line = node.data.trim();
-        if (!el || !line) continue;
+        const el = node.parentElement;
+        if (!el || (!previous && excluded.get(el))) continue;
+        const line = node.data.trim();
+        if (!line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
         let name = match ? match[1] : line.replace(/\s*:$/, '');
         const usable = (!match || match[2].length <= 40) &&

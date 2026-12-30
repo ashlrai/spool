@@ -444,7 +444,11 @@ function capture(items, selector = "button", opacity = "1") {
     const root = {parentElement:null, closest:()=>null};
     const excluded = {parentElement:root, closest:s => s.split(",").includes(selector) ? {} : null};
     const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
-    const nodes = items.map(([data, skip]) => ({data, length:data.length, parentElement:skip ? excluded : root}));
+    let textReads = 0;
+    const nodes = items.map(([data, skip]) => ({
+        get data() { textReads++; return data; },
+        length:data.length, parentElement:skip ? excluded : root
+    }));
     const getComputedStyle = el => ({visibility:"visible", opacity:el === excluded ? opacity : "1", color:"black"});
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
@@ -452,9 +456,11 @@ function capture(items, selector = "button", opacity = "1") {
             getClientRects:()=>{ reads++; return [rect]; }}),
         elementFromPoint:()=>current.parentElement};
     const result = BODY;
-    return {reads, result};
+    return {reads, textReads, result};
 }
 const buttons = Array.from({length:20}, (_, i) => ["Button " + i, true]);
+const inline = capture([...buttons, ["Credits: $5", false]]);
+if (inline.result !== '[["Credits","$5"]]' || inline.textReads !== 2) process.exit(10);
 const plain = capture([...buttons, ["Promotional credits", false], ["$5", false]]);
 if (plain.result !== '[["Promotional credits","$5"]]') process.exit(1);
 if (plain.reads !== 2) process.exit(2);
