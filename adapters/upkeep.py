@@ -392,13 +392,17 @@ def downloaded(install):
 def https_feed(url):
     if not isinstance(url, str) or len(url) > 512:
         return None
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
     if (
         parts.scheme != "https"
         or not parts.hostname
         or parts.username
         or parts.password
-        or parts.port not in (None, 443)
+        or port not in (None, 443)
         or parts.fragment
     ):
         return None

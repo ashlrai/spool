@@ -905,6 +905,16 @@ class UpkeepTests(unittest.TestCase):
         read.assert_called_once_with("updates.example", "/cursor/latest-mac.yml")
         self.assertEqual((row["available"], row["detail"]), ("1.3.0", "use_vendor_updater"))
 
+    def test_cursor_skips_malformed_feed_urls(self):
+        app = self.bundle(
+            u.MAC_APPS / "Cursor.app", "cursor", "1.0.0", SUFeedURL="https://[::1/feed.xml"
+        )
+        resources = app / "Contents/Resources"
+        resources.mkdir()
+        (resources / "app-update.yml").write_text("url: https://updates.example:bad/feed.xml\n")
+        (resources / "product.json").write_text('{"updateUrl":"https://updates.example/feed.json"}')
+        self.assertEqual(u.named_feed(u.mac_app("cursor")), ("updates.example", "/feed.json"))
+
     def test_cursor_reads_the_update_url_in_product_json(self):
         app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
         product = app / "Contents/Resources/app"
