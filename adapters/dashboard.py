@@ -197,6 +197,9 @@ def fingerprint(data):
 
 @contextlib.contextmanager
 def discard_output():
+    for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            stream.flush()
     copies = {}
     try:
         for fd in (1, 2):
