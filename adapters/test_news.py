@@ -2251,8 +2251,10 @@ class NewsTests(unittest.TestCase):
         def fetch(url):
             if url.endswith("closed"):
                 raise ValueError("the site answered HTTP 404")
+            if url.endswith("blank"):
+                return "<script>load()</script>"
             return page
-        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed")}
+        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed", "blank")}
         # An address that is no web page is never opened.
         pages["file:///etc/hosts"] = ["Ultra"]
         with patch.object(news, "fetch", fetch), patch("sys.stdin", io.StringIO(json.dumps(pages))), \
@@ -2262,7 +2264,7 @@ class NewsTests(unittest.TestCase):
 
         # What an agent gets is what the check looked at, up to a limit.
         long = page + "<p>" + "more " * news.PAGE
-        for name, text in [("open", long), ("closed", None)]:
+        for name, text in [("open", long), ("closed", None), ("blank", None)]:
             with patch.object(news, "fetch", lambda url: long if url.endswith("open") else fetch(url)), \
                     patch("builtins.print") as shown:
                 self.assertEqual(news.main(["--offer-page", "https://maker.example/" + name]), 0)

@@ -2440,7 +2440,10 @@ def shown(url):
     if not url.startswith("https://"):
         raise ValueError("not a web page")
     # Without the space, a word would stick to the one in the next tag.
-    return " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    if not text:
+        raise ValueError("the page has no visible text")
+    return text
 
 
 def excerpt(text):
