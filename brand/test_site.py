@@ -702,7 +702,7 @@ class Site(unittest.TestCase):
         self.assertEqual(config["functions"]["api/billing/webhook.mjs"]["maxDuration"], 15)
         self.assertEqual(set(config["functions"]), {
             "api/latest-numbers.mjs", "api/latest-stars.mjs", "api/contact.mjs",
-            "api/auth/github.mjs", "api/auth/callback.mjs", "api/auth/signout.mjs",
+            "api/auth/github.mjs", "api/auth/callback.mjs", "api/auth/session.mjs", "api/auth/signout.mjs",
             "api/auth/device/start.mjs", "api/auth/device/poll.mjs", "api/auth/device/approve.mjs",
             "api/account.mjs", "api/account/entitlements.mjs", "api/account/quota.mjs",
             "api/billing/checkout.mjs", "api/billing/portal.mjs", "api/billing/webhook.mjs",

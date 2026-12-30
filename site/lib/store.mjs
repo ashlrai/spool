@@ -1,7 +1,8 @@
-/** Account store. Production talks to Neon over HTTPS. Tests use memory. */
+/** Account store. Production talks to Postgres. Tests use memory. */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connect } from './postgres.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const statements = ['../cloud/schema.sql', '../cloud/auth.sql'].flatMap(file =>
@@ -100,31 +101,32 @@ function memory() {
   }
 }
 
-function neonUrl(databaseUrl) {
-  const host = new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname
-  const api = host.startsWith('api.') ? host : host.replace(/^[^.]+/, 'api.')
-  return `https://${api}/sql`
-}
-
-function neon(databaseUrl, fetcher) {
-  const endpoint = neonUrl(databaseUrl)
+function postgres(databaseUrl) {
   let ready
+  let client
   async function query(text, params = []) {
-    const response = await fetcher(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': databaseUrl },
-      body: JSON.stringify({ query: text, params }),
-    })
-    if (!response.ok) throw new Error('store')
-    const body = await response.json()
-    return body.rows ?? []
+    client ??= await connect(databaseUrl)
+    try { return await client.query(text, params) }
+    catch (error) {
+      client.close()
+      client = null
+      throw error
+    }
   }
   const one = async (text, params) => (await query(text, params))[0] ?? null
   const seconds = now => Math.floor(now / 1000)
   return {
-    kind: 'neon',
+    kind: 'postgres',
+    close() { client?.close(); client = null },
     async ready() {
-      ready ??= (async () => { for (const statement of statements) await query(statement) })()
+      ready ??= (async () => {
+        for (const statement of statements) {
+          try { await query(statement) }
+          catch (error) {
+            if (!/already exists/i.test(String(error?.message ?? error))) throw error
+          }
+        }
+      })()
       await ready
     },
     userByGithub: githubId => one('SELECT * FROM users WHERE github_id = $1', [githubId]),
@@ -258,7 +260,7 @@ function neon(databaseUrl, fetcher) {
 export function openStore({ env = process.env, fetcher = fetch, store } = {}) {
   if (store) return store
   if (env.SPOOL_TEST_STORE === 'memory') return memory()
-  if (typeof env.DATABASE_URL === 'string' && /^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return neon(env.DATABASE_URL, fetcher)
+  if (typeof env.DATABASE_URL === 'string' && /^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return postgres(env.DATABASE_URL)
   return null
 }
 
