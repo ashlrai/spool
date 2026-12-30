@@ -30,7 +30,10 @@ async function countDates(page:Page){
 /** Starts the app on this fleet. What it returns is what the page asked so far. */
 async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',outside:Outside[]=[],cloudFeed:{on:boolean;reported_cloud?:unknown;respond?:(on:boolean|undefined)=>unknown}={on:true}){
   const asked:Operation[]=[]
-  const snapshot={pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
+  // What the engine says counts for half a minute, and `now` can be older than that when the turn of a
+  // test comes. So it is as new as the clock of this page.
+  const as_of=await page.evaluate(()=>Math.floor(Date.now()/1000))
+  const snapshot={pool_sha256:'b'.repeat(64),as_of,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':reading(5400),'codex-primary':reading(0)},
     workers:{claude:agent('claude',{windows:['claude-week']}),grok:agent('grok'),codex:agent('codex',{windows:['codex-primary']}),sonnet:agent('claude',{windows:['claude-week']})},
@@ -967,7 +970,7 @@ test('only jobs that changed come again, and all of them when some are missing',
   Object.assign(s.queue.jobs[1],{status:'failed',updated_at:now})
   s.queue.all_counts={running:2,failed:1,verified:1}
   await next()
-  expect(since()).toBe(now-60)
+  expect(since()).toBe(s.as_of-60)
   await expect(work).toContainText('Failed')
   // At once, as the next reading would bring back what this one had lost.
   expect(await work.innerText()).toContain('old')
@@ -986,7 +989,7 @@ test('only jobs that changed come again, and all of them when some are missing',
   await next()
   await expect(page.getByText('4,000 older jobs are not in this list.')).toBeVisible()
   await next()
-  expect(since()).toBe(now-60)
+  expect(since()).toBe(s.as_of-60)
 })
 
 test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{

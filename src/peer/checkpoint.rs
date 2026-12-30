@@ -22,11 +22,18 @@ const JOB_FILES: &[&str] = &[
     "revision.json",
     "grant.json",
     "notes.json",
+    "split.json",
+    // Somebody wants this job dropped as soon as its agent has ended.
+    "cancel",
 ];
 
-/// Run files that record an attempt. `lock` is a local flock, not continuity.
+/// Run files that record an attempt.
 const RUN_FILES: &[&str] = &["record.json"];
-const RUN_SKIP: &[&str] = &["lock"];
+/// What a standby does not need: the lock of this computer, and what agents did here step by
+/// step and in apps, which can name private things.
+const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
+/// How the names of files begin that are not finished yet. A crash can leave one behind.
+const UNFINISHED: &str = ".tmp";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -185,7 +192,7 @@ fn capacity(root: &Path) -> Result<Option<Value>> {
 
 fn job_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    for name in names(root, dir)? {
+    for name in finished(root, dir)? {
         let path = dir.join(&name);
         if JOB_FILES.contains(&name.as_str()) {
             files.insert(name, read_text(root, &path)?);
@@ -205,12 +212,12 @@ fn job_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
 
 fn run_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    for name in names(root, dir)? {
+    for name in finished(root, dir)? {
         let path = dir.join(&name);
         if RUN_SKIP.contains(&name.as_str()) {
             ensure!(
                 is_file(root, &path)? || is_dir(root, &path)?,
-                "run lock is not a local file"
+                "run {name} is not a local file"
             );
             continue;
         }
@@ -254,7 +261,7 @@ fn named_json(root: &Path, dir: &Path) -> Result<Vec<Named>> {
     if !exists_dir(root, dir)? {
         return Ok(out);
     }
-    for name in names(root, dir)? {
+    for name in finished(root, dir)? {
         if name.ends_with(".lock") || name.ends_with(".part") {
             continue;
         }
@@ -269,6 +276,13 @@ fn named_json(root: &Path, dir: &Path) -> Result<Vec<Named>> {
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
+}
+
+/// The names in a folder that only Spool writes to.
+fn finished(root: &Path, dir: &Path) -> Result<Vec<String>> {
+    let mut names = names(root, dir)?;
+    names.retain(|name| !name.starts_with(UNFINISHED));
+    Ok(names)
 }
 
 fn names(root: &Path, dir: &Path) -> Result<Vec<String>> {
