@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+from functools import cached_property
 from pathlib import Path
 import sys
 import threading
@@ -625,7 +626,10 @@ class Windows:
 
     def __init__(self):
         self.kernel = c.WinDLL("kernel32")
-        self.threads = optional(lambda: self.kernel.GetActiveProcessorCount(0xFFFF)) or os.cpu_count()
+
+    @cached_property
+    def threads(self):
+        return optional(lambda: self.kernel.GetActiveProcessorCount(0xFFFF)) or os.cpu_count()
 
     def snapshot(self):
         # GetSystemTimes includes idle in kernel and reports just one

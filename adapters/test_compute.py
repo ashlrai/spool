@@ -118,6 +118,24 @@ class ComputeTests(unittest.TestCase):
             init.assert_not_called()
             self.assertEqual(disk["disk_available_bytes"], room * m.GIB)
 
+    def test_windows_disk_only_skips_processor_counts(self):
+        kernel = Mock()
+        kernel.GetActiveProcessorCount.return_value = 0
+        with patch.object(m.sys, "platform", "win32"), \
+                patch.object(m.c, "WinDLL", return_value=kernel, create=True), \
+                patch.object(m.os, "cpu_count", return_value=128) as count, \
+                patch.object(m.Windows, "disk", return_value=m.shutil.disk_usage("/")):
+            disk = m.collect(disk_only=True)
+            self.assertEqual(disk["disk_free_bytes"], 500 * m.GIB)
+            kernel.GetActiveProcessorCount.assert_not_called()
+            count.assert_not_called()
+
+            host = m.Windows()
+            self.assertEqual(host.threads, 128)
+            self.assertEqual(host.snapshot(), (None, None, None))
+        kernel.GetActiveProcessorCount.assert_called_once_with(0xFFFF)
+        count.assert_called_once_with()
+
     def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
         with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
             row = sample(Fixture())
