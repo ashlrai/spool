@@ -895,6 +895,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     usage.fetch("codex", 1)
             self.assertEqual(str(stopped.exception), message)
 
+    def test_whole_decimals_skip_fraction_conversion(self):
+        values = [usage.Decimal(f"{i}.0") for i in range(64)]
+        values.append(usage.Decimal("32.000000000000000000000000000001"))
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as convert:
+            balances = [usage.remaining_bps(value) for value in values]
+        self.assertEqual(convert.call_count, 1)
+        self.assertEqual(balances, [10000 - i * 100 for i in range(64)] + [6799])
+        with self.assertRaises(ValueError):
+            usage.remaining_bps(usage.Decimal("0e-129"))
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,

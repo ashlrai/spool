@@ -112,7 +112,9 @@ def remaining_bps(value, *, fraction=False):
         exact = value
     else:
         require(abs(value.as_tuple().exponent) <= 128)
-        exact = Fraction(value)
+        exact = int(value)
+        if exact != value:
+            exact = Fraction(value)
     return int(exact * 10000 if fraction else 10000 - exact * 100)
 
 
