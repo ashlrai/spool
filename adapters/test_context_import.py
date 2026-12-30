@@ -635,6 +635,13 @@ class Import(unittest.TestCase):
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
 
+    def test_printable_ascii_skips_joiner_scans(self):
+        note = "Keep\t" + ANS
+        with mock.patch.object(converter, "JOINERS", wraps=converter.JOINERS) as joiners:
+            converter.safe_text(note)
+        self.assertEqual(joiners.sub.call_count, 0)
+        self.assertEqual(joiners.search.call_count, 0)
+
     def test_mixed_note_skips_printable_ascii_in_character_loop(self):
         # Count characters passed to the loop directly or in matched runs.
         class Text(str):
