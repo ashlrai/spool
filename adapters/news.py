@@ -1535,8 +1535,9 @@ def pnpm_test_fix(clone, relative, before, name, version, fixed):
     askers = pnpm_update_askers(root, old, name, version) if fixed is None else ()
     files = set() if askers else pnpm_lock_fix(root, old, name, version, fixed)
     fixed = pnpm_check_fix(old, pnpm_repair_files(root)[1], name, version, fixed, askers)
-    return js_test_fix(clone, relative, "pnpm-lock.yaml", files, fixed,
-                       ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], ["pnpm", "test"])
+    result = js_test_fix(clone, relative, "pnpm-lock.yaml", files, fixed,
+                         ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], ["pnpm", "test"])
+    return {**result, "test_command": "pnpm test"}
 
 
 def npm_kind(root):
