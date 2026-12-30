@@ -775,7 +775,7 @@ impl Queue<'_> {
     }
 
     // The caller holds edit.lock, so a publisher cannot miss the rebuild.
-    pub(crate) fn init_active(&self) -> Result<()> {
+    fn init_active(&self) -> Result<()> {
         if self.has_active_dir()? {
             return Ok(());
         }

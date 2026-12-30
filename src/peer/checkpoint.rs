@@ -110,9 +110,8 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let root = state_root(state)?;
     let dir = root.join("queue");
     inspect(&root, &dir)?;
-    let queue = Queue::new(&root);
     // Whoever adds a job waits until the ones from the checkpoint are there.
-    let _alone = queue.edit()?;
+    let _alone = Queue::new(&root).edit()?;
     let jobs = dir.join("jobs");
     ensure!(
         !exists_dir(&root, &jobs)? || names(&root, &jobs)?.is_empty(),
@@ -178,19 +177,18 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     if checkpoint.paused {
         place(&dir.join("paused"), "")?;
     }
-    // Both follow from the jobs. What the checkpoint says of them can be a moment older.
+    // The next shift makes both anew from the jobs. What the checkpoint says of them can be
+    // a moment older, and a job that is missing there would never be done.
     gone(fs::remove_dir_all(dir.join("active")))?;
     gone(fs::remove_file(dir.join("counts.json")))?;
     gone(fs::remove_dir(&jobs))?;
     store::sync_directory(&staged)?;
     store::rename(&staged, &jobs)?;
     store::sync_directory(&dir)?;
-    queue.init_active()?;
     Ok(json!({
         "version": VERSION,
         "status": "restored",
         "jobs": checkpoint.jobs.len(),
-        "open": names(&root, &dir.join("active"))?.len(),
         "runs": checkpoint.runs.len(),
         "paused": checkpoint.paused,
     }))

@@ -640,15 +640,17 @@ fn a_standby_goes_on_where_a_lost_computer_stopped() {
         serde_json::from_slice(&fs::read(standby.join("pool.json")).unwrap()).unwrap();
     pool["groups"]["local"]["slots"] = json!(2);
     fs::write(standby.join("pool.json"), pool.to_string()).unwrap();
+    // It was ready before, with nothing to do.
+    work(standby);
     let out = restore(standby, &checkpoint);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     let told: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         told,
-        json!({"version":1,"status":"restored","jobs":3,"open":2,"runs":2,"paused":false})
+        json!({"version":1,"status":"restored","jobs":3,"runs":2,"paused":false})
     );
-    assert_eq!(export(standby), checkpoint, "nothing got lost on the way");
+    assert_eq!(kept(standby), kept(laptop), "nothing got lost on the way");
 
     let report = work(standby);
     assert_eq!(status_of(&report, "done"), "verified");
@@ -705,6 +707,13 @@ fn a_checkpoint_never_covers_what_a_factory_has() {
     assert_eq!(capacity["spent"], checkpoint["capacity"]["spent"]);
 }
 
+/// All that is exported but the list of open jobs, which the next shift makes from the jobs.
+fn kept(root: &Path) -> Value {
+    let mut checkpoint = export(root);
+    checkpoint.as_object_mut().unwrap().remove("active");
+    checkpoint
+}
+
 type Spoil = fn(&mut Value);
 
 #[test]
@@ -750,7 +759,7 @@ fn a_damaged_checkpoint_leaves_the_standby_empty() {
         record.as_str().unwrap(),
     );
     assert!(restore(standby, &good).status.success());
-    assert_eq!(export(standby), good);
+    assert_eq!(kept(standby), kept(laptop));
 }
 
 #[test]
