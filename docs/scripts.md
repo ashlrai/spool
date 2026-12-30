@@ -125,10 +125,16 @@ of yours can use them before it decides. The first lines of each show such an ob
 | Which jobs should use up a plan before it starts again? | `expiring_plan_allocation.py` |
 | How long did workers wait although there was work? | `idle_capacity.py` |
 | Which way of working brings the most proven results in an hour? | `routing_outcome_review.py` |
+| Which of several attempts at one job should stay? | `parallel_attempts.py` |
+| Which checks does a change need, and on which computer should each run? | `check_shards.py` |
+| Which change of a failed merge batch is to blame? | `failed_batch_bisect.py` |
 | Which failure came back within a day and deserves an issue? | `repeated_failure_issues.py` |
+| Which proven results were taken back, and what is owed for them? | `outcome_credit.py` |
+| Which computer should stand by for the first one? | `standby_choice.py` |
 | Does the other computer have to take over? | `standby_heartbeat.py` |
 | What happens to each job when the first computer is back? | `standby_handback.py` |
-| Was a job lost or done twice in between? | `failover_ledger.py` |
+| How many seconds did the change take, there and back? | `failover_timeline.py` |
+| Was a job lost, begun twice or done twice in between? | `failover_ledger.py`, `duplicate_dispatch.py` |
 
 ```sh
 echo '{"start": 0, "end": 60, "workers": [{"id": "a", "intervals": [

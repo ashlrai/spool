@@ -35,7 +35,7 @@ class Examples(unittest.TestCase):
                                       encoding="utf-8", timeout=30)
                 # 1 is an answer too, such as a job that was lost. 2 says that the input is wrong.
                 self.assertIn(done.returncode, (0, 1), done.stdout + done.stderr)
-                self.assertIsInstance(json.loads(done.stdout), dict)
+                self.assertTrue(json.loads(done.stdout))
                 self.assertEqual(done.stderr, "")
 
 
