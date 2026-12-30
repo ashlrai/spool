@@ -470,6 +470,15 @@ sys.exit(1)
 """
         self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
 
+    def test_a_list_of_messages_can_start_with_whitespace(self):
+        do = """
+messages = [dict(role="assistant", content="First"), dict(role="user", content=said), dict(role="assistant", content="Last")]
+print()
+print("  " + json.dumps(messages))
+sys.exit()
+"""
+        self.assertEqual(self.work(do, role="reader"), (0, dict(brief="Last", edits={})))
+
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
             with self.subTest(agent):

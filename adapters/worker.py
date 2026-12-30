@@ -1834,6 +1834,8 @@ def messages_reply(output):
     """The last thing the agent said, from a list of all messages, which some print at
     their end in place of events. None when it is something else."""
     first = output.read(1)
+    while first.isspace():
+        first = output.read(1)
     output.seek(0)
     if first != b"[":
         return None
