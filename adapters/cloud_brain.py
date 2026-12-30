@@ -43,3 +43,12 @@ def pull(lease, factory, checkpoint, at):
             raise Refused(answer.get("error") or "dispatch refused")
     lease.checkpoint(factory, at)
     return {"epoch": held["epoch"], "started": started}
+
+
+def run_started(started, run):
+    """Run each job the lease just started. A job already started is not run again."""
+    ran = []
+    for job in started:
+        run(job)
+        ran.append(job)
+    return ran

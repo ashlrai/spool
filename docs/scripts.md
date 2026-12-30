@@ -21,6 +21,9 @@ grep -m1 '^"""' $A/*.py
 
 ## Requests become drafts
 
+For GitHub, Linear, Jira and Slack, [`spool requests`](requests.md) runs these programs for
+you and asks in your inbox about each draft. By hand it goes like this.
+
 You write one [mission](protocol.md#the-mission) as the template, like
 [this one](discovery.md#many-checks-again-and-again). Its files, check, workers and budget
 stay as you wrote them. A request only adds its text to the goal, quoted and marked as
