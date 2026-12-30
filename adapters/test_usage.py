@@ -1197,6 +1197,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
         )
 
+    def test_agy_group_error_invalidates_only_its_own_balances(self):
+        data = agy()
+        data["command"]["data"]["groups"][-1]["error"] = PRIVATE
+        self.reject(data, *AGY)
+        self.check(data, "agy", "--group", "Other", "--map", "5h=short", short=10000)
+        other, failed = self.inventory(data)
+        self.assertEqual(other["5h"]["remaining_bps"], 10000)
+        for period in ("5h", "weekly"):
+            self.assertEqual(failed[period], {"state": "unknown"})
+
     def test_agy_inventory_and_collector_reject_conflicting_evidence(self):
         data = agy()
         collision = agy()

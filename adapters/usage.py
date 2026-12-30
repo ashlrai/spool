@@ -266,7 +266,7 @@ def agy_limits(data, group):
     if selected is None:
         raise Reason("The configured agy group is not in the usage report. List the exact "
                      "group names with --inventory.")
-    require(selected.get("disabled", False) is False)
+    require("error" not in selected and selected.get("disabled", False) is False)
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
     return unique([(item["window"], item) for item in buckets])
@@ -315,6 +315,8 @@ def agy_inventory(data, now):
         selected = unique(
             [(b["window"], b) for b in buckets if b.get("window") in ("5h", "weekly")]
         )
+        if "error" in group:
+            selected = {}
         row = {"name": name}
         for period in ("5h", "weekly"):
             row[period] = agy_reading(selected.get(period, {}), disabled, now)
