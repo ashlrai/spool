@@ -1137,6 +1137,55 @@ fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
     assert_eq!(rows, format!("{fixed}{high}").trim_end());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_check_can_start_a_program_of_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let app = p.0.root().join("app");
+    let may = |name: &str, mode: u32| {
+        fs::set_permissions(app.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    p.write("go", "#!/bin/sh\nexit 1\n");
+    may("go", 0o755);
+    p.commit("Add a program");
+    let edits = [("go", "exit 1", "exit 0"), ("docs/notes.txt", "Sums", "Go")];
+    let claim = "import os, subprocess; assert not os.access('docs/notes.txt', os.X_OK); \
+                 assert subprocess.run(['./go']).returncode == 0";
+    p.job("go", "app", &edits, claim);
+    // The same job, whatever the file may do now.
+    may("go", 0o644);
+    let again = p.0.json(&["add", "go.json", "--id", "go"]);
+    assert_eq!(again["duplicate"], true, "{again}");
+    may("go", 0o755);
+    p.0.json(&["work"]);
+    p.0.status("go", "verified", 1);
+    assert_eq!(p.land(&["go"])["landed"][0]["id"], "go");
+    let mode = p.git(&["ls-tree", "spool/ready", "go"]);
+    assert!(mode.starts_with("100755 "), "{mode}");
+    // Whoever tries the change in its own folder can do the same there.
+    let done = p.0.root().join(".spool/runs/q-go/candidate");
+    let there = Command::new("./go").current_dir(done).status().unwrap();
+    assert!(there.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_of_an_older_version_whose_program_cannot_be_started_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    p.write("go", "exit 1\n");
+    let program = p.0.root().join("app/go");
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    let claim = "import subprocess; assert subprocess.run(['sh', 'go']).returncode == 0";
+    p.job("go", "app", &[("go", "exit 1", "exit 0")], claim);
+    // That one kept the text alone.
+    let kept = p.0.root().join(".spool/queue/jobs/go/source/go");
+    fs::set_permissions(kept, fs::Permissions::from_mode(0o644)).unwrap();
+    p.0.json(&["work"]);
+    p.0.status("go", "verified", 1);
+}
+
 #[test]
 fn a_change_lands_with_the_line_ends_of_the_repository() {
     // Git gives them to a checkout for a rule of the project, or for a setting of the
