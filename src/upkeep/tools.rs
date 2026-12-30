@@ -374,6 +374,35 @@ pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
         .collect()
 }
 
+/// A tool whose update by Spool broke off. That version is not tried a second time.
+pub struct Broken {
+    pub host: String,
+    pub tool: String,
+    pub from: String,
+    pub to: String,
+}
+
+pub fn broken(state: &Path, pool: &Pool) -> Vec<Broken> {
+    let of = |host: String| {
+        let report = Report::cached(state, pool, &host).ok().flatten();
+        let rows = report.into_iter().flat_map(|report| report.tools);
+        // An app asks for its restart in its own words.
+        let rows = rows.filter(|(_, row)| row.state == "available" && !row.restarts());
+        let held = |(tool, row): (String, Tool)| {
+            let last: Receipt = read(&receipt(state, &host, &tool).ok()?).ok()?;
+            (last.held() && Some(&last.to) == row.available.as_ref()).then_some(Broken {
+                host: host.clone(),
+                from: row.current?,
+                to: last.to,
+                tool,
+            })
+        };
+        rows.filter_map(held).collect::<Vec<_>>()
+    };
+    let hosts = fleet::machines(pool).into_iter();
+    hosts.flat_map(of).collect()
+}
+
 /// An app that has been behind for a day, and whose own updater fetched nothing.
 pub struct Stalled {
     pub tool: String,
@@ -484,7 +513,13 @@ pub fn apply(
                 .current
                 .as_deref()
                 .is_some_and(|v| v == last.to || newer(v, &last.to));
-            if !installed || !matches!(row.state.as_str(), "current" | "available") {
+            // A newer version repeats nothing. The one from before still answers, so nothing
+            // is half in place either.
+            let next = row.state == "available"
+                && row.current.as_deref() == Some(current)
+                && newer(target, &last.to);
+            let read = matches!(row.state.as_str(), "current" | "available");
+            if !(installed && read || next) {
                 let next = format!(
                     "The update of {tool} to {} was not confirmed. Install that version or a \
                      newer one on {host} by hand, and Spool can update it again.",
@@ -494,12 +529,14 @@ pub fn apply(
                     json!({"status":"held","host":host,"tool":tool,"attempt":last,"result":row,"next":next}),
                 );
             }
-            let confirmed = Receipt {
-                status: "observed".into(),
-                ..last
-            };
-            save(&path, &confirmed)?;
-            return Ok(json!({"status":"observed","host":host,"tool":tool,"result":row}));
+            if installed {
+                let confirmed = Receipt {
+                    status: "observed".into(),
+                    ..last
+                };
+                save(&path, &confirmed)?;
+                return Ok(json!({"status":"observed","host":host,"tool":tool,"result":row}));
+            }
         }
         if matches!(last.status.as_str(), "updated" | "observed")
             && last.from == current

@@ -32,7 +32,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-pub(crate) use tools::{stalled, stuck};
+pub(crate) use tools::{broken, stalled, stuck};
 
 #[derive(clap::Subcommand)]
 pub enum Action {
