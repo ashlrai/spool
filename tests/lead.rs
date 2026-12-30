@@ -1180,11 +1180,20 @@ fn lost_reply_is_held_across_resume_and_never_replayed() {
 #[test]
 fn api_and_budget_limits_apply_before_calling_a_writer() {
     let f = Fixture::new();
-    f.write("primary", "stop");
+    // It looks something up, and there is nothing left for its answer.
+    f.write("primary", "ask 1");
     let result = f.cli(&[LEAD, &["--budget", "1"]].concat(), TURN, 1);
     assert_eq!(result["status"], "failed");
     assert_eq!(result["units"], 1);
     assert!(!f.dir.path().join("next.input").exists());
+    // A provider that only refuses takes nothing of it.
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    let result = f.cli(&[LEAD, &["--budget", "1"]].concat(), TURN, 0);
+    assert_eq!(
+        (&result["writer"], &result["units"]),
+        (&json!("next"), &json!(2))
+    );
     let args: &[&str] = &[
         "lead",
         "--resource",
