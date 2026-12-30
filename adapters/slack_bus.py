@@ -30,7 +30,8 @@ STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 SCOPE = r"[0-9a-f]{64}"
 FILE = "(A file came with this. It is only in Slack.)"
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
-SLACK_TOKEN = r"(?<![A-Za-z0-9])x(?:ox[a-z](?:\.xox[a-z])?|app)-[A-Za-z0-9][A-Za-z0-9._-]{9,}"
+# x after a Latin, Greek or Cyrillic letter is inside a word. Some other scripts use no spaces.
+SLACK_TOKEN = r"(?<![A-Za-z0-9\u00c0-\u052f\u1e00-\u1fff])x(?:ox[a-z](?:\.xox[a-z])?|app)-[A-Za-z0-9][A-Za-z0-9._-]{9,}"
 
 
 class Hold(Exception):

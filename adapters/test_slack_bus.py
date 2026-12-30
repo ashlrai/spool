@@ -207,15 +207,17 @@ class SlackTests(unittest.TestCase):
             pages.append(data)
             return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
 
+        key = "xoxb-123456789012-abcdefghijklmnop"
+        kept = "use branch linuxapp-configuration caféxapp-configuration cafe\u0301xapp-configuration"
         rows = [dict(ts=root, text=BODY),
-                dict(ts=first, thread_ts=root, text="key: xoxb-123456789012-abcdefghijklmnop"),
-                dict(ts=second, thread_ts=root, text="use branch linuxapp-configuration")]
+                dict(ts=first, thread_ts=root, text=f"key: {key} 鍵は{key}"),
+                dict(ts=second, thread_ts=root, text=kept)]
         with patch.object(bus, "connected", return_value=USER), \
                 patch.object(bus, "api", return_value={"messages": rows}):
             result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual((result["imported"], result["after"]), (2, second))
         self.assertEqual([row["text"] for row in pages[0]["rows"]],
-                         ["key: [redacted]", "use branch linuxapp-configuration"])
+                         ["key: [redacted] 鍵は[redacted]", kept])
 
     def test_repeated_reply_senders_are_keyed_once_per_page(self):
         root = "1700000000.000001"
