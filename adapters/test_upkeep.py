@@ -1060,6 +1060,20 @@ class UpkeepTests(unittest.TestCase):
             u.mac_app("claude-duet")
         check.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_dangling_ollama_app_link_blocks_cli_fallback(self):
+        app = u.MAC_APPS / "Ollama.app"
+        app.parent.mkdir()
+        app.symlink_to(self.root / "PRIVATE")
+        with (
+            patch.object(Path, "exists", autospec=True, side_effect=Path.exists) as check,
+            patch("shutil.which", return_value=None) as lookup,
+            self.assertRaisesRegex(u.Refusal, "identity_mismatch"),
+        ):
+            u.discover("ollama", self.root)
+        check.assert_not_called()
+        lookup.assert_not_called()
+
     def test_missing_or_malformed_bundle_metadata_is_named(self):
         app = u.MAC_APPS / "Claude Duet.app"
         folder = app / "Contents"

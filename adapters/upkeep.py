@@ -348,9 +348,11 @@ def cask_receipt(tool, markers, current):
 def mac_app(tool):
     title, _, _, token = APPS[tool]
     path = MAC_APPS / (title + ".app")
-    if not path.exists():
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
         return None
-    require(path.is_dir() and not path.is_symlink())
+    require(stat.S_ISDIR(mode))
     _, current = bundle_info(path, tool)
     if token:
         for prefix in BREW_ROOTS:
