@@ -951,6 +951,15 @@ class GlmTests(unittest.TestCase):
             reason="unrecognized",
         )
 
+    def test_missing_or_mistyped_model_period_fields(self):
+        for field, value in (("unit", "3"), ("number", 5.0)):
+            with self.subTest(field=field):
+                row = dict(SHORT)
+                del row[field]
+                self.invoke(envelope(row), "--summary", reason="unrecognized model quota")
+                row[field] = value
+                self.invoke(envelope(row, WEEK), "--fetch", *MAPS, reason="unrecognized")
+
     def test_unrecognized_model_period_count_reports_unrecognized_quota(self):
         for row in (dict(SHORT, number=1), dict(WEEK, number=2)):
             self.invoke(envelope(row), reason="unrecognized")

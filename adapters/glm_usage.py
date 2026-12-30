@@ -237,13 +237,11 @@ def readings(rows, now, *, summary=False, mapped=False):
         require(isinstance(kind, str))
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
-        unit = row["unit"]
-        require(type(unit) is int)
+        unit = row.get("unit")
+        # Only a weekly row may omit its count.
+        count = row.get("number", 1 if unit == 6 else None)
         period = None
-        if unit in (3, 6):
-            # Only a weekly row may omit its count.
-            count = row["number"] if unit == 3 else row.get("number", 1)
-            require(type(count) is int)
+        if type(unit) is int and type(count) is int:
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
             raise QuotaError(
