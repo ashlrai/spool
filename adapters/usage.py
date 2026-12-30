@@ -462,6 +462,8 @@ def read_codex(child, *, want_models=True):
                 require(len(found) < 800)
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
+                default = row.get("isDefault", False)
+                require(type(default) is bool)
                 require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours. A new model with only those is left out,
@@ -490,7 +492,7 @@ def read_codex(child, *, want_models=True):
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 require(model not in found)
                 found[model] = uses
-                if row.get("isDefault") is True:
+                if default:
                     require("default" not in found)
                     found["default"] = uses
             require("default" in found)

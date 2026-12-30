@@ -226,9 +226,10 @@ if asked:
         self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
-        # Unsafe names or duplicate models invalidate the list without losing the limits.
+        # Invalid model data drops the list without losing the limits.
         valid = row("gpt-6.3-astra", True)
         for bad in (
+            row("gpt-6.2-sol", "true"),
             dict(valid, isDefault=False, defaultServiceTier=None),
             dict(valid, model="--config=" + PRIVATE),
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
