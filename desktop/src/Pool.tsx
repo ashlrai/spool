@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Ellipsis, type LucideIcon } from 'lucide-react'
-import { creditDollars, creditOf, share, windowContext, observedForecast, forecastPace, uncertainForecast, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, reading, appearanceResting, roughly, said, spoken, tightest, mood } from './accounts'
+import { creditDollars, creditOf, share, windowContext, observedForecast, forecastPace, uncertainForecast, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, modelHere, modelsOf, reading, appearanceResting, roughly, said, spoken, tightest, mood, type LocalModel } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
@@ -10,6 +10,7 @@ import { hostIn, hostName, loginOf } from './names'
 import { outsideOf } from './Outside'
 import { useReportedFacts } from './ReportedFacts'
 import { amount } from './Share'
+import { bytes } from './Storage'
 import { beside, useTip } from './Tip'
 import type { Account, Limit, Snapshot } from './types'
 import { RingThread } from './ui'
@@ -120,7 +121,7 @@ const messagesBlockedWords='Last reported Messages check was blocked in one laun
 
 function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;full:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
   const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a),allowance=mateAllowance(a,s.accounts,used,now)
-  const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy,allowance),wait=lacks(a)
+  const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy,allowance),wait=lacks(a),models=modelsOf(s,a),here=modelHere(a,models)
   // Everything is the usual case, so the row names a share or leftovers only.
   const part=a.may_use&&a.may_use.how!=='all'?amount(a.may_use):undefined
   const own=a.kind==='Subscription'?outsideOf(app,a.id):null,context=part||own
@@ -129,12 +130,12 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   const facts=useReportedFacts(app,a)
   const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} queueCurrent={!staleQueue(s,app.readError)} outside={own?.tip} facts={facts}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&creditOf(a)?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
+  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(models.length?', uses '+models.map(m=>m.words).join(' and '):'')+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
-    {mini?<Ring a={a}/>:<>{messagesBlocked(a)?<span className="messagesCheckMark"><Brand id={a.mark??'local'} size={16}/><em aria-hidden="true">!</em></span>:<Brand id={a.mark??'local'} size={16}/>}<b className={known?undefined:'wide'}>{short(a)}</b>
+    {mini?<Ring a={a}/>:<>{messagesBlocked(a)?<span className="messagesCheckMark"><Brand id={a.mark??'local'} size={16}/><em aria-hidden="true">!</em></span>:<Brand id={a.mark??'local'} size={16}/>}<b className={known?undefined:'wide'}>{here?.name??short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
         {known&&<small className={wait?'help':undefined}>{known}</small>}
-        {word?<em className={wait?'help':undefined}>{word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')} aria-hidden={number==='∞'||undefined}>{number}</span>{!mate&&!allowance&&<time>{time}</time>}</>}</>}
+        {word||here&&!number?<em className={wait?'help':undefined}>{word||here!.word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')} aria-hidden={number==='∞'||undefined}>{number}</span>{!mate&&!allowance&&<time>{time}</time>}</>}</>}
       {context&&<small className="may">{part&&<span>{part}</span>}{own&&<span>{own.words}{own.agents>0&&' '+own.agents}</span>}</small>}
       {lines.length>0?lines.map(l=><Line key={l.id} l={l} now={now} used={used}/>):threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}
       {sign&&<span className="sign">{sign}</span>}</>}
@@ -177,6 +178,10 @@ function Signs({a,now}:{a:Account;now:number}){
     {open.length>0&&<ul>{open.slice(0,4).map(o=><li key={o.url}><b>#{o.number}</b> {o.title}</li>)}{open.length>4&&<li>and {open.length-4} more</li>}</ul>}</>
 }
 
+/** What a local model takes, beside the number that stands with its name. */
+const takes=({disk,memory}:Pick<LocalModel,'disk'|'memory'>)=>[memory!=null?bytes(memory)+' of memory while it runs.':disk!=null&&'How much memory it takes is not known.',
+  disk==null&&'What it takes on the disk'+(memory==null?' and in memory':'')+' is not known. A shift looks for that.'].filter(Boolean).join(' ')
+
 /** All there is to know about an account. There is nothing in it to click. */
 export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snapshot;a:Account;now:number;used:boolean;queueCurrent:boolean;outside?:ReactNode;facts?:string[]}){
   const first=s.workers[a.workers[0]],login=first&&loginOf(first.provider,first.peer)
@@ -190,7 +195,9 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
     const state=workerState(s,id,s.workers[id]).toLowerCase()
     idle.set(state,[...idle.get(state)??[],workerName(id)])
   }
-  const others=s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used,now)
+  const others=s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used,now),models=modelsOf(s,a)
+  // Where nobody saw any of them yet, that is said once.
+  const sized=models.some(m=>m.disk!=null||m.memory!=null)
   return <div className="accountTip" data-thread={a.mark??''}>
     <header><Brand id={a.mark??'local'} size={20}/><span><b>{a.name}</b>
       <small>{a.kind}{a.maker&&a.maker!==a.name&&' from '+a.maker}{a.tool&&a.tool!==a.name&&', through '+a.tool}</small></span></header>
@@ -200,6 +207,11 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
     {outside}
     {facts.length>0&&<section>{facts.map(f=><p key={f}>{f}</p>)}</section>}
     {a.teammate&&<Signs a={a} now={now}/>}
+    {models.map(m=><section key={m.id}>
+      <h4>{m.words}{m.disk!=null&&<b>{bytes(m.disk)} on the disk</b>}</h4>
+      {sized&&<p>{takes(m)}</p>}
+    </section>)}
+    {models.length>0&&!sized&&<p>{takes({})}</p>}
     {a.limits.map(l=>{
       const end=l.resets_at??l.ends_at,over=l.state==='ended'||l.state==='started_over',context=windowContext(s,l.id,now)
       const pace=context?.skipForecast?undefined:forecastWords(s,l,now)
@@ -227,6 +239,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
       {[...idle].map(([state,names])=><li key={state}><b>{names.join(', ')}</b> {state}</li>)}
       {others.map(o=><li key={o.id}><b>{o.name}</b> draws from it too</li>)}</ul>}
     {allowance&&<p>{allowance.says.replace(/^./,c=>c.toUpperCase())}.</p>}
-    {[a.note,a.cost?.jobs&&a.cost.says,a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
+    {/* What its models take stands above, so only the time is left to say. */}
+    {[a.note,a.cost?.jobs&&(models.length?'A job keeps it busy for about '+duration(a.cost.seconds_per_job??0)+', from '+count(a.cost.jobs,'job')+'.':a.cost.says),a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
   </div>
 }
