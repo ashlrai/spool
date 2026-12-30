@@ -757,10 +757,10 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             let cached = heads.runs.get(id).filter(|head| {
                 head.len == *len && (head.saved, head.nanos) == *saved && head.receipt.id == *id
             });
+            report.coverage.reads += 1;
             let receipt = if let Some(head) = cached {
                 head.receipt.clone()
             } else {
-                report.coverage.reads += 1;
                 record_head(&dir.join("record.json"), MAX_BODY)?
             };
             let mut calls = receipt.calls(id, pool, &revision)?;

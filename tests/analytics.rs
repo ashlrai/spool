@@ -1905,7 +1905,7 @@ fn later_reports_read_a_bounded_summary_as_jobs_grow() {
         let (second, warm) = p.measured(&[]);
         assert_eq!(second["workload"]["calls"], total);
         assert_eq!(second["coverage"]["records"], total);
-        assert_eq!(second["coverage"]["reads"], 0);
+        assert_eq!(second["coverage"]["reads"], total);
         assert_eq!(warm["files_read"], 2, "{warm}");
         assert_eq!(warm["files_written"], 0, "{warm}");
         assert_eq!(warm["locks_taken"], 0, "{warm}");
@@ -2026,7 +2026,7 @@ fn a_hundred_thousand_run_directories_still_find_the_newest_record() {
     assert_eq!(r["coverage"]["truncated"], false);
     let (again, counts) = p.measured(&[]);
     assert_eq!(again["workload"]["calls"], 1);
-    assert_eq!(again["coverage"]["reads"], 0);
+    assert_eq!(again["coverage"]["reads"], 1);
     assert_eq!(counts["files_read"], 2, "{counts}");
     assert_eq!(counts["locks_taken"], 0, "{counts}");
 }
