@@ -378,6 +378,17 @@ class VaultTests(unittest.TestCase):
         ])
         self.assertEqual(scrub.feed(b"abcdefghij", True), b"ab[LONG]")
 
+    def test_only_the_chosen_matches_are_sorted(self):
+        scrub = vault.Scrub([
+            {"name": "A", "secret": "ab"},
+            {"name": "B", "secret": "bcd"},
+            {"name": "C", "secret": "cdef"},
+        ])
+        with patch.object(vault, "sorted", wraps=sorted, create=True) as sort:
+            self.assertEqual(scrub.feed(b"abcd " * 10 + b"abcd"), b"a[B] " * 10)
+        self.assertEqual([len(call.args[0]) for call in sort.call_args_list], [10])
+        self.assertEqual(scrub.feed(b"ef", True), b"[A][C]")
+
     def test_each_chunk_is_searched_once_for_all_the_forms(self):
         # A reply used to go over each chunk once per form, and compare its ending with
         # the start of every form, so the work grew with the keys and their length.
