@@ -133,7 +133,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
             "invalid collector {id}"
         );
         for name in &c.env {
-            named(format_args!("env of collector {id}:"), name)?;
+            crate::spec::variable(format_args!("collector {id}"), name)?;
         }
         for name in &c.windows {
             ensure!(
