@@ -15,7 +15,7 @@ use std::{
     net::TcpStream,
     path::PathBuf,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(clap::Args)]
@@ -181,23 +181,48 @@ pub fn run(pool: &Pool, options: Options) -> Result<Value> {
     }
 }
 
+/// The answer, unless the site refused. Its words are few and plain. All others stay out,
+/// because they could be anybody's.
+fn granted(answer: Value) -> Result<Value> {
+    let Some(error) = answer.get("error") else {
+        return Ok(answer);
+    };
+    match error.as_str().unwrap_or_default() {
+        "signed_out" => bail!(
+            "the cloud API does not know this computer any more. Sign in again with spool cloud login"
+        ),
+        "unavailable" => {
+            bail!("the cloud API cannot look into its accounts right now. Try again in a minute")
+        }
+        "slow_down" => bail!("the cloud API was asked too often. Try again in a minute"),
+        word if !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
+            bail!("the cloud API refused it: {word}")
+        }
+        _ => bail!("the cloud API refused it"),
+    }
+}
+
 fn login() -> Result<Value> {
-    let start = call("POST", "/api/cloud/device", None, Some(&json!({})))?;
+    let start = granted(call("POST", "/api/cloud/device", None, Some(&json!({})))?)?;
     let device = start["device_code"]
         .as_str()
         .context("the cloud API gave no device code")?;
     let user = start["user_code"].as_str().unwrap_or("");
     let page = start["verification_uri"].as_str().unwrap_or("");
-    let interval = start["interval"].as_u64().unwrap_or(1).max(1);
+    let mut interval = start["interval"].as_u64().unwrap_or(1).max(1);
+    let lives = Duration::from_secs(start["expires_in"].as_u64().unwrap_or(600));
+    let began = Instant::now();
     // The person needs the short code. The device code stays off the reply.
     eprintln!("Open {page} and confirm {user}");
-    for _ in 0..60 {
+    while began.elapsed() < lives {
         let answer = call(
             "POST",
             "/api/cloud/device/token",
             None,
             Some(&json!({"device_code": device})),
-        )?;
+        );
+        // The person has the code already. So a moment without an answer ends nothing.
+        let answer = answer.unwrap_or(Value::Null);
         if let Some(token) = answer["device_token"].as_str() {
             let mut saved = load().unwrap_or_default();
             saved.token = token.to_owned();
@@ -205,17 +230,17 @@ fn login() -> Result<Value> {
             keep(&saved)?;
             return Ok(json!({"signed_in": true, "user_code": user, "verification_uri": page}));
         }
-        let error = answer["error"].as_str().unwrap_or("");
-        if error == "expired" {
-            bail!("the device code expired; run spool cloud login again");
+        match answer["error"].as_str().unwrap_or_default() {
+            "" | "authorization_pending" | "unavailable" => {}
+            "slow_down" => interval += 5,
+            "expired" => break,
+            _ => {
+                granted(answer)?;
+            }
         }
-        ensure!(
-            error == "authorization_pending" || error.is_empty(),
-            "the cloud API refused the device login"
-        );
         thread::sleep(Duration::from_secs(interval));
     }
-    bail!("the device login was not confirmed")
+    bail!("nobody confirmed the code in time; run spool cloud login again")
 }
 
 fn link(pool: &Pool) -> Result<Value> {
@@ -228,13 +253,24 @@ fn link(pool: &Pool) -> Result<Value> {
         Some(&saved.token),
         Some(&json!({"factory_id": id, "pool_sha256": hash(pool)?})),
     )?;
-    Ok(without_token(answer))
+    Ok(without_token(granted(answer)?))
 }
 
 fn status() -> Result<Value> {
     let saved = load()?;
-    let answer = call("GET", "/api/cloud/status", Some(&saved.token), None)?;
-    let clean = without_token(answer);
+    let ask = |path: &str| call("GET", path, Some(&saved.token), None);
+    // Without a name the site answers about any factory of this person.
+    let own = format!("/api/cloud/status?factory_id={}", saved.factory_id);
+    let mut answer = ask(&own)?;
+    if answer["error"] == "unlinked" {
+        answer = granted(ask("/api/cloud/status")?)?;
+        if let Some(all) = answer.as_object_mut() {
+            all.remove("outcomes");
+            all.insert("link".into(), Value::Null);
+            all.insert("lease".into(), Value::Null);
+        }
+    }
+    let clean = without_token(granted(answer)?);
     let text = clean.to_string();
     ensure!(
         !text.contains(&saved.token),
