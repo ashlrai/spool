@@ -3,7 +3,9 @@
 
     {"now": 100, "user_id": "u1", "allow_paid_compute": false,
      "jobs": [{"id": "a", "required_os": "linux", "capabilities": ["test"],
-               "estimated_units": 1.5}],
+               "estimated_units": 1.5},
+              {"id": "b", "required_os": "linux", "capabilities": ["build"],
+               "estimated_units": 1}],
      "resources": [{"id": "r", "owner_user_id": "u1", "kind": "computer",
                     "online": true, "last_heartbeat": 95, "os": "linux",
                     "capabilities": ["build", "test"], "free_slots": 1,
@@ -12,9 +14,10 @@
 IDs, OS names and capabilities are nonempty strings. IDs are unique within
 each list. Times are seconds on one clock. Times and units are nonnegative
 numbers and slots are nonnegative integers. A null heartbeat or balance is
-unknown and cannot be used.
+unknown and cannot be used. Reject arithmetic that would round at 10,000
+significant digits.
 
-Jobs run in input order on the user's online resources with a heartbeat
+Assign jobs in input order to the user's online resources with a heartbeat
 in the last 60 seconds and a reset still ahead. Prefer computer and
 local_model, then subscription, then spool if allowed. Within each group
 use the earliest reset first, breaking ties by input order.
@@ -22,7 +25,7 @@ use the earliest reset first, breaking ties by input order.
 Write one JSON object with job and resource IDs. Only spool is billable.
 
     {"assignments": [{"job": "a", "resource": "r", "billable": false}],
-     "unassigned": [{"job": "b", "reason": "paid compute not allowed"}]}
+     "unassigned": [{"job": "b", "reason": "insufficient capacity"}]}
 
 Malformed input writes an error to stderr, nothing to stdout, and exits 2.
 """
@@ -51,9 +54,13 @@ def text(value, field):
     value.encode("utf-8")  # Reject unpaired surrogates accepted by json.loads.
 
 
-def number(value, field):
+def number(row, field, *, nullable=False):
+    value = row.get(field)
+    if nullable and field in row and value is None:
+        return None
     if type(value) not in (int, Decimal) or value < 0:
         raise ValueError(f"{field} must be a nonnegative number")
+    return value
 
 
 def records(data, group, os_field):
@@ -87,49 +94,53 @@ def available(data):
             raise ValueError("online must be a boolean")
         if type(row.get("free_slots")) is not int or row["free_slots"] < 0:
             raise ValueError("free_slots must be a nonnegative integer")
-        number(row.get("resets_at"), "resets_at")
-        for field in ("last_heartbeat", "remaining_units"):
-            if field not in row or row[field] is not None:
-                number(row.get(field), field)
+        reset = number(row, "resets_at")
+        beat = number(row, "last_heartbeat", nullable=True)
+        remaining = number(row, "remaining_units", nullable=True)
 
         if row["owner_user_id"] != data["user_id"] or not row["online"]:
             continue
-        beat = row["last_heartbeat"]
         if beat is None or not 0 <= now - beat <= 60:
             continue
-        if row["remaining_units"] is not None and row["resets_at"] > now:
+        if remaining is not None and reset > now:
             yield row
+
+
+def choose(resources, job, allow_paid):
+    reason = "no matching online resource"
+    for row in resources:
+        if row["os"] != job["required_os"] or not job["capabilities"] <= row["capabilities"]:
+            continue
+        if not row["free_slots"] or row["remaining_units"] < job["estimated_units"]:
+            reason = "insufficient capacity"
+            continue
+        # Paid workers sort last, so all included options have been tried.
+        if row["kind"] == "spool" and not allow_paid:
+            return None, "paid compute not allowed"
+        return row, None
+    return None, reason
 
 
 def route(data):
     if not isinstance(data, dict):
         raise ValueError("expected a JSON object")
     text(data.get("user_id"), "user_id")
-    number(data.get("now"), "now")
+    number(data, "now")
     if type(data.get("allow_paid_compute")) is not bool:
         raise ValueError("allow_paid_compute must be a boolean")
     resources = sorted(available(data), key=lambda r: (PREFERENCE[r["kind"]], r["resets_at"]))
 
     assignments, unassigned = [], []
     for job in records(data, "jobs", "required_os"):
-        number(job.get("estimated_units"), "estimated_units")
-        reason = "no matching online resource"
-        for row in resources:
-            if row["os"] != job["required_os"] or not job["capabilities"] <= row["capabilities"]:
-                continue
-            if not row["free_slots"] or row["remaining_units"] < job["estimated_units"]:
-                reason = "insufficient capacity"
-                continue
-            billable = row["kind"] == "spool"
-            if billable and not data["allow_paid_compute"]:
-                reason = "paid compute not allowed"
-                continue
-            row["free_slots"] -= 1
-            row["remaining_units"] -= job["estimated_units"]
-            assignments.append({"job": job["id"], "resource": row["id"], "billable": billable})
-            break
-        else:
+        units = number(job, "estimated_units")
+        row, reason = choose(resources, job, data["allow_paid_compute"])
+        if row is None:
             unassigned.append({"job": job["id"], "reason": reason})
+            continue
+        row["free_slots"] -= 1
+        row["remaining_units"] -= units
+        assignments.append({"job": job["id"], "resource": row["id"],
+                            "billable": row["kind"] == "spool"})
     return {"assignments": assignments, "unassigned": unassigned}
 
 

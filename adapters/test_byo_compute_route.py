@@ -63,32 +63,75 @@ class ComputeRouteTests(unittest.TestCase):
             "unassigned": [],
         })
 
+    def test_only_current_readings_count_including_a_heartbeat_at_sixty_seconds(self):
+        resources = [resource("future", last_heartbeat=101), resource("never", last_heartbeat=None),
+                     resource("expired", resets_at=100), resource("unknown", remaining_units=None),
+                     resource("old", "subscription", last_heartbeat=39),
+                     resource("existing", "subscription", last_heartbeat=40)]
+        self.assertEqual(self.route(resources, [job("j")]), {
+            "assignments": [{"job": "j", "resource": "existing", "billable": False}],
+            "unassigned": [],
+        })
+
+    def test_equal_resets_spend_exact_units_and_slots_in_input_order(self):
+        resources = [resource("z", "subscription", remaining_units=0.3, free_slots=3),
+                     resource("a", "subscription")]
+        jobs = [job("large", estimated_units=6), job("first", estimated_units=0.1),
+                job("second", estimated_units=0.2), job("third"), job("fourth")]
+        self.assertEqual(self.route(resources, jobs), {
+            "assignments": [
+                {"job": "first", "resource": "z", "billable": False},
+                {"job": "second", "resource": "z", "billable": False},
+                {"job": "third", "resource": "a", "billable": False},
+            ],
+            "unassigned": [{"job": "large", "reason": "insufficient capacity"},
+                           {"job": "fourth", "reason": "insufficient capacity"}],
+        })
+
     def test_another_users_resources_are_never_candidates_even_with_permission(self):
         others = [resource(kind, kind, owner_user_id="u2")
                   for kind in ("computer", "subscription", "spool")]
         result = self.route(others, [job("j")], paid=True)
         self.assertEqual(result, self.route([], [job("j")], paid=True))
-        self.assertEqual(result["assignments"], [])
-        self.assertEqual(result["unassigned"][0]["job"], "j")
-        self.assertTrue(result["unassigned"][0]["reason"])
+        self.assertEqual(result, {
+            "assignments": [],
+            "unassigned": [{"job": "j", "reason": "no matching online resource"}],
+        })
 
     def test_os_and_all_capabilities_must_fit_without_paid_compute(self):
         resources = [resource("other-os", os="macos"), resource("partial", capabilities=["test"]),
-                     resource("host", "spool")]
+                     resource("host", "spool"), resource("busy", "spool", free_slots=0)]
         self.assertEqual(self.route(resources, [job("j", capabilities=["build", "test"])]), {
             "assignments": [],
             "unassigned": [{"job": "j", "reason": "paid compute not allowed"}],
         })
 
     def test_malformed_input_reports_only_on_stderr(self):
-        for raw in (b"{", b"[]", b"{}", b'{"now": 1, "now": 2}',
-                    json.dumps(request([resource("r", online=1)], [job("j")])).encode(),
-                    json.dumps(request([], [job("j")], paid="false")).encode()):
+        valid = json.dumps(request([], [])).encode()
+        for raw in (b"{", b"\xff", b"[]", b"{}", b'{"now": 1, ' + valid[1:],
+                    valid.replace(b"100", b"NaN")):
             with self.subTest(raw=raw):
-                result = self.invoke(raw)
-                self.assertEqual(result.returncode, 2)
-                self.assertEqual(result.stdout, b"")
-                self.assertTrue(result.stderr.startswith(b"Invalid input"), result.stderr)
+                self.assert_invalid(raw)
+
+    def test_invalid_fields_and_duplicate_ids_reject_the_whole_request(self):
+        for data in (request([], [job("j")], paid="false"),
+                     request([resource("r", online=1)], [job("j")]),
+                     request([resource("r", kind="unknown")], []),
+                     request([resource("r", free_slots=0.5)], []),
+                     request([resource("r", remaining_units=-1)], []),
+                     request([resource("r"), resource("r")], []),
+                     request([resource("r")], [job("j"), job("j")]),
+                     request([resource("r")], [job("j"), job("bad", estimated_units=True)]),
+                     request([], [job("j", capabilities="test")])):
+            with self.subTest(data=data):
+                self.assert_invalid(json.dumps(data).encode())
+
+    def assert_invalid(self, raw):
+        result = self.invoke(raw)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+        self.assertTrue(result.stderr.startswith(b"Invalid input"), result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
 
 
 if __name__ == "__main__":
