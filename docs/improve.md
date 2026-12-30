@@ -31,7 +31,10 @@ the same idea does not come back. A job that touches lines another landed job wr
 the last three days sees that job's title and reason. If it decides otherwise, it says
 why. Without that reason the change is not written. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
 its files change. If one of them is gone or not there yet, that part waits and the
-others go on. `missing` in `spool improve status` names the file.
+others go on. `missing` in `spool improve status` names the file. A path the project
+deleted is dropped from the area. If the listed tests are gone, the loop uses a test
+file the area's command already runs, or the usual test beside the remaining source.
+An area left with no files is left out.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands

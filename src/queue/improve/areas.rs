@@ -1,0 +1,165 @@
+//! Keep each area on files the project still has. A listed path that was
+//! deleted is dropped. A listed test that is gone is replaced by a test the
+//! command already runs, or by the usual test beside the remaining source.
+use super::{Area, Tree};
+use anyhow::Result;
+use std::{collections::BTreeSet, path::Path};
+
+/// Areas whose remaining files can still be named, with tests that exist when
+/// a replacement is known. A path that was never in the project stays, so the
+/// area can wait for it.
+pub(super) fn fit(listed: &[Area], tree: &Tree) -> Result<Vec<Area>> {
+    let gone = deleted(tree)?;
+    let mut out = Vec::new();
+    for area in listed {
+        if let Some(area) = one(area, &tree.dir, &gone) {
+            out.push(area);
+        } else {
+            eprintln!(
+                "area {} names only files that the project no longer has",
+                area.id
+            );
+        }
+    }
+    Ok(out)
+}
+
+fn one(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Option<Area> {
+    let mut area = area.clone();
+    area.files = keep(&area.files, dir, gone);
+    area.read = keep(&area.read, dir, gone);
+    area.tests = tests(&area, dir, gone);
+    (!area.files.is_empty() && !area.tests.is_empty()).then_some(area)
+}
+
+/// Drop a path the project deleted. Keep one that is there, and one that was
+/// never there, so a part can wait for a file that is not committed yet.
+fn keep(names: &[String], dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| dir.join(name).is_file() || !gone.contains(*name))
+        .cloned()
+        .collect()
+}
+
+fn tests(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
+    let exist: Vec<_> = area
+        .tests
+        .iter()
+        .filter(|name| dir.join(name).is_file())
+        .cloned()
+        .collect();
+    let named = named(&area.test, dir);
+    // The command runs other files than the ones listed. Those are the tests
+    // a change has to extend, or every attempt ends with no new test.
+    if !named.is_empty() && exist.iter().all(|name| !named.contains(name)) {
+        return named;
+    }
+    if !exist.is_empty() {
+        let mut tests = exist;
+        for name in &area.tests {
+            if !dir.join(name).is_file() && !gone.contains(name) && !tests.contains(name) {
+                tests.push(name.clone());
+            }
+        }
+        return tests;
+    }
+    if !named.is_empty() {
+        return named;
+    }
+    let found = beside(&area.files, dir);
+    if !found.is_empty() {
+        return found;
+    }
+    keep(&area.tests, dir, gone)
+}
+
+/// Test files the command already names, if they exist.
+fn named(command: &[String], dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut args = command.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--test" {
+            if let Some(name) = args.next() {
+                push_file(&mut out, dir, &format!("tests/{name}.rs"));
+            }
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        push_file(&mut out, dir, arg);
+        let module = arg.replace('.', "/");
+        push_file(&mut out, dir, &format!("{module}.py"));
+        if let Some(stem) = Path::new(arg).file_stem().and_then(|s| s.to_str()) {
+            push_file(&mut out, dir, &format!("tests/{stem}.rs"));
+        }
+    }
+    out
+}
+
+fn beside(files: &[String], dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in files {
+        let path = Path::new(name);
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let parent = path.parent().unwrap_or(Path::new(""));
+        if name.ends_with(".py") {
+            push_file(
+                &mut out,
+                dir,
+                &parent.join(format!("test_{stem}.py")).to_string_lossy(),
+            );
+        }
+        if name.ends_with(".rs") {
+            push_file(&mut out, dir, &format!("tests/{stem}.rs"));
+        }
+    }
+    out
+}
+
+fn push_file(out: &mut Vec<String>, dir: &Path, name: &str) {
+    let name = name.replace('\\', "/");
+    if name.is_empty() || out.iter().any(|had| had == &name) {
+        return;
+    }
+    if dir.join(&name).is_file() && test_path(&name) {
+        out.push(name);
+    }
+}
+
+fn test_path(name: &str) -> bool {
+    let file = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name);
+    name.starts_with("tests/")
+        || file.starts_with("test_")
+        || file.ends_with("_test.py")
+        || file.starts_with("check")
+}
+
+fn deleted(tree: &Tree) -> Result<BTreeSet<String>> {
+    let out = tree.git(
+        &[
+            "log",
+            "--diff-filter=D",
+            "--pretty=format:",
+            "--name-only",
+            "--no-renames",
+        ],
+        &[],
+    )?;
+    if !out.success {
+        return Ok(BTreeSet::new());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| line.replace('\\', "/"))
+        .collect())
+}

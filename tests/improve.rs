@@ -2197,6 +2197,67 @@ fn an_area_waits_for_a_missing_file_while_the_others_go_on() {
 }
 
 #[test]
+fn an_area_whose_files_were_deleted_is_left_out() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/gone.py"), "x = 1\n").unwrap();
+    fs::write(f.root().join("app/check_gone.py"), "assert True\n").unwrap();
+    f.commit("A part that will go");
+    fs::remove_file(f.root().join("app/gone.py")).unwrap();
+    fs::remove_file(f.root().join("app/check_gone.py")).unwrap();
+    f.commit("Drop that part");
+    let area = |id: &str, code: &str, test: &str| json!({"id":id,"files":[code],"tests":[test],"test":[PYTHON,"-B",test]});
+    f.program(json!({"areas":[
+        area("mean", "code_.py", "check.py"),
+        area("gone", "gone.py", "check_gone.py"),
+    ]}));
+    let done = f.pass();
+    let ids: Vec<_> = done["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["mean"], "{done}");
+    assert_eq!(done["open"][0]["area"], "mean", "{done}");
+}
+
+#[test]
+fn listed_tests_follow_the_command_when_the_listed_file_is_the_wrong_one() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/other.py"), "assert True\n").unwrap();
+    f.commit("A test the command does not run");
+    f.program(json!({"areas":[{
+        "id":"mean","files":["code_.py"],"tests":["other.py"],
+        "test":[PYTHON,"-B","check.py"]
+    }]}));
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    let files = asked.last().unwrap()["files"].as_object().unwrap();
+    assert!(files.contains_key("check.py"), "{files:?}");
+    assert!(!files.contains_key("other.py"), "{files:?}");
+}
+
+#[test]
+fn a_deleted_test_file_is_replaced_by_the_one_the_command_runs() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/old_check.py"), TEST).unwrap();
+    f.commit("The old test");
+    fs::remove_file(f.root().join("app/old_check.py")).unwrap();
+    f.commit("Drop the old test");
+    f.program(json!({"areas":[{
+        "id":"mean","files":["code_.py"],"tests":["old_check.py"],
+        "test":[PYTHON,"-B","check.py"]
+    }]}));
+    let done = f.pass();
+    assert_eq!(done["open"][0]["area"], "mean", "{done}");
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    let files = asked.last().unwrap()["files"].as_object().unwrap();
+    assert!(files.contains_key("check.py"), "{files:?}");
+}
+
+#[test]
 fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
     let f = Factory::new();
     let paused = f.json(&["improve", "pause"]);
