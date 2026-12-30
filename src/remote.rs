@@ -581,6 +581,8 @@ struct Question {
     id: String,
     message: String,
     at: u64,
+    /// It has its answer.
+    over: bool,
 }
 
 struct Server {
@@ -592,6 +594,7 @@ struct Server {
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
     /// Whoever starts one now.
     shift: Mutex<()>,
+    /// The last message to the leader that came from away.
     asking: Mutex<Option<Question>>,
     /// The chat services that are connected now.
     lines: chat::Lines,
@@ -1310,13 +1313,16 @@ impl Server {
             !self.options.leader.is_empty(),
             "Messaging the leader from away is turned off on your computer"
         );
-        let asking = self
-            .asking
-            .lock()
-            .expect("remote leader")
-            .as_ref()
-            .map(|q| json!({"id":q.id, "message":q.message, "at":q.at}));
-        Ok(json!({"turns":self.turns()?, "asking":asking}))
+        let last = |over: bool| {
+            let last = self.asking.lock().expect("remote leader");
+            let last = last.as_ref().filter(|q| q.over == over);
+            last.map(|q| json!({"id":q.id, "message":q.message, "at":q.at}))
+        };
+        let asking = last(false);
+        let turns = self.turns()?;
+        // A turn has the names as the project writes them. A phone whose line broke
+        // finds its message by the words that it sent.
+        Ok(json!({"turns":turns, "asking":asking, "asked":last(true)}))
     }
 
     fn ask(&self, message: String, device: &Device) -> Result<String> {
@@ -1332,16 +1338,24 @@ impl Server {
         let id = format!("lead-{}", &secret()?[..24]);
         {
             let mut asking = self.asking.lock().expect("remote leader");
-            ensure!(asking.is_none(), "The leader is still answering");
+            let free = asking.as_ref().is_none_or(|q| q.over);
+            ensure!(free, "The leader is still answering");
             *asking = Some(Question {
                 id: id.clone(),
                 message: message.clone(),
                 at: now(),
+                over: false,
             });
         }
         self.log(&device.id, "leader", None);
         let result = self.answer(&id, &message, &earlier);
-        *self.asking.lock().expect("remote leader") = None;
+        let mut asking = self.asking.lock().expect("remote leader");
+        // One that failed is not there. It comes back to who wrote it.
+        *asking = asking.take().filter(|_| result.is_ok());
+        if let Some(asking) = &mut *asking {
+            asking.over = true;
+        }
+        drop(asking);
         result?;
         Ok(id)
     }

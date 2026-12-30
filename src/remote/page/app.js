@@ -921,7 +921,7 @@ function block(b) {
   }
 }
 // The conversation as it was read last, and the message that is on its way.
-let talk, sending = '', lost, earlier
+let talk, sending = '', received, lost, earlier
 function leaderView() {
   const log = h('div.chat'), ask = composer('', 'Send', 'Message the leader', 'Message the leader…')
   const inbox = h('div.leader-inbox')
@@ -954,7 +954,7 @@ function leaderView() {
     try {
       talk = await api('leader')
       hint = 'Ask what to run next, what is blocked, or how the fleet is doing.'
-      const there = talk.asking?.message === sending || talk.turns.some(t => t.message === sending && !earlier?.includes(t.id))
+      const there = received || [talk.asking, talk.asked, ...talk.turns].some(t => t?.message === sending && !earlier?.includes(t.id))
       // A line can break after the message arrived. Only one that did not comes back.
       if (sending && (there || lost)) {
         if (!there) tell('Not sent. ' + lost, 'bad')
@@ -967,11 +967,11 @@ function leaderView() {
   ask.button.onclick = async () => {
     if (!ask.box.value.trim()) return
     if (sending || talk?.asking) return tell('The leader is still answering', 'bad')
-    sending = ask.box.value; lost = ''; earlier = talk?.turns.map(t => t.id)
+    sending = ask.box.value; received = false; lost = ''; earlier = talk?.turns.map(t => t.id)
     ask.write('', sending)
     tell('Thinking…', 'heard')
     redraw()
-    try { await api('leader', { message: sending }) } catch (err) { lost = trouble(err) }
+    try { await api('leader', { message: sending }); received = true } catch (err) { lost = trouble(err) }
     refresh()
   }
   view.append(inbox, log); dock.append(ask.node)
