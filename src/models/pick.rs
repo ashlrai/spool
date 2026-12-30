@@ -126,7 +126,7 @@ fn named<'a>(pool: &'a Pool, ledger: &Ledger, fleet: &Map<Value>) -> Vec<Way<'a>
         }
     }
     let mut found = vec![];
-    for ((_, tool), mut workers) in teams {
+    for ((group, tool), mut workers) in teams {
         // One that is on, if there is one.
         workers.sort_by_key(|id| ledger.off.contains(*id));
         let list = tool.and_then(|tool| ledger.listed.get(tool));
@@ -166,7 +166,11 @@ fn named<'a>(pool: &'a Pool, ledger: &Ledger, fleet: &Map<Value>) -> Vec<Way<'a>
                     .filter(takes)
                     .find(|w| pool.resources[**w].windows.is_empty())
             };
-            let window = id.starts_with("claude-fable-").then_some("fable");
+            // Only the plan of Claude has a limit for this model. Whoever pays for each use, or
+            // has it in the plan of another tool, does not take from that.
+            let plan = tool == Some("claude") && pool.groups[group].billing == "subscription";
+            let own_limit = plan && id.starts_with("claude-fable-");
+            let window = own_limit.then_some("fable");
             let Some(worker) = own.or_else(plain) else {
                 continue;
             };
@@ -812,5 +816,13 @@ mod tests {
             ["w claude-opus-5-6 medium", "w claude-fable-5-2"]
         );
         assert_eq!(ways(&pool, 10), opus, "nothing is left of it");
+        // An organization pays for each use, so that limit of the plan is not its own.
+        for limit in [true, false] {
+            if !limit {
+                pool.windows.clear();
+            }
+            pool.groups.get_mut("w").unwrap().billing = "credit".into();
+            assert_eq!(ways(&pool, 10).len(), 2, "{limit}");
+        }
     }
 }
