@@ -172,6 +172,11 @@ spool queue work --all-in --live
   same place.
 - What the laptop did after the file was written is not in it.
 
+Back at the laptop, do the same the other way round: end the shift on the other computer,
+write a checkpoint there, and restore it on the laptop. It takes what was done there and
+keeps jobs that came to it meanwhile. If something happened to one of the same jobs on the
+laptop too, it takes nothing and names that job.
+
 Start only one of the two, or both do the same jobs. While they share the work,
 `spool lease status` says who may write. A blip does not move that lease.
 

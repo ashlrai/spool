@@ -7,14 +7,14 @@
 //! A standby takes it only into a factory without jobs, and as a whole: they all appear
 //! at once, after everything they rely on is there.
 use crate::{
-    queue::Queue,
+    queue::{Entry, Queue},
     store::{self, Ledger},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
@@ -95,8 +95,8 @@ pub fn read_file(path: &Path) -> Result<Value> {
     Ok(serde_json::to_value(parse(&bytes)?)?)
 }
 
-/// Put a checkpoint into a factory that has no jobs. After an error it still has none, and
-/// the same checkpoint can be tried again.
+/// Put a checkpoint into a factory that has no jobs, or back into the one it came from.
+/// After an error the same checkpoint can be tried again.
 pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
     let checkpoint = parse(&bytes)?;
@@ -110,14 +110,37 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let root = state_root(state)?;
     let dir = root.join("queue");
     inspect(&root, &dir)?;
+    let queue = Queue::new(&root);
+    fs::create_dir_all(&dir)?;
+    // No shift begins as long as this is held.
+    let shift = store::lock_file(&dir.join("worker.lock"))?;
+    let nobody_works = shift.try_lock().is_ok();
     // Whoever adds a job waits until the ones from the checkpoint are there.
-    let _alone = Queue::new(&root).edit()?;
+    let _alone = queue.edit()?;
     let jobs = dir.join("jobs");
+    let mut own = BTreeSet::new();
+    if exists_dir(&root, &jobs)? {
+        own.extend(names(&root, &jobs)?);
+    }
+    let both = || checkpoint.jobs.iter().filter(|job| own.contains(&job.id));
     ensure!(
-        !exists_dir(&root, &jobs)? || names(&root, &jobs)?.is_empty(),
-        "this factory has jobs of its own, and a checkpoint would hide them. Restore it into \
-         a new one"
+        own.is_empty() || both().next().is_some(),
+        "this factory has jobs of its own, and none of this checkpoint. Restore it into a \
+         new one"
     );
+    ensure!(
+        own.is_empty() || nobody_works,
+        "a shift works here and could be at the same jobs. End it with `spool queue stop`"
+    );
+    for job in both() {
+        let here = job_files(&root, &jobs.join(&job.id))?;
+        ensure!(
+            follows(&here, &job.files).unwrap_or(false),
+            "{} has changed here since, or is another job. Restore this checkpoint into a new \
+             factory",
+            job.id
+        );
+    }
     let stage = tempfile::tempdir_in(&dir)?;
     let staged = stage.path().join("jobs");
     fs::create_dir(&staged)?;
@@ -148,8 +171,10 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     for (path, text) in &beside {
         match inspect(&root, path)? {
             None => missing.push((path, text)),
-            Some(_) => ensure!(
-                read_text(&root, path)? == *text,
+            Some(_) if read_text(&root, path)? == *text => {}
+            // Its job is the same one and has come further.
+            Some(_) if !own.is_empty() => missing.push((path, text)),
+            Some(_) => bail!(
                 "this factory has another {}",
                 path.strip_prefix(&root).unwrap_or(path).display()
             ),
@@ -160,9 +185,18 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
             // What a person chose on this computer stays.
             spent.off.extend(here.off.iter().cloned());
             spent.uses.append(&mut here.uses.clone());
+            // A call that runs here for something else keeps its place.
+            for (run, call) in &here.pending {
+                if !checkpoint.runs.iter().any(|known| known.id == *run) {
+                    spent.pending.insert(run.clone(), call.clone());
+                }
+            }
+            let counted = |group: &String| spent.spent.get(group).copied().unwrap_or(0);
+            let mut spending = here.spent.iter();
             ensure!(
                 here.spent.is_empty() && here.pending.is_empty()
-                    || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?,
+                    || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?
+                    || !own.is_empty() && spending.all(|(group, units)| *units <= counted(group)),
                 "this factory has already counted calls of its own"
             );
             *here = spent;
@@ -184,9 +218,20 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     // The next shift makes the list of open jobs anew. The one in the checkpoint can be a
     // moment older than the jobs, and one that is missing there would never be done.
     gone(fs::remove_dir_all(dir.join("active")))?;
-    gone(fs::remove_dir(&jobs))?;
-    store::sync_directory(&staged)?;
-    store::rename(&staged, &jobs)?;
+    if own.is_empty() {
+        gone(fs::remove_dir(&jobs))?;
+        store::sync_directory(&staged)?;
+        store::rename(&staged, &jobs)?;
+    } else {
+        for job in &checkpoint.jobs {
+            let path = jobs.join(&job.id);
+            if own.contains(&job.id) {
+                store::rename(&path, &stage.path().join(format!("before-{}", job.id)))?;
+            }
+            store::rename(&staged.join(&job.id), &path)?;
+        }
+        store::sync_directory(&jobs)?;
+    }
     store::sync_directory(&dir)?;
     Ok(json!({
         "version": VERSION,
@@ -195,6 +240,19 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
         "runs": checkpoint.runs.len(),
         "paused": checkpoint.paused,
     }))
+}
+
+/// Whether a job is the same one as here and nothing happened to it here since. None if one of
+/// the two cannot be read.
+fn follows(here: &BTreeMap<String, String>, there: &BTreeMap<String, String>) -> Option<bool> {
+    let (here, there) = (here.get("receipt.json")?, there.get("receipt.json")?);
+    let (old, new): (Entry, Entry) = (
+        serde_json::from_str(here).ok()?,
+        serde_json::from_str(there).ok()?,
+    );
+    // Not the pool, which each computer has its own of.
+    let of = |job: &Entry| (job.identity.input_sha256.clone(), job.submitted_ns);
+    Some(here == there || of(&old) == of(&new) && !old.status.finished() && old.units <= new.units)
 }
 
 /// Writes a file that must not be there, also not under a name that only differs in case.

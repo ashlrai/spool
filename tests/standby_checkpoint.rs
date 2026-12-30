@@ -802,6 +802,116 @@ fn a_plan_goes_on_at_the_standby_too() {
     assert_eq!(report["plans"]["both"]["status"], "verified", "{report}");
 }
 
+/// A laptop with one finished job and one that waits, and a standby that has done that one too.
+fn both() -> (tempfile::TempDir, tempfile::TempDir) {
+    let (laptop, standby) = (working(), working());
+    add(laptop.path(), "done", 10);
+    work(laptop.path());
+    add(laptop.path(), "next", 10);
+    let away = restore(standby.path(), &export(laptop.path()));
+    assert!(away.status.success());
+    work(standby.path());
+    (laptop, standby)
+}
+
+#[test]
+fn a_laptop_takes_back_what_the_standby_did() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    add(standby, "came-there", 10);
+    add(laptop, "came-here", 10);
+    work(standby);
+    let out = restore(laptop, &export(standby));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let patch = queue(laptop, &["patch", "next"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&patch.stdout).contains("+ok"));
+
+    let report = work(laptop);
+    assert_eq!(report["counts"], json!({"verified":4}), "{report}");
+    assert_eq!(calls(standby), 2);
+    assert_eq!(
+        calls(laptop),
+        2,
+        "for its first job and the one that came here"
+    );
+    let spent = &export(laptop)["capacity"]["spent"]["local"];
+    assert_eq!(spent, 4, "every call counts once, wherever it was made");
+}
+
+#[test]
+fn a_laptop_that_went_on_itself_takes_nothing_back() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let back = export(standby);
+    // Both did the job that waited. Neither result may cover the other one.
+    work(laptop);
+    let before = export(laptop);
+    refused(&restore(laptop, &back), "next has changed here since");
+    assert_eq!(export(laptop), before);
+
+    // Somebody dropped it here.
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let back = export(standby);
+    assert!(
+        queue(laptop, &["cancel", "next"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let before = export(laptop);
+    refused(&restore(laptop, &back), "next has changed here since");
+    assert_eq!(export(laptop), before);
+
+    // A call was made here that the checkpoint does not count.
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let path = state(laptop).join("capacity.json");
+    let mut capacity: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    capacity["spent"]["local"] = json!(9);
+    fs::write(&path, capacity.to_string()).unwrap();
+    let before = export(laptop);
+    refused(
+        &restore(laptop, &export(standby)),
+        "already counted calls of its own",
+    );
+    assert_eq!(export(laptop), before);
+}
+
+#[test]
+fn a_call_for_something_else_keeps_its_place_when_jobs_come_back() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let path = state(laptop).join("capacity.json");
+    let mut capacity: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    capacity["pending"]["by-hand"] = json!({"groups":["local"],"role":"writer","step":1,
+        "total_units":1,"until":4_102_444_800_u64});
+    fs::write(&path, capacity.to_string()).unwrap();
+    assert!(restore(laptop, &export(standby)).status.success());
+    assert!(export(laptop)["capacity"]["pending"]["by-hand"].is_object());
+}
+
+#[test]
+fn nothing_is_taken_back_while_a_shift_runs() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let back = export(standby);
+    fs::remove_file(laptop.join("started")).unwrap();
+    fs::write(laptop.join("hold"), "").unwrap();
+    let mut shift = queue(laptop, &["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| laptop.join("started").exists());
+    let out = restore(laptop, &back);
+    fs::remove_file(laptop.join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+    refused(&out, "a shift works here");
+}
+
 fn refused(out: &std::process::Output, says: &str) {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
