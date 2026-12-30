@@ -619,8 +619,14 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         } else {
             value
         };
-        // The operator's pool named it, so a key kept in the vault will do.
-        let value = value.or_else(|| crate::vault::variable(key).map(Into::into));
+        // The operator's pool named it, so a key kept in the vault will do. Without
+        // one, an empty value stays, because to some programs it says something.
+        let value = match value {
+            Some(value) if crate::vault::real(&value) => Some(value),
+            other => crate::vault::variable(key)
+                .map(Into::into)
+                .or(other.filter(|value| value.is_empty())),
+        };
         if let Some(value) = value {
             command.env(key, value);
         }

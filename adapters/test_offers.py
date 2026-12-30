@@ -538,6 +538,16 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"takes no arguments", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_duplicate_json_keys_are_rejected(self):
+        body = json.dumps(current())
+        payload = ('{"timezone":"PRIVATE",' + body[1:]).encode()
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=payload, capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
+        self.assertNotIn(b"PRIVATE", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

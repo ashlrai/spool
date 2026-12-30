@@ -191,6 +191,22 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0, hours=1), set())
         self.assertTrue(all(path.exists() for path in kept))
 
+    def test_a_check_cache_stays_while_the_disk_of_its_repository_is_not_connected(self):
+        # A Linux desktop connects each disk as /media/PERSON/DISK, and takes that folder away again.
+        person, other = self.root / "media/ada", self.root / "clones"
+        (person / "backup").mkdir(parents=True)
+        (other / "kept").mkdir(parents=True)
+        away, deleted = self.cache(person / "work/app/.git/objects"), self.cache(other / "app/.git/objects")
+        with patch.object(storage, "DISKS", [str(self.root / "media")]), \
+                patch.object(storage, "PEOPLE", [str(self.root / "media")]):
+            self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
+            self.assertTrue(away.exists())
+            self.assertFalse(deleted.exists())
+            # That folder is the disk itself, so the repository was deleted from it.
+            with patch.object(storage.os.path, "ismount", lambda path: path == str(person)):
+                self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
+        self.assertFalse(away.exists())
+
     def test_a_file_in_the_place_of_a_repository_proves_it_is_gone(self):
         objects = self.root / "clones/app/.git/objects"
         objects.mkdir(parents=True)
@@ -417,6 +433,15 @@ class StorageTests(unittest.TestCase):
         inside = [path for path in scanned if path == walked or path.startswith(walked + os.sep)]
         self.assertEqual(inside, [])
 
+    def test_an_environment_in_a_tagged_folder_stays_with_what_is_around_it(self):
+        # tox and nox tag the folder of all their environments. uv keeps its own deep in its cache.
+        tox, uv = self.target(".tox"), self.target("uv")
+        kept = self.file(tox / "py312/pyvenv.cfg")
+        self.file(uv / "environments-v2/abc/pyvenv.cfg")
+        self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertTrue(kept.exists() and (tox / storage.TAG).exists())
+        self.assertFalse(uv.exists())
+
     def test_dates_of_a_copy_and_the_last_reading_count(self):
         # An archive unpacks with the dates of its files, and a build reads old ones.
         copied, reading = self.target("copied"), self.target("reading")
@@ -629,7 +654,7 @@ class StorageTests(unittest.TestCase):
 
         with patch.object(storage.os, "scandir", denied):
             report = self.sweep()
-        self.assertFalse(report["complete"])
+        self.assertTrue(report["complete"], "it was not a want of time")
         self.assertEqual(list(report["refused"]), [str(self.work)])
         self.assertIn("cannot be read (Permission denied)", report["refused"][str(self.work)])
         self.assertIn("check that this cache folder is yours and can be read", report["refused"][str(self.work)])
@@ -963,6 +988,26 @@ class StorageTests(unittest.TestCase):
         self.assertTrue((inside / "debug/deps/libapp.rlib").exists() and (reading / storage.TAG).exists())
         self.assertTrue((work / "t/output").exists() and (old / "download").exists())
 
+    @unittest.skipUnless(sys.platform == "linux", "only Linux closes a library once it is loaded")
+    def test_a_library_that_a_program_has_loaded_stays(self):
+        program = """import ctypes, shutil, sys
+lines = open("/proc/self/maps").read().splitlines()
+library = next(line.split(None, 5)[5] for line in lines if ".so" in line)
+ctypes.CDLL(shutil.copy(library, sys.argv[1]))
+print(flush=True)
+sys.stdin.read()"""
+        folder = self.target()
+        child = subprocess.Popen([sys.executable, "-I", "-S", "-c", program, str(folder / "debug/libapp.so")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        for done in (child.wait, child.stdout.close, child.stdin.close):
+            self.addCleanup(done)
+        child.stdout.readline()
+        with patch.object(storage, "opened", self.opened):
+            self.assertEqual(self.freed("--free", "all"), set())
+            child.stdin.close()
+            child.wait()
+            self.assertEqual(self.freed("--free", "all"), {"caches"})
+
     def test_nothing_goes_when_nobody_can_tell_what_is_open(self):
         folder, work = self.target(), self.made()
         told, row = self.seen(folder)
@@ -1043,10 +1088,25 @@ class StorageTests(unittest.TestCase):
         row = storage.Row("caches", str(folder), storage.tagged)
         with patch.object(storage, "USER", storage.USER + 1):
             self.assertIsNone(told.look(row))
-        self.assertFalse(told.complete)
+        self.assertTrue(told.complete, "it was not a want of time")
         self.assertEqual(told.refused, {str(folder): "was not measured in full, so it was left alone, check that "
                                        "it and everything inside belong to this user, can be read and lie on one disk, "
                                        "and clean again"})
+
+    # Windows gives every file the same owner, and the listing of a folder has no inode there.
+    @unittest.skipUnless(POSIX, "owners")
+    def test_what_somebody_else_left_in_the_temp_folder_is_not_named(self):
+        # Every Linux has such folders there, and nobody can do anything about them.
+        self.file(self.temp / "image.iso", BLOCK * 6)
+        theirs = self.temp / "systemd-private"
+        theirs.mkdir()
+        inode, ours = theirs.stat().st_ino, storage.ours
+        with patch.object(storage, "ours", lambda info: info.st_ino != inode and ours(info)):
+            report = self.sweep("--free", "all", "--leftovers")
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["refused"], {})
+        self.assertGreater(report["kinds"]["leftovers"]["freed"], 0)
+        self.assertTrue(theirs.exists())
 
     # Interruptions, two at once, and the limits.
 
@@ -1218,6 +1278,19 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(cache.exists())
         self.assertTrue(kept.exists())
 
+    def test_a_model_of_hugging_face_stays_wherever_it_is_kept(self):
+        # A program can name any folder for them, and Hugging Face tags that one too.
+        hub, cache = self.target("app/models"), self.target("cache")
+        kept = [self.file(folder / "models--org--name/snapshots/1/model.safetensors") for folder in (hub, cache / "deep")]
+        build = self.target("cache/build")
+        for path in kept:  # Even with a tag of its own.
+            self.file(path.parents[2] / storage.TAG, SIGNED)
+        self.assertEqual(self.models(), {})
+        self.assertEqual(self.sweep()["kinds"]["caches"]["items"], 1, "what holds only models is no cache")
+        self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(build.exists(), "what lies beside a model still goes")
+        self.assertTrue(all(path.exists() for path in kept))
+
     def test_a_tagged_model_folder_is_never_taken(self):
         model = self.root / "cache/huggingface/hub/models--org--name"
         kept = self.file(model / "snapshots/1/model.safetensors")
@@ -1261,6 +1334,14 @@ class StorageTests(unittest.TestCase):
         models.found.reads = 0
         list(storage.Storage(60).caches(models))
         self.assertLessEqual(models.found.reads, 12)
+
+        for roots in ([], [str(self.work / "missing")]):
+            self.given["CACHES"] = roots
+            models.found.reads = 0
+            told = storage.Storage(60)
+            self.assertEqual(list(told.caches(models)), [])
+            self.assertEqual(models.found.reads, 0)
+            self.assertEqual(list(told.refused), roots)
 
     def test_a_cache_scan_does_not_compare_every_cache_against_every_other(self):
         for n in range(12):

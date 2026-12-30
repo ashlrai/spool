@@ -102,11 +102,7 @@ struct Reader {
         if name == "AXGroup" && web && subrole(node) == "AXLandmarkComplementary" { return [node] }
         guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name),
               name == "AXWindow" || subrole(node).isEmpty else { return [] }
-        var found = [Node]()
-        for child in try children(node) {
-            found += try sidebars(child, depth: depth+1, web: web || name == "AXWebArea")
-        }
-        return found
+        return try children(node).flatMap { try sidebars($0, depth: depth+1, web: web || name == "AXWebArea") }
     }
 
     mutating func sections(_ node: Node, depth: Int = 0) throws -> [(Node, Bool)] {
@@ -118,9 +114,7 @@ struct Reader {
         guard ["AXGroup", "AXScrollArea", "AXSplitGroup"].contains(name),
               ["", "AXLandmarkComplementary", "AXLandmarkRegion", "AXApplicationGroup"].contains(subrole(node))
         else { return [] }
-        var found = [(Node, Bool)]()
-        for child in try children(node) { found += try sections(child, depth: depth+1) }
-        return found
+        return try children(node).flatMap { try sections($0, depth: depth+1) }
     }
 
     mutating func row(_ cell: Node, pinned: Bool, result: inout Roster) throws {
@@ -164,8 +158,7 @@ struct Reader {
     }
 
     mutating func read(_ windows: [Node]) throws -> Roster {
-        var bars = [Node]()
-        for win in windows { bars += try sidebars(win) }
+        let bars = try windows.flatMap { try sidebars($0) }
         guard bars.count == 1 else { throw Unavailable.layout }
         let groups = try sections(bars[0])
         guard !groups.isEmpty, Set(groups.map { $0.1 }).count == groups.count else { throw Unavailable.layout }

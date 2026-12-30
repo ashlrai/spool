@@ -184,20 +184,40 @@ export function place(url, ca) {
   }
 }
 
+/** What a rested line may be asked once more after it was cut: one SELECT, alone, that
+ * locks nothing, makes nothing and calls nothing that changes data. */
+const safe = statement => {
+  const sql = statement.trim()
+  return /^select\b/i.test(sql) && !sql.includes(';')
+    && !/\bfor\s+(?:no\s+key\s+update|key\s+share|update|share)\b/i.test(sql)
+    && !/\binto\b/i.test(sql)
+    && !/\b(?:nextval|setval|pg_notify|pg_advisory_\w+|pg_cancel_backend|pg_terminate_backend|dblink_\w+)\s*\(/i.test(sql)
+}
+
 /** A function that runs one statement after another. What went wrong ends its line, and the next one gets a new one. */
 export function postgres(url, { ca, now = Date.now, limit = LIMIT } = {}) {
   const options = { ...place(url, ca), limit }
   let line = null, used = 0, turn = Promise.resolve()
-  async function run(statement, params) {
+  async function run(statement, params, late, over) {
+    // Its deadline may have ended while it waited; then it never reaches the database.
+    if (over()) throw new Refused('time')
     if (line && (!line.alive() || now() - used > REST)) { line.end(); line = null }
-    let timer, own = line, over = false
-    const late = new Promise((_, failed) => { timer = setTimeout(() => { over = true; failed(new Refused('time')) }, limit) })
+    // A line that had answered before and went quiet may be asked a read once more on a new one.
+    let again = line !== null && safe(statement)
+    let own = line
     const work = (async () => {
-      own ??= await open(options)
-      // Whoever asked was told that it did not work, so it must not happen now.
-      if (over) { own.end(); throw new Refused('time') }
-      own.hold(true)
-      return own.query(statement, params)
+      for (;;) {
+        own ??= await open(options)
+        // Whoever asked was told that it did not work, so it must not happen now.
+        if (over()) { own.end(); throw new Refused('time') }
+        own.hold(true)
+        try { return await own.query(statement, params) }
+        catch (error) {
+          if (!again || error.code !== 'line') throw error
+          again = false
+          own.end(); own = null
+        }
+      }
     })()
     try {
       const rows = await Promise.race([work, late])
@@ -208,11 +228,15 @@ export function postgres(url, { ca, now = Date.now, limit = LIMIT } = {}) {
       if (own?.alive() && /^[0-9A-Z]{5}$/.test(error.code)) { line = own; used = now(); line.hold(false) }
       else { line = null; own?.end(); work.catch(() => own?.end()) }
       throw error
-    } finally { clearTimeout(timer) }
+    }
   }
   return (statement, params = []) => {
-    const mine = turn.then(() => run(statement, params))
-    turn = mine.catch(() => {})
-    return mine
+    // Waiting counts: the deadline starts when the statement is given, not when its turn comes.
+    const began = now()
+    let over = false, timer
+    const late = new Promise((_, failed) => { timer = setTimeout(() => { over = true; failed(new Refused('time')) }, limit) })
+    const ran = turn.then(() => run(statement, params, late, () => over || now() - began >= limit))
+    turn = ran.catch(() => {})
+    return Promise.race([ran, late]).finally(() => clearTimeout(timer))
   }
 }

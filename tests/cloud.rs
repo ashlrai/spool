@@ -162,7 +162,8 @@ fn serve(seen: Arc<Mutex<Vec<Value>>>) -> String {
                 if text.contains(&format!("Bearer {TOKEN}")) {
                     (
                         200,
-                        json!({"holder": "laptop", "epoch": 1, "checkpoint": false}),
+                        json!({"holder": "laptop", "epoch": 1, "checkpoint": false, "at": 100,
+                            "last_beat": 100, "other": 0, "stored": true}),
                     )
                 } else {
                     (401, json!({"error": "signed_out"}))
@@ -420,76 +421,6 @@ fn a_laptop_beat_reaches_the_cloud_lease_and_hides_the_token() {
 }
 
 #[test]
-fn a_running_service_beats_the_cloud_lease_while_the_mac_is_up() {
-    let factory = Factory::new();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let url = serve(seen.clone());
-    let login = login_after_confirm(&factory, &url, Some(COOKIE));
-    assert!(
-        login.status.success(),
-        "{}",
-        String::from_utf8_lossy(&login.stderr)
-    );
-    let pool = factory.dir.path().join("pool.json");
-    let state = factory.dir.path().join(".spool");
-    fs::create_dir_all(&state).unwrap();
-    let book = json!({
-        "version": 1,
-        "program": SPOOL,
-        "commands": {
-            "usage": {
-                "args": ["usage", "--watch", "60"],
-                "seconds": 0,
-                "folder": factory.dir.path(),
-                "pool": pool,
-                "turn": 1
-            }
-        }
-    });
-    fs::write(state.join("service.json"), book.to_string()).unwrap();
-    let mut service = Command::new(SPOOL)
-        .arg("--pool")
-        .arg(&pool)
-        .args(["service", "run"])
-        .env("SPOOL_CLOUD_URL", &url)
-        .env("SPOOL_LEASE_URL", &url)
-        .env("SPOOL_LEASE_TOKEN", "lease-token-secret")
-        .env("XDG_CONFIG_HOME", factory.home.path())
-        .env("HOME", factory.home.path())
-        .current_dir(factory.dir.path())
-        .spawn()
-        .unwrap();
-    let mut beat = false;
-    for _ in 0..40 {
-        if seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|body| body["op"] == "beat" && body["host"] == "laptop")
-            && seen.lock().unwrap().iter().any(|body| {
-                body["op"] == "save_checkpoint"
-                    && body["checkpoint"].get("vault").is_none()
-                    && body["checkpoint"].get("made_at").is_some()
-            })
-        {
-            beat = true;
-            break;
-        }
-        thread::sleep(std::time::Duration::from_millis(250));
-    }
-    let _ = service.kill();
-    let _ = service.wait();
-    assert!(beat, "the service never beat the cloud lease");
-    assert!(
-        seen.lock()
-            .unwrap()
-            .iter()
-            .any(|body| body["op"] == "save_checkpoint"),
-        "the service never stored the checkpoint"
-    );
-}
-
-#[test]
 fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() {
     let factory = Factory::new();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -502,7 +433,7 @@ fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() 
     );
     let pool = factory.dir.path().join("pool.json");
     let state = factory.dir.path().join(".spool");
-    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(state.join("queue")).unwrap();
     let book = json!({
         "version": 1,
         "program": SPOOL,
@@ -536,9 +467,10 @@ fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() 
             .iter()
             .any(|body| body["op"] == "beat" && body["host"] == "laptop")
             && rows.iter().any(|body| {
+                let records = body["records"].as_object();
                 body["op"] == "save_checkpoint"
-                    && body["checkpoint"].get("vault").is_none()
-                    && body["checkpoint"].get("made_at").is_some()
+                    && body["factory_id"].is_string()
+                    && records.is_some_and(|records| records.contains_key("head"))
             })
         {
             beat = true;
@@ -553,4 +485,146 @@ fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() 
         beat,
         "a signed-in service never beat the cloud lease or stored the checkpoint"
     );
+}
+
+/// Gives these answers one after the other, and says what was asked. Without one it only
+/// hangs up.
+fn answers(all: Vec<Option<(u16, Value)>>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let seen = asked.clone();
+    thread::spawn(move || {
+        for answer in all {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut long) = (String::new(), 0);
+            reader.read_line(&mut line).unwrap();
+            seen.lock().unwrap().push(line.replace(" HTTP/1.1\r\n", ""));
+            line.clear();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(size) = line.strip_prefix("Content-Length: ") {
+                    long = size.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            reader.read_exact(&mut vec![0; long]).unwrap();
+            if let Some((status, body)) = answer {
+                let body = body.to_string();
+                let size = body.len();
+                let head = format!("HTTP/1.1 {status} Said\r\nContent-Length: {size}\r\n\r\n");
+                stream.write_all((head + &body).as_bytes()).unwrap();
+            }
+        }
+    });
+    (url, asked)
+}
+
+fn started() -> Option<(u16, Value)> {
+    Some((
+        200,
+        json!({"device_code":"dev","user_code":"ABCD","verification_uri":"page","interval":1}),
+    ))
+}
+
+#[test]
+fn a_token_that_no_longer_counts_is_an_error_that_says_what_to_do() {
+    let factory = Factory::new();
+    fs::create_dir_all(factory.home.path().join("spool")).unwrap();
+    let saved = json!({"token":TOKEN,"factory_id":"abc"});
+    let file = factory.home.path().join("spool/cloud.json");
+    fs::write(file, saved.to_string()).unwrap();
+    for command in ["link", "status"] {
+        let (url, _) = answers(vec![Some((401, json!({"error":"signed_out"})))]);
+        let out = factory.spool(&url, &[command]);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{command}: {error}");
+        assert!(error.contains("spool cloud login"), "{command}: {error}");
+    }
+    let (url, _) = answers(vec![Some((400, json!({"error":"missing"})))]);
+    let out = factory.spool(&url, &["link"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("missing"), "{error}");
+}
+
+#[test]
+fn a_login_waits_for_the_person_also_when_an_answer_is_lost() {
+    let factory = Factory::new();
+    let pending = || Some((400, json!({"error":"authorization_pending"})));
+    let busy = Some((429, json!({"error":"slow_down"})));
+    let away = Some((503, json!({"error":"unavailable"})));
+    let token = Some((200, json!({"device_token":TOKEN})));
+    let (url, _) = answers(vec![started(), pending(), None, busy, away, token]);
+    let out = factory.spool(&url, &["login"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(factory.home.path().join("spool/cloud.json").is_file());
+
+    // The service can be asked too often, before there is any code.
+    let (url, _) = answers(vec![Some((429, json!({"error":"slow_down"})))]);
+    let out = factory.spool(&url, &["login"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("in a minute"), "{error}");
+}
+
+/// A computer that is signed in and has an ID.
+fn signed_in() -> Factory {
+    let factory = Factory::new();
+    fs::create_dir_all(factory.home.path().join("spool")).unwrap();
+    let saved = json!({"token":TOKEN,"factory_id":"mine"});
+    let file = factory.home.path().join("spool/cloud.json");
+    fs::write(file, saved.to_string()).unwrap();
+    factory
+}
+
+#[test]
+fn the_status_is_about_the_factory_of_this_computer() {
+    let factory = signed_in();
+    let whole = |id: &str| {
+        json!({"user":{"login":"octocat"},"entitlement":{"plan":"pro"},"link":{"factory_id":id},
+            "lease":{"holder":"laptop"},"outcomes":{"verified":3},"progress":{"total":7}})
+    };
+    let status = |all| {
+        let (url, asked) = answers(all);
+        let out = factory.spool(&url, &["status"]);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{error}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (report, asked.lock().unwrap().clone())
+    };
+    let (report, asked) = status(vec![Some((200, whole("mine")))]);
+    assert_eq!(report, whole("mine"));
+    assert_eq!(asked, ["GET /api/cloud/status?factory_id=mine"]);
+
+    // This one is not linked. Another one of the same person is.
+    let no = Some((400, json!({"error":"unlinked"})));
+    let (report, _) = status(vec![no, Some((200, whole("other")))]);
+    let own =
+        json!({"user":{"login":"octocat"},"entitlement":{"plan":"pro"},"link":null,"lease":null});
+    assert_eq!(report, own);
+}
+
+#[test]
+fn a_computer_that_changes_its_account_gets_an_id_of_its_own_for_it() {
+    let factory = signed_in();
+    let taken = || Some((409, json!({"error":"taken"})));
+    let (url, _) = answers(vec![taken(), Some((200, json!({"linked":true})))]);
+    let out = factory.spool(&url, &["link"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{error}");
+    let saved = fs::read(factory.home.path().join("spool/cloud.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved["token"], TOKEN);
+    assert_eq!(saved["factory_id"].as_str().unwrap().len(), 16, "{saved}");
+
+    // Nobody can have the new one too, so it asks no third time.
+    let (url, asked) = answers(vec![taken(), taken(), None]);
+    let out = factory.spool(&url, &["link"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }

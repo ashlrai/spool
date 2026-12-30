@@ -85,7 +85,16 @@ fn other(first: &Pool, now: &Pool) -> Result<Option<String>> {
         }
     }
     for (id, worker) in first.resources.iter().filter(|(_, r)| !r.disabled) {
-        if now.resources.get(id).map(hash).transpose()? != Some(hash(worker)?) {
+        let current = match now.resources.get(id) {
+            // Turning a worker off only takes away a place to run.
+            Some(new) if new.disabled => {
+                let mut rest = new.clone();
+                rest.disabled = false;
+                Some(hash(&rest)?)
+            }
+            new => new.map(hash).transpose()?,
+        };
+        if current != Some(hash(worker)?) {
             return Ok(Some(format!("{id} is gone or another worker now")));
         }
     }
@@ -104,17 +113,44 @@ fn other(first: &Pool, now: &Pool) -> Result<Option<String>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_campaign_goes_on_only_where_it_gets_no_more_than_it_was_given() {
-        let worker =
-            |group: &str| json!({"group":group,"units":1,"context_bytes":8192,"command":["true"]});
-        let base = json!({"version":1,"default":"one",
+    fn worker(group: &str) -> Value {
+        json!({"group":group,"units":1,"context_bytes":8192,"command":["true"]})
+    }
+
+    fn campaign_pool() -> Value {
+        let mut base = json!({"version":1,"default":"one",
             "groups":{"plan":{"slots":2,"limit":9,"billing":"subscription"},
                 "key":{"slots":1,"limit":5,"billing":"api"}},
             "resources":{"one":worker("plan"),"two":worker("key"),"off":worker("plan")},
             "actions":{"one":{"writer":"one"},"two":{"writer":"two"}}});
-        let mut base = base;
         base["resources"]["off"]["disabled"] = json!(true);
+        base
+    }
+
+    #[test]
+    fn a_campaign_continues_after_one_worker_is_disabled() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let queue = Queue::new(dir.path());
+        let id = "campaign";
+        let original: Pool = serde_json::from_value(campaign_pool())?;
+        keep(&queue, id, &original)?;
+
+        let mut now = original.clone();
+        now.resources.get_mut("two").unwrap().disabled = true;
+        assert_eq!(refuses(&queue, id, &now)?, None);
+        assert_eq!(digest(first(&queue, id)?.as_ref(), &now)?, hash(&original)?);
+
+        let why = Some("two is gone or another worker now");
+        now.resources.get_mut("two").unwrap().command = vec!["false".into()];
+        assert_eq!(refuses(&queue, id, &now)?.as_deref(), why);
+        now.resources.remove("two");
+        assert_eq!(refuses(&queue, id, &now)?.as_deref(), why);
+        Ok(())
+    }
+
+    #[test]
+    fn a_campaign_goes_on_only_where_it_gets_no_more_than_it_was_given() {
+        let base = campaign_pool();
         let pool = |value: &Value| serde_json::from_value::<Pool>(value.clone()).unwrap();
         let edit = |at: &str, value: Value| {
             let mut new = base.clone();
@@ -133,6 +169,7 @@ mod tests {
             ("/groups/plan/limit", json!(8)),
             ("/groups/new", plan("api")),
             ("/resources/three", worker("plan")),
+            ("/resources/one/disabled", json!(true)),
             ("/resources/off/disabled", json!(false)),
             ("/resources/off", Value::Null),
             ("/actions/three", json!({"writer":"one"})),
@@ -149,11 +186,6 @@ mod tests {
                 "/groups/plan/billing",
                 json!("credit"),
                 "plan is another account now",
-            ),
-            (
-                "/resources/one/disabled",
-                json!(true),
-                "one is gone or another worker now",
             ),
             (
                 "/resources/one/command",

@@ -1,6 +1,6 @@
 /** Plans, prices and Stripe price IDs come from the architecture pricing config or env. */
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -43,22 +43,65 @@ function parse(text) {
   return { plans, defaultPlan }
 }
 
+// loadPricing runs on every request, so each env text keeps one parsed result while it is byte-for-byte identical.
+const envCache = {
+  pricing: { text: null, loaded: null },
+  priceIds: { text: null, value: {} },
+}
+
 function priceIds(env) {
-  if (!env.STRIPE_PRICE_IDS) return {}
-  try {
-    const value = JSON.parse(env.STRIPE_PRICE_IDS)
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  } catch { return {} }
+  const text = env.STRIPE_PRICE_IDS
+  if (!text) return {}
+  const cache = envCache.priceIds
+  if (cache.text !== text) {
+    cache.text = text
+    try {
+      const value = JSON.parse(text)
+      cache.value = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+    } catch { cache.value = {} }
+  }
+  return cache.value
+}
+
+// A parsed file is reused while its inode, size, mtime and ctime are unchanged; the map is LRU and bounded.
+const parsed = new Map()
+const most = 16
+
+function file(path) {
+  const key = resolve(path)
+  let stats
+  try { stats = statSync(key) } catch (error) {
+    parsed.delete(key)
+    throw error
+  }
+  const same = `${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`
+  const hit = parsed.get(key)
+  if (hit) {
+    parsed.delete(key)
+    parsed.set(key, hit)
+    if (hit.same === same) return hit.pricing
+  }
+  const pricing = parse(readFileSync(key, 'utf8'))
+  parsed.set(key, { same, pricing })
+  if (parsed.size > most) parsed.delete(parsed.keys().next().value)
+  return pricing
 }
 
 export function loadPricing({ env = process.env, read = readFileSync, pricing } = {}) {
   const loaded = pricing ?? (() => {
-    if (typeof env.SPOOL_PRICING === 'string' && env.SPOOL_PRICING.trim()) {
-      try { return parse(env.SPOOL_PRICING) } catch { return null }
+    const text = env.SPOOL_PRICING
+    if (typeof text === 'string' && text.trim()) {
+      const cache = envCache.pricing
+      if (cache.text !== text) {
+        cache.text = text
+        // An invalid text is cached as an invalid result and keeps answering no pricing.
+        try { cache.loaded = parse(text) } catch { cache.loaded = null }
+      }
+      return cache.loaded
     }
     const named = env.SPOOL_PRICING_FILE
     for (const path of [named, ...files].filter(Boolean)) {
-      try { return parse(read(path, 'utf8')) } catch { /* The architecture file may not have landed. */ }
+      try { return read === readFileSync ? file(path) : parse(read(path, 'utf8')) } catch { /* The architecture file may not have landed. */ }
     }
     return null
   })()

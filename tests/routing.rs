@@ -605,6 +605,42 @@ fn a_busy_computer_gets_less_but_no_plan_and_no_money_is_lost_for_it() {
     }
 }
 
+/// A cap says how much a paid key may cost at most. Nobody loses what is left of it.
+#[test]
+fn a_cap_does_not_send_work_to_a_paid_key_before_a_plan() {
+    let f = Fleet::new(&["plan", "key"]);
+    f.mission("job");
+    let day = json!({"kind":"periodic","limit":20,"seconds":86_400});
+    let week = json!({"kind":"periodic","limit":500,"seconds":604_800});
+    let grant = json!({"kind":"expires","limit":20,"expires_at":now() + 3600});
+    f.change("pool.json", |pool| {
+        pool["groups"]["key"]["billing"] = json!("api");
+    });
+    for (own, first) in [(None, "plan"), (Some(&day), "plan"), (Some(&grant), "key")] {
+        // The plan has a week, or it is a model of one's own without any limit.
+        for billing in ["subscription", "local"] {
+            f.change("pool.json", |pool| {
+                pool["windows"] = json!({"week":week});
+                pool["groups"]["plan"]["billing"] = json!(billing);
+                pool["groups"]["plan"]["windows"] = match billing {
+                    "local" => json!([]),
+                    _ => json!(["week"]),
+                };
+                pool["groups"]["key"]["windows"] = json!([]);
+                if let Some(own) = own {
+                    pool["windows"]["own"] = own.clone();
+                    pool["groups"]["key"]["windows"] = json!(["own"]);
+                }
+            });
+            for all in [&[][..], &["--all-in"]] {
+                let allowed = ["plan", "m.json", "--allow", "subscription,api"];
+                let plan = f.json(&[&allowed[..], all].concat());
+                assert_eq!(plan["action"], first, "{own:?} {billing} {all:?} {plan}");
+            }
+        }
+    }
+}
+
 #[test]
 fn between_equals_goes_first_who_needed_less_time_for_such_work() {
     let f = Fleet::new(&["usual", "a", "b"]);

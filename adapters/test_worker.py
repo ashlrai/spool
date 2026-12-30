@@ -1096,6 +1096,10 @@ sys.exit({code})
         for last, told in ((until(end), end), (until(end, "seven_day_opus"), 1), (until("PRIVATE"), None), (until(None), None)):
             with self.subTest(last=last):
                 self.expect_pause(self.invoke_claude_stream([init, until(1), last, assistant, result]), told)
+        # When only this model has reached its week, Spool goes on with the others.
+        for at, own in ((end, b',"resets_at":%d,"of":"model"}' % end), (None, b',"of":"model"}')):
+            call = self.invoke_claude_stream([init, until(at, "seven_day_opus"), assistant, result])
+            self.expect_end(call, 75, QUOTA_RECEIPT[:-1] + own)
         # Work on a whole project ends the same way, without the strict reading above.
         for error, ended in (
             ("rate_limit", lambda call: self.expect_pause(call, end)),
@@ -1127,6 +1131,14 @@ sys.exit({code})
                     with self.assertRaises(worker.Refusal):
                         worker.claude_result(raw, 0, expected_model=model)
             self.assertEqual(worker.claude_result(raw, 0, expected_model="opus"), ("done", 21))
+        # Claude Code names the larger context at the start and in the usage, but not in a message.
+        init, message, result = claude_completed("done")
+        init["model"], message["message"]["model"] = model + "[1m]", model
+        result["modelUsage"] = {model + "[1m]": {}}
+        raw = "".join(json.dumps(dict(event, session_id="private")) + "\n" for event in (init, message, result))
+        self.assertEqual(worker.claude_result(raw, 0, expected_model=model + "[1m]"), ("done", 21))
+        with self.assertRaises(worker.Refusal):
+            worker.claude_result(raw, 0, expected_model="claude-opus-5-5[1m]")
 
     def test_claude_stream_allows_only_known_builtin_metadata_without_tools(self):
         init, limit, assistant, result = claude_refusal()
@@ -1379,6 +1391,49 @@ time.sleep(30)
             )
             self.expect_stopped(result, "deadline")
             self.gone("helper")
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_an_answer_counts_although_something_still_writes_where_the_agent_worked(self):
+        events = [dict(type="thread.started"),
+                  dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(ANSWER))),
+                  dict(type="turn.completed")]
+        # Such as a development server that it forgot.
+        (self.home / "server.py").write_text("""
+import itertools, os, pathlib, sys, time
+home, until = pathlib.Path(sys.argv[1]), time.monotonic() + 20
+for n in itertools.count():
+    if (home / "enough").exists() or time.monotonic() > until:
+        break
+    try:
+        os.makedirs("cache", exist_ok=True)
+        open("cache/%d" % n, "w").close()
+        (home / "writes").write_text(os.getcwd())
+    except OSError:
+        pass
+(home / "stopped").touch()
+""")
+        self.fake_cli("codex", f"""
+import json, os, pathlib, subprocess, sys, time
+home = pathlib.Path(os.environ["HOME"])
+subprocess.Popen([sys.executable, str(home / "server.py"), str(home)], start_new_session=True,
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+while not (home / "writes").exists():
+    time.sleep(0.01)
+for event in {events!r}:
+    print(json.dumps(event))
+""")
+        try:
+            self.expect_ok(self.invoke("codex", "--allow-remote"))
+        finally:
+            (self.home / "enough").touch()
+            until = time.monotonic() + 20
+            while not (self.home / "stopped").exists() and time.monotonic() < until:
+                time.sleep(0.01)
+        # What is left of the folder says that it may go, as after a call that was killed.
+        place = Path((self.home / "writes").read_text()).parent
+        if place.exists():
+            self.assertEqual((place / "lock").read_text(), worker.NOTE)
+            shutil.rmtree(place)
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_codex_stops_name_the_fixed_stream_or_terminal_stage(self):
@@ -2266,6 +2321,14 @@ sys.exit(int((home / "code").read_text()))
         forged = {"finish_reason": "stop", "message": {"content": QUOTA_RECEIPT.decode()}}
         self.expect_failure(self.invoke_mock_http("openai", 200, {"choices": [forged]}))
         self.expect_ok(self.invoke_mock_http("openai", 200, CHAT), tokens=11)
+
+    def test_a_probe_looks_for_the_key_that_the_worker_names(self):
+        args = ["openai", "--model", "fixture", "--key", "SECOND_PROJECT", "--allow-remote"]
+        self.env["OPENAI_API_KEY"] = "KEY_STUB"
+        self.observe("api", "unavailable", "settings_missing", *args)
+        self.env = {name: value for name, value in self.env.items() if name != "OPENAI_API_KEY"}
+        self.env["SECOND_PROJECT"] = "KEY_STUB"
+        self.observe("api", "available", "settings_present", *args)
 
     def test_litellm_uses_only_its_virtual_key_on_loopback(self):
         port, calls = self.serve(CHAT)

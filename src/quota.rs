@@ -354,7 +354,7 @@ impl Usage {
         self.0.iter().filter_map(|(id, c)| {
             if let Some(credit) = &c.credit {
                 let level = Level::new(c.last_at, credit.unspent().into(), credit.ends_at?);
-                return Some((id.clone(), level));
+                return Some((id.clone(), level.of(credit.of)));
             }
             let (_, end) = c.window.period(c.last_at).ok()?;
             let limit = c.window.limit().max(1);
@@ -599,6 +599,16 @@ impl Usage {
     pub(crate) fn windows<'a>(&self, pool: &'a Pool, key: &str) -> Result<BTreeSet<&'a String>> {
         let r = pool.resources.get(key).context("unknown worker")?;
         Ok(pool.limits(r).collect())
+    }
+
+    /// Whether a limit leaves no further call to this worker. A reading can be some
+    /// minutes old, and one call can take more than a hundredth.
+    pub(crate) fn used_up(&self, pool: &Pool, id: &str, key: &str, at: u64) -> bool {
+        self.remaining(pool, id, at).is_ok_and(|left| {
+            let limit = pool.windows[id].limit();
+            let little = matches!(pool.windows[id], Window::Observed { .. }) && left < limit / 100;
+            little || left < u64::from(pool.resources[key].units)
+        })
     }
 
     pub(crate) fn remaining(&self, pool: &Pool, id: &str, at: u64) -> Result<u64> {
