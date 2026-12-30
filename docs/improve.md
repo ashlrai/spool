@@ -165,8 +165,10 @@ This does not skip or replace the landing checks.
 
 ## Propose tested npm repairs
 
-For a standalone npm project at the root of the repository, name the area
-allowed to change both `package.json` and `package-lock.json`:
+For a standalone npm project, name the area allowed to change both its
+`package.json` and its `package-lock.json`. The project may be in a folder, such as
+`desktop/package.json` and `desktop/package-lock.json`. With more than one in the
+area, each gets its own repairs:
 
 ```json
 "npm_repairs": "dependencies"
@@ -210,30 +212,31 @@ newer commit does not reopen or replace its pull request.
 This command never queues or merges repair pull requests, even with `ship`.
 The patches were tested separately, not together.
 
-For a standalone Go module at the repository root, use `"go_repairs":
+For a standalone Go module, use `"go_repairs":
 "dependencies"` and let that area edit both `go.mod` and `go.sum`. Add
 `"go_repair_prs": "main"` to push and open Go repair pull requests. The same
 command and delivery rules apply; Go PRs record the project's passing
 `go test` result and its static import evidence.
 
-For a standalone Cargo package at the repository root, use `"cargo_repairs":
+For a standalone Cargo package, use `"cargo_repairs":
 "dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`.
 Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
-For a Pipenv project at the root, use `"pypi_repairs": "dependencies"` with an
+For a Pipenv project, use `"pypi_repairs": "dependencies"` with an
 area that allows both `Pipfile` and `Pipfile.lock`. Add
 `"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
 and the static import evidence, including whether the module name is a guess.
 
-For a Bundler project at the root, use `"rubygems_repairs": "dependencies"`
+For a Bundler project, use `"rubygems_repairs": "dependencies"`
 with an area that allows both `Gemfile` and `Gemfile.lock`. Add
 `"rubygems_repair_prs": "main"` to open PRs. They record the passing
 `bundle exec rake test` run and the static import evidence.
 
-Enable each ecosystem independently. When more than one is enabled, the report
-gives totals and a separate report for each under `ecosystems`.
+Enable each ecosystem independently. With more than one of them, or more than one
+project, the report gives totals and a separate report for each under `ecosystems`,
+such as `npm in desktop`.
 
 ## Judge after or before
 
