@@ -276,7 +276,7 @@ def help_fields(text, usage):
     flags = set()
     if "--" in plain:
         # Flag matches stay on one line, so only excluded groups need boundaries.
-        excluded = re.compile(r"^[ \t]*(?:unsupported|removed)[ \t:]", re.I | re.M)
+        excluded = re.compile(r"^[ \t]*(?:unsupported|removed|unavailable)[ \t:]", re.I | re.M)
         blocks = (plain,)
         if excluded.search(plain):
             blocks = (block for block in re.split(r"(?m)\n(?=[ \t]*[A-Za-z][^:\n]*:[ \t]*$)", plain)
