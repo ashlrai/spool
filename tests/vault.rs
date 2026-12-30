@@ -349,7 +349,8 @@ while b"Return: " not in out: out += os.read(fd, 4096)
 while termios.tcgetattr(fd)[3] & termios.ECHO: time.sleep(0.01)
 # A paste arrives in parts, slowly over a slow connection.
 for part in json.loads(keys):
-    os.write(fd, part.encode())
+    part = part.encode()
+    while part: part = part[os.write(fd, part[:512]):]
     time.sleep(0.25)
 try:
     while got := os.read(fd, 4096): out += got
@@ -361,7 +362,12 @@ print(out.decode())
     let rest = r#"stty -icanon min 0 time 5; echo "left [$(dd bs=99 count=1 2>/dev/null)]""#;
     let echo = r#"stty -a | tr " ;" "\n\n" | grep -x -e echo -e -echo"#;
     let cases = [
-        (json!(["one-line-key\n"]), "", rest),
+        // Taken back with Ctrl-U and with Backspace, also a letter of more than one byte.
+        (
+            json!(["TOPSECRET\u{15}one-line-keZé\u{7f}\u{7f}y\n"]),
+            "",
+            rest,
+        ),
         (json!(["-----BEGIN KEY-----\nTOPSECRET\n", "END"]), "", rest),
         (json!(["first-line\nTOPSECRET"]), "", rest),
         (json!(["first-line\nTOPSECRET"]), "< /dev/tty", rest),
@@ -384,6 +390,22 @@ print(out.decode())
     assert!(!shown.contains("TOPSECRET") && !shown.contains("one-line-key"));
     assert!(!shown.contains("-echo"), "{shown}");
     assert_eq!(holding(&home.join("config"), "one-line-key"), ["A_KEY"]);
+    // One that is longer than a line of a terminal is kept whole. Before it, a letter of
+    // more than one byte is taken back at once.
+    let whole = "0123456789".repeat(700);
+    for (long, kept) in [(whole.clone(), true), ("y".repeat(20_000), false)] {
+        let mut run = Command::new("python3");
+        run.args(["-c", script, env!("CARGO_BIN_EXE_spool")])
+            .args([&json!([format!("é\u{7f}{long}\n")]).to_string(), "", echo])
+            .env("XDG_CONFIG_HOME", home.join("config"));
+        let shown = text(run.output().unwrap());
+        assert!(shown.contains("16 KB") != kept, "{shown}");
+        assert!(
+            !shown.contains("-echo") && !shown.contains("0123"),
+            "{shown}"
+        );
+        assert_eq!(holding(&home.join("config"), &whole), ["A_KEY"]);
+    }
     // A long one is refused as well, because a part of a key is of no use.
     let long = feed(
         spool(home, &["vault", "set", "A_KEY", "--open"]),

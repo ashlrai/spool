@@ -734,24 +734,25 @@ pub(crate) fn hidden(what: &str) -> Result<String> {
     if std::io::stdin().is_terminal() {
         terminal::hide();
         eprint!("Paste the {what}, then press Return: ");
-        let read = std::io::stdin().read_line(&mut secret);
+        let read = terminal::line();
         let more = terminal::more();
         terminal::show();
         eprintln!();
-        read?;
+        let (line, after) = read?;
         ensure!(
-            !more,
+            !more && !after,
             "that was more than one line, so nothing was kept. Put it in a file and add < FILE to the command"
         );
+        secret = line;
     } else {
         std::io::stdin()
             .take(MOST + 1)
             .read_to_string(&mut secret)?;
-        ensure!(
-            secret.len() as u64 <= MOST,
-            "expected at most 16 KB on stdin"
-        );
     }
+    ensure!(
+        secret.len() as u64 <= MOST,
+        "expected at most 16 KB, so nothing was kept"
+    );
     // The desktop app sends a JSON string. A person pastes the key itself.
     Ok(serde_json::from_str(&secret).unwrap_or_else(|_| secret.trim().to_owned()))
 }
