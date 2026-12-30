@@ -272,6 +272,7 @@ function AwakeChip({awake}:{awake?:Awake}){
 /** Same phrases as `src/flow/places.rs`, in sentence case. */
 const idleSays={
   no_job:'No job was waiting',
+  open_issue:'No job was waiting, but open issues with the loop\'s label were there',
   no_fitting_job:'No waiting job may go there',
   limit:'Its allowance is used up',
   off:'Turned off',
@@ -299,6 +300,10 @@ function canTake(s:Snapshot,id:string){
 }
 /** Why this place is idle, or nothing while it works. */
 function idleWhy(s:Snapshot,id:string,w:Worker):string|null{
+  if(s.idle_why){
+    const key=s.idle_why[id]
+    return key&&Object.hasOwn(idleSays,key)?idleSays[key as IdleWhy]:null
+  }
   if(jobsOf(s,id).length)return null
   if(s.queue.paused)return idleSays.paused
   const waiting=s.queue.jobs.some(j=>waits.includes(j.status))
@@ -312,13 +317,14 @@ function idleWhy(s:Snapshot,id:string,w:Worker):string|null{
 function IdlePlaces({app}:{app:App}){
   const s=app.snapshot
   if(!s)return null
-  const rows=[
+  const rows=(s.idle_why?Object.entries(s.idle_why).flatMap(([id,key])=>
+    Object.hasOwn(idleSays,key)?[{id,why:idleSays[key as IdleWhy]}]:[]):[
     ...Object.entries(s.workers).flatMap(([id,w])=>{
       const why=idleWhy(s,id,w)
       return why?[{id,why}]:[]
     }),
     ...Object.keys(s.disabled_workers).map(id=>({id,why:idleSays.off})),
-  ].sort((a,b)=>workerName(a.id).localeCompare(workerName(b.id)))
+  ]).sort((a,b)=>workerName(a.id).localeCompare(workerName(b.id)))
   if(!rows.length)return null
   return <section aria-label="Idle places"><div className="sectionHead"><h2>Idle places</h2></div>
     <ul className="idleList">{rows.map(({id,why})=><li key={id}><WorkerLabel id={id}/><span>Idle</span><span className="idleWhy">{why}</span></li>)}</ul></section>

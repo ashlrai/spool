@@ -146,6 +146,31 @@ fn a_place_that_is_idle_while_an_issue_is_open_does_not_count_as_out_of_work() {
 }
 
 #[test]
+fn status_carries_open_issue_when_labeled_issues_wait_and_no_job_is_waiting() {
+    let factory = Factory::new();
+    let issue = |status: &str| json!({"title":"","text":"","status":status});
+    let why = |statuses: &[&str]| {
+        let issues = statuses.iter().enumerate();
+        let issues = issues.map(|(n, status)| (n.to_string(), issue(status)));
+        let issues: serde_json::Map<_, _> = issues.collect();
+        factory.loop_is(&[], json!({"tracker":{"why":null,"issues":issues}}));
+        factory.status(&["status"])["idle_why"].clone()
+    };
+    let open = why(&["In line for a.", "A worker has to find its area first."]);
+    assert!(
+        open.as_object()
+            .unwrap()
+            .values()
+            .any(|reason| reason == "open_issue"),
+        "{open}"
+    );
+    let none = why(&["It is taken."]);
+    let reasons = none.as_object().unwrap();
+    assert!(!reasons.is_empty(), "{none}");
+    assert!(reasons.values().all(|reason| reason == "no_job"), "{none}");
+}
+
+#[test]
 fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
     let factory = Factory::new();
     // Something landed every other minute. Then one change failed a check, and 43

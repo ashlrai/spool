@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { expect, test, visit } from './app'
-import { demo } from './demo'
+import { calm, demo } from './demo'
 
 const idle=(page:Parameters<typeof visit>[0])=>page.getByRole('region',{name:'Idle places'})
 const shot=(page:Parameters<typeof visit>[0],name:string)=>process.env.SPOOL_TEST_SHOTS?
@@ -22,4 +22,14 @@ test('Live marks an idle place with why, and a working place without one',async(
     await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
     await shot(page,'live-idle-'+theme)
   }
+})
+
+test('Live says when no job was waiting but open issues with the loop label were there',async({page})=>{
+  await demo(page,{snapshot:{...calm.snapshot,idle_why:{grok:'open_issue'},
+    queue:{...calm.snapshot.queue,jobs:[],away:[],counts:{},consumer_active:false}}})
+  await visit(page,'Live')
+  const row=idle(page).getByRole('listitem').filter({hasText:'Grok 4.7'})
+  await expect(row).toHaveCount(1)
+  await expect(row).toContainText('Idle')
+  await expect(row).toContainText('No job was waiting, but open issues with the loop\'s label were there')
 })
