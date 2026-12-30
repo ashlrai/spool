@@ -54,7 +54,8 @@ This sends registry dependency names and exact locked versions to [OSV](https://
 It supports npm lockfiles (versions 2 and 3), pnpm lockfiles (`pnpm-lock.yaml`,
 version 9, which pnpm 9 and newer write), Bundler lockfiles (`Gemfile.lock`
 or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), uv
-lockfiles (`uv.lock`, version 1), Pipenv lockfiles (`Pipfile.lock`, spec 6), the exact
+lockfiles (`uv.lock`, version 1), Poetry lockfiles (`poetry.lock`, version 2), Pipenv
+lockfiles (`Pipfile.lock`, spec 6), the exact
 versions in a requirements file, and Go module files (`go.mod` and `go.sum`).
 It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
@@ -237,7 +238,7 @@ spool news repair path/to/project --ecosystem pypi example-package GHSA-xxxx-yyy
 spool news repair path/to/project --ecosystem pypi --all
 ```
 
-Use Git on Linux or macOS, uv, Pipenv or pip, and pytest in the project's
+Use Git on Linux or macOS, uv, Poetry, Pipenv or pip, and pytest in the project's
 dependencies. Run this only if you trust the project's tests.
 
 **uv:** With a committed `uv.lock`, Spool checks every package in it that comes from
@@ -253,6 +254,13 @@ version or brings in another vulnerable one. It runs `uv run --locked python -m 
 with the extras and groups that hold pytest or the repaired package, and for a
 workspace with `--all-packages`. After 25 minutes no other repair starts, and what is
 left says `not_tried`.
+
+**Poetry:** With a committed `poetry.lock` of Poetry 1.3 or newer, Spool does the same with
+your own Poetry. A range in `pyproject.toml` that leaves the fix out moves if it has one of
+the forms `^1.0`, `~1.0`, `~=1.0` or an exact version. It runs `poetry run python -m pytest`
+in an environment of its own, with the groups that `poetry install` takes by itself. Use the
+Poetry that wrote the lockfile: version 2 writes all of it anew after version 1, and then
+Spool refuses the repair.
 
 **Pipenv:** With committed `Pipfile` and `Pipfile.lock` files, Spool repairs
 exact direct PyPI requirements written as strings, such as
