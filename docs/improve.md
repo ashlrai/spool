@@ -210,7 +210,8 @@ separate pull request, add:
 Name the target branch on `origin` and run from a commit that is on it. Others may
 merge while the repairs are tested, as long as they leave the same files alone. Sign in
 to GitHub with `gh` before running the command. Each pull request lists the
-advisories, the fixed version, the test result, and the static import evidence.
+advisories, the fixed version, the other packages that change with it, the test
+result, and the static import evidence.
 Package import evidence does not prove that the vulnerable code runs.
 Each affected pin has a stable branch on GitHub, so testing against a
 newer commit does not reopen or replace its pull request. If a merge leaves an open
@@ -232,9 +233,10 @@ Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
-For a Pipenv project, use `"pypi_repairs": "dependencies"` with an
-area that allows both `Pipfile` and `Pipfile.lock`. Add
-`"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
+For a Python project, use `"pypi_repairs": "dependencies"` with an
+area that allows both `pyproject.toml` and `uv.lock`, both `Pipfile` and
+`Pipfile.lock`, or `requirements.txt`. Add
+`"pypi_repair_prs": "main"` to open PRs. They record the passing test run
 and the static import evidence, including whether the module name is a guess.
 
 For a Bundler project, use `"rubygems_repairs": "dependencies"`

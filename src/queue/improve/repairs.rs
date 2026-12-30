@@ -6,6 +6,9 @@ const GO_FILES: &[&str] = &["go.mod", "go.sum"];
 const CARGO_FILES: &[&str] = &["Cargo.lock", "Cargo.toml"];
 const PYPI_FILES: &[&str] = &["Pipfile", "Pipfile.lock"];
 const RUBYGEMS_FILES: &[&str] = &["Gemfile", "Gemfile.lock"];
+/// Python projects of uv, which `spool news repair --ecosystem pypi` takes as well as those of Pipenv.
+const UV_FILES: &[&str] = &["pyproject.toml", "uv.lock"];
+const PIP_FILE: &str = "requirements.txt";
 const ECOSYSTEMS: [Ecosystem; 5] = [
     Ecosystem::Npm,
     Ecosystem::Go,
@@ -62,16 +65,25 @@ impl Ecosystem {
 
     /// The folders of the projects whose two files this area may change, "" for the root.
     fn projects(self, area: &Area) -> Vec<String> {
-        let [one, other] = *self.files() else {
-            unreachable!("an ecosystem has two files")
-        };
         let folder = |file: &String| {
-            let folder = file.strip_suffix(one)?;
-            let whole = folder.is_empty() || folder.ends_with('/');
-            (whole && area.files.contains(&format!("{folder}{other}")))
-                .then(|| folder.trim_end_matches('/').to_owned())
+            let pair = |files: &[&str]| {
+                let folder = file.strip_suffix(files[0])?;
+                let whole = folder.is_empty() || folder.ends_with('/');
+                (whole && area.files.contains(&format!("{folder}{}", files[1])))
+                    .then(|| folder.trim_end_matches('/').to_owned())
+            };
+            let python = matches!(self, Self::Pypi);
+            pair(self.files())
+                .or_else(|| python.then(|| pair(UV_FILES))?)
+                .or_else(|| python.then(|| pair(&[PIP_FILE, PIP_FILE]))?)
         };
-        area.files.iter().filter_map(folder).collect()
+        let mut folders = Vec::new();
+        for folder in area.files.iter().filter_map(folder) {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
     }
 
     /// With the names of the files as they are in the folder of the project.
@@ -80,6 +92,7 @@ impl Ecosystem {
         match self {
             Self::Npm => files.retain(|file| !file.ends_with("/package.json")),
             Self::Cargo => files.retain(|file| !file.ends_with("/Cargo.toml")),
+            Self::Pypi => files.retain(|file| !file.ends_with("/pyproject.toml")),
             _ => (),
         }
         // Where its range allows the fixed version, only the lock changes.
@@ -88,9 +101,10 @@ impl Ecosystem {
             Self::Cargo => "Cargo.lock",
             Self::Rubygems => "Gemfile.lock",
             Self::Go => "go.mod",
-            _ => return files == self.files(),
+            Self::Pypi => "uv.lock",
         };
-        files == self.files() || files == [alone]
+        let python = matches!(self, Self::Pypi) && (files == UV_FILES || files == [PIP_FILE]);
+        files == self.files() || files == [alone] || python
     }
 
     fn test(self) -> &'static str {
@@ -115,9 +129,13 @@ pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
             let files = ecosystem.files();
             ensure!(
                 !ecosystem.projects(area).is_empty(),
-                "{name} repair area {id} must allow {} and {}",
+                "{name} repair area {id} must allow {} and {}{}",
                 files[0],
-                files[1]
+                files[1],
+                match ecosystem {
+                    Ecosystem::Pypi => ", or pyproject.toml and uv.lock, or requirements.txt",
+                    _ => "",
+                }
             );
         }
         if let Some(into) = target {
@@ -405,7 +423,9 @@ fn proposal(
             .as_str()
             .with_context(|| format!("missing {name} repair {key}"))
     };
-    let (package, version, fixed) = (field("package")?, field("version")?, field("fixed")?);
+    let (package, version) = (field("package")?, field("version")?);
+    // An update of the packages that ask for it can leave it out.
+    let fixed = repair["fixed"].as_str();
     let patch = field("patch")?;
     // The same package can be in two projects of one repository.
     let package_here = match folder {
@@ -429,7 +449,10 @@ fn proposal(
         "" => String::new(),
         folder => format!(" in {folder}"),
     };
-    let title = format!("Repair {name} {package} from {version} to {fixed}{place}");
+    let title = match fixed {
+        Some(fixed) => format!("Repair {name} {package} from {version} to {fixed}{place}"),
+        None => format!("Update what brings {name} {package} {version}{place}"),
+    };
     let change = (patch.as_bytes().to_vec(), title.clone());
     let commit = tree
         .stack(base, &[change], false)?
@@ -505,13 +528,18 @@ fn proposal(
                 askers.join(", ")
             )
         };
+        let others = others(&repair["also_changed"]);
+        let fix = match fixed {
+            Some(fixed) => format!("Fixed version: `{fixed}` (was `{version}`)."),
+            None => format!("Nothing needs `{package}` any more (was `{version}`)."),
+        };
         let newer = repair["go_version_upgrade"]["to"]
             .as_str()
             .map_or(String::new(), |go| {
                 format!("\n\nThe fixed version needs Go {go}, so `go.mod` asks for that now.")
             });
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
+            "OSV advisories: {}\n\n{fix}{brought}{others}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
@@ -540,6 +568,34 @@ fn proposal(
         }
     }
     Ok(row)
+}
+
+/// What else a repair changes, since whoever reads a pull request does not read a lockfile.
+fn others(rows: &Value) -> String {
+    let rows = rows.as_array().map_or(&[][..], Vec::as_slice);
+    let versions = |row: &Value| {
+        let all = row.as_array().into_iter().flatten();
+        all.filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+    };
+    let mut told: Vec<_> = rows
+        .iter()
+        .take(8)
+        .map(|row| {
+            let name = row["package"].as_str().unwrap_or_default();
+            match (versions(&row["from"]), versions(&row["to"])) {
+                (_, to) if to.is_empty() => format!("`{name}` goes"),
+                (from, to) if from.is_empty() => format!("`{name}` {to} comes"),
+                (from, to) => format!("`{name}` {from} to {to}"),
+            }
+        })
+        .collect();
+    if rows.len() > told.len() {
+        told.push(format!("{} more", rows.len() - told.len()));
+    }
+    match told.is_empty() {
+        true => String::new(),
+        false => format!("\n\nIt also changes others: {}.", told.join(", ")),
+    }
 }
 
 #[cfg(test)]
@@ -673,6 +729,8 @@ esac
                 {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0,
                  "reached":"imported","reachability_location":{"file":"src/main.js","line":7},"reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,"brought_by":["c@2.0.0"],
+                 "also_changed":[{"package":"d","from":["1.0.0"],"to":["1.2.0"]},{"package":"e","from":[],"to":["0.3.0"]},
+                    {"package":"f","from":["4.1.0"],"to":[]}],
                  "reached":"imported","reachability_location":{"file":"src/types.ts","line":4},"reachability_type_reference":true,
                  "reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tests_failed","package":"c"}
@@ -727,6 +785,8 @@ esac
             }
             let brought = body.contains("does not name it. It comes with `c@2.0.0`.");
             assert_eq!(brought, advisory == "OSV-b", "{body}");
+            let others = "It also changes others: `d` 1.0.0 to 1.2.0, `e` 0.3.0 comes, `f` goes.";
+            assert_eq!(body.contains(others), advisory == "OSV-b", "{body}");
         }
         assert_eq!(prepare(&program, scan)?["opened"], 0);
         assert_eq!(branch_count()?, 2);
@@ -777,11 +837,20 @@ esac
         let mixed = prepare(&program, |repo| {
             let mut report = against_other(repo)?;
             report["repairs"][0]["patch"] = json!("not a Git patch");
+            // The newest version of what brought this one does without it.
+            report["repairs"][1]["fixed"] = Value::Null;
             Ok(report)
         })?;
         assert_eq!(mixed["proposals"][0]["status"], "failed");
         assert_eq!(mixed["proposals"][0]["package"], "a");
         assert_eq!(mixed["opened"], 1);
+        let branch = &mixed["proposals"][1]["delivery"]["branch"];
+        let (_, id) = branch.as_str().unwrap().rsplit_once('/').unwrap();
+        let body = fs::read_to_string(root.join(format!("mixed.{id}.body")))?;
+        assert!(
+            body.contains("Nothing needs `b` any more (was `1.0.0`)."),
+            "{body}"
+        );
         assert_eq!(mixed["status"], "error");
         assert_eq!(branch_count()?, 5);
 
@@ -1315,6 +1384,37 @@ esac
     }
 
     #[test]
+    fn python_projects_of_uv_pipenv_and_pip_are_all_found() -> Result<()> {
+        let area: Area = serde_json::from_value(json!({
+            "id":"deps","files":["Pipfile","Pipfile.lock","requirements.txt","api/pyproject.toml","api/uv.lock",
+                "web/pyproject.toml","old/requirements.txt","old/more-requirements.txt"],
+            "tests":["test.py"],"test":["pytest"]
+        }))?;
+        assert_eq!(Ecosystem::Pypi.projects(&area), ["", "api", "old"]);
+        assert!(Ecosystem::Rubygems.projects(&area).is_empty());
+        let accepts = |files: &[&str]| {
+            Ecosystem::Pypi.accepts(files.iter().map(|&file| file.to_owned()).collect())
+        };
+        for files in [
+            &["Pipfile", "Pipfile.lock"][..],
+            &["uv.lock"],
+            &["pyproject.toml", "uv.lock"],
+            &["packages/one/pyproject.toml", "uv.lock"],
+            &["requirements.txt"],
+        ] {
+            assert!(accepts(files), "{files:?}");
+        }
+        for files in [
+            &["Pipfile.lock"][..],
+            &["pyproject.toml"],
+            &["app.py", "uv.lock"],
+        ] {
+            assert!(!accepts(files), "{files:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn each_folder_with_a_project_that_the_area_names_gets_its_own_repairs() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
@@ -1529,5 +1629,14 @@ esac
         try_repair(&git(&["rev-parse", "HEAD"])?, "1.0.1")?;
         assert_eq!(refs()?.lines().count(), 4);
         Ok(())
+    }
+
+    #[test]
+    fn a_long_list_of_other_packages_is_cut_short() {
+        let row = |at| json!({"package":format!("p{at}"),"from":["1.0.0"],"to":["1.0.1"]});
+        let text = others(&(0..11).map(row).collect());
+        assert!(text.contains("`p7` 1.0.0 to 1.0.1, 3 more."), "{text}");
+        assert!(!text.contains("p8"), "{text}");
+        assert_eq!(others(&Value::Null), "");
     }
 }
