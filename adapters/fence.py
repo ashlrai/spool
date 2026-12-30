@@ -298,7 +298,21 @@ class Call:
             text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end."
             text += " Write long output to a file and read that file in parts."
         kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept).decode(errors="replace")
-        return {"content": [{"type": "text", "text": text + "\n" + kept}], "isError": late or code != 0}
+        # A carriage return moves to the start of the line and overwrites only as far as the new text reaches.
+        shown = []
+        for line in kept.split("\n"):
+            body = line.rstrip("\r")
+            if "\r" in body:
+                visible = ""
+                for part in body.split("\r"):
+                    if part:
+                        visible = part + visible[len(part):]
+                line = visible + line[len(body):]
+            shown.append(line)
+        shown = "\n".join(shown)
+        if len(shown) < len(kept):
+            text += f" Without {len(kept) - len(shown)} overwritten characters. To read those, pipe the output through tr '\\r' '\\n'."
+        return {"content": [{"type": "text", "text": text + "\n" + shown}], "isError": late or code != 0}
 
 
 def serve(folders, room):

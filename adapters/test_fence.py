@@ -716,6 +716,18 @@ class CommandTests(unittest.TestCase):
         self.assertIn("what follows is the end", text)
         self.assertIn("write long output to a file and read that file in parts", text.lower())
 
+    def test_carriage_return_keeps_the_unoverwritten_suffix_of_a_line(self):
+        for said, shown, left in (
+            (b"abcdef\rxy\n", "xycdef\n", 3),
+            (b"abcdef\rxy\r1234", "1234ef", 8),
+            (b"start\r\nabcdef\rxy\r\nend\n", "start\r\nxycdef\r\nend\n", 3),
+        ):
+            call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)])
+            with self.subTest(said=said), patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
+                text = fence.Call.result(call)["content"][0]["text"]
+                self.assertEqual(text.partition("\n")[2], shown)
+                self.assertIn(f"Without {left} overwritten characters.", text)
+
     def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
         reads = 0
 
