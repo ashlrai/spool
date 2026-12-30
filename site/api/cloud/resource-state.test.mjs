@@ -55,7 +55,9 @@ test('resources are sorted, never seen is unknown, factories list only the calle
   const byId = Object.fromEntries(body.resources.map(row => [row.id, row]))
   assert.equal(byId.gr_plan_a.remaining, 0)
   assert.equal(byId.gr_plan_b.remaining, 'unknown')
-  assert.deepEqual(body.factories, [{factory_id: 'fac_mine', lease_epoch: 3, has_checkpoint: true}])
+  assert.equal(byId.gr_computer.remaining, 'unknown')
+  assert.deepEqual(body.factories, [{factory_id: 'fac_mine', lease_epoch: 3, has_checkpoint: true,
+    failover: {ready: false, reasons: ['plan_without_failover']}}])
 })
 
 test('a fresh last_seen is answered, an old one is silent', async () => {

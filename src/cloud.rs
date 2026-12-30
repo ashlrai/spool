@@ -55,9 +55,12 @@ enum Action {
 pub(crate) struct Lease {
     url: String,
     token: String,
-    factory: String,
+    pub factory: String,
     /// Which of the two this computer is.
     pub host: String,
+    /// It is asked through the site, by an account that is signed in.
+    #[serde(skip)]
+    pub site: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -326,6 +329,7 @@ fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Va
         token,
         factory,
         host,
+        site: false,
     };
     // Better to hear now that it is out of reach than from the service later.
     let book = lease.ask(&json!({"op": "status"}))?;
@@ -351,36 +355,44 @@ fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Va
 }
 
 impl Lease {
-    /// What was kept for this factory, or what the variables say.
+    /// What the variables say, or what was kept for this factory. Without either, an account
+    /// that is signed in has a lease at the site.
     pub(crate) fn load(state: &Path) -> Result<Option<Self>> {
-        let Some(url) = env::var("SPOOL_LEASE_URL")
-            .ok()
-            .filter(|url| !url.is_empty())
-        else {
-            // Without a home folder nothing was kept.
-            let Ok(path) = lease_path(state) else {
-                return Ok(None);
-            };
-            return match fs::read(path) {
-                Ok(raw) => serde_json::from_slice(&raw)
-                    .context("what is kept about the cloud lease is unreadable")
-                    .map(Some),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(err) => Err(err.into()),
-            };
+        let url = env::var("SPOOL_LEASE_URL").unwrap_or_default();
+        let direct = !url.is_empty();
+        // Without a home folder nothing was kept.
+        if !direct && let Ok(path) = lease_path(state) {
+            match fs::read(path) {
+                Ok(raw) => {
+                    return serde_json::from_slice(&raw)
+                        .context("what is kept about the cloud lease is unreadable")
+                        .map(Some);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let mut saved = match load() {
+            Err(_) if !direct => return Ok(None),
+            saved => saved?,
         };
-        let token = env::var("SPOOL_LEASE_TOKEN")
-            .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
-        let mut saved = load()?;
         if saved.factory_id.is_empty() {
             factory_id(&mut saved)?;
             keep(&saved)?;
         }
+        let (url, token) = if direct {
+            let token = env::var("SPOOL_LEASE_TOKEN")
+                .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
+            (url, token)
+        } else {
+            (origin(), saved.token)
+        };
         Ok(Some(Self {
             url,
             token,
             factory: saved.factory_id,
             host: HOSTS[0].into(),
+            site: !direct,
         }))
     }
 
@@ -397,11 +409,14 @@ pub(crate) struct Line(Option<(Child, BufReader<ChildStdout>)>);
 
 impl Line {
     pub(crate) fn ask(&mut self, lease: &Lease, action: &Value) -> Result<Value> {
-        let url = format!(
-            "{}/lease/{}",
-            lease.url.trim_end_matches('/'),
-            lease.factory
-        );
+        let base = lease.url.trim_end_matches('/');
+        let mut action = action.clone();
+        let url = if lease.site {
+            action["factory_id"] = json!(lease.factory);
+            format!("{base}/api/cloud/writer")
+        } else {
+            format!("{base}/lease/{}", lease.factory)
+        };
         let raw = if url.starts_with("https://") {
             let asked = json!({"url": url, "token": lease.token, "body": action});
             let said = self.pass(&asked);
@@ -410,7 +425,7 @@ impl Line {
             }
             said?
         } else {
-            http("POST", &url, Some(&lease.token), Some(action))?
+            http("POST", &url, Some(&lease.token), Some(&action))?
         };
         let value: Value =
             serde_json::from_str(&raw).context("the cloud lease did not answer with JSON")?;
@@ -419,9 +434,16 @@ impl Line {
             "the cloud lease reply must not print the lease token"
         );
         match value.get("error").and_then(Value::as_str) {
+            Some("signed_out") if lease.site => {
+                bail!("nobody is signed in any more. Sign in again with spool cloud login")
+            }
             Some("signed_out") => bail!("the cloud lease does not take this token"),
+            Some("unavailable") => bail!("the cloud has no lease now"),
+            Some("lease_timeout") => bail!("the cloud lease did not answer"),
+            Some("unlinked") => bail!("this factory is not linked yet. Say spool cloud link"),
             Some(error) => bail!("{error}"),
-            None => Ok(value),
+            None if value.is_object() => Ok(value),
+            None => bail!("the cloud lease gave a broken answer"),
         }
     }
 
@@ -491,8 +513,7 @@ for asked in sys.stdin:
     print(json.dumps(ask(json.loads(asked))), flush=True)
 "#;
 
-/// Post one lease action to the Cloudflare Worker, if this computer shares a lease.
-/// The device token is not used here, and the token of the lease is never printed.
+/// One question to the lease in the cloud, if this computer has one. No token is ever printed.
 pub fn post_lease(state: &Path, action: Value) -> Result<Option<Value>> {
     let lease = Lease::load(state)?;
     lease.map(|lease| lease.ask(&action)).transpose()

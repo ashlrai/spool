@@ -158,6 +158,16 @@ fn serve(seen: Arc<Mutex<Vec<Value>>>) -> String {
                 )
             } else if text.starts_with("POST /api/cloud/link") {
                 (200, json!({"linked": true}))
+            } else if text.starts_with("POST /api/cloud/writer") {
+                if text.contains(&format!("Bearer {TOKEN}")) {
+                    (
+                        200,
+                        json!({"holder": "laptop", "epoch": 1, "checkpoint": false, "at": 100,
+                            "last_beat": 100, "other": 0, "stored": true}),
+                    )
+                } else {
+                    (401, json!({"error": "signed_out"}))
+                }
             } else {
                 (
                     200,
@@ -407,5 +417,72 @@ fn a_laptop_beat_reaches_the_cloud_lease_and_hides_the_token() {
             .iter()
             .any(|body| body["op"] == "beat" && body["host"] == "laptop"),
         "{bodies:?}"
+    );
+}
+
+#[test]
+fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() {
+    let factory = Factory::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let url = serve(seen.clone());
+    let login = login_after_confirm(&factory, &url, Some(COOKIE));
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let pool = factory.dir.path().join("pool.json");
+    let state = factory.dir.path().join(".spool");
+    fs::create_dir_all(state.join("queue")).unwrap();
+    let book = json!({
+        "version": 1,
+        "program": SPOOL,
+        "commands": {
+            "usage": {
+                "args": ["usage", "--watch", "60"],
+                "seconds": 0,
+                "folder": factory.dir.path(),
+                "pool": pool,
+                "turn": 1
+            }
+        }
+    });
+    fs::write(state.join("service.json"), book.to_string()).unwrap();
+    let mut service = Command::new(SPOOL)
+        .arg("--pool")
+        .arg(&pool)
+        .args(["service", "run"])
+        .env("SPOOL_CLOUD_URL", &url)
+        .env_remove("SPOOL_LEASE_URL")
+        .env_remove("SPOOL_LEASE_TOKEN")
+        .env("XDG_CONFIG_HOME", factory.home.path())
+        .env("HOME", factory.home.path())
+        .current_dir(factory.dir.path())
+        .spawn()
+        .unwrap();
+    let mut beat = false;
+    for _ in 0..40 {
+        let rows = seen.lock().unwrap();
+        if rows
+            .iter()
+            .any(|body| body["op"] == "beat" && body["host"] == "laptop")
+            && rows.iter().any(|body| {
+                let records = body["records"].as_object();
+                body["op"] == "save_checkpoint"
+                    && body["factory_id"].is_string()
+                    && records.is_some_and(|records| records.contains_key("head"))
+            })
+        {
+            beat = true;
+            break;
+        }
+        drop(rows);
+        thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let _ = service.kill();
+    let _ = service.wait();
+    assert!(
+        beat,
+        "a signed-in service never beat the cloud lease or stored the checkpoint"
     );
 }

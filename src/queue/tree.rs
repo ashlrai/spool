@@ -720,7 +720,7 @@ impl Tree {
             let alone = own.clone().count() == 1;
             let failed = self.look(tip, until)?;
             for (id, said) in failed {
-                let (commit, why) = match self.pointed(&said, tip, own.clone())? {
+                let (commit, why) = match self.pointed(&said, tip, base, own.clone())? {
                     Some(commit) => (commit, "failed with it"),
                     // A regression can name only the older test that caught it.
                     // An ordering commit can break the check on its own.
@@ -878,33 +878,72 @@ impl Tree {
         Ok(tree.git(&args, &[])?.stdout)
     }
 
+    /// The newest first-parent ancestor of `tip` whose tree is already `base`.
+    /// After a landing that rewrote commit ids, that is the last delivered work.
+    fn batch_base(&self, base: &str, tip: &str) -> Result<String> {
+        let Ok(want) = self.text(&["rev-parse", &format!("{base}^{{tree}}")]) else {
+            return Ok(base.to_owned());
+        };
+        let log = self.text(&["log", "--first-parent", "--format=%H %T", tip])?;
+        for line in log.lines() {
+            let Some((commit, tree)) = line.split_once(' ') else {
+                continue;
+            };
+            if tree == want {
+                return Ok(commit.to_owned());
+            }
+        }
+        Ok(base.to_owned())
+    }
+
     /// Which of these commits a log about the last one points at. It names a file
     /// of the change and shows words that this file did not have before, such as
     /// the name of its new test. Or it names a line that the change wrote, as a
-    /// compiler does.
+    /// compiler does. Only the batch after `base` is read, and only a short log
+    /// and a few files, so a long factory history cannot stall delivery.
     pub(super) fn pointed<'a>(
         &self,
         said: &str,
         tip: &str,
+        base: &str,
         made: impl Iterator<Item = &'a String>,
     ) -> Result<Option<&'a String>> {
+        const SAID: usize = 1400;
+        const FILES: usize = 32;
+        let mut said = said.to_owned();
+        if said.len() > SAID {
+            let mut end = SAID;
+            while !said.is_char_boundary(end) {
+                end -= 1;
+            }
+            said.truncate(end);
+        }
+        let base = self.batch_base(base, tip)?;
+        let range = format!("{base}..{tip}");
+        let batch: BTreeSet<_> = self
+            .text(&["rev-list", &range])?
+            .lines()
+            .map(str::to_owned)
+            .collect();
         let show = |commit: &str, file: &str| {
             let text = self.text(&["show", &format!("{commit}:{file}")]);
             text.unwrap_or_default()
         };
-        let shown = words(said);
-        let made: Vec<_> = made.collect();
+        let shown = words(&said);
+        let made: Vec<_> = made.filter(|change| batch.contains(*change)).collect();
         let (mut best, mut named) = ((0, None), BTreeSet::new());
         for &change in &made {
             let mut new = 0;
             let files = self.files(change)?.into_iter();
-            for file in files.filter(|file| mentions(said, file)) {
-                let file = &file;
-                let (old, now) = (show(&format!("{change}^"), file), show(change, file));
+            for file in files.filter(|file| mentions(&said, file)) {
+                if named.len() >= FILES && !named.contains(&file) {
+                    continue;
+                }
+                let (old, now) = (show(&format!("{change}^"), &file), show(change, &file));
                 let (old, now) = (words(&old), words(&now));
                 let own = shown.intersection(&now).filter(|w| !old.contains(*w));
                 new += own.count();
-                named.insert(file.clone());
+                named.insert(file);
             }
             if new > best.0 {
                 best = (new, Some(change));
@@ -914,6 +953,7 @@ impl Tree {
             return Ok(best.1);
         }
         let said = said.replace('\\', "/");
+        let since = format!("{base}..{tip}");
         for file in named {
             for (at, _) in said.match_indices(&file) {
                 let after = said[at + file.len()..].strip_prefix(':').unwrap_or("");
@@ -922,7 +962,7 @@ impl Tree {
                     continue;
                 };
                 let line = format!("-L{line},{line}");
-                let args = ["blame", "--porcelain", &line, tip, "--", &file];
+                let args = ["blame", "--porcelain", &line, &since, "--", &file];
                 // It can count the lines of another state, and have too few.
                 let by = self.text(&args).unwrap_or_default();
                 if let Some(change) = made.iter().find(|c| by.starts_with(c.as_str())) {

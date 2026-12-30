@@ -53,13 +53,13 @@ class Computer:
         (self.root / ".spool").mkdir()
         (self.root / ".spool/service.json").write_text(
             json.dumps({"version": 1, "program": SPOOL, "commands": {"queue": order}}))
-        self.supervisor = None
+        self.supervisor, self.more = None, {}
         test.addCleanup(self.off)
 
     def environment(self, **more):
         kept = {name: value for name, value in os.environ.items() if not name.startswith("SPOOL_")}
         return {**kept, "HOME": str(self.root / "home"), "XDG_CONFIG_HOME": str(self.root / "config"),
-                "SPOOL_TEST_TURNS": str(PACE), **more}
+                "SPOOL_TEST_TURNS": str(PACE), **self.more, **more}
 
     def spool(self, *args, **more):
         out = subprocess.run([SPOOL, "--pool", str(self.pool), "--json", *args], cwd=self.root,
@@ -222,6 +222,18 @@ class StandbyTests(unittest.TestCase):
         # Once the laptop shares its queue no more, both are on their own.
         self.assertFalse(laptop.spool("cloud", "standby", "--off")["shared"])
         self.assertEqual(list((laptop.root / "config/spool").glob("lease-*")), [])
+
+    def test_who_only_signed_in_waits_for_nobody(self):
+        alone = Computer(self)
+        alone.more = {"SPOOL_CLOUD_URL": self.url}
+        home = alone.root / "config/spool"
+        home.mkdir(parents=True)
+        (home / "cloud.json").write_text(json.dumps({"token": TOKEN, "factory_id": "alone"}))
+        # The stand-in is no site, so it has no answer to this. The network can be away, too.
+        alone.add("first")
+        alone.on()
+        self.until("the job", lambda: alone.jobs()["first"] == "verified")
+        self.assertTrue(alone.spool("service", "status")["turn"]["works"])
 
 
 if __name__ == "__main__":
