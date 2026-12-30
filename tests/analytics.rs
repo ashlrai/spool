@@ -1930,6 +1930,17 @@ fn enrollment_check_refuses_unsafe_or_aliased_draft_files() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn enrollment_check_takes_a_pool_that_begins_with_a_byte_order_mark() {
+    let fleet = Fleet::new();
+    let missing = fleet.analytics(&["--check-run-enrollment"]);
+    let pool = fleet.root.path().join("pool.json");
+    let text = fs::read_to_string(&pool).unwrap();
+    fs::write(&pool, format!("\u{feff}{text}")).unwrap();
+    assert_eq!(fleet.analytics(&["--check-run-enrollment"]), missing);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn enrollment_check_sanitizes_selected_pool_errors() {
     let fleet = Fleet::new();
     let pool = fleet.root.path().join("pool.json");

@@ -605,7 +605,7 @@ impl Snapshot {
         history: Option<(&str, &str)>,
         off: Option<&BTreeSet<String>>,
     ) -> Result<Self> {
-        let root = parent.join(&mission.root).canonicalize()?;
+        let root = mission.home(parent)?;
         mission.root = root.clone();
         let files = mission.snapshot(parent)?;
         if let Some((history, hint)) = history {

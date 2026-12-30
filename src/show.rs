@@ -108,21 +108,45 @@ pub fn seen(s: &str) -> usize {
 }
 
 pub fn wrapped(text: &str, width: usize) -> String {
+    broken(text, width, |line| last_column(line, width))
+}
+
+/// Where the last column of a line starts. None for a command to copy, which steps in by two.
+fn last_column(line: &str, width: usize) -> Option<usize> {
+    let start = line.len() - line.trim_start().len();
+    let row = &line.as_bytes()[start..];
+    let starts = |at: &usize| row[at - 2..*at] == *b"  " && row[*at] != b' ';
+    let mut columns = (2..row.len()).filter(starts);
+    let letters = |at: usize| seen(&line[..start + at]);
+    // Words need room, so a step as wide as the window is none.
+    let step = if start < width { start } else { 0 };
+    let Some(first) = columns.next() else {
+        return (start != 2).then_some(step);
+    };
+    // Below a column past the middle few words have room. So one before it counts, if
+    // there is one. People also put two spaces between sentences, and those are no columns.
+    let far = letters(first);
+    if far <= width / 2 {
+        let near = columns.map(letters).take_while(|at| *at <= width / 2);
+        return near.last().or(Some(far));
+    }
+    let before = line[..start + first].trim_end();
+    let sentence = before.ends_with(['.', '?', '!']) && !before.ends_with("...");
+    Some(if sentence || far >= width { step } else { far })
+}
+
+/// Each line goes on where `column` says, and one without that stays in one piece.
+fn broken(text: &str, width: usize, column: impl Fn(&str) -> Option<usize>) -> String {
     let mut out = String::new();
     for line in text.lines().map(str::trim_end) {
-        let start = line.len() - line.trim_start().len();
-        let column = match line[start..].rfind("  ") {
-            // These two are commands to copy.
-            _ if line[start..].starts_with("Next  ") => usize::MAX,
-            _ if line[start..].starts_with("Verify  ") => usize::MAX,
-            None if start == 2 => usize::MAX,
-            Some(gap) => seen(&line[..start + gap + 2]),
-            None => start,
-        };
+        let column = column(line).unwrap_or(usize::MAX);
         let mut used = 0;
         for (at, word) in line.split(' ').enumerate() {
-            if at > 0 && used > column && used + 1 + seen(word) > width {
-                write!(out, "\n{:column$}", "").unwrap();
+            // Between two spaces is no word, and it needs no line.
+            if !word.is_empty() && used > column && used + 1 + seen(word) > width {
+                out.truncate(out.trim_end_matches(' ').len());
+                out.push('\n');
+                out.extend(std::iter::repeat_n(' ', column));
                 used = column;
             } else if at > 0 {
                 out.push(' ');
@@ -407,8 +431,12 @@ struct Page {
 
 impl Page {
     fn line(&mut self, depth: usize, text: &str) {
+        self.put(depth, |width| wrapped(text, width));
+    }
+
+    fn put(&mut self, depth: usize, text: impl Fn(usize) -> String) {
         let indent = "  ".repeat(depth);
-        for text in wrapped(text, self.width.saturating_sub(indent.len())).lines() {
+        for text in text(self.width.saturating_sub(indent.len())).lines() {
             write!(self.out, "\n{}", format!("{indent}{text}").trim_end()).unwrap();
         }
     }
@@ -435,8 +463,13 @@ impl Page {
             }
         }
         let wide = facts.iter().map(|(name, _)| name.chars().count()).max();
+        let wide = wide.unwrap_or(0);
         for (name, value) in facts {
-            self.line(depth, &format!("{name:0$}  {value}", wide.unwrap_or(0)));
+            // These two are commands to copy. A value can have two spaces of its own.
+            let command = matches!(name.as_str(), "Next" | "Verify");
+            let column = (!command).then_some(wide + 2);
+            let fact = format!("{name:wide$}  {value}");
+            self.put(depth, |width| broken(&fact, width, |_| column));
         }
         let empty = parts.iter().filter(|(_, value)| nothing(value));
         let empty: Vec<_> = empty.map(|(name, _)| name.clone()).collect();
@@ -460,8 +493,8 @@ impl Page {
         }
     }
 
-    /// As many columns as fit, in the order of their names. What a cell cannot
-    /// hold goes below its row.
+    /// As many columns as fit, in the order of their names. The first one says which row
+    /// it is, so it is always there. What a cell cannot hold goes below its row.
     fn table(&mut self, rows: &[(&str, &Map<String, Value>)], depth: usize) {
         let shown = &rows[..rows.len().min(ROWS)];
         let mut keys: Vec<_> = shown.iter().flat_map(|row| fields(row.1)).collect();
@@ -496,11 +529,27 @@ impl Page {
         }
         columns.retain(|column| column[1..].iter().any(|cell| !cell.is_empty()));
         let mut room = self.width.saturating_sub(2 * depth);
+        let widest = |column: &[String]| {
+            let cells = column.iter().map(|cell| cell.chars().count());
+            cells.max().unwrap_or(0)
+        };
+        let most = room.saturating_sub(2);
+        if columns.first().is_some_and(|first| widest(first) > most) {
+            // Cut, it leaves the next one its room if that takes no more than half.
+            let next = columns.get(1).map_or(0, |next| widest(next) + 2);
+            let most = if next <= most / 2 { most - next } else { most };
+            for cell in &mut columns[0] {
+                if cell.chars().count() > most {
+                    let start = cell.chars().take(most.saturating_sub(1));
+                    *cell = start.chain(['…']).collect();
+                }
+            }
+        }
         let all = columns.len();
         let columns: Vec<_> = columns
             .into_iter()
             .filter_map(|column| {
-                let wide = column.iter().map(|cell| cell.chars().count()).max()?;
+                let wide = widest(&column);
                 room = room.checked_sub(wide + 2)?;
                 Some((wide, column))
             })
@@ -826,6 +875,78 @@ sentence that is long
 ";
         assert_eq!(wrapped(text, 26), expected);
         assert_eq!(wrapped(text, 80), text);
+    }
+
+    #[test]
+    fn two_spaces_after_a_sentence_are_no_column() {
+        let goal = "The report of the week leaves out the last day.  It should end with \
+                    Sunday, and count the hours up to midnight.  Keep every other number.";
+        let shown = page(&json!({"id": "fix", "goal": goal}), 60);
+        let expected = "\
+Id    fix
+Goal  The report of the week leaves out the last day.  It
+      should end with Sunday, and count the hours up to
+      midnight.  Keep every other number.";
+        assert_eq!(shown, expected);
+        // A break right after a sentence leaves no blank at either side of it.
+        assert_eq!(
+            wrapped("One two.  Three four.", 9),
+            "One two.\nThree\nfour.\n"
+        );
+        // The same in a text of several lines, also where the text itself steps in.
+        let lines = json!({"goal": format!("First.\n{goal}\n   {goal}")});
+        for line in page(&lines, 60).lines().skip(2) {
+            let words = line.trim_start();
+            let blanks = line.len() - words.len();
+            assert!(blanks <= 5 && line.len() <= 60, "{line:?}");
+            assert!(words.len() > 25 || words.ends_with("number."), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_past_the_middle_of_a_narrow_window_keeps_its_column() {
+        let row = "      --peer <ALIAS[@PORT]=MODEL>  Add a named SSH peer";
+        let shown = format!("{}\n{:35}peer\n", &row[..row.len() - 5], "");
+        assert_eq!(wrapped(row, 52), shown);
+        // One before the middle counts, and not what stands far behind it.
+        let row = "  queue  Add a job and see how each one of them ended  so far";
+        let shown = format!("{}\n{:9}so far\n", &row[..row.len() - 8], "");
+        assert_eq!(wrapped(row, 56), shown);
+    }
+
+    #[test]
+    fn a_line_as_long_as_a_goal_may_be_is_shown() {
+        let (word, blanks) = ("x".repeat(70_000), " ".repeat(70_000));
+        for start in ["", "  ", &blanks] {
+            let line = format!("{start}{word}  ab{}", " cd".repeat(500));
+            let shown = wrapped(&line, 80);
+            assert!(shown.split_whitespace().eq(line.split_whitespace()));
+            // What follows does not stand behind as many blanks again, line after line.
+            assert!(shown.len() < 150_000, "{}", shown.len());
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_still_says_which_row_is_which() {
+        let row = |id: &str| json!({"id": id, "status": "queued", "units": 0});
+        let jobs = json!({"jobs": [row("repair-the-clock-in-march"), row("tidy")]});
+        let shown = "
+Jobs
+  Id                Status
+  repair-the-cloc…  queued
+  tidy              queued
+
+1 more column with --json";
+        assert_eq!(page(&jobs, 28), shown.trim_start());
+        // A name that fits stays whole.
+        assert!(page(&jobs, 29).contains("  repair-the-clock-in-march\n"));
+        // No room for more than the name.
+        let shown = page(&jobs, 14);
+        assert!(shown.contains("\n  repair-th…\n  tidy\n"), "{shown}");
+        // The same for things that stand under their names.
+        let agents = json!({"agents": {"a-worker-with-a-long-name": {"state": "ready"}}});
+        let shown = page(&agents, 27);
+        assert!(shown.contains("\n  a-worker-with-a…  ready"), "{shown}");
     }
 
     #[test]
