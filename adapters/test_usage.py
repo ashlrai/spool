@@ -276,12 +276,22 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         expired = {"usedPercent": 37, "resetsAtMs": 1_700_000_060_000}
         for bad in (
             {"observedAtMs": 1_700_000_000_000, "window": expired},
-            {"observedAtMs": (int(time.time()) + 10) * 1000, "window": fresh},
+            {"observedAtMs": (int(time.time()) + 60) * 1000, "window": fresh},
             {"observedAtMs": 0, "window": fresh},
             {"observedAtMs": 999, "window": fresh},
             {"observedAtMs": -1000, "window": {"usedPercent": 37, "resetsAtMs": 0}},
         ):
             self.reject({"usage": bad}, *args)
+
+    def test_a_clock_that_is_a_few_seconds_off_costs_muse_no_reading(self):
+        for off in (-20, 20):
+            used = {"observedAtMs": (int(time.time()) + off) * 1000,
+                    "window": {"usedPercent": 37, "resetsAtMs": RESET * 1000}}
+            began = int(time.time())
+            said = json.loads(self.invoke({"usage": used}, "muse", "--map", "window=short").stdout)
+            # Whoever asked takes no reading from before that.
+            self.assertGreaterEqual(said["observed_at"], began)
+            self.assertLessEqual(said["observed_at"], int(time.time()))
 
     def test_error_snapshots_never_authorize_work(self):
         self.reject(

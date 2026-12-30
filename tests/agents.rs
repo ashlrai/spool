@@ -170,6 +170,33 @@ fn a_new_or_existing_factory_can_prepare_its_own_console_sign_in() {
 }
 
 #[test]
+fn a_console_that_joins_an_all_in_factory_goes_as_far_as_its_credit() {
+    let limits = |all_in: &str, own: Option<u64>| {
+        let desk = Desk::new(&[], &[]);
+        assert!(desk.spool(&format!("init new{all_in}")).0);
+        if let Some(own) = own {
+            let mut pool = desk.pool();
+            pool["groups"]["anthropic"]["limit"] = json!(own);
+            fs::write(desk.0.path().join("new/pool.json"), pool.to_string()).unwrap();
+        }
+        let (done, said) = desk.spool(&format!("--pool new/pool.json pool {CONSOLE}"));
+        assert!(done, "{said}");
+        let mut pool = desk.pool();
+        let calls = pool["groups"]["anthropic"].get("limit").cloned();
+        // Whoever has a limit of calls hears of it.
+        match &calls {
+            Some(calls) => assert!(said.contains(&format!("It stops after {calls} calls."))),
+            None => assert!(!said.contains("It stops after"), "{said}"),
+        }
+        (calls, pool["windows"]["anthropic-grant"]["limit"].take())
+    };
+    let all_in = " --all-in --connect claude --track claude-cli";
+    assert_eq!(limits(all_in, None), (None, json!(10_000)));
+    assert_eq!(limits(all_in, Some(3)).0, Some(json!(3)));
+    assert_eq!(limits("", None).0, Some(json!(5)));
+}
+
+#[test]
 fn an_existing_console_folder_is_never_claimed() {
     let desk = Desk::new(&[], &[]);
     desk.refuses("init new --connect claude-console", "--anthropic-model");
