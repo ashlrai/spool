@@ -201,6 +201,44 @@ fn what_is_over_counts_for_a_week_however_much_came_after_it() {
 }
 
 #[test]
+fn one_that_left_nothing_for_a_day_is_quiet_and_one_that_never_reported_is_not() {
+    let at = |kind: &str| json!({"kind":kind,"project":"acme/app"});
+    let place = Place::new(json!({
+        "dot":at("chatgpt-dot"),
+        "instinct":at("instinct"),
+        "fresh":at("other")
+    }));
+    let none = json!({"nodes":[]});
+    let all = place.look(&json!({
+        "pullRequests":{"nodes":[
+            pull(5, "dot/faster", "OPEN", 10 * MINUTE),
+            pull(8, "instinct/later", "MERGED", 2 * DAY)
+        ]},
+        "issues":none,
+        "b0":none,"b1":none,"b2":none
+    }));
+    // A sign within the day is still an active agent, not a quiet one.
+    assert_eq!(all["dot"]["state"], "working");
+    assert_ne!(all["dot"]["quiet"], true, "{}", all["dot"]);
+    // It left a branch two days ago, so it is quiet, with when it was last heard.
+    assert_eq!(all["instinct"]["quiet"], true, "{}", all["instinct"]);
+    assert!(
+        all["instinct"]["seen_at"].is_u64(),
+        "when it was last heard is said: {}",
+        all["instinct"]
+    );
+    // One that never left a sign is unseen, and is not called quiet.
+    assert_eq!(all["fresh"]["state"], "unseen");
+    assert_ne!(all["fresh"]["quiet"], true, "{}", all["fresh"]);
+    assert!(all["fresh"]["seen_at"].is_null());
+    // Listing them starts none of them and sends nothing.
+    assert!(
+        !place.root().join("scripts").exists(),
+        "nothing was sent to a quiet agent"
+    );
+}
+
+#[test]
 fn the_signs_of_one_never_count_for_another() {
     let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
     let seen = place.look(&json!({"pullRequests":{"nodes":[pull(5, "dot/a", "OPEN", MINUTE)]}}));

@@ -221,6 +221,11 @@ impl Seen {
             _ => "idle",
         }
     }
+
+    /// It left a sign once, and none for a day. One that never reported is not this.
+    fn quiet(&self, at: u64) -> bool {
+        self.last.as_ref().is_some_and(|sign| sign.at + DAY <= at)
+    }
 }
 
 /// The seconds of a time as GitHub writes it, such as 2026-01-02T08:00:00Z.
@@ -612,6 +617,7 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
             "mark":of.mark.as_ref().or(known.map(|k| &k.mark)),"state":seen.state(at),"seen_at":last.map(|l| l.at),"seen":last.map(|l| &l.what),
             "url":last.and_then(|l| l.url.as_ref()),"asks":last.and_then(|l| l.asks.as_ref()),
             "open":seen.open,"checked_at":seen.checked_at,"failed":seen.failed,
+            "quiet":seen.quiet(at).then_some(true),
             "activity":scope.as_ref().and_then(|(pool,state_sha)| local_activity(pool,state_sha,of,state,name,at)),
             "closed":(of.answers && seen.closed).then_some(true),
         });
