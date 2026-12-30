@@ -91,6 +91,7 @@ def refuse(status):
         raise QuotaError("Z.ai does not take this key. Copy the one under Plan Overview of your Personal Coding Plan.")
     if status == 429:
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
+    raise QuotaError(NO_READING)
 
 
 def fetch(connections=None):
@@ -109,9 +110,8 @@ def fetch(connections=None):
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
-        refuse(response.status)
         if response.status != 200:
-            raise QuotaError(NO_READING)
+            refuse(response.status)
         size = response.length
         if size is not None and size > MAX_BYTES:
             raise QuotaError("The quota response is too large.")
@@ -180,9 +180,8 @@ def limits(raw):
     if "code" in data:
         code = data["code"]
         require(type(code) is int)
-        refuse(code)
         if code not in (0, 200):
-            raise QuotaError(NO_READING)
+            refuse(code)
     if data.get("success") is False:
         raise QuotaError(NO_READING)
     if "error" in data:
