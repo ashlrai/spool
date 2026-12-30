@@ -314,7 +314,8 @@ spool queue revise empty-mean --id empty-mean-3 --pull 12
 The agent hears which checks failed on its newest commit, what a reviewer who still asks for
 changes says about the whole change, and each review comment that is still open, with the file
 and line. Only comments on files of the job count, and only owners, members and collaborators
-of the project are heard. `pull` in the answer says how many went along and how many did not.
+of the project are heard. A comment on a line that a later commit changed is left out, since it
+may be answered already. `pull` in the answer says how many went along and how many did not.
 Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
