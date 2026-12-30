@@ -1081,8 +1081,12 @@ def process_images(cwd):
             # ps can fail when every Node process has ended since the first scan.
             require(not any(alive(int(pid)) for pid in nodes), "process_state_unavailable")
         else:
+            @cache
+            def scripts(line):
+                return node_script(line.split()[1:], resolve)
+
             for line in raw.decode("utf-8", "replace").splitlines():
-                images.extend(node_script(line.split()[1:], resolve))
+                images.extend(scripts(line))
     return images
 
 

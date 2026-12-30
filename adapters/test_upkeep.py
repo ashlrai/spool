@@ -2259,13 +2259,15 @@ time.sleep(60)"""
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")
     def test_each_scan_resolves_a_shared_node_script_once(self):
         rows = "".join(f"{pid} node\n" for pid in range(100, 130)).encode()
-        args = b"node /nowhere/bin/gemini -p PRIVATE\n" * 30
+        args = b"node /nowhere/bin/gemini -p PRIVATE\nnode -r ./PRIVATE.js /nowhere/bin/gemini\n" * 15
         with (
             patch.multiple(u, PLATFORM="linux", PROC=self.root / "proc"),
             patch.object(u, "command", side_effect=[rows, args] * 2) as ps,
+            patch.object(u, "node_script", wraps=u.node_script) as parse,
         ):
             self.check_shared_node_script()
         self.assertEqual(ps.call_count, 4)
+        self.assertEqual(parse.call_count, 4)
 
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")
     def test_proc_resolves_a_shared_node_script_once_per_scan(self):
