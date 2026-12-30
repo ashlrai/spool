@@ -539,7 +539,7 @@ impl Queue<'_> {
         fs::create_dir_all(&self.dir)?;
         wait(&self.dir.join("edit.lock"))
     }
-    fn paused(&self) -> Result<bool> {
+    pub(crate) fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
     /// Why new jobs wait, and until when. An end time in the past is over, even

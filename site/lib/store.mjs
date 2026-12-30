@@ -1,12 +1,16 @@
 /** Account store. Production talks to Neon over HTTPS. Tests use memory. */
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const statements = ['../cloud/schema.sql', '../cloud/auth.sql'].flatMap(file =>
-  readFileSync(join(here, file), 'utf8').split(/;\s*(?:\n|$)/).map(part => part.replace(/--.*$/gm, '').trim()).filter(Boolean),
-)
+// Vercel gives a function only the files whose names it can read here. With a name that
+// a loop puts together, no function would start.
+const schema = [new URL('../cloud/schema.sql', import.meta.url), new URL('../cloud/auth.sql', import.meta.url)]
+
+/** Each statement with the table that it is about, in order. */
+function statements() {
+  return schema.flatMap(file => readFileSync(file, 'utf8').split(/;\s*(?:\n|$)/))
+    .map(part => part.replace(/--.*$/gm, '').trim()).filter(Boolean)
+    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1] }))
+}
 
 function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
@@ -94,7 +98,12 @@ function memory() {
     async saveInstallation(row) { installations.set(row.token_hash, row) },
     async installationByToken(hash) { return installations.get(hash) ?? null },
     async lease(userId, factoryId) { return leases.get(userId + ':' + factoryId) ?? null },
-    async saveLease(row) { leases.set(row.user_id + ':' + row.factory_id, row) },
+    async takeLease(row) {
+      const key = row.user_id + ':' + row.factory_id
+      if (leases.has(key) && row.epoch <= leases.get(key).epoch) return false
+      leases.set(key, row)
+      return true
+    },
     async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
     async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
   }
@@ -123,9 +132,15 @@ function neon(databaseUrl, fetcher) {
   const seconds = now => Math.floor(now / 1000)
   return {
     kind: 'neon',
+    /** Make the tables that are missing. A new process asks once, and most find them all. */
     async ready() {
-      ready ??= (async () => { for (const statement of statements) await query(statement) })()
-      await ready
+      ready ??= (async () => {
+        const rows = await query('SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()')
+        const there = new Set(rows.map(row => row.table_name))
+        for (const { text, table } of statements()) if (!there.has(table)) await query(text)
+      })()
+      // The next request tries again.
+      try { await ready } catch (error) { ready = undefined; throw error }
     },
     userByGithub: githubId => one('SELECT * FROM users WHERE github_id = $1', [githubId]),
     userById: id => one('SELECT * FROM users WHERE user_id = $1', [id]),
@@ -237,11 +252,16 @@ function neon(databaseUrl, fetcher) {
     ),
     installationByToken: hash => one('SELECT * FROM devices WHERE token_hash = $1', [hash]),
     lease: (userId, factoryId) => one('SELECT * FROM leases WHERE user_id = $1 AND factory_id = $2', [userId, factoryId]),
-    saveLease: row => query(
-      `INSERT INTO leases (user_id, factory_id, holder, epoch) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (user_id, factory_id) DO UPDATE SET holder = EXCLUDED.holder, epoch = EXCLUDED.epoch`,
-      [row.user_id, row.factory_id, row.holder, row.epoch],
-    ),
+    /** Whether this epoch is new. One statement, so of two that ask at once only one gets it. */
+    async takeLease(row) {
+      const rows = await query(
+        `INSERT INTO leases (user_id, factory_id, holder, epoch) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id, factory_id) DO UPDATE SET holder = EXCLUDED.holder, epoch = EXCLUDED.epoch
+         WHERE leases.epoch < EXCLUDED.epoch RETURNING epoch`,
+        [row.user_id, row.factory_id, row.holder, row.epoch],
+      )
+      return rows.length === 1
+    },
     beat: (userId, factoryId) => query(
       `INSERT INTO heartbeats (user_id, factory_id, beat_at) VALUES ($1, $2, $3)
        ON CONFLICT (user_id, factory_id) DO UPDATE SET beat_at = EXCLUDED.beat_at`,
@@ -255,11 +275,17 @@ function neon(databaseUrl, fetcher) {
   }
 }
 
+/** Each request opens the store. All of one process get the same, so it looks for its tables once. */
+const opened = new WeakMap()
+
 export function openStore({ env = process.env, fetcher = fetch, store } = {}) {
   if (store) return store
   if (env.SPOOL_TEST_STORE === 'memory') return memory()
-  if (typeof env.DATABASE_URL === 'string' && /^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return neon(env.DATABASE_URL, fetcher)
-  return null
+  if (typeof env.DATABASE_URL !== 'string' || !/^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return null
+  const known = opened.get(fetcher) ?? new Map()
+  opened.set(fetcher, known)
+  if (!known.has(env.DATABASE_URL)) known.set(env.DATABASE_URL, neon(env.DATABASE_URL, fetcher))
+  return known.get(env.DATABASE_URL)
 }
 
 export { memory as memoryStore }
