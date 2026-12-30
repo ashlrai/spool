@@ -2147,6 +2147,23 @@ fn a_kill_ends_the_check_and_what_it_started() {
 }
 
 #[test]
+fn a_closed_terminal_ends_the_check_and_what_it_started() {
+    let repo = Repo::new(
+        json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGHUP);
+    assert_eq!(ended(&mut spool), 129);
+    gone(leader, child);
+}
+
+#[test]
 fn ctrl_c_ends_what_writing_a_plan_started() {
     let repo = Repo::plain(&[("Makefile", "test:\n\tsh hold.sh\n")]);
     holding(&repo);
