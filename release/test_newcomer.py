@@ -760,6 +760,12 @@ class PersonTests(unittest.TestCase):
         self.assertIn("##[add-mask]old", log)
         self.assertNotIn("##[", out.getvalue())
 
+    def test_a_failing_command_records_its_exit_code_in_the_log(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, out, log = newcomer.start(sys.executable, "-c", "import sys; sys.exit(7)")
+        self.assertEqual((code, out), (7, ""))
+        self.assertIn("It exited 7.", log)
+
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
         self.assertIn("no room", self.tried()["install"])

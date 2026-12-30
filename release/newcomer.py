@@ -110,6 +110,9 @@ def start(*argv, **options):
         complained.seek(0)
         out, err = said.read(), complained.read() + note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
+    if code and not note:
+        prefix = "" if not (out or err) or (out + err).endswith("\n") else "\n"
+        err += f"{prefix}It exited {code}.\n"
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
     # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
     print(log.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
