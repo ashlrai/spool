@@ -733,6 +733,20 @@ def restart(install, target, now):
         return report("failed" if asked else "available", reason, observed, target)
 
 
+def own_npm_install(tool, exe):
+    """What npm put in a folder of this person, as with nvm, fnm or a prefix they chose. Only the
+    package itself can say that npm did."""
+    bin = exe.parent.resolve(strict=True)
+    require(bin.name == "bin" and bin.is_relative_to(HOME.resolve()), "unrecognized_path")
+    try:
+        install = npm_install(tool, bin.parent, bin / exe.name)
+    except (OSError, Refusal):
+        raise Refusal("unrecognized_path") from None
+    # mise and asdf keep each version in a folder of its name, and look there for that version.
+    require(bin.parent.name != install.current, "managed_installation")
+    return install
+
+
 def npm_install(tool, root, launcher):
     package, suffix = NPM[tool]
     base = root / ("node_modules" if PLATFORM == "windows" else "lib/node_modules") / package
@@ -793,7 +807,10 @@ def discover(tool, cwd):
         exe = next((p / (name + suffix) for p in bins if (p / (name + suffix)).is_file()), None)
     if exe is None:
         return None
-    require(exe.is_absolute() and exe.parent in bins and exe.is_file(), "unrecognized_path")
+    require(exe.is_absolute() and exe.is_file(), "unrecognized_path")
+    if exe.parent not in bins:
+        require(not windows and tool in NPM, "unrecognized_path")
+        return own_npm_install(tool, exe)
     real = exe.resolve(strict=True)
     if windows and tool in NPM and exe.parent == bins[1]:
         require(exe.name.lower() == name + ".cmd" and not exe.is_symlink())
@@ -1104,27 +1121,30 @@ def ensure_stopped(install, cwd, scan=None):
         require(not busy, "process_running")
 
 
+def npm_programs(prefix):
+    """Node.js and the npm that comes with it. A prefix somebody chose has neither, so there the
+    npm that they use serves."""
+    if PLATFORM == "windows":
+        root = Path(os.environ["ProgramFiles"]) / "nodejs"
+        return root / "node.exe", root / "node_modules/npm/bin/npm-cli.js"
+    active = None if (prefix / "bin/npm").exists() else shutil.which("npm")
+    root = Path(active).parent.resolve(strict=True).parent if active else prefix
+    npm = (root / "bin/npm").resolve(strict=True)
+    require(npm.is_relative_to(root) and npm.parts[-4:] == ("node_modules", "npm", "bin", "npm-cli.js"))
+    return root / "bin/node", npm
+
+
 def npm_command(install, target, cwd):
     package, _ = NPM[install.tool]
     prefix = install.prefix
-    if PLATFORM == "windows":
-        root = Path(os.environ["ProgramFiles"]) / "nodejs"
-        node = root / "node.exe"
-        npm = root / "node_modules/npm/bin/npm-cli.js"
-        modules = prefix / "node_modules"
-    else:
-        node = prefix / "bin/node"
-        npm = (prefix / "bin/npm").resolve(strict=True)
-        modules = prefix / "lib/node_modules"
-        require(
-            npm.is_relative_to(prefix) and npm.parts[-4:] == ("node_modules", "npm", "bin", "npm-cli.js")
-        )
+    node, npm = npm_programs(prefix)
+    modules = prefix / ("node_modules" if PLATFORM == "windows" else "lib/node_modules")
     require(node.is_file() and node.resolve().is_relative_to(node.parent.parent))
     meta = decode(bounded(npm.parent.parent / "package.json"))
     require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
-    # The npm 11 plan includes absolute paths for every change. A summary
+    # Since npm 11 the plan includes absolute paths for every change. A summary
     # containing just counters cannot establish that global siblings survive.
-    require(number(version("npm", meta["version"]))[0] == 11, "unsupported_manager")
+    require(number(version("npm", meta["version"]))[0] >= 11, "npm_too_old")
     argv = [
         node,
         npm,
@@ -1800,10 +1820,11 @@ def verify(install, cwd):
             raise Refusal("signature_mismatch") from None
     elif native_package(install):
         cursor_links(install)
-    elif install.manager == "npm" and PLATFORM == "windows":
-        node = Path(os.environ["ProgramFiles"]) / "nodejs/node.exe"
+    elif install.manager == "npm" and (PLATFORM == "windows" or not (install.prefix / "bin/node").exists()):
+        node, _ = npm_programs(install.prefix)
         package, bin_path = NPM[install.tool]
-        script = install.prefix / "node_modules" / package / bin_path
+        modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
+        script = install.prefix / modules / package / bin_path
         raw = command([node, script, "--version"], cwd).decode("ascii")
         require(raw.removeprefix("codex-cli ") == install.current)
     elif install.manager != "native":

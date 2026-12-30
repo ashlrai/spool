@@ -3434,8 +3434,10 @@ fn focus_rechecks_sharing_after_a_poll_or_probe_and_before_quota_handoff() {
             _ => "key == 'primary' and '--probe' not in sys.argv",
         };
         let code = format!(
-            r#"while {trigger}:
+            r#"while True:
     try:
+        if not ({trigger}):
+            break
         path=next((root/'.spool'/'team').glob('*/state.json'))
         team=json.loads(path.read_text())
         team['share_all']=False
@@ -3443,7 +3445,7 @@ fn focus_rechecks_sharing_after_a_poll_or_probe_and_before_quota_handoff() {
         path.write_text(json.dumps(team))
         break
     except PermissionError:
-        # On Windows, Spool can have the file open at that moment.
+        # On Windows, Spool can have the file open at that moment, or the other probe `calls`.
         time.sleep(.01)
 if key == 'meter':"#
         );
