@@ -1866,7 +1866,7 @@ time.sleep(60)"""
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):
             self.assertEqual(u.node_script([flag, "/PRIVATE/"]), [], flag)
-        for flag in ("--eval=0", "--print=0"):
+        for flag in ("--eval=0", "--print=0", "-"):
             self.assertEqual(u.node_script([flag, str(self.bin / "gemini")]), [], flag)
 
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")

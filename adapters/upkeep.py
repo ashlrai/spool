@@ -964,8 +964,8 @@ def node_script(words, resolve=os.path.realpath):
     for word in words:
         if word in {"-r", "--require", "--import", "--loader"}:
             next(words, None)
-        elif word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
-            # Inline code and its arguments can look like paths.
+        elif word == "-" or word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
+            # Inline code and scripts read from stdin have no script path.
             return []
         elif not word.startswith("-"):
             return [resolve(word)] if os.path.isabs(word) else []
