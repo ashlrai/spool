@@ -195,6 +195,18 @@ function Move-Item {
         self.assertEqual(self.program.read_bytes(), before)
         self.assertEqual([p.name for p in self.to.iterdir()], [self.program.name])
 
+    @unittest.skipUnless(WINDOWS, "elsewhere one step replaces the program")
+    def test_an_older_program_that_still_runs_does_not_stop_the_next_update(self):
+        for tag in ("v9.8.7", "v9.9.0"):
+            self.release(tag)
+            self.install()
+        # As with a program that runs, nobody can remove a file that is open like this.
+        with (self.to / "spool.old.exe").open("rb"):
+            self.release("v9.10.0")
+            done = self.install()
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.installed("v9.10.0")
+
     def test_the_same_line_again_changes_nothing(self):
         self.release("v9.8.7")
         self.install()
