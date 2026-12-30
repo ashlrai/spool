@@ -30,6 +30,11 @@ def request(number, merge, merged, checks, body="", login="ann"):
             "commits": {"nodes": [{"commit": {"oid": f"head{number}", "statusCheckRollup": checks and {"contexts": {"nodes": checks}}}}]}}
 
 
+def release(tag, published, prerelease=False):
+    """A draft has no time yet, and its tag need not be there."""
+    return {"tag_name": tag, "draft": published is None, "prerelease": prerelease, "published_at": published}
+
+
 class Project:
     """A project of four requests and two changes that went straight to `main`."""
 
@@ -71,10 +76,11 @@ class Project:
             f"repos/{REPO}/contributors?anon=1&per_page=100": [
                 {"login": "ann", "type": "User"}, {"login": "claude", "type": "User"}, {"login": "some[bot]", "type": "Bot"},
                 {"type": "Anonymous", "name": "Bob", "email": "bob@example.com"}, {"type": "Anonymous", "name": "Spool", "email": "spool@localhost"}],
-            f"repos/{REPO}/releases?per_page=100": [{"draft": True}, {"draft": False}],
+            f"repos/{REPO}/releases?per_page=100": [release("v2", None), release("v1", "2026-01-02T15:00:00Z")],
             f"repos/{REPO}/issues?state=all&per_page=100": [],
             "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}],
         }
+        self.git("tag", "v1", first)
         self.git("clone", "--quiet", str(self.home), str(self.clone), cwd=self.room)
         self.git("config", "remote.origin.url", f"https://github.com/{REPO}.git", cwd=self.clone)
         self.git("config", f"url.{self.home}.insteadOf", f"https://github.com/{REPO}.git", cwd=self.clone)
@@ -154,6 +160,8 @@ class Numbers(unittest.TestCase):
             # The merges themselves are no changes. Two came without a request, and one request was merged too early.
             "changes": 7, "verified": 4, "verified_since": "2026-01-02T12:00:00Z", "written_by_loop": 1,
             "last_7_days": {"changes": 7, "verified": 4}, "merges": 3, "verified_merges": 3, "required_checks": ["Verified"],
+            # Four changes were in the release of January 2, after 30, 29, 3 and 3 hours. Three wait for the next one.
+            "minutes_to_release": 960, "changes_not_released": 3,
             "minutes_to_land": 60, "releases": 1, "stars": 2,
             "agents": [{"id": "claude", "name": "Claude Code", "mark": "claude-code", "changes": 2},
                        {"id": "cursor", "name": "Cursor", "mark": "cursor", "changes": 1},
@@ -686,6 +694,47 @@ class RedMain(unittest.TestCase):
         self.assertEqual(found["stars"], 2)
         self.assertIn("red_main", found)
         self.assertEqual({row[0]: row[1] for row in found["red_main"]["days"]}["2026-01-01"], 0)
+
+
+class ReleaseWait(unittest.TestCase):
+    def setUp(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        self.project = Project(room.name)
+
+    def wait(self, *releases):
+        self.project.answers[f"repos/{REPO}/releases?per_page=100"] = [release(*one) for one in releases]
+        found = self.project.main()
+        return found["minutes_to_release"], found["changes_not_released"]
+
+    def tag(self, name, commit):
+        self.project.git("tag", name, commit, cwd=self.project.clone)
+
+    def test_a_change_waits_until_the_first_release_that_has_it(self):
+        first, late, squashed, lent = self.project.merges
+        # The four changes up to January 2 at 12:00 were released that day, after 30, 29, 3 and 3 hours.
+        self.assertEqual(self.wait(("v1", "2026-01-02T15:00:00Z")), (16 * 60, 3))
+        # The two of January 3 came out a day and an hour later, after 25 and 24 hours. One is not released yet.
+        self.tag("v2", squashed)
+        both = [("v2", "2026-01-04T13:00:00Z"), ("v1", "2026-01-02T15:00:00Z")]
+        self.assertEqual(self.wait(*both), ((25 + 24) * 60 // 2, 1))
+        # A repair of the old release has nothing new, and what was released stays released at its first time.
+        self.tag("v1.1", late)
+        self.assertEqual(self.wait(("v1.1", "2026-01-05T09:00:00Z"), *both), ((25 + 24) * 60 // 2, 1))
+        # Once the last one is released too, after 21 hours, nothing waits.
+        self.tag("v3", lent)
+        self.assertEqual(self.wait(("v3", "2026-01-05T09:00:00Z"), *both), (24 * 60, 0))
+
+    def test_only_a_published_release_ends_the_wait(self):
+        self.assertEqual(self.wait(), (None, 7))
+        self.assertEqual(self.wait(("v1", None), ("v1", "2026-01-02T15:00:00Z", True)), (None, 7))
+
+    def test_a_release_from_a_branch_that_lands_later_was_no_wait(self):
+        self.tag("v3", self.project.merges[-1])
+        self.assertEqual(self.wait(("v3", "2026-01-01T08:00:00Z")), (0, 0))
+
+    def test_without_the_tag_of_a_release_nobody_can_tell(self):
+        self.assertEqual(self.wait(("v9", "2026-01-05T09:00:00Z"), ("v1", "2026-01-02T15:00:00Z")), (None, None))
 
 
 if __name__ == "__main__":

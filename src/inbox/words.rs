@@ -260,6 +260,15 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because somebody wanted this work.",
         nothing: NO_AGENT },
+    Words { of: "oversized", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "See the job", "How large it is, and how much each agent takes.", ""),
+            CANCEL,
+            way("go", "Leave it", "It waits until a route has room for it, and you are not asked again.", "You left {work} as it was."),
+        ],
+        best: "",
+        nothing: NO_AGENT },
     Words { of: "failing", several: "",
         ask: "", why: "",
         answers: &[
