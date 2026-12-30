@@ -31,7 +31,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf, absolute},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -793,9 +793,17 @@ pub fn await_pool(pool: &Path) -> bool {
     true
 }
 
+static KEPT: AtomicBool = AtomicBool::new(false);
+
+/// Whether this command starts again once its time is up.
+pub(crate) fn goes_on() -> bool {
+    KEPT.load(Ordering::Acquire) && queue::ENDED.load(Ordering::Acquire) == 0
+}
+
 /// Ends this command, and no other, once the supervisor closes its input or is
 /// gone.
 pub fn follow(command: &Typed) {
+    KEPT.store(true, Ordering::Release);
     // These have nothing to finish. Every write of theirs is atomic.
     let endless = matches!(
         command,
