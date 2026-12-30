@@ -1643,6 +1643,12 @@ def devin_answer(args, argv, path, cwd, env, tmp):
     name, started = f"Request {os.urandom(6).hex()}", time.monotonic()
     path.write_bytes(name.encode() + b"\n\n" + path.read_bytes())
 
+    def remaining():
+        left = args.timeout - (time.monotonic() - started)
+        if left <= 0:
+            deadline()
+        return left
+
     def turn(*more):
         with tempfile.TemporaryFile(dir=tmp) as errors:
             try:
@@ -1658,14 +1664,14 @@ def devin_answer(args, argv, path, cwd, env, tmp):
         near = ["--process-model", "in-process"] if "--process-model" in argv else []
         rows = subprocess.run(
             cli_argv(["devin", "list", "--format", "json", *near]), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=remaining(), check=True,
         ).stdout
         (session,) = (row["id"] for row in decode(rows) if str(row["title"]).startswith(name))
         path.write_text("You ended your turn without an answer. Write it now, exactly in the form asked for above.")
         if args.devin_included:
             # The first turn can take many minutes, and what it costs can change meanwhile.
             devin_options(args, env)
-        args.timeout -= time.monotonic() - started
+        args.timeout = remaining()
         said = turn("--resume", session)
     require(said, "the agent gave no answer")
     text, _, tokens = said

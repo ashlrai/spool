@@ -400,7 +400,7 @@ else:
                 self.assertEqual((self.home / "turns").read_text().count("\0"), turns)
 
     def test_a_second_message_to_devin_gets_only_the_time_that_is_left(self):
-        args, seen = SimpleNamespace(timeout=100, devin_included=False, reading=worker.Reading()), []
+        seen = []
 
         def run_cli(args, argv, prompt, cwd, env, tmp, errors):
             seen.append(args.timeout)
@@ -409,15 +409,26 @@ else:
                 raise subprocess.CalledProcessError(1, argv)
             return "said", 0, None
 
-        def listed(*_, **__):
+        def listed(*_, timeout, **__):
+            self.assertEqual(timeout, 60)
             title = (self.home / "input.txt").read_text()
             return SimpleNamespace(stdout=json.dumps([dict(id="calm-river", title=title)]))
 
-        (self.home / "input.txt").write_text("task")
-        with patch.object(worker, "run_cli", run_cli), patch.object(worker, "cli_argv", list), \
-                patch("subprocess.run", listed), patch("time.monotonic", side_effect=[10, 70]):
-            said = worker.devin_answer(args, ["devin"], self.home / "input.txt", self.home, {}, self.home)
-        self.assertEqual((said, seen), (("said", None), [100, 40]))
+        def answer(*times):
+            seen.clear()
+            args = SimpleNamespace(timeout=100, devin_included=False, reading=worker.Reading())
+            path = self.home / "input.txt"
+            path.write_text("task")
+            with patch.object(worker, "run_cli", run_cli), patch.object(worker, "cli_argv", list), \
+                    patch("subprocess.run", listed), patch("time.monotonic", side_effect=times):
+                return worker.devin_answer(args, ["devin"], path, self.home, {}, self.home)
+
+        self.assertEqual(answer(10, 50, 70), ("said", None))
+        self.assertEqual(seen, [100, 40])
+        for times in ((10, 110), (10, 50, 111)):
+            with self.subTest(times=times), self.assertRaises(TimeoutError):
+                answer(*times)
+            self.assertEqual(seen, [100])
 
     def test_only_macos_claude_uses_the_effective_os_username(self):
         self.env.update(
