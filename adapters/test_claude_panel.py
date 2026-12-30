@@ -1418,9 +1418,7 @@ precondition((try? redeem(morphedView,deadline:deadline,remaining:0)) == nil && 
 // A confirmation that opens while still loading is confirmed once it settles.
 let lateConfirm = node("AXButton",["AXTitle":"Reset for free"])
 let lateSlot = node("AXGroup")
-let (lateView, lateReset) = try redeemSetup([])
-fields[page]!["AXChildren"] = try children(page) + [lateSlot]
-fields[lateSlot]!["AXParent"] = page
+let (lateView, lateReset) = try redeemSetup([lateSlot])
 onPress = {
     fields[lateSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
     let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
@@ -1428,10 +1426,13 @@ onPress = {
     fields[prompt]!["AXParent"] = lateSlot
     fields[lateConfirm]!["AXParent"] = lateSlot
     settling[lateSlot] = 2
+    settling[lateView.panel] = 2
+    settling[page] = 2
 }
 pressed = []
 precondition((try? redeem(lateView,deadline:deadline,remaining:0)) != nil)
 precondition(pressed == [lateReset, lateConfirm] && settling[lateSlot] == 0)
+precondition(settling[lateView.panel] == 0 && settling[page] == 0)
 // So is one whose text is still loading inside it.
 let slowConfirm = node("AXButton",["AXTitle":"Reset for free"])
 let slowPrompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
