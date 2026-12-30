@@ -99,17 +99,22 @@ def disk_signal(total, free, available):
     return "normal"
 
 
+def core_foundation():
+    lib, ref = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"), c.c_void_p
+    lib.CFNumberGetValue.restype = c.c_bool
+    lib.CFNumberGetValue.argtypes = [ref, c.c_long, ref]
+    lib.CFRelease.argtypes, lib.CFRelease.restype = [ref], None
+    return lib, ref
+
+
 def mac_available(path):
     # What macOS would free for something important, such as the deleted files
     # that local Time Machine snapshots still hold. statvfs counts those as used.
-    lib, ref = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"), c.c_void_p
+    lib, ref = core_foundation()
     lib.CFURLCreateFromFileSystemRepresentation.restype = ref
     lib.CFURLCreateFromFileSystemRepresentation.argtypes = [ref, c.c_char_p, c.c_long, c.c_bool]
     lib.CFURLCopyResourcePropertyForKey.restype = c.c_bool
     lib.CFURLCopyResourcePropertyForKey.argtypes = [ref, ref, ref, ref]
-    lib.CFNumberGetValue.restype = c.c_bool
-    lib.CFNumberGetValue.argtypes = [ref, c.c_long, ref]
-    lib.CFRelease.argtypes, lib.CFRelease.restype = [ref], None
     raw = os.fsencode(path)
     url = lib.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
     if not url:
@@ -124,14 +129,10 @@ def mac_available(path):
 
 
 def mac_idle():
-    cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cf, ref = core_foundation()
     iokit = c.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
-    ref = c.c_void_p
     cf.CFStringCreateWithCString.restype = ref
     cf.CFStringCreateWithCString.argtypes = [ref, c.c_char_p, c.c_uint32]
-    cf.CFNumberGetValue.restype = c.c_bool
-    cf.CFNumberGetValue.argtypes = [ref, c.c_long, ref]
-    cf.CFRelease.argtypes, cf.CFRelease.restype = [ref], None
     iokit.IOServiceMatching.restype = ref
     iokit.IOServiceMatching.argtypes = [c.c_char_p]
     iokit.IOServiceGetMatchingService.restype = UINT
