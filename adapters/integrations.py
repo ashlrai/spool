@@ -354,15 +354,14 @@ def node_sdks(path=None):
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
-    roots = {Path(binary).parent}
-    if not WINDOWS:
-        roots.add(Path(os.path.realpath(binary)).parent)
-    else:
+    if WINDOWS:
+        roots = {Path(binary).parent}
         appdata = Path(os.environ.get("APPDATA", ""))
         if appdata.is_absolute() and real_directory(appdata):
             roots.add(appdata / "npm")
-    prefix = "node_modules" if WINDOWS else "lib/node_modules"
-    dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
+    else:
+        roots = {Path(node).parent.parent / "lib" for node in (binary, os.path.realpath(binary))}
+    dirs = (root / "node_modules" for root in roots)
     scope_directory = cache(real_directory)
 
     return sdks(
