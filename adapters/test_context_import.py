@@ -377,6 +377,13 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_horizontal_rule_after_a_blockquote_keeps_the_selected_section(self):
+        for quote in (">Quoted text", ">>Nested quote", ">"):
+            chosen = ["## Summary", ANS, quote, "---", "More"]
+            lines = chosen + ["## Other", "PRIVATE_BODY"]
+            with self.subTest(quote=quote):
+                self.assertEqual(converter.section(lines, "Summary"), chosen)
+
     def test_underlined_heading_does_not_cross_a_horizontal_rule(self):
         for rule in ("***", "___", "** *", "_ _ _", "-- -"):
             chosen = ["## Summary", ANS, rule]
