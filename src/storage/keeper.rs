@@ -1,6 +1,6 @@
 //! The part of a shift that watches the disks of its computers. It frees space
 //! when it gets short, and holds new jobs back where that did not help.
-use super::{Disk, What, folder::base, name, place, size, tidy};
+use super::{Disk, Look, What, folder::base, name, place, size, tidy};
 use crate::{
     Permissions,
     fleet::LOCAL,
@@ -51,11 +51,25 @@ struct Hold {
 
 type Holds = Arc<Mutex<Map<Hold>>>;
 
+/// What a watcher waits for between two looks.
+enum Event {
+    Over,
+    Swept(Result<Look>),
+}
+
 /// Watches until it is dropped. A sweep that still runs then ends by itself.
 #[derive(Default)]
 pub(crate) struct Keeper {
     holds: Holds,
-    stop: Vec<Sender<()>>,
+    stop: Vec<Sender<Event>>,
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        for watcher in &self.stop {
+            let _ = watcher.send(Event::Over);
+        }
+    }
 }
 
 impl Keeper {
@@ -72,8 +86,8 @@ impl Keeper {
         }
         let hosts = std::iter::once(LOCAL.to_owned()).chain(health::peers(pool, permissions));
         let first = watch_disks(hosts, |host, known| {
-            let (stop, stopped) = mpsc::channel();
-            keeper.stop.push(stop);
+            let (tell, events) = mpsc::channel();
+            keeper.stop.push(tell.clone());
             let watch = Watch {
                 pool: pool.clone(),
                 state: state.to_owned(),
@@ -82,7 +96,7 @@ impl Keeper {
                 holds: keeper.holds.clone(),
                 unsaved: Cell::new(false),
             };
-            thread::spawn(move || watch.run(&stopped, Some(known)));
+            thread::spawn(move || watch.run(&tell, &events, Some(known)));
         });
         let _ = first.recv_timeout(FIRST);
         keeper
@@ -135,7 +149,7 @@ struct Watch {
 }
 
 impl Watch {
-    fn run(&self, stopped: &Receiver<()>, mut known: Option<Sender<()>>) {
+    fn run(&self, tell: &Sender<Event>, events: &Receiver<Event>, mut known: Option<Sender<()>>) {
         let disk_only = || crate::compute::local_disk(&self.pool);
         let mut first = (self.host == LOCAL).then(disk_only).flatten();
         if first.is_some() {
@@ -145,43 +159,62 @@ impl Watch {
         let measure = || Disk::read(&self.pool, &self.state, &self.host);
         let read = || measure().or_else(|| (self.host == LOCAL).then(disk_only).flatten());
         let mut next = Instant::now();
+        // When the sweep that is at work began, and whether that was for a full disk.
+        let mut sweep: Option<(Instant, bool)> = None;
         // What a sweep saw that did not help enough, or that it failed.
         let mut found = None;
         // Another sweep was at work, so the next one waits for its time.
         let mut busy = false;
+        // What was known before a sweep, if nothing can be read after it.
+        let mut before = None;
         loop {
             let first = first.take();
             let disk = first.map_or_else(read, |disk| measure().or(Some(disk)));
-            let mut full = self.judge(self.fullest(disk).as_ref(), found.as_ref());
+            let disk = disk.or(before.take());
+            let full = self.judge(self.fullest(disk).as_ref(), found.as_ref());
             if !full {
                 found = None;
                 busy = false;
             }
             known.take();
-            if Instant::now() >= next || full && found.is_none() && !busy {
-                let began = Instant::now();
-                let look = tidy(&self.pool, &self.state, &self.host, disk.as_ref());
+            let due = Instant::now() >= next || full && found.is_none() && !busy;
+            if due && sweep.is_none() {
+                sweep = Some((Instant::now(), full));
+                self.sweep(disk, tell.clone());
+            }
+            let until = Instant::now() + look(full);
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let look = match events.recv_timeout(left) {
+                    Ok(Event::Swept(look)) => look,
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Ok(Event::Over) | Err(RecvTimeoutError::Disconnected) => return,
+                };
+                let (began, for_full) = sweep.take().expect("a sweep was at work");
                 // Reading millions of files must not become the work itself.
                 next = Instant::now() + SWEEP.max(began.elapsed() * 10);
-                // Settle a hold, and try a missing disk again after the sweep.
+                // Settle a hold, and try a missing disk again after the sweep. One that filled
+                // up meanwhile gets a sweep that knows of it.
                 if full || disk.is_none() {
-                    busy = look.as_ref().is_ok_and(|look| look.busy);
-                    if !busy {
-                        found = Some(look.map(|look| look.takes()));
+                    if for_full || !full {
+                        busy = look.as_ref().is_ok_and(|look| look.busy);
+                        if !busy {
+                            found = Some(look.map(|look| look.takes()));
+                        }
                     }
-                    let fresh = read();
-                    let last = first.filter(Disk::full).and(disk).filter(Disk::full);
-                    full = self.judge(self.fullest(fresh.or(last)).as_ref(), found.as_ref());
-                    if !full {
-                        found = None;
-                        busy = false;
-                    }
+                    before = disk.filter(Disk::full);
+                    break;
                 }
             }
-            if stopped.recv_timeout(look(full)) != Err(RecvTimeoutError::Timeout) {
-                return;
-            }
         }
+    }
+
+    /// Make room beside the looks, because that can take minutes and a disk fills faster.
+    fn sweep(&self, disk: Option<Disk>, tell: Sender<Event>) {
+        let (pool, state, host) = (self.pool.clone(), self.state.clone(), self.host.clone());
+        thread::spawn(move || {
+            let _ = tell.send(Event::Swept(tidy(&pool, &state, &host, disk.as_ref())));
+        });
     }
 
     /// The disk that decides, of the home folder and, on this computer, of the factory and
