@@ -461,6 +461,13 @@ class UpkeepTests(unittest.TestCase):
         with patch.object(u, "signed"), patch.object(u, "probed", return_value="1.0.116"):
             found = u.discover("grok", self.root)
         self.assertEqual((found.current, found.manager), ("1.0.116", "native"))
+        with (
+            patch.object(u, "process_images", return_value=[binary.name]),
+            self.assertRaisesRegex(u.Refusal, "process_running"),
+        ):
+            u.ensure_stopped(found, self.root)
+        with patch.object(u, "process_images", return_value=[str(self.root / binary.name)]):
+            u.ensure_stopped(found, self.root)
 
     @unittest.skipIf(os.name == "nt", "POSIX native binaries")
     def test_lms_commit_only_version_says_how_to_update(self):

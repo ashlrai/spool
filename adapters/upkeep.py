@@ -1051,11 +1051,10 @@ def shared_scan():
 
 def ensure_stopped(install, cwd, scan=None):
     paths = [install.path, install.path.resolve()]
-    aliases = {install.path.name.removesuffix(".cmd")}
     if install.tool == "cursor-cli":
         # An update replaces both launchers, so a session under either name counts.
         paths.append(install.path.with_name("agent"))
-        aliases.add("agent")
+    aliases = {path.name.removesuffix(".cmd") for path in paths}
     roots = []
     if install.app:
         roots.append(install.path)
