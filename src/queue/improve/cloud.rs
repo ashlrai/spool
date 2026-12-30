@@ -282,24 +282,23 @@ fn capped(pool: &Pool, id: &str) -> bool {
 }
 
 /// Probe and start in the same order, keeping the operator's order within each class.
-fn candidates(p: &Round, at: u64) -> Vec<String> {
-    let resting = &p.progress.tracker.offers.resting;
-    let mut ids = p.program.cloud.clone();
-    ids.retain(|id| resting.get(id).is_none_or(|(until, _)| at >= *until));
-    ids.sort_by_key(|id| match billing(p.pool, id) {
+fn prefer_included(pool: &Pool, ids: &mut [impl AsRef<str>]) {
+    ids.sort_by_key(|id| match billing(pool, id.as_ref()) {
         "local" => 0,
         "subscription" => 1,
         _ => 2,
     });
-    ids
 }
 
 /// Whether one more offer has a place on a verified hosted worker.
 pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
     let at = now();
     let ledger = Ledger::load(p.q.state)?;
-    for id in &candidates(p, at) {
-        if !capped(p.pool, id) {
+    let mut ids: Vec<_> = p.program.cloud.iter().collect();
+    prefer_included(p.pool, &mut ids);
+    for id in ids {
+        let resting = &p.progress.tracker.offers.resting;
+        if resting.get(id).is_some_and(|(until, _)| at < *until) || !capped(p.pool, id) {
             continue;
         }
         let units = u64::from(p.pool.resources[id].units);
@@ -347,7 +346,16 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
         return Ok(None);
     };
     let job = offer.job.clone();
-    for id in candidates(p, now()) {
+    let rests = |id: &String| {
+        offers
+            .resting
+            .get(id)
+            .is_some_and(|(until, _)| now() < *until)
+    };
+    let mut ids = p.program.cloud.clone();
+    ids.retain(|id| !rests(id));
+    prefer_included(pool, &mut ids);
+    for id in ids {
         if !capped(pool, &id) {
             let why = "It is paid for each use, so its group needs a `limit` in the pool.";
             let rest = (now() + REST, why.to_owned());
