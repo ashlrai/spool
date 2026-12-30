@@ -76,6 +76,23 @@ impl Fleet {
         fs::write(path.join("record.json"), record.to_string()).unwrap();
         path
     }
+
+    fn measured(&self, options: &[&str]) -> (Value, Value) {
+        let file = self.root.path().join("io.json");
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.root.path())
+            .env("SPOOL_IO_COUNTS_FILE", &file)
+            .args([&["analytics"][..], options].concat())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("PRIVATE"));
+        let report = serde_json::from_str(&text).unwrap();
+        let counts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        (report, counts)
+    }
 }
 
 fn record(id: &str, revision: &str, at: u64, events: Vec<(&str, Value)>) -> Value {
@@ -1868,4 +1885,148 @@ fn enrollment_check_skips_pre_app_upkeep_but_ordinary_analytics_does_not() {
     assert!(note["next_at"].as_u64().is_some());
     assert!(!updates.join("begun").exists());
     assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+fn later_reports_read_a_bounded_summary_as_jobs_grow() {
+    let mut bound = None;
+    for total in [40, 160, 640] {
+        let p = Fleet::new();
+        for i in 0..total {
+            let id = format!("job{i:04}");
+            p.save(&id, &one(&id, &p.current, p.now));
+        }
+        let (first, cold) = p.measured(&[]);
+        assert_eq!(first["workload"]["calls"], total);
+        assert_eq!(first["coverage"]["records"], total);
+        assert_eq!(first["coverage"]["reads"], total);
+        assert_eq!(cold["files_read"], total as u64 + 1, "{cold}");
+        assert_eq!(cold["locks_taken"], 0, "{cold}");
+        let (second, warm) = p.measured(&[]);
+        assert_eq!(second["workload"]["calls"], total);
+        assert_eq!(second["coverage"]["records"], total);
+        assert_eq!(second["coverage"]["reads"], total);
+        assert_eq!(warm["files_read"], 2, "{warm}");
+        assert_eq!(warm["files_written"], 0, "{warm}");
+        assert_eq!(warm["locks_taken"], 0, "{warm}");
+        let seen = (
+            warm["files_read"].clone(),
+            warm["files_written"].clone(),
+            warm["locks_taken"].clone(),
+        );
+        assert_eq!(*bound.get_or_insert(seen.clone()), seen, "{warm}");
+        assert!(
+            warm["files_read"].as_u64().unwrap() < cold["files_read"].as_u64().unwrap(),
+            "{warm} {cold}"
+        );
+    }
+}
+
+#[test]
+fn existing_records_still_load_without_a_summary() {
+    let p = Fleet::new();
+    p.save("kept", &one("kept", &p.current, p.now));
+    let heads = p.root.path().join(".spool/analytics-heads.json");
+    assert!(!heads.exists());
+    let r = p.analytics(&[]);
+    assert_eq!(r["workload"]["calls"], 1);
+    assert_eq!(r["coverage"]["reads"], 1);
+    assert!(heads.is_file());
+    fs::remove_file(&heads).unwrap();
+    let again = p.analytics(&[]);
+    assert_eq!(again["workload"], r["workload"]);
+    assert_eq!(again["coverage"]["reads"], 1);
+}
+
+#[test]
+fn a_changed_record_updates_the_summary_totals() {
+    let p = Fleet::new();
+    p.save("kept", &one("kept", &p.current, p.now));
+    assert_eq!(p.analytics(&[])["workload"]["calls"], 1);
+    p.save(
+        "kept",
+        &record(
+            "kept",
+            &p.current,
+            p.now,
+            vec![
+                (
+                    "dispatch",
+                    json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+                ),
+                (
+                    "reply",
+                    json!({"step":1,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
+                ),
+                ("joined", json!({"step":1,"role":"writer","elapsed_ms":75})),
+                ("check", json!({"step":1,"changed":false,"passed":false})),
+                (
+                    "dispatch",
+                    json!({"step":2,"role":"writer","workers":["a"],"units":1}),
+                ),
+                (
+                    "reply",
+                    json!({"step":2,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
+                ),
+                ("joined", json!({"step":2,"role":"writer","elapsed_ms":75})),
+                (
+                    "check",
+                    json!({"step":2,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+                ),
+            ],
+        ),
+    );
+    let (r, counts) = p.measured(&[]);
+    assert_eq!(r["workload"]["calls"], 2);
+    assert_eq!(r["coverage"]["reads"], 1);
+    assert_eq!(counts["files_read"], 3, "{counts}");
+}
+
+#[test]
+fn an_interrupted_summary_does_not_change_totals() {
+    let p = Fleet::new();
+    p.save("kept", &one("kept", &p.current, p.now));
+    let first = p.analytics(&[]);
+    assert_eq!(first["workload"]["calls"], 1);
+    let heads = p.root.path().join(".spool/analytics-heads.json");
+    fs::write(&heads, b"{\"version\":1,\"runs\":{").unwrap();
+    let (again, counts) = p.measured(&[]);
+    assert_eq!(again["workload"], first["workload"]);
+    assert_eq!(again["coverage"]["reads"], 1);
+    assert_eq!(counts["files_read"], 3, "{counts}");
+    let restored: Value = serde_json::from_slice(&fs::read(&heads).unwrap()).unwrap();
+    assert_eq!(restored["version"], 1);
+    assert_eq!(p.analytics(&[])["workload"]["calls"], 1);
+}
+
+#[test]
+fn a_hundred_thousand_run_directories_still_find_the_newest_record() {
+    let p = Fleet::new();
+    let runs = p.root.path().join(".spool/runs");
+    fs::create_dir_all(&runs).unwrap();
+    let old = UNIX_EPOCH + Duration::from_secs(p.now.saturating_sub(10 * DAY));
+    for i in 0..100_000 {
+        let dir = runs.join(format!("old{i:06}"));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("record.json");
+        fs::write(&path, b"").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    p.save("newest", &one("newest", &p.current, p.now));
+    let r = p.analytics(&[]);
+    assert_eq!(r["workload"]["calls"], 1);
+    assert_eq!(r["coverage"]["records"], 1);
+    assert_eq!(r["coverage"]["reads"], 1);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["truncated"], false);
+    let (again, counts) = p.measured(&[]);
+    assert_eq!(again["workload"]["calls"], 1);
+    assert_eq!(again["coverage"]["reads"], 1);
+    assert_eq!(counts["files_read"], 2, "{counts}");
+    assert_eq!(counts["locks_taken"], 0, "{counts}");
 }
