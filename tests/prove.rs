@@ -98,6 +98,39 @@ fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
     }
 }
 
+#[test]
+fn what_looks_like_a_comment_elsewhere_is_code_in_c() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let one = "int one(void) { return 1; }\n";
+    let few = "void f(int *p) {\n  p[0] = 1;\n  g(p);\n  h(p);\n}\n";
+    for (before, after, shorter) in [
+        // What nobody uses any more is gone.
+        (format!("#include <a.h>\n#define OLD 1\n{one}"), one, true),
+        (format!("// It is one.\n{one}"), one, false),
+        (
+            few.to_owned(),
+            "void f(int *p) {\n  *p = 0;\n  *p += 1;\n  *p += 1;\n  *p -= 1;\n  g(p); h(p);\n}\n",
+            false,
+        ),
+    ] {
+        for (folder, text) in [(&original, &before[..]), (&changed, after)] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("a.c"), text).unwrap();
+        }
+        let original = original.to_str().unwrap();
+        let out = prove(
+            &changed,
+            &["--original", original, "--shorter", "--", "true"],
+        );
+        let result = said(&out);
+        assert_eq!(out.status.success(), shorter, "{before}{after}{result}");
+        if !shorter {
+            assert_eq!(result["failed"], json!(["not-shorter"]), "{result}");
+        }
+    }
+}
+
 fn spool() -> Command {
     Command::new(env!("CARGO_BIN_EXE_spool"))
 }

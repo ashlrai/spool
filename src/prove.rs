@@ -119,19 +119,48 @@ pub fn hints() -> Map<String> {
     .into()
 }
 
+/// What makes a comment in a file with this name: what begins one that ends with its line,
+/// and what begins and ends one that can go on. Most languages have those of C, where `#`,
+/// `--` and `*` begin code.
+fn marks(name: &str) -> [&'static str; 3] {
+    // No line has this.
+    const NONE: &str = "\n";
+    let ending = Path::new(name).extension().unwrap_or_default();
+    match &*ending.to_string_lossy().to_ascii_lowercase() {
+        // Without an ending it is a script or a file such as `Makefile`.
+        "" | "awk" | "bash" | "bzl" | "cfg" | "cmake" | "conf" | "cr" | "ex" | "exs" | "fish"
+        | "gd" | "ini" | "jl" | "ksh" | "mk" | "nim" | "nix" | "nu" | "pl" | "pm" | "ps1"
+        | "py" | "pyi" | "r" | "rb" | "sh" | "tcl" | "tf" | "toml" | "yaml" | "yml" | "zsh" => {
+            ["#", NONE, NONE]
+        }
+        "adb" | "ads" | "elm" | "hs" | "lua" | "vhd" | "vhdl" => ["--", NONE, NONE],
+        "sql" => ["--", "/*", "*/"],
+        "css" => [NONE, "/*", "*/"],
+        "htm" | "html" | "md" | "svg" | "xml" => [NONE, "<!--", "-->"],
+        "csv" | "json" | "txt" => [NONE; 3],
+        _ => ["//", "/*", "*/"],
+    }
+}
+
 /// How much code there is, in lines and in characters. Dropping comments or
 /// squeezing lines together makes no difference to at least one of them.
 pub(crate) fn size<T: AsRef<[u8]>>(files: &BTreeMap<String, T>) -> (usize, usize) {
-    let note = |l: &str| {
-        ["//", "#", "/*", "*", "--"]
-            .iter()
-            .any(|c| l.starts_with(c))
-    };
     let mut size = (0, 0);
-    for text in files.values() {
+    for (name, text) in files {
+        let [note, begins, ends] = marks(name);
+        let mut within = false;
         for line in String::from_utf8_lossy(text.as_ref()).lines() {
-            let line = line.trim();
-            if !line.is_empty() && !note(line) {
+            let mut line = line.trim();
+            // One that begins behind code counts as code. It can stand in a text.
+            while within || line.starts_with(begins) {
+                let rest = if within { line } else { &line[begins.len()..] };
+                let code = rest.split_once(ends).map(|(_, code)| code.trim());
+                (line, within) = (code.unwrap_or_default(), code.is_none());
+                if within {
+                    break;
+                }
+            }
+            if !line.is_empty() && !line.starts_with(note) {
                 size.0 += 1;
                 size.1 += line.split_whitespace().map(str::len).sum::<usize>();
             }
@@ -633,6 +662,41 @@ pub fn run(opts: &Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_count_by_the_language_of_a_file() {
+        for (name, code, notes) in [
+            (
+                "a.c",
+                "#include <a.h>\n*p = 0;\n--n;",
+                "// a\n/* b\n * c\n d */",
+            ),
+            (
+                "a.CSS",
+                "#id {\n* { top: 0 }\n--gap: 1px;",
+                "/* a */\n/*\nb\n*/",
+            ),
+            ("a.rs", "#[test]\n*n += 1;\n* 2", "/// a\n//! b\n/* c\n\n*/"),
+            ("a.py", "--x\n*a, b = c\n// 2", "# a\n#b"),
+            ("Makefile", "all: a\n*.o: b", "# a"),
+            ("a.sql", "select a\n* 2\n# 1", "-- a\n/* b\nc */"),
+            ("a.lua", "#t\n* 2", "-- a"),
+            ("a.md", "# A\n* b\n-- c", "<!-- d\ne -->"),
+            ("a.json", "[\n1]", ""),
+            ("a.unknown", "#x\n*y\n--z", "// a\n/* b */"),
+        ] {
+            let of = |text: String| size(&BTreeMap::from([(name.to_owned(), text)]));
+            let lines = code.lines().count();
+            assert_eq!(of(code.into()).0, lines, "{name}");
+            assert_eq!(of(notes.into()), (0, 0), "{name}");
+            let both = format!("{notes}\n{code}\n  {}\n", notes.replace('\n', "\n  "));
+            assert_eq!(of(both), of(code.into()), "{name}");
+        }
+        // Code behind the end of a comment is code.
+        let of = |text: &str| size(&BTreeMap::from([("a.c".to_owned(), text)]));
+        assert_eq!(of("/* a */ b; /* c */\n/* d */ /* e\nf */ g;"), (2, 9));
+        assert_eq!(of("s = \"/* a\";\nb;"), (2, 10));
+    }
 
     #[cfg(unix)]
     #[test]
