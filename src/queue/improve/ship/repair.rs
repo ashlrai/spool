@@ -86,7 +86,7 @@ impl Request {
         let mut seen = BTreeMap::new();
         for check in &self.checks {
             let name = super::named(check);
-            let log = check_lines(&hub.log(check)).join("\n");
+            let mut log = check_lines(&hub.log(check)).join("\n");
             if let Some(key) = failure_key(name, &log) {
                 let index = *seen.entry(key).or_insert(groups.len());
                 if let Some((names, _)) = groups.get_mut(index) {
@@ -94,15 +94,25 @@ impl Request {
                     continue;
                 }
             }
-            groups.push((vec![name], log));
-        }
-        let room = cap / groups.len().max(1);
-        let mut logs = String::new();
-        for (names, mut log) in groups {
             if log.trim().is_empty() {
                 log = "No log was available.".into();
             }
-            bound(&mut log, room);
+            groups.push((vec![name], log));
+        }
+        // Give unused space to longer logs without changing the display order.
+        let mut by_length: Vec<_> = groups.iter_mut().map(|(_, log)| log).collect();
+        by_length.sort_by_key(|log| log.len());
+        let count = by_length.len();
+        let mut remaining = cap;
+        for (i, log) in by_length.into_iter().enumerate() {
+            let room = log.len().min(remaining / (count - i));
+            remaining -= room;
+            if log.len() > room {
+                bound(log, room);
+            }
+        }
+        let mut logs = String::new();
+        for (names, log) in groups {
             logs.push_str(&format!("\n## {}\n\n{log}\n", names.join(", ")));
         }
         let mut diff = delivery_diff(hub.tree, &range, &logs, cap)?;
