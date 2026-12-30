@@ -1848,3 +1848,8 @@ class ComputeTests(unittest.TestCase):
         raw = "some avg10=bad avg60=0.00\nfull avg10=2.50 avg60=0.00\n"
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
+
+    def test_linux_cpu_counters_must_fit_in_64_bits(self):
+        limit = 2**64 - 1
+        self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
+        self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))

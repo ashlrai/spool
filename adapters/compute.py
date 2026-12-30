@@ -385,7 +385,7 @@ def linux_cpu(raw, selected=None):
             continue
         parts = line.split()
         numbers = list(map(int, parts[1:9]))
-        if len(numbers) < 4 or min(numbers) < 0:
+        if len(numbers) < 4 or min(numbers) < 0 or max(numbers) >= 2**64:
             return None
         idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
