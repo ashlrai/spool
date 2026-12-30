@@ -1294,10 +1294,12 @@ class Integrations(unittest.TestCase):
             with (
                 patch("integrations.executable", return_value=str(root / "nodejs" / "node.exe")),
                 patch("integrations.WINDOWS", True),
-                patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                patch.dict(os.environ),
                 patch("integrations.os.stat", wraps=os.stat) as check,
             ):
-                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+                for suffix in ("", os.sep, os.sep + "."):
+                    os.environ["APPDATA"] = str(appdata) + suffix
+                    self.assertEqual(scan.node_sdks(), scan.sdks(()))
             checked = {os.fspath(call.args[0]) for call in check.call_args_list}
             self.assertNotIn(os.fspath(appdata / "npm"), checked)
             self.assertNotIn(os.fspath(appdata / "npm" / "node_modules"), checked)
