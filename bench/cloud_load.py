@@ -6,6 +6,7 @@ Times include waiting for a free slot in each local service, in simulated ms.
 """
 
 import argparse
+from decimal import Decimal
 from heapq import heapreplace
 import json
 from pathlib import Path
@@ -43,22 +44,25 @@ def starts(now, queue, events):
     return cloud_scale_plan.plan(dict(now=now, providers=[provider], queued=jobs))["starts"]
 
 
-def measure(duplicate=False):
-    heartbeats = Service(32, 5)
-    sessions = Service(32, 100)
+def measure(heartbeat_slots, session_slots, duplicate):
+    heartbeats = Service(heartbeat_slots, 5)
+    sessions = Service(session_slots, 100)
     expected = [f"tenant-{tenant}-job-{n}" for tenant in range(TENANTS) for n in (1, 2)]
     last, promoted, failovers = {}, {}, {}
     latencies, events = [], []
-    for now in range(0, CUT + 31, 5):
+    for now in range(0, CUT + 30 + 1, 5):
         queue = {}
         for tenant in range(TENANTS):
             host, epoch = promoted.get(tenant, ("primary", 1))
             silent = tenant < OUTAGES and now > CUT and tenant not in promoted
+            received = now * 1000
             if not silent:
                 last[tenant] = dict(host=host, epoch=epoch, seq=now // 5, at=now)
-                latencies.append(heartbeats.finish(now * 1000) - now * 1000)
+                received = heartbeats.finish(now * 1000)
+                latencies.append(received - now * 1000)
             other = "primary" if host == "standby" else "standby"
-            health = standby_heartbeat.report(dict(now=now, primary=host, standby=other,
+            health = standby_heartbeat.report(dict(now=Decimal(received) / 1000,
+                                                   primary=host, standby=other,
                                                    epoch=epoch, heartbeats=[last[tenant]]))
             if silent:
                 advice = health["recommendation"]
@@ -97,9 +101,16 @@ def measure(duplicate=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--heartbeat-slots", type=int, default=32,
+                        help="parallel heartbeat requests, 5 ms each")
+    parser.add_argument("--session-slots", type=int, default=32,
+                        help="parallel session starts, 100 ms each")
     parser.add_argument("--duplicate", action="store_true",
                         help="have one standby dispatch the primary's job again")
-    report = measure(parser.parse_args().duplicate)
+    args = parser.parse_args()
+    if min(args.heartbeat_slots, args.session_slots) < 1:
+        parser.error("each service needs at least one slot")
+    report = measure(**vars(args))
     print(json.dumps(report, sort_keys=True))
     passed = (report["tenants"] == TENANTS and report["failovers"] == OUTAGES
               and report["session_starts"] == 2 * TENANTS
