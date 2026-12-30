@@ -4270,6 +4270,41 @@ fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_stays_open_when_its_change_is_taken_back_before_the_merge() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.lands_first();
+    f.ci("");
+    f.turns(1);
+    f.reads(
+        "",
+        json!([[
+            "if rows else 0",
+            "A generator.",
+            "It has no length, so this fails."
+        ]]),
+    );
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.json(&["queue", "work", "--live"]);
+    f.reads("", json!([]));
+
+    // Two workers try to repair it, and neither passes its own test.
+    f.changes(FIXED, "assert mean(iter([1, 3])) == 2\n", "Count the rows.");
+    f.turns(2);
+    f.pass();
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let left = "No change for it landed. Edit it, then set the label again.";
+    assert_eq!(f.waits(12), left);
+
+    // GitHub closes what the text names, and the change is on its way there still.
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.ci("SUCCESS");
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_stays_open_when_its_change_is_left_out_and_goes_again() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     f.ci("");
