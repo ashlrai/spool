@@ -368,13 +368,14 @@ class Steps:
         change = event.get("step_update") or event.get("params", {}).get("update") or {}
         if event.get("type") in ("result", "turn.completed", "turn.failed") or event.get("event") == "result":
             rows = at_the_end(event if "type" in event else event["result"])
+            if not rows:
+                return
             fast = {row.get("model") for row in self.spent.values() if row.get("fast")}
             for row in rows:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
-            if rows:
-                self.spent = dict(enumerate(rows))
-                self.recount = True
+            self.spent = dict(enumerate(rows))
+            self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
             row = counts(message.get("usage"), model=message.get("model"))

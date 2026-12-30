@@ -296,6 +296,25 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
 
+    def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
+        class Spent(dict):
+            scans = 0
+
+            def values(self):
+                self.scans += 1
+                return super().values()
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        spent = steps.spent = Spent()
+        for n in range(100):
+            steps.record(n, dict(model="m", input=1, fast=True))
+            steps.spend(dict(type="turn.completed"))
+        self.assertEqual(spent.scans, 0)
+        steps.spend(dict(type="result", modelUsage={"m[1m]": dict(input_tokens=100)}))
+        self.assertEqual(spent.scans, 1)
+        self.assertEqual(steps.used(), [dict(model="m[1m]", input=100, fast=True)])
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
