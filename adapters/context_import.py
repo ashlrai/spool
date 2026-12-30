@@ -49,7 +49,7 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?(?P<heading>#{1,6}[ \t]+)?[*_]{0,2}"
+    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_]{0,2}"
     r"(?:user|assistant|system|developer|human|tool|"
     r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
