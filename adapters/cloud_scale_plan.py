@@ -21,10 +21,13 @@ name the provider and session, and unassigned lists the waiting job IDs.
 
 from collections import deque
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import json
 import math
 import sys
+
+IDLE_SECONDS = 300
 
 
 def unique(pairs):
@@ -34,22 +37,24 @@ def unique(pairs):
     return obj
 
 
-def fraction(text):
-    # Check the exponent before expanding a decimal into an exact ratio.
-    value = float(text)
+def decimal(text):
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        raise ValueError("number out of range") from None
     if not math.isfinite(value):
         raise ValueError("expected a finite number")
-    return Fraction(text) if value else Fraction(0)
+    return value
 
 
 def number(value, field):
-    if type(value) not in (int, Fraction) or value < 0:
+    if type(value) not in (int, Decimal) or value < 0:
         raise ValueError(f"{field} must be a nonnegative number")
-    return Fraction(value)
+    return value
 
 
 def identifier(value):
-    return isinstance(value, str) and value.strip()
+    return isinstance(value, str) and bool(value.strip())
 
 
 def records(parent, field):
@@ -89,7 +94,8 @@ def provider(row):
     if type(row["allowed"]) is not bool:
         raise ValueError("allowed must be a boolean")
     remaining = row["remaining"]
-    capacity = number(remaining, "remaining") if remaining is not None else 0
+    units = 0 if remaining is None else number(remaining, "remaining")
+    capacity = Fraction(units if row["allowed"] and units >= 1 else 0)
     available = []
     for session in records(row, "sessions"):
         if session["idle_since"] is not None:
@@ -100,9 +106,9 @@ def provider(row):
             available.append(session)
         else:
             raise ValueError("state must be busy, idle or starting")
-    # Each assignment fills one non-busy slot, reusing existing sessions first.
+    # An idle session can take work immediately, ahead of one still starting.
     available.sort(key=lambda s: (s["state"], s["id"]))
-    return Provider(row["id"], capacity if row["allowed"] else 0, slots, deque(available))
+    return Provider(row["id"], capacity, slots, deque(available))
 
 
 def plan(data):
@@ -129,10 +135,12 @@ def plan(data):
             starts.append({"job": job["id"], "provider": chosen.id})
         assignments.append({"job": job["id"], "provider": chosen.id, "session": session})
 
+    # Compare against one exact cutoff so a tiny positive timestamp stays positive.
+    cutoff = Fraction(now) - IDLE_SECONDS if now >= IDLE_SECONDS else -1
     for name in sorted(providers):
         for session in providers[name].available:
             since = session["idle_since"]
-            if session["state"] == "idle" and since is not None and now - since >= 300:
+            if session["state"] == "idle" and since is not None and since <= cutoff:
                 stops.append({"provider": name, "session": session["id"]})
     return dict(assignments=assignments, starts=starts, stops=stops, unassigned=unassigned)
 
@@ -140,7 +148,7 @@ def plan(data):
 if __name__ == "__main__":
     try:
         data = json.loads(sys.stdin.buffer.read().decode(), object_pairs_hook=unique,
-                          parse_float=fraction, parse_constant=fraction)
+                          parse_float=decimal, parse_constant=decimal)
         result = plan(data)
     except KeyError as error:
         sys.exit(f"cloud scale plan: missing field {error}")

@@ -81,6 +81,17 @@ class CloudScalePlanTests(unittest.TestCase):
         self.assertEqual([s["provider"] for s in result["starts"]], list("abba"))
         self.assertEqual(result["unassigned"], ["4"])
 
+    def test_rounding_cannot_create_a_unit_or_shorten_the_idle_period(self):
+        raw = b"""{"now":300, "providers":[
+            {"id":"a", "remaining":0.99999999999999999999, "max_sessions":1, "allowed":true,
+             "sessions":[{"id":"s", "state":"idle", "idle_since":1e-500}]}],
+            "queued":[{"id":"j", "providers":["a"]}]}"""
+        result = command(raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "assignments": [], "starts": [], "stops": [], "unassigned": ["j"],
+        })
+
     def test_busy_and_existing_sessions_count_towards_the_limit(self):
         providers = [provider("a", 10, 4, session("busy", "busy"), session("idle", "idle"),
                               session("new", "starting")), provider("b", 10, 0)]
