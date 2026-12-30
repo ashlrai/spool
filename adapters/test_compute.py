@@ -118,6 +118,24 @@ class ComputeTests(unittest.TestCase):
             init.assert_not_called()
             self.assertEqual(disk["disk_available_bytes"], room * m.GIB)
 
+    def test_windows_disk_only_skips_processor_counts(self):
+        kernel = Mock()
+        kernel.GetActiveProcessorCount.return_value = 0
+        with patch.object(m.sys, "platform", "win32"), \
+                patch.object(m.c, "WinDLL", return_value=kernel, create=True), \
+                patch.object(m.os, "cpu_count", return_value=128) as count, \
+                patch.object(m.Windows, "disk", return_value=m.shutil.disk_usage("/")):
+            disk = m.collect(disk_only=True)
+            self.assertEqual(disk["disk_free_bytes"], 500 * m.GIB)
+            kernel.GetActiveProcessorCount.assert_not_called()
+            count.assert_not_called()
+
+            host = m.Windows()
+            self.assertEqual(host.threads, 128)
+            self.assertEqual(host.snapshot(), (None, None, None))
+        kernel.GetActiveProcessorCount.assert_called_once_with(0xFFFF)
+        count.assert_called_once_with()
+
     def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
         with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
             row = sample(Fixture())
@@ -865,6 +883,14 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.io, "StringIO", counted):
             self.assertEqual(m.linux_memory(raw)["swap_used_bytes"], 3072)
         self.assertEqual(scanned, needed)
+
+    def test_linux_keeps_critical_memory_pressure_when_meminfo_read_fails_before_swap(self):
+        host = m.Linux.__new__(m.Linux)
+        with patch.object(m.Path, "open") as opened:
+            opened.return_value.readline.side_effect = [b"MemTotal: 8388608 kB\n", b"MemAvailable: 0 kB\n", OSError]
+            values = host.memory()
+        self.assertEqual(values, dict(ram_total_bytes=8 * m.GIB, ram_available_bytes=0,
+                                      swap_total_bytes=None, swap_used_bytes=None, memory_pressure="critical"))
 
     def test_a_bad_byte_in_meminfo_leaves_other_counters_readable(self):
         raw = b"MemTotal: 10 kB\nMemAvailable: 1\xff kB\nSwapTotal: 4 kB\nSwapFree: 1 kB\n"

@@ -249,6 +249,8 @@ class InventoryTests(unittest.TestCase):
         top = "Commands:\n  sessions  List sessions\nOptions:\n  -p, --single [prompt]\n"
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
                               ("grok 2.0.0", top + "          cloud send is available elsewhere"),
+                              ("grok 2.0.0", top + "Unsupported Commands:\n  cloud  Not available"),
+                              ("grok 2.0.0", top + "Removed Subcommands:\n  cloud  No longer supported"),
                               ("grok 2.0.0", "Commands:\n  cloud-beta  Other\nOptions:\n  -p, --single")]:
             row = self.inspect("grok", text, version=version)
             self.assertTrue(row["local"])
@@ -342,6 +344,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],"1")
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
+
+    def test_run_skips_claude_if_the_profile_disappears(self):
+        profile = self.root / ".claude"
+        profile.rmdir()
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(FileNotFoundError):
+                cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5, profile=profile)
 
     def test_run_rejects_profiles_that_resolve_to_network_paths(self):
         with patch.object(Path, "resolve", return_value=Path("//evil/share/.claude")), \

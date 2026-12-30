@@ -109,8 +109,9 @@ def safe_text(text):
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
         seen = set()
-        for c in text:
-            if c not in "\t\n\r" and not " " <= c <= "~":
+        # Skip printable ASCII and allowed whitespace in mixed notes.
+        for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
+            for c in run[0]:
                 if c not in seen:
                     require(unicodedata.category(c) not in ("Cc", "Cf", "Cs"), "control_characters")
                     seen.add(c)
@@ -346,7 +347,7 @@ def section(lines, title):
         elif depth and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
-            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3,}[^`]*$|~{3})[^ \t]"
+            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3,}[^`]*$|~{3})[^ \t]"
             if underline and (depth >= 2 or underline[1][0] == "=") and re.match(text, lines[i - 1]):
                 first = i - 1
                 while first and re.match(text, lines[first - 1]):

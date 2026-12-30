@@ -461,6 +461,13 @@ class UpkeepTests(unittest.TestCase):
         with patch.object(u, "signed"), patch.object(u, "probed", return_value="1.0.116"):
             found = u.discover("grok", self.root)
         self.assertEqual((found.current, found.manager), ("1.0.116", "native"))
+        with (
+            patch.object(u, "process_images", return_value=[binary.name]),
+            self.assertRaisesRegex(u.Refusal, "process_running"),
+        ):
+            u.ensure_stopped(found, self.root)
+        with patch.object(u, "process_images", return_value=[str(self.root / binary.name)]):
+            u.ensure_stopped(found, self.root)
 
     @unittest.skipIf(os.name == "nt", "POSIX native binaries")
     def test_lms_commit_only_version_says_how_to_update(self):
@@ -1019,6 +1026,12 @@ class UpkeepTests(unittest.TestCase):
     def test_rss_without_a_release_has_no_app_version(self):
         with self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
             u.feed_version("devin-desktop", b'<rss version="2.0"><channel/></rss>')
+
+    def test_unreadable_xml_feed_encodings_are_invalid_metadata(self):
+        for encoding in ("PRIVATE", "utf-32"):
+            raw = f'<?xml version="1.0" encoding="{encoding}"?><rss><item version="1.2.0"/></rss>'
+            with self.subTest(encoding=encoding), self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
+                u.feed_version("devin-desktop", raw.encode())
 
     def test_feed_version_accepts_a_utf8_byte_order_mark(self):
         for raw in (

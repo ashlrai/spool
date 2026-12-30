@@ -675,6 +675,15 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
 
+    def test_repeated_decimal_percentages_are_converted_once(self):
+        if hasattr(glm_usage.number, "cache_clear"):
+            glm_usage.number.cache_clear()
+        convert = self.mock("glm_usage.Decimal", wraps=glm_usage.Decimal)
+        for _ in range(50):
+            for text in ("12.345", "20.000000000000000000000000000001"):
+                self.assertEqual(str(glm_usage.number(text)), text)
+        self.assertEqual(convert.call_count, 2)
+
     def test_decimal_percentages_do_not_build_fractions(self):
         fraction = self.mock("fractions.Fraction.__new__", wraps=Fraction.__new__)
         for used in range(100):

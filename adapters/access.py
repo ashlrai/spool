@@ -286,7 +286,10 @@ def classify(tool, code, text):
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and data.get("loggedIn") is signed_in)
-        require(not signed_in or data.get("authMethod") != "none")
+        if signed_in and "authMethod" in data:
+            method = data["authMethod"]
+            require(isinstance(method, str) and re.fullmatch(detail, method))
+            require(method.strip().casefold() != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
         warnings = rf"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
@@ -422,13 +425,17 @@ if __name__ == "__main__":
         with suppress(OSError):
             print(f"access.py could not write its {kind}: standard output is closed. "
                   "Retry without the pipe or redirect output to a file.", file=sys.stderr)
-        with suppress(OSError):
-            sys.stdout.close()
+        if sys.stdout is not None:
+            with suppress(OSError):
+                sys.stdout.close()
         raise SystemExit(1)
 
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    # With stdout closed at startup, print silently discards its output.
+    if sys.stdout is None and (helping or invalid is None):
+        closed_pipe("usage" if helping else "report")
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
         usage = (f"access.py takes names of programs ({names}), or none to check all. "

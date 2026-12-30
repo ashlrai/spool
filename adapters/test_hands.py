@@ -352,6 +352,21 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(spent.scans, 1)
         self.assertEqual(steps.used(), [dict(model="m[1m]", input=100, fast=True)])
 
+    def test_the_trace_stops_sizing_usage_at_the_first_row_that_does_not_fit(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        for n in range(200):
+            steps.record(n, dict(model=f"m{n:03d}", input=n % 10, cached=3, written=1, output=2, thinking=1, fast=True))
+        rows = steps.used()
+        with patch("worker.json.dumps", wraps=json.dumps) as dumps:
+            steps.flush()
+        self.assertEqual(dumps.call_count, 11)
+        self.assertEqual(lines, [dict(used=rows[:10])])
+        self.assertEqual(len(json.dumps(lines[0]["used"])), 1000)
+        self.assertEqual(steps.said, rows)
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()

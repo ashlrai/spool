@@ -199,7 +199,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         require(args == ["agents", "--json", "--setting-sources", ""])
         profile = Path(profile)
         require(local_path(profile))
-        profile = profile.resolve()
+        profile = profile.resolve(strict=True)
         require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
@@ -276,9 +276,11 @@ def help_fields(text, usage):
         if not line or line.isspace():
             section = False
         elif not line[0].isspace():
-            # Cobra and the like qualify the table, e.g. "Available Commands:".
+            # A list of "Unsupported Commands:" must never trigger a probe.
             heading = line.strip().lower()
-            section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
+            section = (heading in ("commands:", "subcommands:",
+                                   "available commands:", "available subcommands:",
+                                   "additional commands:", "additional subcommands:")
                        or (usage == "devin" and heading == "sessions:"))
         elif section and not line[:5].isspace():
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"

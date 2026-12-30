@@ -372,6 +372,28 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=9876)
 
+    def test_agy_models_at_the_row_limit_skip_encoding(self):
+        models = {
+            f"gemini-{i}": {"model": f"gemini-{i}", "place": i}
+            for i in range(usage._MODEL_ROWS)
+        }
+        data = usage.decode(json.dumps(agy()).encode())
+        encoded = []
+
+        def dumps(report, **options):
+            encoded.append(len(report.get("models", {}).get("agy", {})))
+            return json.dumps(report, **options)
+
+        emit = Mock()
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), *AGY, "--fetch"]), patch.multiple(
+            usage, fetch=Mock(return_value=(data, models)), json=Mock(dumps=dumps), emit=emit
+        ):
+            usage.main()
+        self.assertEqual(encoded, [0])
+        report = json.loads(emit.call_args[0][0])
+        self.assertNotIn("models", report)
+        self.assertEqual(report["windows"], {"short": {"remaining_bps": 9876, "reset_at": RESET}})
+
     def test_oversized_model_list_is_dropped_without_losing_limits(self):
         rows = [f"gemini-model-{i:04d}-{'a' * 40}\tLabel" for i in range(1000)]
         self.fake_cli("agy", """

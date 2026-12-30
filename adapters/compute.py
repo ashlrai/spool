@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+from functools import cached_property
 from pathlib import Path
 import sys
 import threading
@@ -350,7 +351,7 @@ def proc(name):
     def lines():
         read = 0
         with file:
-            while line := file.readline(1024 * 1024 + 1 - read):
+            while line := optional(file.readline, 1024 * 1024 + 1 - read):
                 read += len(line)
                 if read > 1024 * 1024:
                     raise ValueError
@@ -625,7 +626,10 @@ class Windows:
 
     def __init__(self):
         self.kernel = c.WinDLL("kernel32")
-        self.threads = optional(lambda: self.kernel.GetActiveProcessorCount(0xFFFF)) or os.cpu_count()
+
+    @cached_property
+    def threads(self):
+        return optional(lambda: self.kernel.GetActiveProcessorCount(0xFFFF)) or os.cpu_count()
 
     def snapshot(self):
         # GetSystemTimes includes idle in kernel and reports just one
