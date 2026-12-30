@@ -1981,6 +1981,8 @@ def parse(argv):
         action="store_true",
         help=(
             "Let --apply restart a Mac app while it is in use. "
+            f"For person_at_work, retry after {REST // 60} minutes "
+            "without keyboard or pointer input. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),

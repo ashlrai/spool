@@ -222,6 +222,9 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
         self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
         self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
+        self.assertIn(
+            "For person_at_work, retry after 5 minutes without keyboard or pointer input.", text
+        )
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
