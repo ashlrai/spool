@@ -170,6 +170,65 @@ fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
 }
 
 #[test]
+fn standstills_of_one_kind_in_one_day_are_counted_together() {
+    let factory = Factory::new();
+    let day = now() / 86_400 * 86_400;
+    // So many minutes before a day begins or after it, for so many minutes.
+    let line = |kind: &str, ended: i64, minutes: u64, does: &str| {
+        let ended = day.checked_add_signed(ended * 60).unwrap();
+        json!({"id":"x","kind":kind,"key":"main","since":ended - minutes * MINUTE,"places":4,
+            "why":"","does":does,"ended":ended})
+    };
+    // The first version wrote no more than this. Nobody can read the last line.
+    let older = json!({"kind":"landing","since":day - 90 * MINUTE,"ended":day});
+    let lines = [
+        line("landing", -5, 40, "It tried again."),
+        line("worker", -5, 10, "Others got its jobs."),
+        older,
+        line("landing", 0, 20, "It tried again."),
+        line("landing", 0, 10, "It set that change aside."),
+        line("gone", 0, 1, ""),
+        line("landing", -9 * 1440, 10, ""),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(factory.state().join("stills.jsonl"), text + "{\"kind\":").unwrap();
+    let row = |day: u64,
+               kind: &str,
+               what: &str,
+               (count, all, longest): (u64, u64, u64),
+               does: &str| {
+        json!({"day_start":day,"kind":kind,"what":what,"count":count,"lasted_seconds":all * MINUTE,
+            "longest_seconds":longest * MINUTE,"does":does})
+    };
+    let before = day - 86_400;
+    let rows = json!([
+        row(day, "gone", "gone", (1, 1, 1), ""),
+        row(
+            day,
+            "landing",
+            "Nothing landed",
+            (3, 120, 90),
+            "It set that change aside."
+        ),
+        row(
+            before,
+            "landing",
+            "Nothing landed",
+            (1, 40, 40),
+            "It tried again."
+        ),
+        row(
+            before,
+            "worker",
+            "An agent gave no answer",
+            (1, 10, 10),
+            "Others got its jobs."
+        ),
+    ]);
+    assert_eq!(factory.status(&["analytics"])["stills"], rows);
+}
+
+#[test]
 fn a_loop_that_usually_lands_seldom_may_take_longer() {
     let factory = Factory::new();
     let mut log: Vec<_> = (1..9).flat_map(|n| changes("landed", 3, 30 * n)).collect();
