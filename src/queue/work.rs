@@ -1203,10 +1203,7 @@ fn admit(
     if coordinator.is_none() {
         let edit = queue.edit()?;
         queue.forget_dead_shifts();
-        ensure!(
-            queue.finishing().is_known(),
-            "finishing shift ownership cannot be verified"
-        );
+        queue.known_finishing()?;
         return Ok(Some((edit, lock(&worker)?)));
     }
     let mut waiting = false;
@@ -2241,11 +2238,21 @@ mod tests {
         // Orphan JSON makes finishing inventory unknown; manual admit must refuse.
         let orphan = folder.join("100-1.json");
         fs::write(&orphan, "[\"hold\"]")?;
-        assert!(admit(&queue, None, &primary, None).is_err());
+        let refused = |file: &Path| {
+            let error = admit(&queue, None, &primary, None).unwrap_err().to_string();
+            assert!(error.contains(file.to_str().unwrap()), "{error}");
+        };
+        refused(&orphan);
         assert!(!queue.consumer_active()?);
         assert!(!can_launch_producers(&queue.finishing(), 0));
         assert!(queue.finishing().protects("any-job"));
         fs::remove_file(&orphan)?;
+
+        // One with a name that Spool gives to no list could still be somebody's.
+        let copy = folder.join("100-1 copy.json");
+        fs::write(&copy, "[\"hold\"]")?;
+        refused(&copy);
+        fs::remove_file(&copy)?;
 
         // Known-dead lock-only entry is cleaned during admit and does not wedge recovery.
         let dead_lock = folder.join("100-2.lock");
