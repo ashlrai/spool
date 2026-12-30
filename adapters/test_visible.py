@@ -1186,9 +1186,10 @@ const node = (text, ...kids) => {
 };
 const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
 const form = child => Object.assign(node("", child), {tag:"form"});
-function project(extra, wrap) {
+function project(extra, wrap, resetTag) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
-    const card = node("", node("This week"), meter(), node("Resets Monday 3:30 PM"), ...(extra ? [extra] : []));
+    const reset = Object.assign(node("Resets Monday 3:30 PM"), {tag:resetTag});
+    const card = node("", node("This week"), meter(), reset, ...(extra ? [extra] : []));
     const heading = node("Usage");
     const panel = node("", heading, wrap === "card" ? form(card) : card);
     panel.tag = wrap === "native" ? "dialog" : '[role="dialog"]';
@@ -1203,6 +1204,8 @@ function project(extra, wrap) {
 const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
 if (project() !== read || project(null, "native") !== read) process.exit(1);
 if (project(null, "nested") !== "[]") process.exit(5);
+for (const tag of ["dialog", '[role="dialog"]'])
+    if (project(null, null, tag) !== "[]") process.exit(6);
 for (const tag of ["form", "iframe"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }

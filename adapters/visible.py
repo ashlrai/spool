@@ -248,7 +248,7 @@ _METERS = r"""
                 shared.add(p);
                 break;
             }
-            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
+            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable],' + dialogSelector)) break;
             if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
