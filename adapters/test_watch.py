@@ -541,7 +541,9 @@ class WatchTests(unittest.TestCase):
         self.assertFalse(self.calls.exists())
 
     def test_undecodable_mission_is_named(self):
-        for text in ('{"version": 1,', "[]", '{"version": 2}', '{"PRIVATE": 1}'):
+        spec = json.loads(self.mission.read_text())
+        bad_budget = json.dumps(dict(spec, budget=float("nan")))
+        for text in ('{"version": 1,', "[]", '{"version": 2}', '{"PRIVATE": 1}', bad_budget):
             with self.subTest(text=text):
                 self.mission.write_text(text)
                 (refusal,) = self.once(code=2)
@@ -669,6 +671,8 @@ class WatchTests(unittest.TestCase):
         for after in (
             "reply['input_sha256'] = 'PRIVATE'",
             "if action == 'add': reply['duplicate'] = 1",
+            "reply['other'] = float('inf')",
+            "if action == 'add': reply['other'] = float('-inf')",
         ):
             with self.subTest(after=after):
                 self.mock_spool(after=after)

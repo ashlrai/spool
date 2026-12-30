@@ -75,7 +75,10 @@ def decode(raw):
         require(len(data) == len(pairs))
         return data
 
-    data = json.loads(raw.decode(), object_pairs_hook=unique)
+    def reject_constant(_):
+        raise ValueError()
+
+    data = json.loads(raw.decode(), object_pairs_hook=unique, parse_constant=reject_constant)
     require(type(data["version"]) is int and data["version"] == 1)
     return data
 
