@@ -89,9 +89,11 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["cloud"])
 
     def test_flagless_codex_exec_help_still_proves_local_execution(self):
-        row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
-            ("exec", "--help"): "Usage: codex exec <prompt>\n",
-        })
+        with patch.object(cloud.re, "findall", wraps=cloud.re.findall) as findall:
+            row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
+                ("exec", "--help"): "Usage: codex exec <prompt>\n",
+            })
+        findall.assert_not_called()
         self.assertTrue(row["local"])
         self.assertEqual(row["evidence"], ["codex_exec"])
         self.assertIn(("exec", "--help"), self.calls)
