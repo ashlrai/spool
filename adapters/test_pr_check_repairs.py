@@ -156,7 +156,8 @@ class RepairTests(unittest.TestCase):
     def invoke(self, *args):
         out = io.StringIO()
         try:
-            with contextlib.redirect_stdout(out):
+            # Whoever starts this has a home, and the check of Spool that runs this test takes it away.
+            with patch.dict(os.environ, HOME=str(self.dir)), contextlib.redirect_stdout(out):
                 code = p.main(list(args))
         except p.Refused as error:
             return 2, {"version": 1, "refused": error.fields}, self.calls()
