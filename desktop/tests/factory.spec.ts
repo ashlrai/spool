@@ -134,6 +134,18 @@ test('first launch distinguishes creating, opening and contributing; cancel leav
   expect(calls.filter(c=>c.op==='choose')).toHaveLength(1)
 })
 
+test('a dialog stays open when somebody marks its text and lets go beside it',async({page})=>{
+  await openFactory(page)
+  const dialog=page.getByRole('dialog'),name=dialog.getByLabel('New folder name')
+  await name.fill('atlas-of-winter')
+  const box=(await name.boundingBox())!
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down()
+  await page.mouse.move(4,4,{steps:4});await page.mouse.up()
+  await expect(name).toHaveValue('atlas-of-winter')
+  await page.mouse.click(4,4)
+  await expect(dialog).toHaveCount(0)
+})
+
 for(const kind of ['with reader setup','local only','tracking only'] as const)
 test(`factory creation distinguishes configured workers from readiness: ${kind}`,async({page})=>{
   const local=kind==='local only',tracking=kind==='tracking only'

@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, test, visit } from './app'
+import { expect, soon, test, visit } from './app'
 import type { BusReport } from '../src/Bus'
 import type { TeamReport } from '../src/Team'
 import type { Operation, Snapshot } from '../src/types'
@@ -222,6 +222,21 @@ test('names in a column start at one line, whatever mark they have',async({page}
   await expect(names).toHaveText(['Leader','You'])
   const [leader,you]=await names.evaluateAll(all=>all.map(e=>e.getBoundingClientRect().left))
   expect(Math.abs(leader-you)).toBeLessThan(1)
+})
+
+test('a memory that changes while somebody edits it leaves them their words',async({page})=>{
+  await page.clock.install()
+  const {button,dialog,report,calls,errors}=await workspace(page),mine='Private draft. And three paragraphs that took ten minutes.'
+  await button('Read memory handoff').click()
+  await button('Edit memory').click()
+  await dialog.getByLabel('Memory text').fill(mine)
+  Object.assign(report.memories.find(m=>m.id==='handoff')!,{revision:7,sha256:'4'.repeat(64)})
+  report.revision++
+  await soon(page,expect=>expect(dialog.getByRole('alert')).toContainText('changed or expired while you wrote'))
+  await expect(dialog.getByLabel('Memory text')).toHaveValue(mine)
+  await expect(button('Save memory')).toHaveCount(0)
+  expect(calls.filter(call=>call.op==='teamRemember')).toEqual([])
+  expect(errors).toEqual([])
 })
 
 test('stale or mismatched detail stays hidden and removal never reads an expired body',async({page})=>{
