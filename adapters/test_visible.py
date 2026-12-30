@@ -1100,6 +1100,7 @@ function project() {
     const text = b => b.value, accounts = [];
     const buttons = [button("Selected Org", '[aria-busy="false"]'),
                      button("Previous Org", '[aria-busy="true"]'),
+                     button("Other Org", '[aria-selected="false" i]'),
                      button("Loading Org", null, '[aria-busy="true"]')];
     for (let i = 0; i < 10; i++) {
         buttons.push(button("Action " + i, "table"));
