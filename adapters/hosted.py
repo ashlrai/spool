@@ -99,7 +99,8 @@ def codex_start(args, job):
     argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
-        log = path.open("xb")  # A second session for a job ends here.
+        # A second session for a job ends here. Only the owner of the log may read what Codex says.
+        log = open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
     except FileExistsError:
         try:
             return started("codex", json.loads(codex_thread(path).read_text()))

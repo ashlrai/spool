@@ -296,6 +296,12 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "refused")
         self.assertEqual(len(self.called()), 2)
 
+    def test_only_its_owner_can_read_a_codex_log(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "start")
+        self.assertEqual(said["state"], "started")
+        self.assertEqual(hosted.codex_log(self.job).stat().st_mode & 0o777, 0o600)
+
     def test_a_refused_codex_start_says_what_codex_said(self):
         said = self.say("The model `gpt-99` does not exist.", "codex", "--environment", ENVIRONMENT, "start")
         self.assertEqual(said["state"], "refused")
