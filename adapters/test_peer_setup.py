@@ -1126,6 +1126,13 @@ class PeerSetupTests(unittest.TestCase):
                 current = sha
         self.assertLessEqual(load.call_count, 1)
 
+    def test_read_stamps_each_stat_result_once(self):
+        self.prior()
+        with patch.object(peer, "stamp", wraps=peer.stamp) as stamped:
+            self.call("current", current=BEFORE, sha=BEFORE)
+        # The path and the open file are each checked before and after the read.
+        self.assertEqual(stamped.call_count, 4)
+
     def test_guards_do_not_restat_open_directories(self):
         self.prior()
         self.fence(b"old fence", b"old fence")

@@ -109,8 +109,10 @@ def read(folder, name):
     require(before.st_mode & 0o400, "no_access", place(name))
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     with os.fdopen(fd, "rb") as source:
+        seen = stamp(before)
+
         def check(info):
-            unchanged(info is not None and stamp(info) == stamp(before)
+            unchanged(info is not None and stamp(info) == seen
                       and info.st_ctime_ns == before.st_ctime_ns)
 
         check(os.fstat(fd))
@@ -118,7 +120,7 @@ def read(folder, name):
         unchanged(len(data) == before.st_size)
         check(os.fstat(fd))
         check(lookup(folder, name))
-        return stamp(before), data
+        return seen, data
 
 
 def move(folder, source, target, exchange):
