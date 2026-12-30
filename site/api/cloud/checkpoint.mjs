@@ -23,3 +23,5 @@ export async function handler(request) {
   memory().checkpoints.set(factory, body)
   return json({stored: true, factory_id: factory})
 }
+
+export const POST = handler

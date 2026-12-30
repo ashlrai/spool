@@ -576,8 +576,11 @@ impl Engine<'_> {
                 })
             });
             let (paid, until) = (rec.units, Instant::now() + attempt.patience(rec, key));
+            // Without another agent to go to, the first look also writes down who is missing.
+            // After that the ledger says when there is a place, and no provider is asked.
+            let mut first = !flexible;
             loop {
-                if !flexible || self.books()?.stage_at(pool, keys, now()).is_ok() {
+                if std::mem::take(&mut first) || self.books()?.stage_at(pool, keys, now()).is_ok() {
                     let handoff = handoff.clone();
                     let how = Dispatch::Writer { handoff };
                     let input = (&request[..], &delivery);
@@ -595,7 +598,11 @@ impl Engine<'_> {
                 {
                     break;
                 }
-                thread::sleep(Duration::from_millis(100));
+                let moment = Duration::from_millis(100);
+                match attempt.queue {
+                    Some(queue) => queue.wait_for_agent(&rec.id, moment),
+                    None => thread::sleep(moment),
+                }
             }
             if rejected(rec, key) {
                 had_rejection = true;

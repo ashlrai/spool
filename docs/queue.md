@@ -82,9 +82,10 @@ While the answer of an agent is checked, that agent already works on the next jo
 agents have work as long as jobs wait. By default they work on as many jobs at once as
 your pool has places, the `slots` of all accounts together and [some
 more](usage.md#more-at-once-before-it-is-lost) while a plan would lose something.
-`--jobs 3` allows fewer. As many jobs again can be checked meanwhile. If more of them
-wait for your computer, nothing new begins, because another answer would only wait too.
-With `--jobs 1` there is one job at a time, and the next begins when its check is over.
+`--jobs 3` allows fewer. As many jobs again can be checked meanwhile, or wait until their
+agent has done another one. If there are more of them, nothing new begins, because another
+answer would only wait too. With `--jobs 1` there is one job at a time, and the next begins
+when its check is over.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -161,10 +162,11 @@ two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-t
 the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
 goes on with the new versions. If the program is replaced during a round, each kept command
 finishes the step it began and starts again on the new version. A job that already runs stays
-with its worker. `status` names an older process that a command still waits on. A command that
-fails at once is tried again after 10 seconds, and then waits twice as long each time, up to
-ten minutes. `status` says why it failed, when, how often in a row, and when it is tried
-again. In JSON those are `error`, `failed_at`, `failed_in_a_row` and `next_at`.
+with its worker, and a shift that you started yourself goes on. `status` names an older
+process that a command still waits on. A command that fails at once is tried again after 10
+seconds, and then waits twice as long each time, up to ten minutes. `status` says why it
+failed, when, how often in a row, and when it is tried again. In JSON those are `error`,
+`failed_at`, `failed_in_a_row` and `next_at`.
 
 ```sh
 spool service stop improve
