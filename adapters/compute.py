@@ -179,7 +179,7 @@ PRIVATE = re.compile(
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
     r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
     r"\b(?:user|owner)\s*[:=]|(?:\b|_)api[ _-]?key\s*[:=]|"
-    r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
+    r"user.?name|host.?name|computer.?name|(?:device|machine).?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
