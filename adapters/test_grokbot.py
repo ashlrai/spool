@@ -87,6 +87,15 @@ precondition(opaqueID("\u{1F469}\u{200D}\u{1F4BB}") != nil && opaqueID("a\u{200C
 precondition(opaqueID("a\u{202E}b") == nil)
 let data = String(decoding: try! JSONSerialization.data(withJSONObject: packet(good.state, good)), as: UTF8.self)
 precondition(!data.contains("Synthetic") && !data.contains("PRIVATE") && data.contains("unknown"))
+let tileSize = tile.rect.size
+tile.canRead = false
+for size in [CGSize(width: 1, height: tileSize.height), CGSize(width: tileSize.width, height: 1)] {
+    tile.rect.size = size
+    let clippedTile = read()!
+    precondition(clippedTile.state == "partial" && clippedTile.ids.count == 3 && clippedTile.clipped)
+}
+tile.rect.size = tileSize
+tile.canRead = true
 second.rect.size.height = 1
 second.items[0].canRead = false
 let clipped = read()!

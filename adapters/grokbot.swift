@@ -144,7 +144,8 @@ struct Reader {
             }
             guard labels.count == 1 else { result.incomplete = true; return }
             let label = frame(labels[0])
-            guard label.minY >= box.midY, label.height >= 10 else { result.incomplete = true; return }
+            guard label.height >= 10, label.width > 1 else { result.clipped = true; return }
+            guard label.minY >= box.midY else { result.incomplete = true; return }
             result.record(caption(labels[0]))
             return
         }
