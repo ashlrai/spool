@@ -829,6 +829,22 @@ class PeerSetupTests(unittest.TestCase):
         self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_what_killed_installs_left_is_gone_before_anything_is_written(self):
+        self.prior()
+        for step in range(10):
+            (self.folder / f".worker-stage-{step:032x}").write_bytes(b"half a worker")
+        original = peer.move
+        stages = []
+
+        def count(fd, src, dest, exchange):
+            stages.append(sum(name.startswith(".worker-stage-") for name in os.listdir(self.folder)))
+            original(fd, src, dest, exchange)
+
+        with patch.object(peer, "move", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        # Only the file on its way into place, for the backup and then for the worker.
+        self.assertEqual(stages, [1, 1])
+
     def test_installing_without_a_worker_keeps_an_orphaned_backup(self):
         self.folder.mkdir(mode=0o700)
         self.backup.write_bytes(OLD)

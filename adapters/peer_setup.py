@@ -324,17 +324,28 @@ def setup(worker_sha256, expected, payload_hex):
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
         # A killed install leaves its stage file, and earlier upgrades leave old backups.
-        def prune():
-            with suppress(OSError), os.scandir(folder) as entries:
-                for entry in entries:
-                    name = entry.name
-                    if (TOKEN.fullmatch(name)
-                            or (previous is not None and name != backup_name
-                                and name.startswith(".worker-") and name.endswith(".bak")
-                                and DIGEST.fullmatch(name[8:-4]))):
-                        with suppress(OSError):
-                            if entry.is_file(follow_symlinks=False):
+        # Stage files go before anything is written, so they cannot pile up and fill
+        # the disk. Old backups go only once the upgrade holds.
+        outdated = []
+        with suppress(OSError), os.scandir(folder) as entries:
+            for entry in entries:
+                name = entry.name
+                stage = TOKEN.fullmatch(name)
+                if (stage
+                        or (previous is not None and name != backup_name
+                            and name.startswith(".worker-") and name.endswith(".bak")
+                            and DIGEST.fullmatch(name[8:-4]))):
+                    with suppress(OSError):
+                        if entry.is_file(follow_symlinks=False):
+                            if stage:
                                 os.unlink(name, dir_fd=folder)
+                            else:
+                                outdated.append(name)
+
+        def prune():
+            for name in outdated:
+                with suppress(OSError):
+                    os.unlink(name, dir_fd=folder)
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
