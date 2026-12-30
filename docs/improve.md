@@ -316,6 +316,14 @@ gets a second try. If a failure points to it again, Spool leaves it out. Two cha
 that each pass this check alone and fail it together contradict each other, and both
 stay out. Other failures and timeouts are left to GitHub.
 
+Where several parts list the same file, the tests of all of them run before a change of
+that file lands, also those that the look leaves out because they need a build or take
+long. So no part undoes what the test of another one wants. A change that breaks one of
+these tests gets a second try as well, and then stays out. Such a landing takes one build
+and those tests longer, while the next changes are written. What passed before on the same
+files does not run again. A file that only one part lists costs nothing, and what cannot run
+on this computer is left to GitHub.
+
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. Paths of this computer are taken out of all that goes
    there. More can land meanwhile. The next request begins after the merge, and at the

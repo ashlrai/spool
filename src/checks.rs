@@ -3138,6 +3138,29 @@ pub(crate) fn commands(plan: &[u8]) -> String {
     all.join("\n")
 }
 
+/// The checks that run these test files: one for that file alone, or whose command names it.
+/// Where there is none, the test is one of many in a check without `each`, and all of those
+/// count that can read it.
+pub(crate) fn of_tests(plan: &[u8], tests: &BTreeSet<String>) -> Vec<String> {
+    let groups = Plan::parse(plan).map_or_else(|_| vec![], |plan| plan.groups);
+    let mut ids = BTreeSet::new();
+    for test in tests {
+        let file = Files::from([(test.clone(), Default::default())]);
+        let alone = groups.iter().filter_map(|g| match &g.each {
+            Some(each) => Some(format!("{}/{}", g.id, varying(each, test)?)),
+            None => (!named(&g.run.join(" "), &file).is_empty()).then(|| g.id.clone()),
+        });
+        let alone: Vec<_> = alone.collect();
+        if alone.is_empty() {
+            let many = groups.iter().filter(|g| g.each.is_none());
+            let many = many.filter(|g| !select(&file, &g.needs).is_empty());
+            ids.extend(many.map(|g| g.id.clone()));
+        }
+        ids.extend(alone);
+    }
+    ids.into_iter().collect()
+}
+
 /// Let these checks repair what they find.
 pub(crate) fn mend(repo: &Path, ids: &[String]) -> Result<()> {
     repair(repo, &home(repo)?, |g| ids.contains(&g.id))
@@ -3664,6 +3687,26 @@ mod tests {
         for other in ["/usr/share/README.md", "bus.py:3: lib.rs", "The bus. No."] {
             assert_eq!(names(other), [""; 0], "{other}");
         }
+    }
+
+    #[test]
+    fn a_test_file_has_a_check_of_its_own_or_is_one_of_many() {
+        let plan = json!({"version":1,"groups":[
+            {"id":"engine","each":"tests/{name}.rs","run":["cargo","test","--test","{name}"],"needs":["src/**"]},
+            {"id":"smoke","run":["sh","-c","python3 tests/smoke.py"],"needs":["tests/*.py"]},
+            {"id":"rest","run":["python3","-m","unittest"],"needs":["**/*.py"]},
+            {"id":"pages","run":["node","--test"],"needs":["site/**"]}
+        ]});
+        let checks = |tests: &[&str]| {
+            let tests = tests.iter().map(|test| (*test).to_owned()).collect();
+            of_tests(plan.to_string().as_bytes(), &tests)
+        };
+        assert_eq!(checks(&["tests/mcp.rs"]), ["engine/mcp"]);
+        assert_eq!(checks(&["tests/smoke.py"]), ["smoke"]);
+        assert_eq!(checks(&["tests/test_a.py"]), ["rest", "smoke"]);
+        let both = checks(&["site/page.mjs", "tests/mcp.rs"]);
+        assert_eq!(both, ["engine/mcp", "pages"]);
+        assert!(checks(&["notes/of_nobody.txt"]).is_empty() && checks(&[]).is_empty());
     }
 
     #[test]
