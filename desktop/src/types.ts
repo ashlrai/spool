@@ -166,10 +166,12 @@ export type Vault = {keys:VaultKey[];accounts:VaultAccount[]}
 export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
   outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string
-  /** What it worked with, once it ended. */
+  /** What it worked with: from its start where somebody picked that for it, else once it ended. */
   uses?:string
   /** What its tool told until now, in millionths of a dollar at API prices, and who pays: a plan, a credit or a key. */
   tokens?:number|null;micro_usd?:number;billing?:string}
+/** What a call or a job says of its model: in words, or with all its parts. An open one has `end:null`. */
+export type Work = {uses?:string|Omit<Uses,'from'>|null; end?:number|null}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}

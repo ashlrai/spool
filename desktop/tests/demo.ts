@@ -53,7 +53,7 @@ const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
 }
 const running=Array.from({length:7},(_,i)=>job(i,'running',30+i*50,{writer:pick(writers,i),units:1,calling:i===5?undefined:{workers:[pick(writers,i)],role:i%4===3?'reader':'writer',step:1+i%2,at:now-40-i*70}}))
 const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Waits for opus, which is busy but should deliver in about '+(1+i)+' min, sooner than qwen, which has room (4 min).':'Everyone who may do it is busy.'}))
-const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',90+i*i*22,{writer:pick(writers,i*5+2),units:1+i%3,candidate_sha256:i%11===4?null:sha(i),evidence_recorded:true}))
+const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',90+i*i*22,{writer:pick(writers,i*5+2),uses:workers[pick(writers,i*5+2)].uses,units:1+i%3,candidate_sha256:i%11===4?null:sha(i),evidence_recorded:true}))
 const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason:'execution_error'}),{...job(17,'verified',700,{writer:'opus',units:2,notes:2}),id:'fix-the-rounding-of-totals'},...over]
 const pull='https://github.com/example/workshop/pull/', session='https://claude.ai/code/session_'
 const issues:Issue[]=[{id:52,title:'search: Compare the code with its own comments, help text and documentation',status:'A session works on it.',by:'claude-cloud',session:session+1},
@@ -89,7 +89,7 @@ export const offered:Snapshot={...snapshot,workers:{...workers,codex:agent('open
   account('Grok','grok','grok',69,4,[model('grok','Grok 4.7','grok'),model('grok','Grok 4.6','grok')]),account('Antigravity','antigravity','agy',0,.1,[model('agy','Gemini 4 Neon','gemini','low')]),
 ]}
 
-const call=(worker:string,at:number,took:number|null,more:Partial<ActivityCall>={}):ActivityCall=>({worker,role:'writer',step:1,start:now-at,end:took===null?null:now-at+took,elapsed_ms:took&&took*1000,notes:0,outcome:took===null?'working':'replied',...more})
+const call=(worker:string,at:number,took:number|null,more:Partial<ActivityCall>={}):ActivityCall=>({worker,role:'writer',step:1,start:now-at,end:took===null?null:now-at+took,elapsed_ms:took&&took*1000,notes:0,outcome:took===null?'working':'replied',...took!==null&&{uses:workers[worker].uses?.words},...more})
 const activity={as_of:now,since:now-hour,unreadable:0,truncated:false,hands_stopped:false,runs:[
   ...running.map((j,i)=>({run:j.run,job:j.id,status:'running',units:1,marks:[],calls:j.calling?[call(j.writer!,now-j.calling.at,null,{role:j.calling.role,step:j.calling.step,...i%3!==2&&{tokens:90_000+i*31_000,billing:'subscription',...i%3===0&&{micro_usd:120_000+i*70_000}}})]:[call(j.writer!,400,320)],
     ...i===2&&{hands:{app:'Safari',at:now-12,actions:14}}})),

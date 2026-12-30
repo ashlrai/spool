@@ -38,7 +38,7 @@ export function useNotes(app:App,j:Job){
 
 function Delivery({note:n,status}:{note:Note;status:string}){
   if(n.recipients.length)return <ul className="noteTo">{n.recipients.map((r,i)=><li key={i} title={absolute(r.at)}>
-    <WorkerLabel id={r.worker}/><span>{r.role==='reader'?'as reviewer':'as writer'}, attempt {r.step}</span>
+    <WorkerLabel id={r.worker} work={{}}/><span>{r.role==='reader'?'as reviewer':'as writer'}, attempt {r.step}</span>
     {r.replied?<span className="good"><Check size={13}/>Replied</span>:<span>{status==='running'?'Working on it':'No reply recorded'}</span>}
   </li>)}</ul>
   const waiting=status==='running'?'Waiting for the next agent call':status==='held'?'Waiting for you to reconsider this job':
