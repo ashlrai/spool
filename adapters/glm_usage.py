@@ -68,15 +68,17 @@ def deadline(*_):
 def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
+    # The first entry is the connection, or None if the timeout came first.
     connections = []
     key = plan_key()  # A delayed worker must not read another job's key.
-    timed_out = False
-    pending = background(lambda: None if timed_out else fetch(connections, key))
+    pending = background(lambda: None if connections else fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
-        timed_out = True
-        for connection in connections:
+        connections.append(None)
+        connection = connections[0]
+        if connection is not None:
+            connection.auto_open = False  # close() alone lets request() reconnect.
             connection.close()
         raise
 
@@ -114,10 +116,12 @@ def fetch(connections=None, key=None):
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
-    if connections is not None:
-        connections.append(connection)
     with ExitStack() as cleanup:
         cleanup.callback(connection.close)
+        if connections is not None:
+            connections.append(connection)
+            if connections[0] is None:  # Timed out while preparing TLS.
+                raise TimeoutError()
         connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
