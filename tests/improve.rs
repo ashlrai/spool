@@ -1315,6 +1315,8 @@ fn what_nobody_can_repair_is_taken_back() {
         "{said}"
     );
     assert_eq!(done["lines"], 0);
+    let week = f.json(&["analytics"])["way"]["week"].clone();
+    assert_eq!(week["undone"], 1, "{week}");
     let results = fs::read_to_string(f.root().join(".spool/queue/results.jsonl")).unwrap();
     assert_eq!(
         results.matches("\"lost\":\"improve-main-mean-1\"").count(),
@@ -4778,6 +4780,8 @@ fn a_change_that_undoes_one_from_the_last_days_needs_a_reason() {
     let done = reverse("Raise on an empty list. Zero would hide a missing reading.");
     assert_eq!(done["landed"], 2, "{done}");
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let week = f.json(&["analytics"])["way"]["week"].clone();
+    assert_eq!(week["undone"], 1, "{week}");
 }
 
 fn writing(done: &Value) -> Vec<String> {
