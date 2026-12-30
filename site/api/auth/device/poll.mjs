@@ -12,7 +12,12 @@ export function handler(options = {}) {
     if (!device) return fail('Invalid request', 400)
     const row = await ctx.store.deviceByHash(sha256(device), ctx.now())
     if (!row) return json({ error: 'expired_token' }, 400)
-    if (row.status === 'pending') return json({ error: 'authorization_pending' }, 400)
+    if (row.status === 'pending') {
+      const windowStart = Math.floor(ctx.now() / 5000) * 5000
+      const polls = await ctx.store.hitLimit(`auth-device-pending:${sha256(device)}`, windowStart)
+      if (polls > 1) return json({ error: 'slow_down', interval: 5 }, 429, { 'Retry-After': '5' })
+      return json({ error: 'authorization_pending' }, 400)
+    }
     if (row.status !== 'approved' || !row.user_id) return json({ error: 'expired_token' }, 400)
     const taken = await ctx.store.consumeDevice(row.device_hash)
     if (!taken) return json({ error: 'expired_token' }, 400)
