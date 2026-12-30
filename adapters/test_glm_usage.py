@@ -482,6 +482,11 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--fetch")
         self.https.assert_not_called()
 
+    def test_fetch_explains_a_trailing_newline_in_the_plan_key(self):
+        glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = KEY + "\n"
+        self.invoke(envelope(SHORT), "--fetch", reason="spaces or line breaks")
+        self.https.assert_not_called()
+
     def test_rejected_arguments_explain_the_input_modes(self):
         for args in (
             ("--fetsh", PRIVATE),
