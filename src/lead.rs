@@ -451,17 +451,19 @@ pub fn check() -> Result<Value> {
 }
 
 /// How the operator pays for what runs on an account. Nothing works for nothing.
-fn paid(kind: &str) -> &'static str {
+fn paid(kind: &str, billing: &Value) -> &'static str {
     match kind {
         "Subscription" => {
             "a paid plan at a fixed price: a job adds nothing to the bill, and what is left when a limit starts over is lost"
         }
         "Persistent agent" => "a credit or a plan of its maker",
-        "API credit" => "money paid in advance, which each call spends",
-        "API key" => "money for each call",
-        _ => {
+        "Local model" | "Computer" => {
             "a computer of the operator: no bill, but it takes its memory, disk and power, and slows it down"
         }
+        "API key" => "money for each call",
+        _ if billing == "api" => "money for each call",
+        // Whatever comes new costs money, until somebody says here that it does not.
+        _ => "money paid in advance, which each call spends",
     }
 }
 
@@ -485,8 +487,10 @@ fn fleet(data: &Value) -> Value {
         });
         // A computer is called by its address.
         let own = matches!(kind, "Local model" | "Computer");
+        let group = a["groups"][0].as_str().unwrap_or_default();
+        let billing = &data["groups"][group]["billing"];
         accounts.push(json!({
-            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind),
+            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing),
             "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
             "limits":limits.collect::<Vec<_>>(),
         }));

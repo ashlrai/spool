@@ -137,6 +137,7 @@ _PROFILES = {
     "claude": ("https://claude.ai/new https://claude.ai/new#settings/usage"
                " https://claude.ai/settings/usage", 3),
 }
+_DOLLARS = r"\$(?:[0-9]{1,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.[0-9]{2})?"
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]') || hidden(el)) return false;
@@ -457,7 +458,9 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             if source == "claude":
                 require(row[0] in _LABELS and row[2].startswith("Resets "))
                 match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
-                require(match and Fraction(match[1] + (match[2] or "")) <= 100)
+                # The page shows a credit in dollars, such as "$3.48 / $15 USD used".
+                money = re.fullmatch(f"{_DOLLARS} / {_DOLLARS} USD used", row[1])
+                require(money or match and Fraction(match[1] + (match[2] or "")) <= 100)
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
