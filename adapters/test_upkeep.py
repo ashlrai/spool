@@ -2412,6 +2412,9 @@ time.sleep(60)"""
                 self.assertRaisesRegex(u.Refusal, "unsupported_platform"),
             ):
                 u.package_source(app, "1.14.0", meta)
+            for minimum in (None, {}, {">=": "1"}, {">=": [14]}):
+                with self.subTest(minimum=minimum), self.assertRaisesRegex(u.Refusal, "unsupported_platform"):
+                    u.package_source(app, "1.14.0", dict(meta, depends_on={"macos": minimum}))
 
     def test_lmstudio_zero_build_orders_after_the_same_version(self):
         current = u.Install("lm-studio", "0.3.9", "app", u.MAC_APPS / "LM Studio.app")
@@ -2957,6 +2960,12 @@ time.sleep(60)"""
                 self.assertRaisesRegex(u.Refusal, "unsupported_platform"),
             ):
                 u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+            plist = app / "Contents/Info.plist"
+            info = plistlib.loads(plist.read_bytes())
+            for minimum in ("", False):
+                plist.write_bytes(plistlib.dumps(dict(info, LSMinimumSystemVersion=minimum)))
+                with self.subTest(minimum=minimum), self.assertRaisesRegex(u.Refusal, "unsupported_platform"):
+                    u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
 
     @unittest.skipIf(os.name == "nt", "macOS app layout")
     def test_bundle_requires_string_executable_metadata(self):

@@ -1351,6 +1351,7 @@ def native_package(install):
 
 
 def check_macos_minimum(minimum):
+    require(isinstance(minimum, str), "unsupported_platform")
     require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
     require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
 
@@ -1362,10 +1363,16 @@ def package_source(install, target, meta):
     arch = {"arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
     require(arch, "unsupported_platform")
     requirements = meta.get("depends_on", {})
-    require(set(requirements) <= {"arch", "macos"}, "unsupported_package")
-    if requirements.get("macos"):
+    require(isinstance(requirements, dict) and set(requirements) <= {"arch", "macos"}, "unsupported_package")
+    if "macos" in requirements:
         minimum = requirements["macos"]
-        require(set(minimum) == {">="} and len(minimum[">="]) == 1, "unsupported_platform")
+        require(
+            isinstance(minimum, dict)
+            and set(minimum) == {">="}
+            and isinstance(minimum[">="], list)
+            and len(minimum[">="]) == 1,
+            "unsupported_platform",
+        )
         check_macos_minimum(minimum[">="][0])
     host = "downloads.cursor.com"
     suffix = meta["version"].partition(",")[2]
@@ -1637,10 +1644,8 @@ def check_bundle(path, tool, target, cwd):
         raise Refusal("preflight_timeout") from exc
     archs = command(["/usr/bin/lipo", "-archs", executable], cwd).decode("ascii").split()
     require(platform.machine() in archs, "unsupported_platform")
-    minimum = info.get("LSMinimumSystemVersion")
-    if minimum:
-        require(isinstance(minimum, str), "unsupported_platform")
-        check_macos_minimum(minimum)
+    if "LSMinimumSystemVersion" in info:
+        check_macos_minimum(info["LSMinimumSystemVersion"])
 
 
 def rename_macos(src, dst, *, swap):
