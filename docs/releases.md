@@ -116,7 +116,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.57
+tag=v0.1.58
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -145,7 +145,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.57'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.58'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -252,7 +252,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.57
+tag=v0.1.58
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
@@ -338,14 +338,11 @@ only after its checks pass. If they fail, the version stays available for the ne
 attempt. While `main` is red it begins none. Last it writes the version, the links and the sizes of the apps into
 `site/release.json` and pushes that, and the website shows them.
 Nobody confirms a step. If it stops, run it again. It finishes the release
-it had begun, unless its build failed, and then takes up what came since. An
-[improvement loop](improve.md) can run it after each merge. It needs Python 3.11,
+it had begun, unless its build failed, and then takes up what came since. It needs Python 3.11,
 a Git sign-in that may push and a `gh` sign-in that may start workflows and publish.
 
 - `--every 24` does nothing if the last release is younger than 24 hours. What came since
   waits for the next one.
-- When a loop runs it, a new version waits while `main` has changes of that loop that no
-  judge has read yet.
 - After a change from somebody outside, a new version waits until that change has been on
   `main` for six hours, so that somebody can still take it back. The page of the release
   names these changes. `--at-once` does not wait. It is for a person who has read them.
@@ -357,6 +354,30 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
 - To take a bad one back, run `gh release edit TAG --prerelease`. Then nobody gets it any
   more, and whoever has it gets the next one. Do not delete it. Spool replaces only what it
   can compare with the release it came from.
+
+**Whether one is due.** `python3 -B release/due.py` says whether `main` is green, whether it
+has something the last release does not have, and how old that release is. It ends with 0 only
+when a release is due, which means all three and at least 24 hours. `--every` sets another
+number of hours. It publishes nothing.
+
+**After each merge, by itself.** With this in `improve.json` an [improvement loop](improve.md)
+releases what it merged:
+
+```json
+"ship": { "into": "main", "then": ["python3", "-B", "release/publish.py", "--every", "24"] }
+```
+
+The loop runs `then` once a judge has read what is new in the merge and what was wrong with it
+is repaired. It runs in a clean copy of that commit, and may take three hours. The script then
+decides whether a new version begins. It does not while
+
+- the last release is younger than 24 hours,
+- `main` is red,
+- `main` has changes of the loop that no judge has read yet, or
+- a change from somebody outside has been on `main` for less than six hours.
+
+Then it says why and ends, and the next merge asks again. If it fails, the loop runs it again
+every five minutes. Without `--every` a red `main` is such a failure.
 
 All packages come from one archive of the tagged commit. Each is built and opened by a job
 that cannot publish. The Intel Mac package is built on an Apple chip and opened there

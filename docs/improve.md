@@ -34,7 +34,9 @@ its files change. If one of them is gone or not there yet, that part waits and t
 others go on. `missing` in `spool improve status` names the file. A path the project
 deleted is dropped from the area. If the listed tests are gone, the loop uses a test
 file the area's command already runs, or the usual test beside the remaining source.
-An area left with no files is left out.
+An area left with no files is left out. Before a writer is asked, the area's test
+command runs on the base. If it fails, that area waits and `failing` in
+`spool improve status` says so. The result is kept until those files change.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
@@ -87,6 +89,12 @@ last changes landed. Nothing is made up to fill a place. The places of a plan th
 [used up before its reset](usage.md#what-will-be-left) at this pace do not count, and
 nothing more starts while a check waits for a free core on this computer. For a fixed
 number, set for example `"backlog": 6`.
+
+To keep a large pool busy, set `"at_once": 8`, or `"at_once": "auto"` to follow free
+slots. Each of those jobs gets a worktree of its own, and areas that share a file
+never run together. Accepted changes then land one after another: each is put on
+what landed before it and checked again. A patch that no longer fits goes back
+for another try. Without `at_once` the loop keeps the pace above.
 
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
@@ -396,6 +404,8 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
 Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
+When changes of one area came to nothing twice for the same reason, an issue with that reason
+comes first.
 
 ## Find out what helps a request
 

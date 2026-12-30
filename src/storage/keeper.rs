@@ -26,6 +26,14 @@ const SWEEP: Duration = Duration::from_secs(300);
 /// Wait for the first disk readings before starting jobs.
 const FIRST: Duration = Duration::from_secs(15);
 
+/// Tests cannot wait that long.
+fn look() -> Duration {
+    let test = std::env::var("SPOOL_TEST_DISK_LOOK").ok();
+    let test = test.filter(|_| cfg!(debug_assertions));
+    let ms = test.and_then(|ms| ms.parse().ok());
+    ms.map_or(LOOK, Duration::from_millis)
+}
+
 #[derive(Clone, PartialEq, Serialize)]
 struct Hold {
     status: &'static str,
@@ -157,7 +165,7 @@ impl Watch {
                     }
                 }
             }
-            if stopped.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout) {
+            if stopped.recv_timeout(look()) != Err(RecvTimeoutError::Timeout) {
                 return;
             }
         }
