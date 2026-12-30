@@ -2141,6 +2141,7 @@ def project_copy(args, request, room, agent_env):
     """The project at one commit, with the request's own files on top. It reads
     the original's history but cannot change it, and has nowhere to push.
     Returns what lists the files that changed since."""
+    require(args.project.is_dir(), "--project needs an existing directory")
     env, trusted = project_git()
 
     def git(where, *words):

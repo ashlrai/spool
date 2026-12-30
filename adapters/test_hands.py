@@ -835,6 +835,14 @@ pathlib.Path('new.py').write_text('x')
         self.assertEqual((done.returncode, done.stderr), (1, why))
         self.assertIsNone(self.seen)
 
+    def test_project_needs_an_existing_directory(self):
+        for path in (self.home / "missing", self.repo / "tool.py"):
+            with self.subTest(path):
+                done = self.start("pass", options=("--project", path))
+                self.assertEqual((done.returncode, done.stderr), (68, "--project needs an existing directory\n"))
+                self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+                self.assertIsNone(self.seen)
+
     def test_at_reports_a_missing_commit_before_the_agent_starts(self):
         done = self.start("pass", options=("--at", "HEAD~1"))
         self.assertEqual((done.returncode, done.stderr), (68, "Git could not resolve --at to a commit in --project\n"))
