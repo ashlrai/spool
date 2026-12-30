@@ -2408,8 +2408,7 @@ def hands_request(args, request, tmp):
     if request["role"] == "writer" and not edits and not question:
         raise EditRejected("nothing changed")
     # A reviewer should know when a change leans on a file that is not kept.
-    others = [name for name in changed() if name not in edits]
-    if others and edits:
+    if edits and (others := [name for name in changed() if name not in edits]):
         # An answer is cut at its end, so a long one makes room for these names and its question.
         names = ", ".join(name if name.isprintable() else repr(name) for name in others[:20])
         end = ("\n\nAlso changed, but not kept: " + names).encode()[:1024]
