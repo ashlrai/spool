@@ -178,7 +178,7 @@ they come into your [inbox](inbox.md) once:
 | --- | --- |
 | `npm_too_old` | Spool needs npm 11 or newer. `npm install --global npm@11` brings it. |
 | `npm_not_found` | Put the folder of `npm` into the `PATH` that Spool starts with. |
-| `not_writable` | `sudo npm` put it there, so only that updates it. Or install it again [without sudo](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally). |
+| `not_writable` | `sudo npm` put it there, so only that updates it. Or install it again without `sudo`. |
 | `does_not_start` | Install it again. |
 
 Claude Code stays in the channel that its own settings name, `latest` or `stable`. A new version
