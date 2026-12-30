@@ -1305,8 +1305,9 @@ fn with_deepwiki() -> Fixture {
         .map(|dir| dir.join("python3"))
         .find(|path| path.is_file());
     let here = f.dir.path().display();
+    // The adapter comes first in its input, and the question is the last line.
     let script = format!(
-        "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --wiki ]; then cat >> '{here}/asked'; echo >> '{here}/asked'; cat '{here}/wiki.json'; else exec '{}' \"$@\"; fi\n",
+        "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --wiki ]; then tail -n 1 >> '{here}/asked'; echo >> '{here}/asked'; cat '{here}/wiki.json'; else exec '{}' \"$@\"; fi\n",
         real.unwrap().display()
     );
     fs::create_dir(f.dir.path().join("bin")).unwrap();
