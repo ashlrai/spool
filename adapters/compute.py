@@ -179,7 +179,7 @@ PRIVATE = re.compile(
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
     r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
     r"\b(?:user|owner)\s*[:=]|(?:\b|_)api[ _-]?key\s*[:=]|"
-    r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
+    r"user.?name|host.?name|computer.?name|(?:device|machine).?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
@@ -315,6 +315,7 @@ def running():
     # Every command line of the computer can be long. Never hold them all.
     timer = None
     previous, seconds = None, 0
+    last_command = match = None
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
@@ -325,7 +326,9 @@ def running():
                     continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
-                if not SERVER.match(command):
+                if command != last_command:
+                    last_command, match = command, SERVER.match(command)
+                if not match:
                     continue
                 try:
                     memory_bytes = int(memory) * 1024
@@ -384,8 +387,11 @@ def linux_cpu(raw, selected=None):
         if not match or match[0] not in wanted:
             continue
         parts = line.split()
-        numbers = list(map(int, parts[1:9]))
-        if len(numbers) < 4 or min(numbers) < 0:
+        counters = parts[1:9]
+        if len(counters) < 4 or any(len(value) > 20 for value in counters):
+            return None
+        numbers = list(map(int, counters))
+        if min(numbers) < 0 or max(numbers) >= 2**64:
             return None
         idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
@@ -405,13 +411,13 @@ def linux_counters(raw, names, unit, size):
         parts = line.split()
         if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
             # A 64-bit counter needs at most 20 decimal digits.
-            value = within(int(parts[1]), 2**64 - 1) if len(parts[1]) <= 20 else None
+            value = within(pages(int(parts[1]), size), 2**64 - 1) if len(parts[1]) <= 20 else None
             if value is None:
                 continue
             values[parts[0]] = value
             if len(values) == len(names):
                 break
-    return [pages(values.get(name), size) for name in names]
+    return [values.get(name) for name in names]
 
 
 def linux_memory(raw):

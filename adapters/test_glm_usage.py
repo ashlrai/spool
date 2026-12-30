@@ -610,6 +610,28 @@ class GlmTests(unittest.TestCase):
         work()
         self.https.assert_not_called()
 
+    def test_windows_timeout_during_tls_setup_stops_the_request(self):
+        self.mock("glm_usage.WINDOWS", True)
+        with patch.object(glm_usage, "fetch", side_effect=glm_usage.FutureTimeout) as fetch:
+            self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        # Resume the worker after its initial timeout check.
+        with self.assertRaises(TimeoutError):
+            glm_usage.fetch(*fetch.call_args.args)
+        self.connection.request.assert_not_called()
+        self.connection.close.assert_called_once_with()
+
+    def test_windows_timeout_prevents_a_late_request_from_reconnecting(self):
+        self.mock("glm_usage.WINDOWS", True)
+        client = glm_usage.http.client
+        connection = client.HTTPConnection("api.z.ai")
+        self.https.return_value = connection
+        with patch.object(connection, "connect", side_effect=client.HTTPException) as connect:
+            with patch.object(connection, "request", side_effect=glm_usage.FutureTimeout):
+                self.invoke(b"", "--fetch", reason="timed out")
+            with self.assertRaises(client.HTTPException):
+                connection.request("GET", "/")
+            connect.assert_not_called()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
@@ -759,6 +781,17 @@ class GlmTests(unittest.TestCase):
             windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
         self.assertEqual(fraction.call_count, 0)
+
+    def test_missing_or_invalid_percentage_names_the_field(self):
+        reason = "model quota percentage is missing or invalid"
+        for value in (None, PRIVATE, True, -1, 100.01):
+            with self.subTest(value=value):
+                data = envelope(dict(SHORT, percentage=value), WEEK)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+        row = dict(SHORT)
+        del row["percentage"]
+        self.invoke(envelope(row, WEEK), "--summary", reason=reason)
 
     def test_invalid_disabled_flag_explains_the_expected_values(self):
         reason = "disabled flag on a model quota. Check for true or false without quotes."

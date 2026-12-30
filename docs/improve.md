@@ -30,12 +30,12 @@ What failed, was refused or taken back goes into the next request with the reaso
 the same idea does not come back. A job that touches lines another landed job wrote in
 the last three days sees that job's title and reason. If it decides otherwise, it says
 why. Without that reason the change is not written. A repair needs none for the change that it repairs. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
-its files change. If one of them is gone or not there yet, that part waits and the
-others go on. `missing` in `spool improve status` names the file. A path the project
+its files change. If one of them is gone, not there yet or no UTF-8 text, that part waits
+and the others go on. `missing` in `spool improve status` names the file. A path the project
 deleted is dropped from the area. If the listed tests are gone, or the area's command
 names another test, the loop uses the one that the command names, or the usual test
 beside the remaining source.
-An area left with no files is left out. Before a writer is asked, the area's test
+An area left with no files is left out, and `missing` names the first that it lacks. Before a writer is asked, the area's test
 command runs on the base. If it fails, no change can prove itself there, so the area waits
 and `failing` in `spool improve status` says so. It is tried again on every new commit,
 because the repair can be in another file, and after you change the command. An issue called
@@ -165,8 +165,10 @@ This does not skip or replace the landing checks.
 
 ## Propose tested npm repairs
 
-For a standalone npm project at the root of the repository, name the area
-allowed to change both `package.json` and `package-lock.json`:
+For a standalone npm project, name the area allowed to change both its
+`package.json` and its `package-lock.json`. The project may be in a folder, such as
+`desktop/package.json` and `desktop/package-lock.json`. With more than one in the
+area, each gets its own repairs:
 
 ```json
 "npm_repairs": "dependencies"
@@ -210,30 +212,31 @@ newer commit does not reopen or replace its pull request.
 This command never queues or merges repair pull requests, even with `ship`.
 The patches were tested separately, not together.
 
-For a standalone Go module at the repository root, use `"go_repairs":
+For a standalone Go module, use `"go_repairs":
 "dependencies"` and let that area edit both `go.mod` and `go.sum`. Add
 `"go_repair_prs": "main"` to push and open Go repair pull requests. The same
 command and delivery rules apply; Go PRs record the project's passing
 `go test` result and its static import evidence.
 
-For a standalone Cargo package at the repository root, use `"cargo_repairs":
+For a standalone Cargo package, use `"cargo_repairs":
 "dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`.
 Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
-For a Pipenv project at the root, use `"pypi_repairs": "dependencies"` with an
+For a Pipenv project, use `"pypi_repairs": "dependencies"` with an
 area that allows both `Pipfile` and `Pipfile.lock`. Add
 `"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
 and the static import evidence, including whether the module name is a guess.
 
-For a Bundler project at the root, use `"rubygems_repairs": "dependencies"`
+For a Bundler project, use `"rubygems_repairs": "dependencies"`
 with an area that allows both `Gemfile` and `Gemfile.lock`. Add
 `"rubygems_repair_prs": "main"` to open PRs. They record the passing
 `bundle exec rake test` run and the static import evidence.
 
-Enable each ecosystem independently. When more than one is enabled, the report
-gives totals and a separate report for each under `ecosystems`.
+Enable each ecosystem independently. With more than one of them, or more than one
+project, the report gives totals and a separate report for each under `ecosystems`,
+such as `npm in desktop`.
 
 ## Judge after or before
 
@@ -257,7 +260,10 @@ unless that is the third error in a row.
 
 A judge that says nothing about a change is followed by one more, and then by nobody. It
 does not count if its calls ended within five seconds, its limit was used up or nobody is
-signed in to it. Then another account is asked.
+signed in to it. Then another account is asked. An account
+that is [shared](providers.md#an-account-that-shares-its-traffic) judges only what
+everybody can read, and one whose calls cost more than two units judges nothing. If there
+is no other, nobody does.
 
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
@@ -349,6 +355,10 @@ stay out. Other failures and timeouts are left to GitHub.
    GitHub does not answer, the repair waits, for a day at most.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
+9. A request that has failed for more than an hour gets a job of its own, which may
+   change any file. If you repair `main` before an agent begins that job, your repair goes
+   out and the job is cancelled. What was on `main` before the job goes out like this only
+   if nobody has begun it for an hour.
 
 Nobody is asked for approval. What stays is proof: the change's own test and the
 project's checks. A second opinion follows. To step in, push to the branch of the pull

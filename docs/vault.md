@@ -32,8 +32,9 @@ the one already in the vault. Comments and references such as `${OTHER_KEY}` are
 left alone.
 
 Other names that end like a key, such as `ACME_API_KEY` or `DB_PASSWORD`, stay in the
-file and are listed. A password inside an address such as `DATABASE_URL` is not
-noticed. For a key that is listed, say where it may go:
+file and are listed. So does a key with a `;`, a space or a stray backtick in its value,
+because Spool cannot tell which part is the key. A password inside an address such as
+`DATABASE_URL` is not noticed. For a key that is listed, say where it may go:
 
 ```sh
 spool vault set ACME_API_KEY --for api.acme.dev

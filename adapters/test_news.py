@@ -109,6 +109,15 @@ class RepairImportEvidenceTests(unittest.TestCase):
         self.assertEqual(news.rust_literal_imports("use {foo::{decoy, bar}, r#good::x};\nextern crate another;"),
                          ([("foo", 1), ("good", 1), ("another", 2)], True))
 
+    def test_a_rust_path_reaches_a_crate_without_a_use(self):
+        source = ("use foo::{bar::baz, qux};\n"
+                  "#[tokio::main]\nasync fn main() {\n    let found = regex::Regex::new(r\"a::b\");\n"
+                  "    let row = ::r#serde_json::json!({ \"time::now\": 1 });\n}\n"
+                  "mod log;\nfn note() { log::info() } // rand::random()\n")
+        found, complete = news.rust_literal_imports(source)
+        self.assertTrue(complete)
+        self.assertEqual(found, [("foo", 1), ("tokio", 2), ("regex", 4), ("serde_json", 5)])
+
 
 class PypiRepairTests(unittest.TestCase):
     checkout_depth = 1
@@ -967,6 +976,9 @@ class GoRepairTests(unittest.TestCase):
             self.command(self.repo, ["git", *args])
         self.drift = None
         self.tested = []
+        self.holes = {("example.org/good", "1.0.0"), ("example.org/broken", "1.0.0"), ("example.org/unfixed", "1.0.0")}
+        # What a version asks for besides itself.
+        self.needs = {}
         self.patches = (
             patch.object(news, "repair_command", side_effect=self.commands),
             patch.object(news, "osv_matches", side_effect=self.matches),
@@ -993,7 +1005,7 @@ class GoRepairTests(unittest.TestCase):
         command = args[1:]
         module = manifest.splitlines()[0].split()[1]
         if command == ["mod", "edit", "-json"]:
-            out = json.dumps({"Module": {"Path": module},
+            out = json.dumps({"Module": {"Path": module}, "Go": re.search(r"(?m)^go (.+)$", manifest)[1],
                               "Require": [{"Path": name, "Version": version, "Indirect": indirect}
                                           for name, version, indirect in entries]}).encode()
         elif command == ["list", "-mod=readonly", "-m", "all"]:
@@ -1001,17 +1013,26 @@ class GoRepairTests(unittest.TestCase):
                    for name, version, _ in entries)).encode()
             if self.drift == "graph" and "v1.0.1" in manifest:
                 out = out.replace(b"leaf v1.0.0", b"leaf v1.0.2")
-        elif command[:2] == ["mod", "download"]:
-            name, version = command[2].split("@")
-            self.assertIn(f"{name} {version}", manifest)
-            with (root / "go.sum").open("ab") as sums:
-                sums.write(f"{name} {version} h1:fixed=\n{name} {version}/go.mod h1:mod=\n".encode())
-                if self.drift == "sums":
+        elif command == ["mod", "graph"]:
+            out = "".join(f"{asker} {need}\n" for asker, needs in self.needs.items() for need in needs).encode()
+        elif command == ["mod", "tidy", "-diff"]:
+            return subprocess.CompletedProcess(args, 1)
+        elif command[0] == "get":
+            for need in (command[1], *self.needs.get(command[1], ())):
+                name, version = need.split("@")
+                manifest = re.sub(rf"(?m)({name}) v\S+", rf"\1 {version}", manifest)
+                with (root / "go.sum").open("ab") as sums:
+                    sums.write(f"{name} {version} h1:fixed=\n{name} {version}/go.mod h1:mod=\n".encode())
+            if self.drift == "go":
+                manifest = manifest.replace("go 1.23", "go 1.25.0")
+            if self.drift == "sums":
+                with (root / "go.sum").open("ab") as sums:
                     sums.write(b"example.org/leaf v1.0.2 h1:unexpected=\n")
+            (root / "go.mod").write_text(manifest, encoding="utf-8")
             out = None
         else:
             self.assertEqual(command, ["test", "-mod=readonly", "-count=1", "-json", "./..."])
-            fixed, = [name for name, version, _ in entries if version == "v1.0.1"]
+            fixed = [name for name, version, _ in entries if version == "v1.0.1"][0]
             self.tested.append(fixed)
             if self.drift == "source":
                 (root / "module_test.go").write_text("package changed\n", encoding="utf-8")
@@ -1024,8 +1045,7 @@ class GoRepairTests(unittest.TestCase):
 
     def matches(self, versions, ecosystem):
         self.assertEqual(ecosystem, "Go")
-        self.assertNotIn("example.org/leaf", dict(versions))
-        return [{"GO-2026-1234"} if version == "1.0.0" else set() for _, version in versions]
+        return [{"GO-2026-1234"} if pin in self.holes else set() for pin in versions]
 
     def fixes(self, advisory, names, ecosystem):
         self.assertEqual((advisory, ecosystem), ("GO-2026-1234", "Go"))
@@ -1045,10 +1065,10 @@ class GoRepairTests(unittest.TestCase):
         unfixed = self.single("unfixed")
         self.assertEqual(unfixed["status"], "no_fixed_version_listed")
         self.assertIn("Remove or replace", unfixed["mitigation"])
-        with self.assertRaisesRegex(ValueError, "selected direct module"):
-            self.single("leaf")
+        with self.assertRaisesRegex(ValueError, "no such module"):
+            self.single("missing")
         batch = news.go_repair_all(self.root)
-        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 1, 1))
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (4, 0, 1))
         rows = {row["package"].split("/")[-1]: row for row in batch["repairs"]}
         self.assertEqual({name: row["reached"] for name, row in rows.items()},
                          {"good": "imported", "broken": "not imported", "unfixed": "not imported"})
@@ -1093,11 +1113,42 @@ class GoRepairTests(unittest.TestCase):
         self.assertEqual(self.single()["reachability_location"], {"file": "app.go", "line": 2})
 
     def test_go_refuses_graph_checksum_or_test_edits_and_empty_test_runs(self):
-        for self.drift, message in (("graph", "selected module version"), ("sums", "and its checksums"),
+        for self.drift, message in (("graph", "selected module and what it needs"), ("sums", "the checksums"),
                                     ("source", "tests changed the repair diff"), ("no_tests", "passing project test")):
             with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
                 self.single()
         self.assertEqual(self.tested, ["example.org/good", "example.org/good"])
+
+    def test_a_fixed_go_module_brings_what_it_needs(self):
+        self.needs = {"example.org/good@v1.0.1": ["example.org/leaf@v1.2.0"]}
+        single = self.single()
+        self.assertEqual(single["status"], "tested")
+        self.assertIn("+\texample.org/leaf v1.2.0 // indirect\n", single["patch"])
+        self.assertIn("+example.org/leaf v1.2.0 h1:fixed=\n", single["patch"])
+        self.assertNotIn("go_version_upgrade", single)
+        # A hole in it that was there before is another repair. A new one is not taken.
+        self.holes |= {("example.org/leaf", "1.0.0"), ("example.org/leaf", "1.2.0")}
+        self.assertEqual(self.single()["status"], "tested")
+        self.holes.discard(("example.org/leaf", "1.0.0"))
+        with self.assertRaisesRegex(ValueError, "needs another vulnerable module"):
+            self.single()
+
+    def test_a_go_module_that_only_others_ask_for_is_repaired_and_they_are_named(self):
+        self.holes = {("example.org/leaf", "1.0.0")}
+        self.needs = {"example.org/project": ["example.org/leaf@v1.0.0"],
+                      "example.org/good@v1.0.0": ["example.org/leaf@v1.0.0"],
+                      "example.org/broken@v0.9.0": ["example.org/leaf@v0.9.0"]}
+        batch = news.go_repair_all(self.root)
+        repair, = batch["repairs"]
+        self.assertEqual((repair["package"], repair["status"], repair["brought_by"]),
+                         ("example.org/leaf", "tested", ["example.org/good@v1.0.0"]))
+        self.assertIn("+\texample.org/leaf v1.0.1 // indirect\n", repair["patch"])
+
+    def test_a_repair_that_needs_a_newer_go_says_so(self):
+        self.drift = "go"
+        single = self.single()
+        self.assertEqual(single["go_version_upgrade"], {"from": "1.23", "to": "1.25.0"})
+        self.assertIn("+go 1.25.0\n", single["patch"])
 
     def test_go_repair_refuses_a_committed_vendor_tree_without_a_patch(self):
         vendor = self.root / "vendor"
@@ -1266,6 +1317,15 @@ class NpmRepairTests(unittest.TestCase):
                         pass
                     self.fail("the command left its child holding the lock")
                 break
+
+    def test_repair_commands_receive_only_explicit_input(self):
+        script = ("import news, sys\n"
+                  "args = [sys.executable, '-c', 'import sys; print(sys.stdin.read())']\n"
+                  "for data in (None, b'given'):\n"
+                  "    sys.stdout.buffer.write(news.repair_command('.', args, capture=True, data=data).stdout)\n")
+        result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parent,
+                                input=b"next job", capture_output=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), [b"", b"given"])
 
     def test_includes_dev_dependencies_when_the_project_omits_them(self):
         (self.root / ".npmrc").write_text("omit=dev\n", encoding="utf-8")
@@ -2415,8 +2475,10 @@ class NewsTests(unittest.TestCase):
         def fetch(url):
             if url.endswith("closed"):
                 raise ValueError("the site answered HTTP 404")
+            if url.endswith("blank"):
+                return "<script>load()</script>"
             return page
-        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed")}
+        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed", "blank")}
         # An address that is no web page is never opened.
         pages["file:///etc/hosts"] = ["Ultra"]
         with patch.object(news, "fetch", fetch), patch("sys.stdin", io.StringIO(json.dumps(pages))), \
@@ -2426,7 +2488,7 @@ class NewsTests(unittest.TestCase):
 
         # What an agent gets is what the check looked at, up to a limit.
         long = page + "<p>" + "more " * news.PAGE
-        for name, text in [("open", long), ("closed", None)]:
+        for name, text in [("open", long), ("closed", None), ("blank", None)]:
             with patch.object(news, "fetch", lambda url: long if url.endswith("open") else fetch(url)), \
                     patch("builtins.print") as shown:
                 self.assertEqual(news.main(["--offer-page", "https://maker.example/" + name]), 0)
@@ -2448,6 +2510,16 @@ class NewsTests(unittest.TestCase):
         # No amount is cut, however many there are.
         many = news.excerpt("$1,234,567 " * 3000)
         self.assertEqual((len(many) <= news.PAGE, set(many.split())), (True, {"$1,234,567"}))
+
+    def test_repair_commands_explain_missing_and_extra_arguments(self):
+        for args, message in [
+            (["--npm-repair", "app", "example", "OSV-fixture"],
+             "Too few arguments. Use --npm-repair PROJECT_DIR DEPENDENCY ADVISORY_ID FIXED_VERSION"),
+            (["--go-repair-all", "app", "extra"], "Too many arguments. Use --go-repair-all PROJECT_DIR"),
+        ]:
+            with self.subTest(args), patch("sys.stderr", io.StringIO()) as err:
+                self.assertEqual(news.main(args), 2)
+                self.assertEqual(err.getvalue(), message + "\n")
 
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),
@@ -2477,11 +2549,31 @@ class NewsTests(unittest.TestCase):
                     found = json.loads(shown.call_args[0][0])["sources"]["ollama"]["entries"]
                     self.assertEqual(len(found), count, [e["title"] for e in found])
 
+    def test_a_github_tag_alone_can_mark_a_prerelease(self):
+        row = {"name": "Release", "tag_name": "v1.2.0-rc.1", "prerelease": False}
+        self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
+
     def test_a_release_that_github_marks_as_a_preview_is_not_news(self):
         row = {"name": "v0.20.0", "published_at": "2026-12-20T00:00:00Z", "body": "x", "prerelease": True}
         self.assertEqual(self.read("ollama", json.dumps([row]))["entries"], [])
         row["prerelease"] = False
         self.assertEqual(len(self.read("ollama", json.dumps([row]))["entries"]), 1)
+
+    def test_date_parsing_stops_after_64_distinct_entries(self):
+        day = "2026-12-21T00:00:00Z"
+        titles = [f"v1.{n}.0" for n in range(100, 0, -1)]
+        versions = [titles[0], *titles]
+        feed = "".join(f"<entry><title>{v}</title><updated>{day}</updated></entry>" for v in versions)
+        # One duplicate, and Markdown needs the next heading to end the last entry.
+        for source, page, count in (
+            ("mlx", f"<feed>{feed}</feed>", 65),
+            ("ollama", json.dumps([{"name": v, "published_at": day} for v in versions]), 65),
+            ("tauri", "".join(f"## {v}\n{day}\n" for v in versions), 66),
+        ):
+            with self.subTest(source), patch.object(news, "when", wraps=news.when) as dates:
+                rows = self.read(source, page)["entries"]
+                self.assertEqual([row["title"] for row in rows], titles[:64])
+                self.assertEqual(dates.call_count, count)
 
     def test_a_page_without_dates_gives_its_newest_64_and_none_of_them_twice(self):
         versions = [99, *range(99, 0, -1)]

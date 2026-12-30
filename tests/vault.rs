@@ -645,6 +645,60 @@ fn a_comment_after_a_tab_is_not_part_of_a_key() {
 }
 
 #[test]
+fn a_key_is_kept_without_what_the_file_puts_around_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let import = || {
+        good(
+            spool(home, &["vault", "import", ".env", "--clean"])
+                .output()
+                .unwrap(),
+        )
+    };
+    // An editor on Windows puts a mark first, and Node takes a backtick as a quote.
+    let before = format!("\u{feff}OPENAI_API_KEY={KEY}\nGROQ_API_KEY=`{KEY}-2` # mine\n");
+    fs::write(&file, &before).unwrap();
+    assert_eq!(
+        import(),
+        json!({"kept": ["GROQ_API_KEY", "OPENAI_API_KEY"], "already_different": [], "needs_a_host": [], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "\u{feff}OPENAI_API_KEY=kept-in-spool-vault\nGROQ_API_KEY=`kept-in-spool-vault` # mine\n"
+    );
+    let config = home.join("config");
+    assert!(holding(&config, "`").is_empty());
+    assert_eq!(holding(&config, &format!("{KEY}-2")), ["GROQ_API_KEY"]);
+
+    // Where a shell and dotenv read two different values, a person has to say which one it is.
+    // The line may also hold a second key.
+    let before = format!(
+        "export XAI_API_KEY={KEY}-3;\nMISTRAL_API_KEY={KEY}-4\nMISTRAL_API_KEY=`{KEY}-5\n\
+         export HF_TOKEN=`get-the-token`\nLINEAR_API_KEY=$(op read linear)\n\
+         export RESEND_API_KEY={KEY}-6; export STRIPE_SECRET_KEY={KEY}-7 ACME_TOKEN=abcdefgh1\n\
+         export DEBUG=1; export SENTRY_AUTH_TOKEN={KEY}-7\nNOTION_API_KEY={KEY}-8;\nNOTION_API_KEY={KEY}-9\n"
+    );
+    fs::write(&file, &before).unwrap();
+    assert_eq!(
+        import(),
+        json!({"kept": ["NOTION_API_KEY"], "already_different": [], "needs_a_host":
+            ["XAI_API_KEY", "MISTRAL_API_KEY", "HF_TOKEN", "RESEND_API_KEY", "STRIPE_SECRET_KEY",
+                "ACME_TOKEN", "SENTRY_AUTH_TOKEN", "NOTION_API_KEY"], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        before.replace(&format!("{KEY}-9"), "kept-in-spool-vault")
+    );
+    for part in ["-3", "-4", "-5", "-6", "-7", "-8"] {
+        assert!(
+            holding(&config, &format!("{KEY}{part}")).is_empty(),
+            "{part}"
+        );
+    }
+}
+
+#[test]
 fn an_import_that_changes_nothing_writes_no_list() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

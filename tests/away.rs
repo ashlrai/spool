@@ -497,11 +497,14 @@ fn it_takes_as_many_runs_at_once_as_it_says_it_has_room_for() {
         found.count()
     };
     assert_eq!(learned("there/spool-home/checks", "habits.json"), 1);
-    let builds = walk(&place.at("there/spool-home/checks"));
-    assert_eq!(
-        builds.iter().filter(|at| at.ends_with("out/log")).count(),
-        2
-    );
+    let builds = walk(&place.at("there/spool-home/checks")).into_iter();
+    let builds = builds.filter(|at| at.ends_with("out/log"));
+    let builds = builds.map(|at| fs::read_to_string(at).unwrap().lines().count());
+    // One went on where another had been. That it did not get the other test is no reason
+    // to begin from nothing.
+    let mut builds: Vec<_> = builds.collect();
+    builds.sort();
+    assert_eq!(builds, [1, 2]);
 }
 
 /// All files below a folder.

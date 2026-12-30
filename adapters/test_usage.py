@@ -1614,6 +1614,7 @@ print(json.dumps(%r))
         self.assertIn(b"Claude Code (resets_at) and Codex (resetsAt) use Unix seconds", help_text)
         self.assertIn(b"Muse Code (resetsAtMs) uses Unix milliseconds", help_text)
         self.assertIn(b"Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset", help_text)
+        self.assertIn(b"signed-in Codex, agy or Muse Code", help_text)
 
     def test_unknown_cannot_become_available(self):
         for invalid in (True, None, "0", -0.1, 100.1, float("inf"), float("nan")):
@@ -1780,6 +1781,37 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models["gpt-6.0-sol"]["efforts"], ["medium", "low"])
         self.assertLessEqual(len(hashes), 5 * len(rows))
+
+    def test_read_codex_scans_each_service_tier_once_per_model(self):
+        scans = []
+
+        class Tiers(list):
+            def __iter__(self):
+                for tier in super().__iter__():
+                    scans.append(tier["id"])
+                    yield tier
+
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+                "serviceTiers": Tiers([{"id": "standard"}, {"id": "priority"}]),
+            }
+            for i in range(8)
+        ]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 9)
+        self.assertTrue(models["gpt-6.0-sol"]["faster"])
+        self.assertEqual(len(scans), 2 * len(rows))
 
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [
@@ -1999,11 +2031,15 @@ print(json.dumps(%r))
         }
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
         bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
+        tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
         for listing in (
             {"data": [valid], "error": PRIVATE},
             {"data": [valid, failed]},
             {"data": [bad]},
             {"data": [dict(bad, defaultReasoningEffort="ultra")]},
+            {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
+            {"data": [dict(valid, serviceTiers=tiers)]},
+            {"data": [dict(valid, serviceTiers=tiers, defaultServiceTier="priority")]}, 
         ):
             ask = Mock(side_effect=[{}, limits, listing])
             with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(

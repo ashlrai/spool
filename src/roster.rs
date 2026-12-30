@@ -154,6 +154,13 @@ pub(crate) fn doctor(seen: &Value) -> String {
             out += &format!("  {id:wide$}  {why}\n");
         }
     }
+    let slow = seen["slow_sources"].as_array().into_iter().flatten();
+    let slow: String = slow
+        .filter_map(|says| Some(format!("  {}\n", says.as_str()?)))
+        .collect();
+    if !slow.is_empty() {
+        out += &format!("\nUsage\n{slow}");
+    }
     let checks = &seen["checks"];
     out += "\nChecks\n";
     out += &match (checks["blocked"].as_str(), checks["note"].as_str()) {
@@ -237,6 +244,9 @@ Sessions in the cloud
 Checks
 ";
         assert!(doctor(&seen).contains(cloud), "{}", doctor(&seen));
+        seen["slow_sources"] = json!(["Source grok is slow."]);
+        let slow = "\nUsage\n  Source grok is slow.\n\nChecks\n";
+        assert!(doctor(&seen).contains(slow), "{}", doctor(&seen));
         seen["resources"] = json!({});
         assert!(doctor(&seen).starts_with("No agent is on."));
     }

@@ -815,15 +815,19 @@ fn set(options: &Set) -> Result<Value> {
 
 /// A value from one line of a .env file, without quotes or a trailing comment.
 fn dotenv(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim();
+    // Some editors begin a file with this mark.
+    let line = line.trim_start_matches('\u{feff}').trim();
     if line.starts_with('#') {
         return None;
     }
-    let line = line.strip_prefix("export ").unwrap_or(line);
-    let (name, value) = line.split_once('=')?;
-    let quoted = ['"', '\'']
-        .iter()
-        .find_map(|q| Some(value.trim().strip_prefix(*q)?.split_once(*q)?.0));
+    let export = line.strip_prefix("export ");
+    let (name, value) = export.unwrap_or(line).split_once('=')?;
+    // Node's dotenv takes a backtick as a quote. A shell runs what is in there, and a file
+    // with `export` may be for one.
+    let quotes = if export.is_some() { "\"'" } else { "\"'`" };
+    let quoted = quotes
+        .chars()
+        .find_map(|q| Some(value.trim().strip_prefix(q)?.split_once(q)?.0));
     // A tab before a comment ends the value as a space does.
     let value = quoted.unwrap_or_else(|| {
         let value = value.trim();
@@ -856,6 +860,20 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             continue;
         }
         let reference = value.contains('$') || value.contains("://");
+        if !reference && value.contains([';', ' ', '\t', '`']) {
+            // A shell ends a value at these or runs it, and dotenv does not. So only a person
+            // can say what the key is. An earlier line with this name does not count anyway.
+            found.retain(|&(other, _, _): &(&str, _, _)| other != name);
+            // To a shell, another key can follow on the same line.
+            let words = value.split([';', ' ', '\t']);
+            let more = words.filter_map(|word| Some(word.split_once('=')?.0));
+            for name in std::iter::once(name).chain(more) {
+                if secretive(name) && !unknown.contains(&name) {
+                    unknown.push(name);
+                }
+            }
+            continue;
+        }
         match KNOWN.iter().find(|k| k.0 == name) {
             // No known key has these. They are in a reference such as ${KEY} or
             // op://vault/key, and in the first line of a longer value.
@@ -1083,6 +1101,13 @@ mod tests {
         assert_eq!(dotenv(" B='q#1' "), Some(("B", "q#1")));
         assert_eq!(dotenv("C=abc#1 # note"), Some(("C", "abc#1")));
         assert_eq!(dotenv("# D"), None);
+        // A backtick is a quote to Node's dotenv. After `export` it can also run a command.
+        assert_eq!(dotenv("E=`x 'y'` # note"), Some(("E", "x 'y'")));
+        assert_eq!(dotenv("export F=`x`"), Some(("F", "`x`")));
+        assert_eq!(dotenv("G=`x"), Some(("G", "`x")));
+        // A mark at the start of the file is no part of the first name.
+        assert_eq!(dotenv("\u{feff}export H=x"), Some(("H", "x")));
+        assert_eq!(dotenv("\u{feff}# I=x"), None);
         assert!(secretive("DATABASE_PASSWORD") && secretive("X_PAT") && !secretive("MONKEY"));
         assert!(secretive("PGPASSWORD") && !secretive("SSH_ASKPASS"));
     }

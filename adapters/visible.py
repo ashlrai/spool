@@ -180,7 +180,7 @@ _TABLE = r"""
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies, body => body.rows);
     const count = bodies.reduce((n, body) => n + body.length, 0);
-    if (count > 32) return '';
+    if (!count || count > 32) return '';
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && total !== String(count + 1)) return '';
     var accountControls;
@@ -426,7 +426,9 @@ def read_visible(browser, url, label):
     if url not in PAGES:
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
-        raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
+        raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces, "
+                         "parentheses, slashes, dots, underscores or hyphens, start with "
+                         "a letter or digit, and use no leading or trailing whitespace.")
     return _read(browser, _SCRIPT, url, 64, label)
 
 
@@ -520,7 +522,10 @@ def observe(argv):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
-    require_option(_valid_label(args.label))
+    if not _valid_label(args.label):
+        raise _Problem("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
+                       "parentheses, slashes, dots, underscores or hyphens, start with "
+                       "a letter or digit, and use no leading or trailing whitespace.")
     if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
         raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
                        "(1 to 100000000000000) and retry.")

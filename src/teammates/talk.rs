@@ -476,7 +476,15 @@ fn send_on(
 }
 
 fn send_web(state: &Path, text: &str) -> Result<Result<(), String>> {
-    Ok(web(state, "talk", text).map(|_| ()))
+    let said = match web(state, "talk", text) {
+        Ok(said) => said,
+        Err(why) => return Ok(Err(why)),
+    };
+    ensure!(
+        said.sent,
+        "Spool pressed Send on the page of Claude Duet and could not see what came of it"
+    );
+    Ok(Ok(()))
 }
 
 fn web(state: &Path, action: &str, text: &str) -> Result<Web, String> {
@@ -504,11 +512,14 @@ fn web(state: &Path, action: &str, text: &str) -> Result<Web, String> {
     }
     Ok(Web {
         text: said["text"].as_str().unwrap_or("").into(),
+        sent: said["sent"] == true,
     })
 }
 
 struct Web {
     text: String,
+    /// Whether the page let the message go. If not, nobody knows.
+    sent: bool,
 }
 
 /// Talk through the desktop app of a worker that may use it.
@@ -613,7 +624,7 @@ fn post_with(
     let path = state.join("talks.json");
     save(&path, all)?;
     let went = send(&text)
-        .context("Nobody knows whether it went out. Look in Messages before you write again")?;
+        .context("Nobody knows whether it went out. Look there before you write again")?;
     let last = all.get_mut(name).and_then(|lines| lines.last_mut());
     let last = last.context("line")?;
     (last.sent, last.why) = (Some(went.is_ok()), went.clone().err());

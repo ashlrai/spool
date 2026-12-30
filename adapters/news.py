@@ -656,7 +656,8 @@ def advisories(path, fixes=False):
 
 def repair_command(root, args, *, capture=False, errors=False, check=True, timeout=240, env=None, data=None):
     try:
-        with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE if data is not None else None,
+        with subprocess.Popen(args, cwd=root, env=env,
+                              stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                               stderr=subprocess.STDOUT if errors else subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
             try:
@@ -1156,7 +1157,7 @@ RUBY_IMPORT_TOKENS = re.compile(
 )
 IMPORT_SCANS = {
     "Go": ({".go"}, "Static scan of committed Go source for literal import paths under the module"),
-    "crates.io": ({".rs"}, "Static scan of committed Rust use and extern crate declarations"
+    "crates.io": ({".rs"}, "Static scan of committed Rust use and extern crate declarations and paths"
                   " (crate name with hyphens replaced by underscores)"),
     "PyPI": ({".py", ".pyi"}, "Static scan of committed Python import and from declarations"),
     "RubyGems": ({".rb", ".rake", ".gemspec", ".ru"}, "Static scan of committed Ruby source for literal require calls"
@@ -1236,8 +1237,10 @@ def go_literal_imports(source):
 
 def rust_literal_imports(source):
     tokens, complete = import_tokens(source, RUST_IMPORT_TOKENS)
-    found = []
-    for i, (token, _) in enumerate(tokens):
+    found, used = [], 0
+    # A module of the file itself hides a crate of the same name.
+    own = {name for (token, _), (name, _) in zip(tokens, tokens[1:]) if token == "mod"}
+    for i, (token, line) in enumerate(tokens):
         if token in ("libloading", "dlopen", "LoadLibraryA", "LoadLibraryW", "include"):
             complete = False
         if token == "extern" and i + 2 < len(tokens) and tokens[i + 1][0] == "crate":
@@ -1262,6 +1265,13 @@ def rust_literal_imports(source):
                     if not any(levels) and re.fullmatch(SOURCE_WORD, crate):
                         found.append((crate, line))
                     want_root = False
+                used = j
+        elif i > used and tokens[i + 1:i + 2] and tokens[i + 1][0] == "::":
+            # The start of a path, which needs no `use`.
+            crate = token.removeprefix("r#")
+            inside = i > 1 and tokens[i - 1][0] == "::" and re.fullmatch(rf"(?:r#)?{SOURCE_WORD}|>", tokens[i - 2][0])
+            if re.fullmatch(SOURCE_WORD, crate) and crate not in own and not inside:
+                found.append((crate, line))
     return found, complete
 
 
@@ -1532,6 +1542,20 @@ def repair_cause(project, finding, ecosystem, test):
     return {**finding, "status": "no_tested_repair", "attempts": attempts}
 
 
+def repair_files(root, ecosystem, manifest, lock):
+    files = []
+    for name in (manifest, lock):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{ecosystem} repair needs committed {manifest} and {lock} files")
+        with path.open("rb") as file:
+            raw = file.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError(f"{ecosystem} repair files are too large")
+        files.append(raw)
+    return files
+
+
 def go_repair_command(root, workspace, args, **options):
     env = dict(os.environ, GO111MODULE="on", GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local",
                GOPATH=str(workspace / "go"), GOCACHE=str(workspace / "go-build"),
@@ -1542,17 +1566,7 @@ def go_repair_command(root, workspace, args, **options):
 
 
 def go_repair_files(root):
-    result = []
-    for name in ("go.mod", "go.sum"):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("Go repair needs committed go.mod and go.sum files")
-        with path.open("rb") as file:
-            raw = file.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("Go repair files are too large")
-        result.append(raw)
-    return result
+    return repair_files(root, "Go", "go.mod", "go.sum")
 
 
 def go_selected(root, workspace):
@@ -1560,57 +1574,92 @@ def go_selected(root, workspace):
     return dict(line.split() for line in out.decode("utf-8").splitlines()[1:])
 
 
-def go_direct(clone, relative):
+def go_module(root, workspace):
+    """What Go reads in go.mod."""
+    return json.loads(go_repair_command(root, workspace, ["mod", "edit", "-json"], capture=True).stdout)
+
+
+def go_project(clone, relative):
+    """The module, the version that Go selects of each module that go.mod names, and all that Go selects."""
     root = clone / relative
     vendor = root / "vendor" / "modules.txt"
     if vendor.exists() or vendor.is_symlink():
         raise ValueError("vendored modules not supported yet")
-    manifest, sums = go_repair_files(root)
-    mod = json.loads(go_repair_command(root, clone.parent, ["mod", "edit", "-json"], capture=True).stdout)
-    if mod.get("Replace"):
+    before = go_repair_files(root)
+    module = go_module(root, clone.parent)
+    if module.get("Replace"):
         raise ValueError("Go repair does not support go.mod replacements")
-    required = mod.get("Require") or []
-    direct = {entry["Path"]: entry["Version"] for entry in required if not entry.get("Indirect")
-              and GO_MODULE.fullmatch(entry["Path"]) and GO_VERSION.fullmatch(entry["Version"])}
-    selected = go_selected(root, clone.parent) if direct else {}
-    if go_repair_files(root) != [manifest, sums]:
+    names = {entry["Path"] for entry in module.get("Require") or [] if GO_MODULE.fullmatch(entry["Path"])}
+    selected = go_selected(root, clone.parent) if names else {}
+    if go_repair_files(root) != before:
         raise ValueError("Go repair needs a baseline that does not change module files on listing")
-    return ({name: version[1:] for name, version in direct.items() if selected.get(name) == version},
-            len(required), selected, (mod.get("Module") or {}).get("Path"))
+    versions = {name: selected[name][1:] for name in names if GO_VERSION.fullmatch(selected.get(name, ""))}
+    return module, versions, selected
+
+
+def go_graph(root, workspace):
+    """What each version of a module asks for."""
+    out = go_repair_command(root, workspace, ["mod", "graph"], capture=True).stdout.decode("utf-8")
+    graph = {}
+    for line in out.splitlines():
+        asker, needed = line.split()
+        graph.setdefault(asker, set()).add(needed)
+    return graph
+
+
+def go_brought_by(clone, relative, module, selected, name):
+    """Which modules ask for this one, unless the code here imports it itself."""
+    if not any(entry["Path"] == name and entry.get("Indirect") for entry in module.get("Require") or []):
+        return {}
+    graph = go_graph(clone / relative, clone.parent)
+    return {"brought_by": sorted(asker for asker, needs in graph.items()
+                                 if asker.partition("@")[2] == selected.get(asker.partition("@")[0])
+                                 and any(need.partition("@")[0] == name for need in needs))}
 
 
 def go_sum_rows(raw):
     return {tuple(line.split()) for line in raw.decode("utf-8").splitlines() if line.strip()}
 
 
-def go_test_pin(clone, relative, name, fixed):
-    root = clone / relative
-    manifest, sums = go_repair_files(root)
-    selected = go_selected(root, clone.parent)
-    old = selected.get(name)
-    if old is None or old == f"v{fixed}":
-        raise ValueError("Go repair needs a different fixed version of a selected direct module")
-    # Match the exact require in either a one-line or block directive; the Go parser
-    # and module graph checks establish that the edit changes the selected module.
-    path = re.escape(name.encode())
-    requirement = re.compile(rb'(?m)^([ \t]*(?:require[ \t]+)?(?:"' + path + rb'"|' + path +
-                             rb')[ \t]+)' + re.escape(old.encode()) + rb"(?=[ \t\r\n]|//|$)")
-    expected, count = requirement.subn(lambda match: match[1] + f"v{fixed}".encode(), manifest)
-    if count != 1:
-        raise ValueError("Go repair needs one editable direct require")
-    (root / "go.mod").write_bytes(expected)
-    go_repair_command(root, clone.parent, ["mod", "download", f"{name}@v{fixed}"])
-    selected[name] = f"v{fixed}"
-    if go_selected(root, clone.parent) != selected:
-        raise ValueError("Go changed more than the selected module version")
-    new_manifest, new_sums = go_repair_files(root)
-    old_rows, rows = go_sum_rows(sums), go_sum_rows(new_sums)
-    added = rows - old_rows
-    if (new_manifest != expected or not old_rows <= rows
-            or not any(row[:2] == (name, f"v{fixed}") for row in rows)
-            or any(len(row) != 3 or row[0] != name or row[1] not in (f"v{fixed}", f"v{fixed}/go.mod")
-                   for row in added)):
-        raise ValueError("Go changed more than the selected module and its checksums")
+def go_test_fix(clone, relative, name, fixed):
+    root, target = clone / relative, f"{name}@v{fixed}"
+
+    def go(*args, **options):
+        return go_repair_command(root, clone.parent, list(args), **options)
+
+    _, sums = go_repair_files(root)
+    before, locked, old = go_project(clone, relative)
+    # A module file that was tidy stays so. One that was not keeps what is not of this repair.
+    tidy = not go("mod", "tidy", "-diff", check=False).returncode
+    go("get", target)
+    if tidy:
+        go("mod", "tidy")
+    after, versions, new = go_project(clone, relative)
+    if new.get(name) != f"v{fixed}":
+        raise ValueError("Go selected another version than the fixed one")
+    graph = go_graph(root, clone.parent)
+    needed, todo = {target}, [target]
+    while todo:
+        fresh = graph.get(todo.pop(), set()) - needed
+        needed |= fresh
+        todo.extend(fresh)
+    needed = {row.partition("@")[0] for row in needed}
+    changed = {module for module in new if new[module] != old.get(module)}
+
+    def others(module):
+        """What go.mod says of all else."""
+        asked = {entry["Path"]: entry for entry in module.get("Require") or [] if entry["Path"] not in changed}
+        return {**module, "Go": None, "Toolchain": None, "Require": {
+            path: entry["Version"] for path, entry in asked.items() if not entry.get("Indirect")}}
+
+    if changed - needed or others(before) != others(after):
+        raise ValueError("Go changed more than the selected module and what it needs")
+    added = go_sum_rows(go_repair_files(root)[1]) - go_sum_rows(sums)
+    if any(len(row) != 3 or row[0] not in needed for row in added):
+        raise ValueError("Go changed more than the checksums of the selected module and what it needs")
+    pins = [set(versions.items()) for versions in (locked, versions)]
+    if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "Go"):
+        raise ValueError("the fixed version needs another vulnerable module")
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / file).as_posix()) for file in ("go.mod", "go.sum")}
@@ -1619,8 +1668,7 @@ def go_test_pin(clone, relative, name, fixed):
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
-    result = go_repair_command(root, clone.parent, ["test", "-mod=readonly", "-count=1", "-json", "./..."],
-                               capture=True, check=False)
+    result = go("test", "-mod=readonly", "-count=1", "-json", "./...", capture=True, check=False)
     if result.returncode:
         return {"status": "tests_failed", "test_exit": result.returncode}
     if not any(event.get("Action") == "pass" and event.get("Test")
@@ -1628,7 +1676,10 @@ def go_test_pin(clone, relative, name, fixed):
         raise ValueError("Go repair needs at least one passing project test")
     if repair_command(clone, diff, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
-    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    repair = {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+    if before.get("Go") != after.get("Go"):
+        repair["go_version_upgrade"] = {"from": before.get("Go"), "to": after.get("Go")}
+    return repair
 
 
 def go_repair(project, name, advisory, fixed):
@@ -1636,16 +1687,17 @@ def go_repair(project, name, advisory, fixed):
         raise ValueError("expected a Go module, advisory ID and exact fixed version")
     fixed = fixed.removeprefix("v")
     with repair_checkout(project) as (clone, relative):
-        versions, _, selected, own_module = go_direct(clone, relative)
+        module, versions, selected = go_project(clone, relative)
         version = versions.get(name)
         if version is None:
-            raise ValueError("Go repair needs a selected direct module in go.mod")
+            raise ValueError("go.mod has no such module from a public source")
         if advisory not in osv_matches([(name, version)], "Go")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "Go").get(name)
-        evidence = pinned_import_evidence(clone / relative, [name], "Go",
-                                          modules=selected, own_module=own_module)[name]
-        report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
+        evidence = pinned_import_evidence(clone / relative, [name], "Go", modules=selected,
+                                          own_module=(module.get("Module") or {}).get("Path"))[name]
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version,
+                  **go_brought_by(clone, relative, module, selected, name), **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
                     "mitigation": GO_REPAIR_MITIGATION}
@@ -1653,7 +1705,7 @@ def go_repair(project, name, advisory, fixed):
             raise ValueError("OSV does not list this fixed version for the module")
         if osv_matches([(name, fixed)], "Go")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        result = go_test_pin(clone, relative, name, fixed)
+        result = go_test_fix(clone, relative, name, fixed)
         return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
 
 
@@ -1661,13 +1713,16 @@ def go_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        versions, total, selected, own_module = go_direct(clone, relative)
+        module, versions, selected = go_project(clone, relative)
         findings = advisory_findings(sorted(versions.items()), "Go")
-        add_import_evidence(root, findings, "Go", modules=selected, own_module=own_module)
+        add_import_evidence(root, findings, "Go", modules=selected,
+                            own_module=(module.get("Module") or {}).get("Path"))
+        for finding in findings:
+            finding.update(go_brought_by(clone, relative, module, selected, finding["package"]))
         add_fix_evidence(findings, "Go", GO_REPAIR_MITIGATION)
-        repairs = [repair_cause(root, finding, "Go", go_test_pin) for finding in findings]
+        repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "Go", go_test_fix))
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
-                "skipped": total - len(versions),
+                "skipped": len(module.get("Require") or []) - len(versions),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
@@ -1686,17 +1741,7 @@ def cargo_repair_files(clone, relative):
         for name in ("config", "config.toml")
     ):
         raise ValueError("vendored modules and project Cargo config are not supported")
-    files = []
-    for name in ("Cargo.toml", "Cargo.lock"):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("Cargo repair needs committed Cargo.toml and Cargo.lock files")
-        with path.open("rb") as file:
-            raw = file.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("Cargo repair files are too large")
-        files.append(raw)
-    return files
+    return repair_files(root, "Cargo", "Cargo.toml", "Cargo.lock")
 
 
 def cargo_lock_sections(raw):
@@ -1962,17 +2007,7 @@ def cargo_repair_all(project):
 
 
 def pipenv_repair_files(root):
-    files = []
-    for name in ("Pipfile", "Pipfile.lock"):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("PyPI repair needs committed Pipfile and Pipfile.lock files")
-        with path.open("rb") as file:
-            raw = file.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("PyPI repair files are too large")
-        files.append(raw)
-    return files
+    return repair_files(root, "PyPI", "Pipfile", "Pipfile.lock")
 
 
 def pipenv_pins(manifest, raw):
@@ -2174,17 +2209,7 @@ def pypi_repair_all(project):
 
 
 def rubygems_repair_files(root):
-    result = []
-    for name in ("Gemfile", "Gemfile.lock"):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("RubyGems repair needs committed Gemfile and Gemfile.lock files")
-        with path.open("rb") as file:
-            raw = file.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("RubyGems repair files are too large")
-        result.append(raw)
-    return result
+    return repair_files(root, "RubyGems", "Gemfile", "Gemfile.lock")
 
 
 def gem_version_key(version):
@@ -2460,7 +2485,8 @@ def feed(url, text):
     # LM Studio has no feed. Its page has an <article> for each release, with the date last.
     kind = "entry|item" if url.endswith((".atom", ".xml")) else "article"
     # Stop at the next entry when a close tag is missing, so one gap cannot swallow it.
-    for row in re.findall(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+    for match in re.finditer(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
+        row = match[0]
         if kind == "article":
             yield tag(row, "h2"), when(row[-60:]), row.split("</h2>", 1)[-1], None
             continue
@@ -2481,14 +2507,16 @@ def releases(url, text):
         except ValueError:
             return
         at = text.find("{", end)
-        title = row.get("name") or row.get("tag_name")
+        tag = row.get("tag_name")
+        title = row.get("name") or tag
         if not isinstance(title, str) or not title:
             continue
         # Its site shows a pull request as #123. A reader's answer may not hold a link.
         body = re.sub(r"https://github\.com/\S+/", "#", row["body"]) if isinstance(row.get("body"), str) else ""
         published, link = row.get("published_at"), row.get("html_url")
         # A preview may not say so in its name. It proves that the page has not moved.
-        title = "" if row.get("prerelease") is True else title
+        if row.get("prerelease") is True or (isinstance(tag, str) and EARLY.search(tag)):
+            title = ""
         yield title, when(published) if isinstance(published, str) else None, body, link if isinstance(link, str) else None
 
 
@@ -2498,7 +2526,8 @@ def sections(url, text):
     if tab := urlsplit(url).query.partition("=")[2]:
         text = "".join(re.findall(rf"(?ims)^## [\w ]*\b{tab}\r?$(.*?)(?=^## |\Z)", text))
     text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
-    heads, month, dated = [], None, False
+    previous, published, start = "", None, 0
+    month, dated = None, False
     for head in HEAD.finditer(text):
         title, at = head["under"] or head["title"] or head["bold"], when(head[0])
         if name := re.fullmatch(rf"({'|'.join(MONTHS)}),?(?: (20\d\d))?", title):
@@ -2517,10 +2546,11 @@ def sections(url, text):
             # Part of the notes. That goes for a bare version too where entries have dates.
             continue
         dated = dated or bool(at)
-        heads.append((head.start(), head.end(), title, at))
-    for (_, start, title, at), end in zip(heads, [h[0] for h in heads[1:]] + [len(text)]):
-        if title:
-            yield title, at, text[start:end], None
+        if previous:
+            yield previous, published, text[start:head.start()], None
+        previous, published, start = title, at, head.end()
+    if previous:
+        yield previous, published, text[start:], None
 
 
 def shown_at(url):
@@ -2542,11 +2572,13 @@ def read(source, since=None):
     for title, at, body, link in parser(url, fetch(url)):
         found = True
         # Eight is enough of what is older. Never keep more than 64.
-        enough = len(rows) >= 64 or len(rows) >= ENTRIES and at is not None and at < start
+        enough = len(rows) >= ENTRIES and at is not None and at < start
         if enough or EARLY.search(title + " " + (link or "").partition("/releases/tag/")[2]):
             continue
         if row := entry(source, page, title, at, body, link):
             rows.setdefault(row["id"], row)
+            if len(rows) == 64:
+                break
     # A list can hold only early versions. A page with no entries has moved.
     if not found:
         raise ValueError("the page has no entries")
@@ -2557,7 +2589,10 @@ def shown(url):
     if not url.startswith("https://"):
         raise ValueError("not a web page")
     # Without the space, a word would stick to the one in the next tag.
-    return " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    if not text:
+        raise ValueError("the page has no visible text")
+    return text
 
 
 def excerpt(text):
@@ -2604,8 +2639,13 @@ def main(names):
                "--cargo-repair": (5, cargo_repair), "--cargo-repair-all": (2, cargo_repair_all),
                "--pypi-repair": (5, pypi_repair), "--pypi-repair-all": (2, pypi_repair_all),
                "--rubygems-repair": (5, rubygems_repair), "--rubygems-repair-all": (2, rubygems_repair_all)}
-    if names and names[0] in repairs and len(names) == repairs[names[0]][0]:
-        _, repair = repairs[names[0]]
+    if names and names[0] in repairs:
+        count, repair = repairs[names[0]]
+        if len(names) != count:
+            problem = "Too few" if len(names) < count else "Too many"
+            usage = "PROJECT_DIR" if count == 2 else "PROJECT_DIR DEPENDENCY ADVISORY_ID FIXED_VERSION"
+            print(f"{problem} arguments. Use {names[0]} {usage}", file=sys.stderr)
+            return 2
         try:
             report = repair(*names[1:])
         except (ValueError, RecursionError) as error:

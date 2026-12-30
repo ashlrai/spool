@@ -806,6 +806,44 @@ fn a_reading_with_another_end_that_leaves_less_counts_at_once() {
 }
 
 #[test]
+fn a_profile_hears_which_window_is_missing_and_why_another_does_not_do() {
+    let f = Reader::new();
+    let original = read(&f.root.join("profile.json"));
+    let error = |window: &str| {
+        let mut profile = original.clone();
+        profile["sources"]["grok"]["windows"]["weekly"] = json!(window);
+        save(&f.root.join("profile.json"), profile);
+        let spool = Path::new(env!("CARGO_BIN_EXE_spool"));
+        let out = f.command(spool).args(PREPARE).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+        body["error"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        error("g-weeks"),
+        "grok names window g-weeks, which is not in the pool"
+    );
+    // This one is there, but nobody can read it.
+    let says = "set an observed window lifetime longer than the poll interval for month";
+    assert_eq!(error("month"), says);
+}
+
+#[test]
+fn a_reader_works_with_a_pool_that_begins_with_a_byte_order_mark() {
+    let f = Reader::new();
+    let pool = fs::read(f.root.join("pool.json")).unwrap();
+    fs::write(
+        f.root.join("pool.json"),
+        [b"\xef\xbb\xbf", &pool[..]].concat(),
+    )
+    .unwrap();
+    f.cli(PREPARE, 0);
+    f.link("register", "chrome", ID, 0);
+    let status = f.cli(&["browser", "status"], 0);
+    assert_eq!(status["state"], "registered", "{status}");
+}
+
+#[test]
 fn conflicting_profiles_and_changed_artifacts_cannot_be_registered() {
     let f = Reader::new();
     let original = read(&f.root.join("profile.json"));

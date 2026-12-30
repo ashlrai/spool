@@ -40,7 +40,7 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PWD|_AUTH)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
 HERE = Path(__file__).resolve()
 
@@ -341,6 +341,7 @@ class Steps:
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
         self.spent, self.said, self.recount = {}, [], False
+        self.sums = None
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -360,8 +361,12 @@ class Steps:
             self.changed.append(step)
 
     def record(self, key, row):
-        if row and self.spent.get(key) != row:
+        if row and (old := self.spent.get(key)) != row:
             self.spent[key] = row
+            if old is not None:  # A correction can change the model too.
+                self.sums = None
+            elif self.sums is not None:
+                self.add_usage(row)
             self.recount = True
 
     def spend(self, event):
@@ -377,6 +382,7 @@ class Steps:
                 if row.get("model", "").split("[")[0] in fast:
                     row["fast"] = True
             self.spent = dict(enumerate(rows))
+            self.sums = None
             self.recount = True
         elif event.get("type") == "assistant":
             message = event["message"]
@@ -387,14 +393,19 @@ class Steps:
         elif change.get("usage"):
             self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
 
+    def add_usage(self, row):
+        sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
+        for part, n in row.items():
+            sums[part] = sums.get(part, 0) + n if type(n) is int else n
+
     def used(self):
         """One row for each model, with the most tokens first."""
-        rows = {}
-        for row in filter(None, self.spent.values()):
-            sums = rows.setdefault((row.get("model"), row.get("fast")), {})
-            for part, n in row.items():
-                sums[part] = sums.get(part, 0) + n if type(n) is int else n
-        return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
+        if self.sums is None:
+            self.sums = {}
+            for row in filter(None, self.spent.values()):
+                self.add_usage(row)
+        # The next message must not change what the trace already said.
+        return sorted((row.copy() for row in self.sums.values()), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
         if self.on and self.recount and (used := self.used()) != self.said:
@@ -587,8 +598,10 @@ class Steps:
                     *lines, rest = (rest + (data or b"\n")).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
-                            named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
-                            self.tell(model=named and named[1])
+                            if line.startswith(b"Model: "):  # Aider prints no events.
+                                named = re.match(r"Model: (\S+) with ", line.decode())
+                                self.tell(model=named and named[1])
+                                continue
                             for event in common(json.loads(line)):
                                 self.feed(event)
                 self.flush()
@@ -1822,6 +1835,8 @@ def messages_reply(output):
     """The last thing the agent said, from a list of all messages, which some print at
     their end in place of events. None when it is something else."""
     first = output.read(1)
+    while first.isspace():
+        first = output.read(1)
     output.seek(0)
     if first != b"[":
         return None
@@ -2098,8 +2113,10 @@ def prepare(args, request, room, env):
                 path = room / name
                 same = path.resolve() == places[name] and path.is_file() and path.read_bytes() == text.encode()
                 require(same, "setup changed a file of the request")
-    except (TimeoutError, subprocess.TimeoutExpired):
-        reason = "setup took too long"
+    except subprocess.TimeoutExpired:
+        reason = f"--setup timed out after {args.setup_timeout}s. Shorten the command or increase --setup-timeout"
+    except TimeoutError:
+        reason = f"the worker reached its {args.timeout}s limit during setup. Check --timeout and the job's time limit"
     except Refusal as error:
         reason = str(error)
     except Exception:
@@ -2982,12 +2999,12 @@ def probe(args):
             state, evidence = "unknown", "inventory_unknown"
     except OSError:
         state, evidence = "unknown", "inventory_unknown"
-    billing = (
-        "local" if args.provider in LOCAL else "api" if args.provider in API or args.console else "subscription"
-    )
-    about = dict(version=1, state=state, evidence=evidence, billing_class=billing)
-    if args.provider in ANY:  # Only its own settings know who pays.
-        del about["billing_class"]
+    about = dict(version=1, state=state, evidence=evidence)
+    # For acp and command, only the agent's own settings say who pays.
+    if args.provider not in ANY:
+        about["billing_class"] = (
+            "local" if args.provider in LOCAL else "api" if args.provider in API or args.console else "subscription"
+        )
     if os.environ.get("SPOOL_MODELS") and args.models:  # An older Spool does not expect it.
         about["models"] = args.models
     print(json.dumps(about))

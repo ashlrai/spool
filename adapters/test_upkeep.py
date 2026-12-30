@@ -225,6 +225,10 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn(
             "For person_at_work, retry after 5 minutes without keyboard or pointer input.", text
         )
+        self.assertIn(
+            "For app_in_front, switch to another app and leave the Mac idle for 5 minutes before retrying.",
+            text,
+        )
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
@@ -923,6 +927,38 @@ class UpkeepTests(unittest.TestCase):
             folder.unlink()
             outside.rename(folder)
 
+    def test_mac_app_skips_directory_checks_for_hidden_cask_entries(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        receipt = cask / "1.261214,123"
+        receipt.mkdir(parents=True)
+        for i in range(30):
+            (cask / f".hidden-{i}").mkdir()
+        calls = []
+        is_dir = Path.is_dir
+
+        def counted(path):
+            if path.parent == cask:
+                calls.append(path)
+            return is_dir(path)
+
+        with patch.object(Path, "is_dir", counted):
+            found = u.mac_app("claude-duet")
+        self.assertEqual(found.receipt, receipt.name)
+        self.assertEqual(calls, [receipt])
+
+    def test_mac_app_stops_after_two_conflicting_cask_receipts(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        for i in range(50):
+            (cask / f"1.261214,{i}").mkdir(parents=True)
+        with (
+            patch.object(Path, "is_dir", autospec=True, side_effect=Path.is_dir) as check,
+            self.assertRaisesRegex(u.Refusal, "manager_version_mismatch"),
+        ):
+            u.mac_app("claude-duet")
+        self.assertEqual(sum(call.args[0].parent == cask for call in check.call_args_list), 2)
+
     def test_a_cask_managed_app_never_uses_a_downloaded_self_update(self):
         app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         (self.brew / "Caskroom/claude-duet/1.261214,123").mkdir(parents=True)
@@ -1220,6 +1256,13 @@ class UpkeepTests(unittest.TestCase):
         caches = self.home / "Library/Caches"
         order = caches / "com.anysphere.sand.ShipIt/ShipItState.plist"
         new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        alias = caches / "other.app"
+        alias.symlink_to(new)
+        for path in (alias, order.parent / ".." / alias.name):
+            order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": path.as_uri()}))
+            with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:
+                self.assertIsNone(u.downloaded(install), path)
+            self.assertNotIn(path, [call.args[0] for call in resolve.call_args_list])
         order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}))
         sparkle = caches / "com.anysphere.sand/org.sparkle-project.Sparkle/Installation"
         self.bundle(sparkle / "a/b/Grok Bot.app", "grok-bot", "1.16.0")
@@ -2210,6 +2253,21 @@ time.sleep(60)"""
         finally:
             os.umask(old)
 
+    def test_npm_script_verification_distinguishes_codex_from_gemini(self):
+        for tool, current, good, bad in (
+            ("codex", "0.172.0", b"codex-cli 0.172.0", b"0.172.0"),
+            ("gemini", "0.74.0", b"0.74.0", b"codex-cli 0.74.0"),
+        ):
+            install = u.Install(tool, current, "npm", self.bin / tool, self.bin.parent)
+            with (
+                self.subTest(tool=tool),
+                patch.object(u, "npm_programs", return_value=(self.root / "node", None)),
+                patch.object(u, "command", side_effect=[good, bad]),
+            ):
+                u.verify(install, self.root)
+                with self.assertRaisesRegex(u.Refusal, "identity_mismatch"):
+                    u.verify(install, self.root)
+
     def test_windows_npm_shim_is_only_metadata_and_not_executed(self):
         prefix = self.home / "AppData/Roaming/npm"
         package = prefix / "node_modules/@openai/codex"
@@ -2354,6 +2412,9 @@ time.sleep(60)"""
                 self.assertRaisesRegex(u.Refusal, "unsupported_platform"),
             ):
                 u.package_source(app, "1.14.0", meta)
+            for minimum in (None, {}, {">=": "1"}, {">=": [14]}):
+                with self.subTest(minimum=minimum), self.assertRaisesRegex(u.Refusal, "unsupported_platform"):
+                    u.package_source(app, "1.14.0", dict(meta, depends_on={"macos": minimum}))
 
     def test_lmstudio_zero_build_orders_after_the_same_version(self):
         current = u.Install("lm-studio", "0.3.9", "app", u.MAC_APPS / "LM Studio.app")
@@ -2899,6 +2960,12 @@ time.sleep(60)"""
                 self.assertRaisesRegex(u.Refusal, "unsupported_platform"),
             ):
                 u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+            plist = app / "Contents/Info.plist"
+            info = plistlib.loads(plist.read_bytes())
+            for minimum in ("", False):
+                plist.write_bytes(plistlib.dumps(dict(info, LSMinimumSystemVersion=minimum)))
+                with self.subTest(minimum=minimum), self.assertRaisesRegex(u.Refusal, "unsupported_platform"):
+                    u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
 
     @unittest.skipIf(os.name == "nt", "macOS app layout")
     def test_bundle_requires_string_executable_metadata(self):

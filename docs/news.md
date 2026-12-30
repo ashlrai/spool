@@ -138,7 +138,7 @@ This is evidence about a package import, not whether vulnerable functions run.
 
 Go, Cargo, PyPI and RubyGems use the same report fields. Their methods look
 for Go import paths under the selected module, Rust `use` or `extern crate`
-declarations (hyphens become underscores), Python `import` or `from`
+declarations and paths such as `regex::Regex` (hyphens become underscores), Python `import` or `from`
 declarations, and literal Ruby `require` calls. The Python scan uses
 `top_level.txt` only when the name is recorded in the lock entry. Otherwise
 it marks the normalized distribution name as a guess. Ruby compares the first
@@ -161,15 +161,20 @@ spool news repair path/to/module --ecosystem go --all
 ```
 
 Use Git and Go on Linux or macOS. Start with committed `go.mod` and `go.sum`
-files in a standalone module without replacements or a vendor tree. Spool checks exact direct
-requirements that match Go's selected versions. It accepts an OSV-listed fix
-only if the new module version leaves the rest of the selected module graph
-unchanged. It edits only that requirement and allows new checksums only for
-the fixed version. Run it only if you trust the project's tests: Spool runs
+files in a standalone module without replacements or a vendor tree. Spool checks
+every module that `go.mod` names, also those marked `// indirect`, at the version
+that Go selects. For these it names the modules that ask for them in `brought_by`.
+
+It takes the fixed version with `go get`, and Go raises what that version needs.
+A `go.mod` that was tidy stays tidy. A repair is refused if it changes anything
+else, or if it brings in another vulnerable module. Sometimes a fixed version
+needs a newer Go. Then the `go` line changes too, and the report says so in
+`go_version_upgrade`. Run it only if you trust the project's tests: Spool runs
 `go test -mod=readonly -count=1 ./...` and requires at least one passing test.
 
-`--all` tries each pin independently and suggests removing or replacing a
-module when OSV lists no fix. A failed test produces no patch.
+`--all` tries each module independently and suggests removing or replacing one
+when OSV lists no fix. A failed test produces no patch. After 25 minutes no other
+repair starts, and what is left says `not_tried`.
 To propose or publish passing patches,
 see [Improve](improve.md#propose-tested-npm-repairs).
 

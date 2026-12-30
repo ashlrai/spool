@@ -156,6 +156,15 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn(ACTIVE, self.calls)
         self.assertIsNone(row["active_local"])
 
+    def test_claude_ignores_flags_from_the_next_usage_block(self):
+        help_text = ("Usage: claude agents [options]\n  --json\n\n"
+                     "Usage: claude [options]\n  --setting-sources <list>")
+        row = self.inspect("claude", "Commands:\n  agents [options]",
+                           {("agents", "--help"): help_text, ACTIVE: "[]"})
+        self.assertIn("claude_agents_json", row["evidence"])
+        self.assertNotIn(ACTIVE, self.calls)
+        self.assertIsNone(row["active_local"])
+
     def test_missing_count_protocol_or_profile_never_falls_back_to_history(self):
         top = "Commands:\n  agents [options]"
         for flags in ("  --all", "  --json", "  --json-schema <spec>\n  --setting-sources <sources>",
@@ -1095,6 +1104,20 @@ class InventoryTests(unittest.TestCase):
                     self.assertIsNone(cloud.executable(f"missing{index}"))
         self.assertEqual(reads, [folder])
         self.assertEqual(stats, [])
+
+    def test_large_path_reads_each_folder_once_for_repeated_misses(self):
+        entries = tuple(self.root / str(index) for index in range(128))
+        reads = []
+
+        def listdir(path):
+            reads.append(Path(path))
+            return []
+
+        with patch.object(cloud, "SEARCH", entries), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir):
+                for index in range(16):
+                    self.assertIsNone(cloud.executable(f"missing{index}"))
+        self.assertEqual(reads, list(entries))
 
     def test_nonexistent_path_folder_skips_per_name_file_checks(self):
         missing = self.root / "missing"
