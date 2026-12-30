@@ -150,9 +150,14 @@ function inventory(rows) {
     const { value } = row;
     check(typeof value === "string");
     const key = value.replace(/\[1m\]$/, "");
-    if (!order.includes(key) && !exact.test(key)) continue;
-    const id = (row.resolvedModel ?? key).replace(/\[1m\]$/, "");
-    const match = id.length <= 128 && exact.exec(id);
+    // Without a target a name is its own target, so the match of its one scan
+    // is kept, and it is not scanned or rewritten again.
+    const alias = order.includes(key);
+    const own = alias ? null : exact.exec(key);
+    if (!alias && !own) continue;
+    const target = row.resolvedModel;
+    const id = target == null ? key : target.replace(/\[1m\]$/, "");
+    const match = id.length <= 128 && (id === key ? own : exact.exec(id));
     if (!match) continue;
     check(key === "default" || key === id || key === match[1]);
     const prev = seen.get(key);

@@ -1419,3 +1419,44 @@ test("read no model target for a name outside every model group", async () => {
   assert.deepEqual(Object.keys(sample.models.claude), ["opus"]);
   assert.equal(reads, 0);
 });
+
+test("scan each model name once and rewrite only a target that is given", async () => {
+  const rows = [
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    { value: "claude-opus-5-6" },
+    { value: "claude-sonnet-5-5[1m]", supportedEffortLevels: ["low"] },
+    { value: "other-1" },
+    { value: "default", resolvedModel: "claude-opus-5-6" },
+    { value: "haiku" },
+  ];
+  const replace = String.prototype.replace;
+  const exec = RegExp.prototype.exec;
+  let rewrites = 0;
+  let scans = 0;
+  String.prototype.replace = function (...args) {
+    rewrites++;
+    return replace.apply(this, args);
+  };
+  RegExp.prototype.exec = function (...args) {
+    if (this.source.startsWith("^claude-(")) scans++;
+    return exec.apply(this, args);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    String.prototype.replace = replace;
+    RegExp.prototype.exec = exec;
+  }
+  assert.deepEqual(Object.keys(sample.models.claude), [
+    "opus",
+    "default",
+    "claude-opus-5-6",
+    "claude-sonnet-5-5",
+  ]);
+  // Once per name, and once more for each of the two targets that are given.
+  assert.equal(rewrites, rows.length + 2);
+  // The three names that are not aliases and the two given targets. An alias
+  // is never scanned, and a name without a target is not scanned again.
+  assert.equal(scans, 5);
+});
