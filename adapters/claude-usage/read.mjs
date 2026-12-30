@@ -88,6 +88,7 @@ export function observation(report, options, now) {
     throw late("Claude Code could not fetch your limits just now. " + RETRY);
   }
   check(Array.isArray(rates.limits) && rates.limits.length <= 32);
+  if (!rates.limits.length) throw told(NO_PLAN);
   const windows = {};
   for (const row of rates.limits) {
     const scope = row.scope;
