@@ -34,14 +34,6 @@ COMMANDS = {
     # The first line of its list of models tells it, and asks no model.
     "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
-# Nested shells often repeat PATH entries. Parse each spelling once.
-SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
-                             if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
-# /bin is often a link to /usr/bin. One folder needs one search under any name.
-# A link can lead to a network share or add directories to a probe's PATH.
-SEARCH = tuple(dict.fromkeys(Path(p) for p in map(os.path.realpath, SEARCH)
-                             if os.pathsep not in p and (not WINDOWS or re.match(r"[A-Za-z]:[\\/]", p))))
 PATH_LISTINGS = local()
 
 
@@ -497,6 +489,20 @@ if __name__ == "__main__":
                 print(f"No programs were checked because argument {invalid} {reason}", file=sys.stderr)
                 print(usage, file=sys.stderr)
         raise SystemExit(2)
+
+
+# Resolve PATH after the CLI's early exits. Imports still resolve links at startup.
+# Nested shells often repeat PATH entries. Parse each spelling once.
+SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
+SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
+                             if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
+# /bin is often a link to /usr/bin. One folder needs one search under any name.
+# A link can lead to a network share or add directories to a probe's PATH.
+SEARCH = tuple(dict.fromkeys(Path(p) for p in map(os.path.realpath, SEARCH)
+                             if os.pathsep not in p and (not WINDOWS or re.match(r"[A-Za-z]:[\\/]", p))))
+
+
+if __name__ == "__main__":
     try:
         print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
     except BrokenPipeError:
