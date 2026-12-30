@@ -37,17 +37,18 @@ pub(super) fn prepare(submission: &Submission) -> Result<Option<Value>> {
     let Some(dir) = &submission.workspace else {
         return Ok(None);
     };
-    validate_id(&submission.id)?;
+    let id = submission.id.as_deref().context("missing ID")?;
+    let mission = submission.mission.as_ref().context("missing mission")?;
+    validate_id(id)?;
     ensure!(
-        submission.id.len() <= 63
-            && submission
-                .id
+        id.len() <= 63
+            && id
                 .bytes()
                 .next()
                 .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
         "the job ID is the workspace name, so it has to start with a letter or digit and take at most 63 characters"
     );
-    let mission = find(&submission.mission)?;
+    let mission = find(mission)?;
     let parent = mission.parent().context("missing parent")?;
     let repo = git(parent, &["rev-parse", "--show-toplevel"])?;
     let commit = git(Path::new(&repo), &["rev-parse", "HEAD"])?;
@@ -59,7 +60,7 @@ pub(super) fn prepare(submission: &Submission) -> Result<Option<Value>> {
         repo.to_owned(),
         commit,
         "--name".into(),
-        submission.id.clone(),
+        id.to_owned(),
         "--dir".into(),
         dir.into(),
     ];

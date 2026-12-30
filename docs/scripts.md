@@ -112,7 +112,7 @@ request the program stops and says so.
 | --- | --- |
 | Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
 | See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
-| Know whether one change over several repositories can land, and in which order | `python3 $A/repo_groups.py change.json results.json` |
+| Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
 The first two change nothing until you name the hash that they printed. The pack is
@@ -132,6 +132,15 @@ spool queue add ../my-project/mission.json --id copy --workspace ../copy --expec
 
 It reads `.spool-workspace.json` from that commit, for example
 `{"setup": ["npm", "ci"], "copy": ["fixtures"]}`.
+
+A change over several repositories is only planned. `--results` says whether
+every mission was verified on the base commit the change named. Nothing is
+added and nothing is merged:
+
+```sh
+spool queue add --group change.json
+spool queue add --group change.json --results results.json
+```
 
 ## Answers for a plan
 
