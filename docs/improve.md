@@ -162,9 +162,10 @@ allowed to change both `package.json` and `package-lock.json`:
 Run `spool improve repairs improve.json` to use
 [`spool news repair --all`](news.md#test-npm-repairs). The command does nothing
 without `npm_repairs`. Run it only if you trust the project's `npm test` script.
-It creates one local `spool/npm-repairs/…` branch per tested vulnerable pin.
+It creates one local `spool/npm-repairs/…` branch per tested vulnerable version.
+Most of them change only `package-lock.json`.
 Every branch starts from the same tested commit and contains only its own
-repair. A repeat does not overwrite an existing proposal. Pins without a
+repair. A repeat does not overwrite an existing proposal. Versions without a
 tested repair still appear in the report, including mitigation when available.
 
 When any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
