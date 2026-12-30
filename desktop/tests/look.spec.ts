@@ -7,9 +7,12 @@ import { headline, jobName, jobNumber, jobSays, jobsOf, jobTitle, nextStatus, re
 import type { Account, Job, Operation, Outside, Reading, ReportedCloud, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
-// A worker can load this file minutes before a test starts. For exact ages
-// and countdowns, give the browser the same time as the fixture.
-const now=Math.floor(Date.now()/1000)
+// A worker can load this file minutes before a test starts, and a reading of
+// half a minute ago is an old one. So the browser starts each test at the time of
+// the fixture, which is already an old one by the clock of this computer: a test
+// that goes by that clock fails at once, and not only on a slow computer.
+const now=Math.floor(Date.now()/1000)-45
+test.beforeEach(({page})=>page.clock.install({time:now*1000}))
 const agent=(group:string,more:Partial<Worker>={}):Worker=>({group,billing:'subscription',peer:null,remote:false,windows:[],probe:true,state:'ready',blocked:null,model:null,
   capabilities:[],slot_limit:4,units:1,context_bytes:4096,observation:{state:'available',evidence:'worker_ready',checked_at:now-1},
   funding:{free_slots:1,funded:2,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},...more}) as Worker
@@ -217,7 +220,6 @@ test('persistent agent evidence uses known marks and a generic fallback without 
 })
 
 test('Home uses the same fresh persistent evidence for its headline, loop and waiting state',async({page})=>{
-  await page.clock.install({time:now*1000})
   const mate=(id:string,seen_at:number,more:Partial<NonNullable<Account['teammate']>>={}):Account=>({
     id,name:id,kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],
     teammate:{kind:'chatgpt-dot',state:'working',seen_at,open:[{number:1,title:'Reported work',url:'https://github.com/example/repo/pull/1'}],...more}
@@ -251,7 +253,6 @@ test('Home uses the same fresh persistent evidence for its headline, loop and wa
 })
 
 test('only fresh owner-local activity reports move persistent marks, separately from jobs',async({page})=>{
-  await page.clock.install({time:now*1000})
   const report={source:'owner_local' as const,at:now-5,until:now+115}
   const mate=(id:string,name:string,mark:string,activity?:NonNullable<Account['teammate']>['activity']):Account=>({id,name,kind:'Persistent agent',mark,state:'no_limit',groups:[],workers:[],limits:[],teammate:{kind:mark,state:'unseen',open:[],activity}})
   const {snapshot}=await boot(page,s=>{
@@ -302,7 +303,6 @@ test('only fresh owner-local activity reports move persistent marks, separately 
 
 test('every bead stays on the thread, on top of it, all the way round',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
-  await page.clock.install({time:now*1000})
   const {snapshot}=await boot(page)
   const seen=new Set<string>()
   for(let part=0;part<8;part++){
@@ -336,7 +336,6 @@ test('every bead stays on the thread, on top of it, all the way round',async({pa
 
 test('the loop moves between old timer ticks and keeps pace after a missed frame',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
-  await page.clock.install()
   await boot(page)
   const bead=beads(page).first()
   const at=()=>bead.evaluate(b=>{const {x,y}=b.getBoundingClientRect();return [x,y]})
@@ -468,7 +467,6 @@ test('Home keeps hosted, local, outside and persistent evidence separate and ded
 })
 
 test('a stale queue does not move the loop, while fresh independent observations remain separate',async({page})=>{
-  await page.clock.install({time:now*1000})
   await page.emulateMedia({reducedMotion:'no-preference'})
   const outside:Outside={id:'external',tool:'Codex',mark:'codex',folder:'example',since:now-100,seen:now-10,agents:1,working:true}
   const {snapshot}=await boot(page,s=>{
@@ -506,7 +504,6 @@ test('a stale queue does not move the loop, while fresh independent observations
 })
 
 test('a local call leaves the fleet map and loop when its queue reading expires',async({page})=>{
-  await page.clock.install({time:now*1000})
   await page.setViewportSize({width:585,height:877})
   // A recently seen idle session must not replace the expired call with a live thread.
   const outside:Outside={id:'external',tool:'Codex',mark:'codex',folder:'example',since:now-100,seen:now-5,agents:0,working:false}
@@ -549,13 +546,13 @@ test('a local call leaves the fleet map and loop when its queue reading expires'
 })
 
 test('owner-local external cloud reports appear separately from jobs and expire without exposing IDs',async({page})=>{
-  await page.clock.install({time:now*1000})
   await page.setViewportSize({width:680,height:930})
   const report=(mark:'codex'|'devin',hex:string,more:Partial<ReportedCloud>={}):ReportedCloud=>({id:mark+':'+hex.repeat(64),tool:mark==='codex'?'Codex':'Devin',mark,source:'owner_local',observed_at:now-1,until:now+119,working:true,...more})
   const codex=report('codex','a'),devin=report('devin','b'),conflict=report('devin','c')
-  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+1,until:now+121}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
+  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+60,until:now+180}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
   const feed={on:true,reported_cloud:[codex,codex,devin,...invalid] as unknown}
-  expect(reportedCloudWorking(feed.reported_cloud,now)).toEqual([codex,devin])
+  // The page reads them once it has opened, which can take some seconds.
+  for(const at of [now,now+30])expect(reportedCloudWorking(feed.reported_cloud,at)).toEqual([codex,devin])
   expect(reportedCloudWorking(undefined,now)).toEqual([])
   const outside:Outside={id:'external',tool:'Codex',mark:'codex',folder:'example',since:now-100,seen:now-10,agents:1,working:true}
   const {snapshot}=await boot(page,s=>{
@@ -600,7 +597,6 @@ test('owner-local external cloud reports appear separately from jobs and expire 
 })
 
 test('switching outside observations off clears cloud reports before a delayed poll or switch returns',async({page})=>{
-  await page.clock.install({time:now*1000})
   const old:ReportedCloud={id:'devin:'+('a'.repeat(64)),tool:'Devin',mark:'devin',source:'owner_local',observed_at:now-2,until:now+118,working:true}
   let delayPoll=false,startedPoll=false,startedOff=false,releasePoll=()=>{},releaseOff=()=>{},on=true,rows=[old]
   const feed={on:true,respond:(w:boolean|undefined)=>{
