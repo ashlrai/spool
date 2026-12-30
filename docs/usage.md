@@ -399,7 +399,9 @@ last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go
 same form to `spool observe`.
 
 With `every_seconds`, Spool asks a slow source only once in that time and repeats its last
-answer until then. `max_age_seconds` of its windows has to be longer.
+answer until then. If that was a failure and you repaired what it says, as by signing in,
+`spool usage --refresh --collector NAME` asks it again at once. `max_age_seconds` of its
+windows has to be longer.
 
 A source that has no reading ends with an error and can say why. `spool usage --refresh`
 shows that sentence, and nothing else that a source writes:

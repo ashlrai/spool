@@ -418,13 +418,29 @@ type Polled = Result<u64, String>;
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(pool: &Pool, state: &Path, name: &str, collector: &Collector) -> Result<Polled> {
+fn poll(
+    pool: &Pool,
+    state: &Path,
+    name: &str,
+    collector: &Collector,
+    named: bool,
+) -> Result<Polled> {
     let before = Ledger::load(state)?;
     let last = before.asked.get(name).zip(collector.every_seconds);
     if let Some(((at, why), every)) = last
         && (*at..at.saturating_add(every)).contains(&now())
     {
-        return Ok(why.clone().map_or(Ok(*at), Err));
+        match why {
+            None => return Ok(Ok(*at)),
+            // Who asks for this one by name may have just repaired what it said, as by
+            // signing in.
+            Some(_) if named => {}
+            Some(why) => {
+                return Ok(Err(format!(
+                    "{why} (Its last answer. --collector {name} asks again.)"
+                )));
+            }
+        }
     }
     let answer = std::panic::catch_unwind(|| fetch(collector, LIMIT))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("reading it broke off").into()));
@@ -498,7 +514,7 @@ pub(crate) fn claude(pool: &Pool, state: &Path) -> Result<bool> {
     else {
         return Ok(false);
     };
-    Ok(poll(pool, state, "claude", c)?.is_ok())
+    Ok(poll(pool, state, "claude", c, false)?.is_ok())
 }
 
 pub(crate) struct GrantReview<'a> {
@@ -620,7 +636,7 @@ fn refresh_with(pool: &Pool, state: &Path, selected: &[String]) -> Result<Map<Po
             })
             .collect::<Result<Vec<_>>>()?
     };
-    collect(pool, state, sources)
+    collect(pool, state, sources, !selected.is_empty())
 }
 
 fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
@@ -628,7 +644,12 @@ fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
     result.map_err(|_| anyhow::anyhow!("collector panicked"))?
 }
 
-fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Result<Map<Polled>> {
+fn collect(
+    pool: &Pool,
+    state: &Path,
+    sources: Vec<(&String, &Collector)>,
+    named: bool,
+) -> Result<Map<Polled>> {
     let mut outcomes = Map::new();
     if sources.is_empty() {
         return Ok(outcomes);
@@ -638,7 +659,7 @@ fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Re
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c))))
+                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c, named))))
                 .collect();
             for (id, reader) in threads {
                 outcomes.insert(id.clone(), join(reader)?);
