@@ -22,8 +22,13 @@ export class Lease extends DurableObject {
     }
     const step = writes[body.op] ?? reads[body.op]
     if (step) {
-      const done = await step(storage, body)
-      return Response.json(done.body, {status: done.status})
+      try {
+        const done = await step(storage, body)
+        return Response.json(done.body, {status: done.status})
+      } catch (error) {
+        console.error(`${body.op}:`, error)
+        return Response.json({error: 'the cloud lease could not keep or read the checkpoint'}, {status: 500})
+      }
     }
     const at = Number.isInteger(body.at) ? body.at : Math.floor(Date.now() / 1000)
     const result = apply(book, body, at)

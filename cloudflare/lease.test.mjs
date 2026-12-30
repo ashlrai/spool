@@ -35,7 +35,7 @@ function factory() {
     }))
     return answer.json()
   }
-  return {ask, kept: () => storages.get('one').kept}
+  return {ask, kept: () => storages.get('one').kept, storage: () => storages.get('one')}
 }
 const hash = text => createHash('sha256').update(text).digest('hex')
 const records = texts => Object.fromEntries(Object.entries(texts).map(([name, text]) => [name, hash(text)]))
@@ -107,6 +107,84 @@ test('a checkpoint counts once all of its parts are there, and only what is new 
   const back = await ask({op: 'get_parts', hashes: Object.values(checkpoint.records)})
   assert.deepEqual(back.parts, parts(second))
   assert.equal([...kept().keys()].some(key => key.startsWith('part:' + hash(first['jobs/fix']))), false)
+})
+
+/** So many finished jobs. The last one is worked on, so its part is another one each time. */
+function finished(jobs, now) {
+  const texts = {head: `head ${now}`}
+  for (let n = 0; n < jobs; n++) {
+    texts[`jobs/spool-src-${n}-abcdef`] = `job ${n} ${n + 1 === jobs ? now : 'done'}`
+    texts[`runs/q-spool-src-${n}-abcdef`] = `run ${n}`
+  }
+  return texts
+}
+
+test('a checkpoint of many thousand jobs is kept, and so is the one after it', async () => {
+  const {ask, kept} = factory()
+  const mine = {host: 'laptop', epoch: 1}
+  await ask({op: 'beat', host: 'laptop'})
+  // The names of these jobs, and the list of their parts, are both longer than a value may be.
+  for (const [jobs, now] of [[1, 'first'], [15_000, 'second'], [2, 'third']]) {
+    const all = finished(jobs, now)
+    await ask({op: 'put_parts', ...mine, parts: parts(all)})
+    assert.deepEqual(await ask({op: 'save_checkpoint', ...mine, records: records(all)}), {stored: true})
+    const {checkpoint} = await ask({op: 'load_checkpoint'})
+    assert.deepEqual(checkpoint, {...mine, records: records(all)})
+    assert.deepEqual((await ask({op: 'get_parts', hashes: Object.values(checkpoint.records)})).parts, parts(all))
+  }
+  const pieces = [...kept().keys()].filter(key => key.startsWith('part:'))
+  assert.equal(pieces.length, 5, 'what no checkpoint needs any more is gone')
+})
+
+test('a checkpoint that cannot be kept is an error, and the last one stays', async () => {
+  const {ask, storage} = factory()
+  const mine = {host: 'laptop', epoch: 1}
+  await ask({op: 'beat', host: 'laptop'})
+  const [first, second] = ['first', 'second'].map(now => finished(3, now))
+  await ask({op: 'put_parts', ...mine, parts: parts(first)})
+  await ask({op: 'save_checkpoint', ...mine, records: records(first)})
+  const {put} = storage()
+  // Each write of the second one fails once, and it is tried again.
+  for (let fails = 0, done = false; !done; fails++) {
+    let writes = 0
+    storage().put = async (...value) => {
+      if (writes++ === fails) throw new Error('no room')
+      return put(...value)
+    }
+    const said = [
+      await ask({op: 'put_parts', ...mine, parts: parts(second)}),
+      await ask({op: 'save_checkpoint', ...mine, records: records(second)}),
+    ]
+    done = writes <= fails
+    assert.equal(said.some(({error}) => /could not keep or read/.test(error)), !done, JSON.stringify(said))
+    const {checkpoint} = await ask({op: 'load_checkpoint'})
+    const back = await ask({op: 'get_parts', hashes: Object.values(checkpoint.records)})
+    const whole = [first, second].some(all => JSON.stringify(checkpoint.records) === JSON.stringify(records(all)))
+    assert.ok(whole, 'one of the two, and not half of each')
+    assert.deepEqual(Object.keys(back.parts).sort(), [...new Set(Object.values(checkpoint.records))].sort())
+    assert.ok(Object.entries(back.parts).every(([sum, text]) => hash(text) === sum))
+  }
+  assert.deepEqual((await ask({op: 'load_checkpoint'})).checkpoint.records, records(second))
+})
+
+test('a checkpoint from before the names were in pieces is still read, and the next one goes on from it', async () => {
+  const {ask, kept} = factory()
+  const mine = {host: 'laptop', epoch: 1}
+  await ask({op: 'beat', host: 'laptop'})
+  const first = {head: 'head 1', 'jobs/one': 'job one', 'jobs/two': 'job two'}
+  kept().set('checkpoint', {...mine, records: records(first)})
+  kept().set('parts', Object.fromEntries(Object.keys(parts(first)).map(sum => [sum, 1])))
+  for (const [sum, text] of Object.entries(parts(first))) kept().set(`part:${sum}:0`, text)
+  assert.deepEqual((await ask({op: 'load_checkpoint'})).checkpoint, {...mine, records: records(first)})
+  assert.deepEqual((await ask({op: 'get_parts', hashes: Object.values(records(first))})).parts, parts(first))
+
+  const second = {...first, 'jobs/two': 'job two is done'}
+  const asked = await ask({op: 'save_checkpoint', ...mine, records: records(second)})
+  assert.deepEqual(asked.missing, [hash(second['jobs/two'])], 'only what is new is sent')
+  await ask({op: 'put_parts', ...mine, parts: {[hash(second['jobs/two'])]: second['jobs/two']}})
+  assert.deepEqual(await ask({op: 'save_checkpoint', ...mine, records: records(second)}), {stored: true})
+  const {checkpoint} = await ask({op: 'load_checkpoint'})
+  assert.deepEqual((await ask({op: 'get_parts', hashes: Object.values(checkpoint.records)})).parts, parts(second))
 })
 
 test('a checkpoint takes no vault, and only from the computer that has the lease', async () => {
