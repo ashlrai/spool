@@ -672,6 +672,19 @@ class Integrations(unittest.TestCase):
             {"state": "ok", "items": [scan.item("slack", reachable=True, tools=1)], "other": 0},
         )
 
+    def test_malformed_app_errors_do_not_stop_plugin_and_mcp_checks(self):
+        for frame in [
+            dict(id=2, error=PRIVATE),
+            dict(id=2, error=dict(code=-32601), result=dict(apps=[APP])),
+        ]:
+            child = wire(frame, response(3, marketplaces=[]), page(4, SERVER))
+            found = {}
+            scan.server(child, found)
+            self.safe(found)
+            self.assertEqual(found["codex_apps"], scan.source("failed"))
+            for key in ["codex_plugins", "codex_mcp"]:
+                self.assertEqual(found[key]["state"], "ok")
+
     def test_apps_unsupported_preserves_a_working_mcp_probe(self):
         child = wire(
             dict(id=2, error=dict(code=-32601, message=PRIVATE)),

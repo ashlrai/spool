@@ -382,7 +382,8 @@ def server(child, found):
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
             if "error" in frame:
-                require("result" not in frame and isinstance(frame["error"], dict))
+                if "result" in frame or not isinstance(frame["error"], dict):
+                    raise MethodFailed()
                 if frame["error"].get("code") == -32601:
                     raise Unsupported()
                 raise MethodFailed()
