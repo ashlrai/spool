@@ -498,7 +498,7 @@ def feed_version(tool, raw):
     elif start.startswith(b"<"):
         try:
             tree = ElementTree.fromstring(raw)
-        except ElementTree.ParseError as exc:
+        except (ElementTree.ParseError, LookupError, ValueError) as exc:
             raise Refusal("invalid_metadata") from exc
         sparkle = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
         root = tree.tag.rsplit("}", 1)[-1]

@@ -1020,6 +1020,12 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
             u.feed_version("devin-desktop", b'<rss version="2.0"><channel/></rss>')
 
+    def test_unreadable_xml_feed_encodings_are_invalid_metadata(self):
+        for encoding in ("PRIVATE", "utf-32"):
+            raw = f'<?xml version="1.0" encoding="{encoding}"?><rss><item version="1.2.0"/></rss>'
+            with self.subTest(encoding=encoding), self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
+                u.feed_version("devin-desktop", raw.encode())
+
     def test_feed_version_accepts_a_utf8_byte_order_mark(self):
         for raw in (
             b'<rss><item version="1.2.0"/></rss>',
