@@ -36,13 +36,23 @@ def is_test(path: str) -> bool:
             or ".test." in name or ".spec." in name)
 
 
-def check_of(path: str, groups: list[dict]) -> str | None:
+def names(test: Path, file: str) -> bool:
+    """Whether a test names this file, as `naming` in `checks.json` means it."""
+    text = test.read_text(encoding="utf-8") if test.is_file() else ""
+    name = file.rsplit("/", 1)[-1]
+    lines = [line for line in text.splitlines() if re.match(r"\s*(import|from|export|mod|use|require)\b", line)]
+    return bool(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text)
+                or re.search(rf"(?<![\w-]){re.escape(name.split('.')[0])}(?![\w-])", "\n".join(lines)))
+
+
+def check_of(path: str, groups: list[dict], repo: Path = Path()) -> str | None:
     """The check that runs this test."""
     if path.startswith("src/"):
         return "unit"
     for group in groups:
         name = re.fullmatch(re.escape(group["each"]).replace(r"\{name\}", r"([^/]+)"), path) if "each" in group else None
-        if name:
+        naming = group.get("naming")
+        if name and (not naming or names(repo / path, naming.lstrip("!")) != naming.startswith("!")):
             return f"{group['id']}/{name[1]}"
     # Others name the file or its folder in their command.
     words = {word.strip("'\""): group["id"] for group in groups if "each" not in group
@@ -95,7 +105,7 @@ def prove(repo: Path, spool: str, memory: str, before: str = "HEAD^1") -> tuple[
             tests, more = put_tests_back(repo, tree, changed)
             if not tests or not more:
                 return True, "It changes no test." if not tests else "It changes nothing but tests."
-            checks = sorted({check for path in tests if (check := check_of(path, groups))})
+            checks = sorted({check for path in tests if (check := check_of(path, groups, repo))})
             if not checks:
                 return False, f"No check runs {', '.join(tests)}."
             without = failing(spool, memory, tree, checks)
