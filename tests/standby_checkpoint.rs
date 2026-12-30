@@ -691,16 +691,17 @@ fn a_checkpoint_never_covers_what_a_factory_has() {
     assert_eq!(fs::read_to_string(record).unwrap(), "{}");
     assert!(!state(own_run).join("queue/jobs").exists());
 
-    // Somebody turned this worker off here. The laptop knows nothing of it.
+    // What somebody chose here stays. The laptop knows nothing of it.
     let other = working();
     let own_choice = other.path();
     write(
         &state(own_choice).join("capacity.json"),
-        r#"{"spent":{},"pending":{},"off":["cpu"]}"#,
+        r#"{"spent":{},"pending":{},"off":["cpu"],"uses":{"local":{"how":"leftover"}}}"#,
     );
     assert!(restore(own_choice, &checkpoint).status.success());
     let capacity = &export(own_choice)["capacity"];
     assert_eq!(capacity["off"], json!(["cpu"]));
+    assert_eq!(capacity["uses"]["local"]["how"], "leftover");
     assert_eq!(capacity["spent"], checkpoint["capacity"]["spent"]);
 }
 
