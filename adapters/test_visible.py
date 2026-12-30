@@ -1390,6 +1390,18 @@ class VisibleTests(unittest.TestCase):
                 visible.read_visible("chrome", URL, label)
         self.spawn.assert_not_called()
 
+    def test_broken_input_pipe_kills_osascript_before_context_exit(self):
+        def check_exit(*args):
+            self.child.kill.assert_called_once_with()
+
+        self.spawn.return_value.__exit__.side_effect = check_exit
+        for method in ("write", "close"):
+            self.child.kill.reset_mock()
+            with patch.object(self.child.stdin, method, side_effect=BrokenPipeError(PRIVATE)):
+                with self.assertRaises(visible._ReadFailed) as caught:
+                    visible.read_visible("chrome", URL, PRIVATE)
+                self.assertIsNone(caught.exception.__context__)
+
     def test_read_visible_timeout_keeps_the_label_private(self):
         def wait(timeout):
             raise subprocess.TimeoutExpired(self.spawn.call_args.args[0], timeout)
@@ -1647,7 +1659,7 @@ class VisibleTests(unittest.TestCase):
         first, second = self.spawn.call_args_list
         self.assertEqual(first.args[0], second.args[0])
         self.assertEqual(first.args[0][-1], "stdin")
-        self.assertEqual(first.args[0][-3:-1], ["chrome", visible._PROFILES["openai"][0]])
+        self.assertEqual(first.args[0][-4:-1], ["--", "chrome", visible._PROFILES["openai"][0]])
         self.assertTrue(all("Sample Org" not in word for word in first.args[0]))
         self.assertTrue(all("Another Org" not in word for word in first.args[0]))
         self.assertIn("querySelectorAll('button", first.args[0][4])
