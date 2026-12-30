@@ -500,7 +500,7 @@ def main():
     parser.add_argument("program", nargs="*", help="after --, what to run")
     args = parser.parse_args()
     if args.serve == bool(args.program) or args.serve and not args.write:
-        parser.error("name a program after --, or a folder with --serve")
+        parser.error("name a program after --, or start the server with --write FOLDER --serve")
     if sys.platform != "darwin" and not shutil.which("bwrap"):
         parser.exit(69, "Install bubblewrap. Its program bwrap keeps this one inside its folders.\n")
     for folder in args.write:
