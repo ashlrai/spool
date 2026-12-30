@@ -31,7 +31,8 @@ final class Node {
 func role(_ n: Node) -> String { n.kind }
 var subroleReads = 0
 func subrole(_ n: Node) -> String { subroleReads += 1; return n.semantic }
-func frame(_ n: Node) -> CGRect { n.rect }
+var frameReads = 0
+func frame(_ n: Node) -> CGRect { frameReads += 1; return n.rect }
 func children(_ n: Node) throws -> [Node] {
     precondition(n.semantic != "AXLandmarkMain" && n.kind != "AXTextArea")
     return n.items
@@ -72,8 +73,9 @@ for kind in ["AXDialog", "AXSystemDialog"] {
     let dialog = Node("AXWindow", [Node("AXWebArea", [Node("AXGroup", sub: "AXLandmarkComplementary")])], sub: kind)
     precondition((try! walker.sidebars(dialog)).isEmpty)
 }
+frameReads = 0
 let good = read()!
-precondition(good.state == "ok" && good.ids.count == 4)
+precondition(good.state == "ok" && good.ids.count == 4 && frameReads == 9)
 precondition(good.ids == good.ids.sorted() && good.ids.allSatisfy { $0.hasPrefix("gb-") && $0.count == 35 })
 list.items.reverse()
 precondition(read() == good)

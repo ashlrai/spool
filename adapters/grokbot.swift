@@ -142,8 +142,9 @@ struct Reader {
                 result.record(name.contains(", ") ? nil : name)
                 return
             }
-            guard labels.count == 1, frame(labels[0]).minY >= box.midY,
-                  frame(labels[0]).height >= 10 else { result.incomplete = true; return }
+            guard labels.count == 1 else { result.incomplete = true; return }
+            let label = frame(labels[0])
+            guard label.minY >= box.midY, label.height >= 10 else { result.incomplete = true; return }
             result.record(caption(labels[0]))
             return
         }
