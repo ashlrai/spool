@@ -465,8 +465,10 @@ if __name__ == "__main__":
             else:
                 reason = ("is not a valid program name. "
                           "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.")
-            print(f"No programs were checked because argument {invalid} {reason}", file=sys.stderr)
-            print(usage, file=sys.stderr)
+            # With stderr missing, print(file=None) writes to stdout.
+            if sys.stderr is not None:
+                print(f"No programs were checked because argument {invalid} {reason}", file=sys.stderr)
+                print(usage, file=sys.stderr)
         raise SystemExit(2)
     try:
         print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
