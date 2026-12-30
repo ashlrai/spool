@@ -792,6 +792,58 @@ fn another_order_can_land_another_set() {
     p.spool("app", &["check", "--commit", "other"], 0);
 }
 
+/// The branch has the first change then, and the second starts from the same files as it.
+#[test]
+fn a_change_made_again_takes_back_what_only_the_first_one_did() {
+    for together in [false, true] {
+        let p = Project::new();
+        let edits = [
+            ("sums.py", "max(rows)", "max(rows, default=None)"),
+            ("sums.py", "NAMES = [", "NAMES = [\"all\", "),
+            ("docs/notes.txt", "Sums.", "All sums."),
+        ];
+        // `job` keeps one edit for each file, so the first file gets both here.
+        let twice = SUMS.replace(edits[0].1, edits[0].2);
+        let twice = twice.replace(edits[1].1, edits[1].2);
+        let claim = "from sums import top; assert top([]) is None";
+        p.job(
+            "first",
+            "app",
+            &[("sums.py", SUMS, &twice), edits[2]],
+            claim,
+        );
+        p.0.json(&["work"]);
+        if !together {
+            assert_eq!(p.land(&["first"])["landed"][0]["id"], "first");
+        }
+        // The next agent leaves the names and the notes as they were, and says more.
+        let more = SUMS.replace("max(rows)", "max(rows, default=None)  # None for no rows");
+        let reply = json!({"brief":"Only the empty list.","edits":{"sums.py":more}});
+        fs::write(p.0.root().join("first.reply"), reply.to_string()).unwrap();
+        p.0.revise("first", "second", "Leave the names and notes alone.", 0);
+        p.0.json(&["work"]);
+        let jobs: &[_] = if together {
+            &["first", "second"]
+        } else {
+            &["second"]
+        };
+        let done = p.land(jobs);
+        assert_eq!(p.on("spool/ready"), ["first", "second"], "{done}");
+        assert_eq!(p.git(&["show", "spool/ready:sums.py"]) + "\n", more);
+        let changed = p.git(&["diff", "--name-only", "main", "spool/ready"]);
+        assert_eq!(changed, "sums.py", "{done}");
+
+        // The first one would bring back what was sent back, so it stays away.
+        let late = p.land(&["first,second"]);
+        assert_eq!(late["already_there"], json!(["first", "second"]), "{late}");
+        let alone = p.land(&["second", "first", "--branch", "other"]);
+        assert_eq!(p.on("other"), ["second"], "{alone}");
+        let why = "second was made instead of it and is on the branch";
+        assert_eq!(alone["left_out"], json!([{"id":"first","reason":why}]));
+        assert_eq!(p.git(&["show", "other:sums.py"]) + "\n", more);
+    }
+}
+
 #[test]
 fn without_a_list_of_checks_each_job_has_to_pass_its_own() {
     let p = Project::new();
@@ -3882,6 +3934,18 @@ fn a_split_job_that_failed_is_split_again_for_a_second_try() {
     // Each smaller job hears what should be different.
     let asked = q.calls();
     assert_eq!(asked.matches("sent back").count(), 2, "{asked}");
+
+    // A piece cannot land by itself, so nobody works on one again.
+    let no = q.revise("wide-r2-s1", "piece", "Write it in capitals.", 2);
+    let why = no["error"].as_str().unwrap();
+    assert!(why.ends_with("Send wide-r2 back"), "{why}");
+    q.json(&[
+        "revise",
+        "wide-r2",
+        "--id",
+        "wide-r3",
+        "Write ok, not wrong.",
+    ]);
 }
 
 #[test]
