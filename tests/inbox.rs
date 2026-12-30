@@ -2515,8 +2515,8 @@ fn a_question_that_failed_three_times_takes_no_try_from_the_next() {
     let first = ["ask", "Which name?", "--from", "one"];
     f.json(&first);
     for _ in 0..3 {
-        f.json(&["queue", "work", "--all-in"]);
         hurry(&f);
+        f.json(&["queue", "work", "--all-in"]);
     }
     let answer = f.json(&first)["answer"].take();
     assert!(answer.to_string().contains("Decide this yourself"));
