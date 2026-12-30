@@ -49,7 +49,7 @@ func frame(_ node: Node) -> CGRect {
 
 func opaqueID(_ name: String) -> String? {
     let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        .precomposedStringWithCanonicalMapping.lowercased()
+        .lowercased().precomposedStringWithCanonicalMapping
     guard (1...160).contains(text.utf8.count), text.rangeOfCharacter(from: .controlCharacters) == nil,
           !text.contains("://"), !text.contains("…"), !text.hasSuffix("...") else { return nil }
     let digest = SHA256.hash(data: Data(("spool.grokbot.agent.v1\0" + text).utf8))
