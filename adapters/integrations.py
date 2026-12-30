@@ -427,14 +427,15 @@ def server(child, found):
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
         total += len(page["data"])
         require(total <= MAX_ROWS)
+        cursor = page["nextCursor"]
+        if cursor is not None:
+            require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         # One bad row fails the whole listing, so check before asking for more.
         for row in page["data"]:
             other += merge(known, mcp(row))
-        cursor = page["nextCursor"]
         if cursor is None:
             found["codex_mcp"] = finish(known, other)
             return
-        require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         seen.add(cursor)
         params["cursor"] = cursor
     raise ValueError()
