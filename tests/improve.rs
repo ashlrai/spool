@@ -3947,6 +3947,28 @@ fn an_issue_edited_while_its_change_is_out_is_not_closed_by_it() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_edited_after_its_request_went_out_is_not_closed_by_it() {
+    let mut asked = issue(12, "An empty list fails", &["mean"]);
+    let f = with_issues(&[asked.clone()]);
+    f.ci("");
+    f.round();
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+
+    asked["bodyText"] = json!("It should give one.");
+    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
+    f.issues(&[asked]);
+    f.ci("SUCCESS");
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+    let body = f.request()["body"].to_string();
+    assert!(!body.contains("Closes"), "{body}");
+    assert!(body.contains("### Return zero for an empty list"), "{body}");
+    assert_eq!(f.still_open(), [12]);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_stays_open_when_its_change_is_left_out_and_goes_again() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     f.ci("");

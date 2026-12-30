@@ -372,7 +372,9 @@ elif verb == "view":
         now["mergeable"] = "UNKNOWN"
     print(json.dumps(now))
 elif verb == "edit":
-    now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
+    now.update(body=sys.stdin.read())
+    if "--title" in argv:
+        now.update(title=argv[argv.index("--title") + 1])
 elif verb == "close":
     now.update(state="CLOSED", said=argv[argv.index("--comment") + 1])
 elif verb == "merge" and (root / "queue").exists():
