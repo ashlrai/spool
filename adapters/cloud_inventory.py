@@ -70,8 +70,9 @@ def folder_entries(folder, windows):
     except OSError:
         return None
     if windows:
-        return frozenset(name for name in map(str.casefold, names)
-                         if name.endswith(WINDOWS_SUFFIXES))
+        fold = str.casefold
+        return frozenset(fold(name) for name in names
+                         if fold(name[-4:]) in WINDOWS_SUFFIXES)
     return frozenset(names)
 
 
